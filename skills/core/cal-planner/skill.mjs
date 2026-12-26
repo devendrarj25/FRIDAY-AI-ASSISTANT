@@ -4,9 +4,13 @@
 // It holds 3 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "cal-ics-event",
+    lead: /\bics\b|calendar (?:event|file|entry)/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: cal-ics-event
@@ -76,14 +80,99 @@ const PARTS = [
         return m[1] === "-" ? -minutes : minutes;
       };
 
+      const MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec";
+      /** "Calendar event for the dentist on 5 Jan at 11 am": the name, the day and the time that are said. */
+      function heardEvent(text, today) {
+        let rest = ` ${text.split("\n")[0]} `;
+        const take = (pattern) => {
+          const found = pattern.exec(rest);
+          if (found) rest = rest.replace(found[0], " ");
+          return found;
+        };
+        const now = /^\d{4}-\d{2}-\d{2}/.test(String(today ?? ""))
+          ? new Date(`${String(today).slice(0, 10)}T00:00:00Z`)
+          : new Date(
+              Date.UTC(
+                ...[new Date()].flatMap((d) => [d.getFullYear(), d.getMonth(), d.getDate()]),
+              ),
+            );
+        const text10 = (d) => d.toISOString().slice(0, 10);
+        const date = (y, m, d) => {
+          const one = new Date(Date.UTC(y, m - 1, d));
+          return one.getUTCMonth() === m - 1 && one.getUTCDate() === d ? one : null;
+        };
+        const coming = (m, d) => {
+          const one = date(now.getUTCFullYear(), m, d);
+          return one && one < now ? date(now.getUTCFullYear() + 1, m, d) : one;
+        };
+        let day = null;
+        let m = take(/(?:\bon\s+)?\b(\d{4})-(\d{2})-(\d{2})\b/i);
+        if (m) day = date(+m[1], +m[2], +m[3]);
+        else if ((m = take(/(?:\bon\s+)?\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b/i)))
+          day = date(+m[3], +m[2], +m[1]);
+        else if (
+          (m = take(
+            new RegExp(
+              `(?:\\bon\\s+)?\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTHS})[a-z]*(?:,?\\s+(\\d{4}))?\\b`,
+              "i",
+            ),
+          ))
+        ) {
+          const month = MONTHS.split("|").indexOf(m[2].toLowerCase()) + 1;
+          day = m[3] ? date(+m[3], month, +m[1]) : coming(month, +m[1]);
+        } else if (
+          (m = take(
+            /\b(?:(day after tomorrow|parson)|(tomorrow|kal)|(today|aaj))\b|(परसों)|(कल)|(आज)/i,
+          ))
+        )
+          day = new Date(now.getTime() + (m[1] || m[4] ? 2 : m[2] || m[5] ? 1 : 0) * 86400000);
+        let hour = null;
+        let minute = 0;
+        const part = take(
+          /(?:\b(?:in the\s+)?(subah|morning)\b|\b(?:in the\s+)?(dopahar|afternoon|shaam|sham|evening|raat|night)\b|(सुबह)|(दोपहर|शाम|रात))(?:\s*(?:ko|को))?/i,
+        );
+        const pm = part ? Boolean(part[2] || part[4]) : null;
+        m =
+          take(/(?:\bat\s+)?\b(\d{1,2}):(\d{2})\s*(am|pm)?\b/i) ??
+          take(/(?:\bat\s+)?\b(\d{1,2})()\s*(am|pm)\b/i) ??
+          take(/\b(\d{1,2})()()\s*(?:baje|bje|बजे|o'?clock)/i);
+        if (m) {
+          hour = +m[1];
+          minute = +(m[2] || 0);
+          const late = m[3] ? m[3].toLowerCase() === "pm" : pm;
+          if (late === true && hour < 12) hour += 12;
+          if (late === false && hour === 12) hour = 0;
+        }
+        const name =
+          /\b(?:calendar (?:event|file|entry)(?: file)?|ics(?: file| event)?|event)\s+(?:for|named|called)\s+(.+)$/i.exec(
+            rest,
+          )?.[1] ??
+          /^(.+?)\s+(?:ka|ki|ke liye|का|की|के लिए)\s+(?:calendar|ics|event)/i.exec(rest)?.[1] ??
+          "";
+        return {
+          title: name
+            .replace(/\s+(?:on|at|ko|को|par|पर)\s*$/i, "")
+            .replace(/^(?:the|my|a|an)\s+/i, "")
+            .replace(/[\s,.]+/g, " ")
+            .trim(),
+          start: day
+            ? text10(day) +
+              (hour !== null && hour < 24 && minute < 60 ? ` ${pad(hour)}:${pad(minute)}` : "")
+            : undefined,
+        };
+      }
+
       async function run(input = {}) {
-        const title = String(input?.title ?? input?.summary ?? "").trim();
+        const heardOf = heardEvent(String(input?.prompt ?? ""), input?.today);
+        input = { ...input, start: input?.start ?? heardOf.start };
+        const title = String(input?.title ?? input?.summary ?? heardOf.title).trim();
         const offset = offsetOf(input?.utcOffset ?? input?.timezone);
         const start = parseWhen(input?.start, offset);
-        if (!title) return { ok: false, error: "Give the event a title." };
+        if (!title) return { ok: false, needsInput: ["title"], error: "Give the event a title." };
         if (!start)
           return {
             ok: false,
+            needsInput: ["start"],
             error: "Give a start such as 2026-11-12 15:30 (or 2026-11-12 for an all-day event).",
           };
         let end = input?.end ? parseWhen(input.end, offset) : null;
@@ -142,7 +231,13 @@ const PARTS = [
         const ics = `${lines.map(fold).join("\r\n")}\r\n`;
         return {
           ok: true,
-          answer: `Calendar file for "${title}" (${start.allDay ? "all day" : `${new Date(start.utc).toISOString().slice(0, 16)}Z`}). Save the text as event.ics and open it.`,
+          answer: `Calendar file for "${title}" (${`${new Date(start.local)
+            .toISOString()
+            .slice(0, start.allDay ? 10 : 16)
+            .replace(
+              "T",
+              " ",
+            )}${start.allDay ? ", all day" : ""}`}). Save the text as event.ics and open it.`,
           fileName: `${
             title
               .toLowerCase()
@@ -160,6 +255,7 @@ const PARTS = [
   },
   {
     id: "cal-time-blocks",
+    lead: /time blocks?|plan my day|day plan|din (?:ka )?plan|दिन (?:का )?प्लान/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: cal-time-blocks
@@ -216,6 +312,7 @@ const PARTS = [
         if (!tasks.length) {
           return {
             ok: false,
+            needsInput: ["text"],
             error: "Give tasks with durations, e.g. plan 9:00: report 45m, email 20m, gym 30m.",
           };
         }
@@ -248,6 +345,7 @@ const PARTS = [
   },
   {
     id: "ops-cron-explain",
+    lead: /cron/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: ops-cron-explain
@@ -480,12 +578,94 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "rsn-timebox-plan",
+    only: true,
+    lead: /time ?box/,
+    async run(input) {
+      const said = String(input.prompt ?? "");
+      const minutes = Math.round(
+        Number(input.minutes ?? /(\d+)\s*-?\s*(?:min|minute|minat|मिनट)/i.exec(said)?.[1] ?? 25),
+      );
+      const body = String(input.text ?? /^[^\n]*?[:\n]\s*([\s\S]+)$/.exec(said)?.[1] ?? "");
+      const tasks = body
+        .split(/\r?\n|,(?!\d)|;/)
+        .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
+        .filter(Boolean);
+      if (!tasks.length)
+        return {
+          ok: false,
+          needsInput: ["text"],
+          error: "Which tasks? One a line, or with commas between them.",
+        };
+      if (!(minutes >= 5 && minutes <= 240))
+        return {
+          ok: false,
+          needsInput: ["minutes"],
+          error: "How long is one box? 5 to 240 minutes.",
+        };
+      const from = /(\d{1,2}):(\d{2})/.exec(String(input.start ?? said.split(/[:\n]\s/)[0]));
+      const start = from ? +from[1] * 60 + +from[2] : 0;
+      const clock = (value) =>
+        `${String(Math.floor(value / 60) % 24).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+      let now = start;
+      const boxes = tasks.map((task, at) => {
+        const box = { box: at + 1, from: clock(now), to: clock(now + minutes), task };
+        now += minutes + ((at + 1) % 4 ? 5 : 15);
+        return box;
+      });
+      return {
+        ok: true,
+        answer: `${boxes.map((one) => `${one.from}-${one.to} ${one.task}`).join(", ")}. ${minutes * tasks.length} minutes of work, 5 minutes between and 15 after every fourth${from ? "" : " (counted from 0:00; say when you start)"}.`,
+        minutes,
+        totalFocused: minutes * tasks.length,
+        boxes,
+      };
+    },
+  },
 ];
+
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/जनवरी/g, "jan"],
+  [/फरवरी|फ़रवरी/g, "feb"],
+  [/मार्च/g, "mar"],
+  [/अप्रैल/g, "apr"],
+  [/मई/g, "may"],
+  [/जून/g, "jun"],
+  [/जुलाई/g, "jul"],
+  [/अगस्त/g, "aug"],
+  [/सितंबर|सितम्बर/g, "sep"],
+  [/अक्टूबर/g, "oct"],
+  [/नवंबर|नवम्बर/g, "nov"],
+  [/दिसंबर|दिसम्बर/g, "dec"],
+  [/कैलेंडर इवेंट/gi, "calendar event"],
+  [/क्रॉन/gi, "cron"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "cal-ics-event": (line) => (/\d/.test(line) ? ["title"] : ["start"]),
+  "ops-cron-explain": ["cron"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -495,10 +675,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -507,6 +696,11 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

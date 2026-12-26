@@ -1,0 +1,331 @@
+{
+  "schema": 2,
+  "name": "personal-papers",
+  "title": "Personal Papers",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "personal",
+  "icon": "shield",
+  "summary": "Your passport, licence, policies and warranties: where each one lies, when it ends, and what is missing for a job.",
+  "description": "A list of your important papers with the day they end, where the original lies and where its scan is. It says what ends soon, sets a reminder in time, and checks which papers you have for a passport, a bank account, a loan, a school or a tender. Only the last four characters of a number are kept, never the whole one. Everything stays on this PC; lock a scan itself with the Private Files tool.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "private": true,
+  "keywords": [
+    "documents",
+    "passport",
+    "expiry",
+    "warranty",
+    "licence",
+    "kagaz",
+    "papers",
+    "कागज़ात",
+    "दस्तावेज़",
+    "पासपोर्ट"
+  ],
+  "phrases": [
+    "open my personal papers",
+    "which of my documents end soon",
+    "where did i keep my important papers",
+    "mere personal papers kholo",
+    "mere kaun se kagaz khatam hone wale hain",
+    "mere zaroori kagaz kahan rakhe hain",
+    "मेरे निजी कागज़ खोलो",
+    "मेरे कौन से कागज़ खत्म होने वाले हैं",
+    "मेरे ज़रूरी कागज़ कहाँ रखे हैं"
+  ],
+  "home": { "view": "seen" },
+  "workflows": ["workflows/saved/document-expiry", "workflows/saved/tax-papers-folder"],
+  "actions": {
+    "overview": {
+      "title": "What ends when",
+      "summary": "Every paper by its last day.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days ahead",
+            "description": "What counts as soon.",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 90
+          }
+        }
+      },
+      "example": { "days": 90 }
+    },
+    "add": {
+      "title": "Add or change a paper",
+      "summary": "The same paper of the same person is changed, not added twice.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "What it is.",
+            "enum": [
+              "passport",
+              "driving licence",
+              "PAN card",
+              "Aadhaar card",
+              "voter card",
+              "vehicle RC",
+              "vehicle insurance",
+              "pollution certificate",
+              "health insurance",
+              "life insurance",
+              "warranty",
+              "rent agreement",
+              "degree",
+              "birth certificate",
+              "bank papers",
+              "property papers",
+              "other"
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "title": "Whose",
+            "description": "Left empty: yours.",
+            "maxLength": 80,
+            "examples": ["Asha"]
+          },
+          "number": {
+            "type": "string",
+            "title": "Number",
+            "description": "Only its last four characters are kept.",
+            "maxLength": 60
+          },
+          "ends": {
+            "type": "string",
+            "title": "Valid until",
+            "description": "Left empty when it does not end.",
+            "format": "date"
+          },
+          "place": {
+            "type": "string",
+            "title": "Original lies in",
+            "description": "So you find it.",
+            "maxLength": 200,
+            "examples": ["blue file, almirah"]
+          },
+          "scan": {
+            "type": "string",
+            "title": "Scan",
+            "description": "Where the file is; it is not opened.",
+            "format": "file",
+            "maxLength": 4096
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "description": "Company, phone for a claim and so on.",
+            "maxLength": 400
+          }
+        }
+      },
+      "example": {
+        "kind": "passport",
+        "number": "Z0000000",
+        "ends": "2030-01-01",
+        "place": "blue file"
+      }
+    },
+    "where": {
+      "title": "Where is it",
+      "summary": "The place of a paper, its scan and its last day.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["which"],
+        "properties": {
+          "which": {
+            "type": "string",
+            "title": "Paper",
+            "description": "Its kind, and whose it is when there are several.",
+            "maxLength": 160,
+            "examples": ["passport"]
+          }
+        }
+      },
+      "example": { "which": "passport" },
+      "phrases": [
+        "where is my {which} kept",
+        "mera {which} kahan rakha hai",
+        "मेरा {which} कहाँ रखा है"
+      ]
+    },
+    "remind": {
+      "title": "Remind me in time",
+      "summary": "A reminder before the last day.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["which"],
+        "properties": {
+          "which": {
+            "type": "string",
+            "title": "Paper",
+            "description": "Its kind, and whose it is when there are several.",
+            "maxLength": 160,
+            "examples": ["passport"]
+          },
+          "before": {
+            "type": "integer",
+            "title": "Days before",
+            "description": "Left empty: what this kind usually needs.",
+            "minimum": 1,
+            "maximum": 720
+          }
+        }
+      },
+      "example": { "which": "passport" },
+      "uses": ["tools/time/reminders#add"]
+    },
+    "check": {
+      "title": "Do I have everything for…",
+      "summary": "The usual papers for a job against your list.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["job"],
+        "properties": {
+          "job": {
+            "type": "string",
+            "title": "Purpose",
+            "description": "What you need the papers for.",
+            "enum": [
+              "new passport",
+              "bank account",
+              "home loan",
+              "driving licence renewal",
+              "car sale",
+              "school admission",
+              "insurance claim",
+              "business tender"
+            ]
+          }
+        }
+      },
+      "example": { "job": "bank account" },
+      "phrases": [
+        "do i have all papers for a {job}",
+        "{job} ke liye saare kagaz hain kya",
+        "{job} के लिए सारे कागज़ हैं क्या"
+      ]
+    }
+  },
+  "data": {
+    "papers": {
+      "title": "Papers",
+      "key": "id",
+      "limit": 500,
+      "private": true,
+      "sample": [
+        {
+          "id": "passport|me",
+          "kind": "passport",
+          "owner": "me",
+          "end4": "0000",
+          "ends": "2099-01-01",
+          "place": "blue file"
+        }
+      ],
+      "fields": {
+        "kind": { "type": "string", "label": "Paper", "required": true },
+        "owner": { "type": "string", "label": "Whose" },
+        "end4": { "type": "string", "label": "Ends with" },
+        "ends": { "type": "date", "label": "Valid until" },
+        "place": { "type": "string", "label": "Original lies in" },
+        "scan": { "type": "string", "label": "Scan" },
+        "note": { "type": "string", "label": "Note" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "What ends when",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Papers",
+      "action": "overview",
+      "tiles": [
+        { "label": "Papers", "value": "count" },
+        { "label": "Over", "value": "over" },
+        { "label": "End soon", "value": "soon" },
+        { "label": "Place not noted", "value": "noPlace" }
+      ]
+    },
+    {
+      "id": "pp",
+      "type": "table",
+      "title": "By last day",
+      "action": "overview",
+      "source": "papers",
+      "columns": [
+        { "key": "name", "label": "Paper" },
+        { "key": "ends", "label": "Valid until", "format": "date" },
+        { "key": "when", "label": "When" },
+        { "key": "place", "label": "Original lies in" },
+        { "key": "end4", "label": "Number ends with" }
+      ],
+      "empty": "No paper on the list. Add one."
+    },
+    { "id": "say-add", "type": "text", "title": "", "action": "add", "source": "answer" },
+    { "id": "say-where", "type": "text", "title": "", "action": "where", "source": "answer" },
+    { "id": "say-remind", "type": "text", "title": "", "action": "remind", "source": "answer" },
+    { "id": "say-check", "type": "text", "title": "", "action": "check", "source": "answer" },
+    {
+      "id": "ck",
+      "type": "table",
+      "title": "Usual papers",
+      "action": "check",
+      "source": "needs",
+      "columns": [
+        { "key": "paper", "label": "Paper" },
+        { "key": "state", "label": "State" },
+        { "key": "place", "label": "Lies in" }
+      ],
+      "empty": "Nothing."
+    },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [{ "label": "Papers", "value": "data:papers" }]
+    },
+    {
+      "id": "all",
+      "type": "table",
+      "title": "Papers",
+      "source": "data:papers",
+      "columns": [
+        { "key": "kind", "label": "Paper" },
+        { "key": "owner", "label": "Whose" },
+        { "key": "ends", "label": "Valid until" },
+        { "key": "place", "label": "Original lies in" }
+      ],
+      "empty": "No paper yet."
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

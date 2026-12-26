@@ -1,56 +1,182 @@
 {
+  "schema": 2,
   "id": "focus-block-start",
-  "name": "Focus block start",
-  "version": "1.0.0",
-  "description": "Start a focus block from real local noise: process snapshot, large logs, desktop clutter plan, then a local timer note. Does not mute Windows notifications by itself.",
-  "category": "office",
-  "risk": "safe",
+  "name": "Focus block",
+  "version": "2.0.0",
+  "summary": "One goal, a timer, and at the end a question: done? Then it ticks the task off.",
+  "description": "One goal, a timer, and at the end a question: done? Then it ticks the task off.",
+  "category": "daily",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "on demand",
   "author": "FRIDAY library",
+  "keywords": ["focus block", "deep work"],
+  "phrases": [
+    "start a focus block",
+    "help me work without distraction for a while",
+    "start deep work on one task",
+    "focus block shuru karo",
+    "ek ghanta dhyan se kaam karna hai",
+    "ek kaam pe focus karwao",
+    "फोकस ब्लॉक शुरू करो",
+    "एक घंटा ध्यान से काम करना है",
+    "एक काम पर फोकस कराओ"
+  ],
+  "example": "GST return, 45 minutes. Done? Yes: ticked off.",
+  "inputs": [
+    {
+      "name": "goal",
+      "label": "What you will finish",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "minutes",
+      "label": "How long (minutes)",
+      "type": "number",
+      "default": 45,
+      "required": true
+    }
+  ],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Snapshot process health",
-      "kind": "agent",
-      "ref": "agents/core/process-health-snapshot",
+      "id": "timer",
+      "label": "Start the timer",
+      "kind": "tool",
+      "ref": "tools/time/timers",
+      "action": "timer",
+      "args": {
+        "minutes": "{{input.minutes}}",
+        "label": "{{input.goal}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "task",
+      "label": "Is there a task for it",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "list_tasks",
+      "args": {
+        "filter": "open",
+        "text": "{{input.goal}}",
+        "limit": 1
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "go",
+      "label": "Say it begins",
+      "kind": "notify",
+      "title": "Focus: {{input.goal}}",
+      "text": "{{input.minutes}} minutes. Close what you do not need.",
+      "ref": "notify",
       "risk": "safe"
     },
     {
-      "id": "s2",
-      "label": "Watch large logs",
-      "kind": "agent",
-      "ref": "agents/core/large-log-watcher",
+      "id": "end",
+      "label": "At the end",
+      "kind": "ask",
+      "question": "Focus block on “{{input.goal}}”: is it finished? Answer when the timer rings.",
+      "fields": [
+        {
+          "name": "done",
+          "label": "Finished",
+          "type": "yesno",
+          "required": true
+        },
+        {
+          "name": "next",
+          "label": "What comes next, if it is not finished",
+          "type": "text"
+        }
+      ],
+      "expiresMinutes": 600,
+      "ref": "ask",
       "risk": "safe"
     },
     {
-      "id": "s3",
-      "label": "Inventory desktop shortcuts",
-      "kind": "agent",
-      "ref": "agents/core/desktop-shortcut-inventory",
+      "id": "yes",
+      "label": "Finished?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.end.done}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "tick",
+          "label": "Tick the task off",
+          "kind": "tool",
+          "ref": "tools/productivity/task-planner",
+          "action": "complete",
+          "args": {
+            "task": "{{steps.task.tasks.0.id}}"
+          },
+          "risk": "write",
+          "if": {
+            "value": "{{steps.task.tasks.0.id}}",
+            "op": "not-empty"
+          },
+          "undo": "Open the task again.",
+          "undoStep": {
+            "ref": "tools/productivity/task-planner",
+            "action": "reopen",
+            "args": {
+              "task": "{{steps.task.tasks.0.id}}"
+            }
+          },
+          "onError": "stop"
+        },
+        {
+          "id": "good",
+          "label": "Say it is done",
+          "kind": "notify",
+          "title": "Done: {{input.goal}}",
+          "text": "Take a short break.",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "later",
+          "label": "Keep the rest as a task",
+          "kind": "tool",
+          "ref": "tools/productivity/task-planner",
+          "action": "add_task",
+          "args": {
+            "text": "{{steps.end.next || input.goal}}",
+            "dueAt": "{{now.tomorrow}} 10:00"
+          },
+          "risk": "write",
+          "undo": "Remove the task.",
+          "undoStep": {
+            "ref": "tools/productivity/task-planner",
+            "action": "remove",
+            "args": {
+              "task": "{{result.task.id}}"
+            }
+          },
+          "onError": "stop"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
-    },
+    }
+  ],
+  "onFail": [
     {
-      "id": "s4",
-      "label": "Plan desktop clutter sort",
-      "kind": "agent",
-      "ref": "agents/core/desktop-clutter-sorter",
-      "risk": "safe"
-    },
-    {
-      "id": "s5",
-      "label": "Draft a status line for the block",
-      "kind": "skill",
-      "ref": "skills/custom/com-status-update",
-      "risk": "safe"
-    },
-    {
-      "id": "s6",
-      "label": "Record the focus goal locally",
-      "kind": "note",
-      "ref": "focus-goal",
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Focus block did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

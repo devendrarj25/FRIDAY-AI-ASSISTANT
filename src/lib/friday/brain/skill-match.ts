@@ -35,6 +35,8 @@ const hasTypes = (params: ToolParamsSchema | null | undefined): boolean =>
  * itself (it lists `prompt`).
  */
 export function readableParams(skill: SkillRow): ToolParamsSchema | null {
+  // A skill with a `prompt` field of its own reads the sentence itself, better than a guess per field could.
+  if (skill.params?.properties?.["prompt"]) return null;
   if (skill.params && hasTypes(skill.params)) return skill.params;
   const names = skill.inputs ?? [];
   if (names.includes("prompt")) return null;
@@ -145,12 +147,17 @@ export const NEAR_GAP = 0.15;
 /** From here on a skill is worth naming to the model, which then decides. */
 export const NEAR_HINT = 0.3;
 
+/** A greeting asks for nothing, whatever a word of it means elsewhere ("good" is also "sahi hai kya"). */
+const GREETING =
+  /^\s*(?:good\s+(?:morning|afternoon|evening|night)|hello|hi+|hey|namast[ea]|namaskar|suprabhat|shubh\s+\S+|नमस्ते|नमस्कार|सुप्रभात|शुभ\s+\S+)(?:[\s,!.]+(?:friday|sir|ji|dear|फ्राइडे|जी))*[\s,!.]*$/iu;
+
 /**
  * The skills whose own words cover most of what the request says, best first: the share of the request's meaning, by word
  * rarity, that a skill speaks about. Only for a request: small talk, a story and a "how do I" reach none.
  */
 export function nearSkills(prompt: string, skills: SkillRow[], limit = 6): NearSkill[] {
   const request = prompt.split(/\n/)[0]!.slice(0, 400);
+  if (GREETING.test(request)) return [];
   const { order } = orderShape(request);
   const asked = [...new Set(wordsIn(request))];
   if (!order || asked.length < 2 || asked.length > 30) return [];

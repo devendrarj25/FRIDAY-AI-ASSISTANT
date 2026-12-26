@@ -144,9 +144,11 @@ export function CreatePanel({
             </p>
           ) : null}
           <p className="text-note text-muted-foreground">
-            {words.part === words.unit
-              ? `FRIDAY may raise the risk after reading what she wrote. ${aWord(words.one).replace(/^a/, "A")} that only reads turns on after the sandbox test; one that changes things waits for you.`
-              : `FRIDAY may raise the risk after reading the code. Only safe ${words.parts} turn on after the sandbox test; the rest wait for you.`}
+            {kind === "workflows"
+              ? "FRIDAY checks every step first. A new workflow stays off until you turn it on."
+              : words.part === words.unit
+                ? `FRIDAY may raise the risk after reading what she wrote. ${aWord(words.one).replace(/^a/, "A")} that only reads turns on after the sandbox test; one that changes things waits for you.`
+                : `FRIDAY may raise the risk after reading the code. Only safe ${words.parts} turn on after the sandbox test; the rest wait for you.`}
           </p>
           <ForgeProgress kind={kind} />
         </div>

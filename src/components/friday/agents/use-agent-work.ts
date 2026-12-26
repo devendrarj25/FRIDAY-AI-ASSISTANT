@@ -15,7 +15,6 @@ import type { AgentInput } from "@/lib/friday/self/agent-words";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import { useAutonomy } from "@/lib/friday/self/use-self";
 import { countRuns, sortRuns } from "./agent-view";
-import { pageDoors } from "./page-doors";
 
 const runtime = () => import("@/lib/friday/self/agent-task");
 type Runtime = Awaited<ReturnType<typeof runtime>>;
@@ -106,7 +105,6 @@ export function useAgentWork(page: CapabilityPageState) {
       trigger: "page",
       named: true,
       allowDisabled: true,
-      doors: pageDoors(api, agentId),
       ...(folder ? { input: { folder } } : {}),
     });
     if (answer.ok) return answer.runId;

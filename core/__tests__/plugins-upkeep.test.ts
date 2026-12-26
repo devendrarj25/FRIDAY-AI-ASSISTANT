@@ -441,6 +441,23 @@ describe("Notification Curator", () => {
     ).toMatchObject({ ok: true, changed: false });
   }, 90000);
 
+  it("counts which part of FRIDAY speaks most and what he closes unread", async () => {
+    desk.turnOn("notification-curator");
+    const now = Date.now();
+    const notice = (source: string, outcome: string) =>
+      desk.event("notification-curator", "on-notice", { source, level: "info", outcome, at: now });
+    for (let n = 0; n < 3; n += 1) await notice("Tasks", "shown");
+    await notice("Tasks", "dismissed");
+    await notice("Doctor", "shown");
+    desk.clock.at = 0;
+    const said = await desk.say("notification-curator", "noisy_sources");
+    expect(said.notices).toEqual([
+      { source: "Tasks", shown: 3, closedUnread: 1 },
+      { source: "Doctor", shown: 1, closedUnread: 0 },
+    ]);
+    expect(said.answer).toContain("Tasks: 3 notices, 1 closed unread");
+  }, 60000);
+
   it("a question that was answered is gone from the digest", async () => {
     desk.turnOn("notification-curator");
     const ask = (stage: string, when: number) =>

@@ -29,6 +29,14 @@ import {
   prefOn,
   showDesktopToast,
 } from "./settings-runtime";
+import { dispatchPluginHook } from "./plugin-hooks";
+
+/** Plugins may know which part of FRIDAY speaks and whether the owner cares; what a notice says stays here. */
+const tellPlugins = (
+  item: Notification,
+  outcome: "shown" | "opened" | "dismissed",
+  at = Date.now(),
+) => dispatchPluginHook("on-notice", { source: item.source, level: item.level, outcome, at });
 
 const NAMESPACE = "friday.notifications";
 const MAX_ITEMS = 120;
@@ -256,6 +264,7 @@ class Notifications {
     this.persist();
     this.emit();
     if (input.quiet) return;
+    tellPlugins(item, "shown", now);
     if (alertsAudible() && prefOn("sounds", false) && item.level !== "info") playAlertSound();
     if (
       alertsAudible() &&
@@ -332,6 +341,7 @@ class Notifications {
     if (!item || item.read) return;
     item.read = true;
     this.acknowledge(item);
+    tellPlugins(item, "opened");
     this.persist();
     this.emit();
   }
@@ -351,7 +361,11 @@ class Notifications {
 
   dismiss(id: string): void {
     const gone = this.state.items.find((i) => i.id === id);
-    if (gone) this.acknowledge(gone);
+    if (gone) {
+      this.acknowledge(gone);
+      // Closed after it was read is only tidying up; closed unread says he did not want it.
+      if (!gone.read) tellPlugins(gone, "dismissed");
+    }
     this.state.items = this.state.items.filter((i) => i.id !== id);
     this.persist();
     this.emit();

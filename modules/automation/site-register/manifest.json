@@ -1,0 +1,847 @@
+{
+  "schema": 2,
+  "name": "site-register",
+  "title": "Site Register",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "work",
+  "icon": "layers",
+  "summary": "Construction sites in order: daily reports, labour, drawing revisions, quantities with rates and running account bills.",
+  "description": "Keeps each site together: what was done every day with weather, labour and problems, which drawing revision is the valid one, the quantities measured so far with their rate, and running account bills with retention and tax taken off. It makes the daily report as a text you can share and says what a site has cost and what is still to be billed. Photos stay in their own folder and are only counted.",
+  "permissions": ["fs.read"],
+  "entry": "index.cjs",
+  "enabled": false,
+  "private": true,
+  "keywords": [
+    "construction",
+    "site report",
+    "ra bill",
+    "boq",
+    "drawing revision",
+    "labour",
+    "nirman",
+    "साइट",
+    "निर्माण"
+  ],
+  "phrases": [
+    "open the site register",
+    "show my construction sites with labour and bills",
+    "what happened on my sites this week",
+    "site register kholo",
+    "meri saari sites ka haal dikhao labour aur bill ke saath",
+    "site par is hafte kya hua",
+    "साइट रजिस्टर खोलो",
+    "मेरी सारी साइट का हाल दिखाओ मजदूर और बिल के साथ",
+    "साइट पर इस हफ्ते क्या हुआ"
+  ],
+  "home": { "view": "seen" },
+  "workflows": [
+    "workflows/saved/site-daily-report",
+    "workflows/saved/construction-weekly-pack",
+    "workflows/saved/tender-check"
+  ],
+  "actions": {
+    "overview": {
+      "title": "All my sites",
+      "summary": "The last report, labour this week, and what is not billed yet.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "Left empty: all of them.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {}
+    },
+    "project": {
+      "title": "Add or change a site",
+      "summary": "Name, client, value of the contract and what is taken off a bill.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "client": {
+            "type": "string",
+            "title": "Client",
+            "description": "Who it is for.",
+            "maxLength": 120
+          },
+          "place": {
+            "type": "string",
+            "title": "Place",
+            "description": "Where it is.",
+            "maxLength": 200
+          },
+          "value": {
+            "type": "number",
+            "title": "Contract value in ₹",
+            "description": "Without GST.",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "retention": {
+            "type": "number",
+            "title": "Retention %",
+            "description": "Held back from each bill.",
+            "minimum": 0,
+            "maximum": 50,
+            "default": 5
+          },
+          "tds": {
+            "type": "number",
+            "title": "Income tax (TDS) %",
+            "description": "Taken off by the client. Ask your accountant.",
+            "minimum": 0,
+            "maximum": 30,
+            "default": 1
+          },
+          "photos": {
+            "type": "string",
+            "title": "Photo folder",
+            "description": "Where the photos of this site are.",
+            "format": "folder",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": { "site": "Sharma house", "client": "Mr Sharma", "value": 2500000 }
+    },
+    "day": {
+      "title": "Daily report",
+      "summary": "What was done, with labour and problems.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site", "work"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "work": {
+            "type": "string",
+            "title": "Work done",
+            "description": "One on each line.",
+            "format": "multiline",
+            "maxLength": 6000,
+            "examples": ["Footing concrete, grid A1 to A4"]
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "Left empty: today.",
+            "format": "date"
+          },
+          "weather": {
+            "type": "string",
+            "title": "Weather",
+            "description": "And hours lost.",
+            "maxLength": 120,
+            "examples": ["rain from 3 pm"]
+          },
+          "mason": {
+            "type": "integer",
+            "title": "Masons",
+            "description": "How many.",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "helper": {
+            "type": "integer",
+            "title": "Helpers",
+            "description": "How many.",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "other": {
+            "type": "integer",
+            "title": "Other workers",
+            "description": "Bar benders, carpenters and so on.",
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "material": {
+            "type": "string",
+            "title": "Material that came",
+            "description": "With quantity.",
+            "maxLength": 500,
+            "examples": ["cement 100 bags"]
+          },
+          "problem": {
+            "type": "string",
+            "title": "Problem",
+            "description": "What stopped the work.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": { "site": "Sharma house", "work": "Footing concrete", "mason": 4, "helper": 8 }
+    },
+    "report": {
+      "title": "Report to share",
+      "summary": "One day as a clean text.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "Left empty: today.",
+            "format": "date"
+          }
+        }
+      },
+      "example": { "site": "Sharma house" },
+      "phrases": [
+        "make the site report of {site} to share",
+        "{site} site ki aaj ki report share karne ke liye banao",
+        "{site} साइट की रिपोर्ट भेजने के लिए बनाओ"
+      ]
+    },
+    "drawing": {
+      "title": "Drawing came in",
+      "summary": "Keeps the newest revision and warns about an older one.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site", "number", "revision"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "number": {
+            "type": "string",
+            "title": "Drawing number",
+            "description": "As in its title box.",
+            "maxLength": 80,
+            "examples": ["S-101"]
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision",
+            "description": "R0, R1, A, B and so on.",
+            "maxLength": 12,
+            "examples": ["R1"]
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "What it shows.",
+            "maxLength": 200,
+            "examples": ["Footing layout"]
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "Left empty: today.",
+            "format": "date"
+          }
+        }
+      },
+      "example": { "site": "Sharma house", "number": "S-101", "revision": "R1" }
+    },
+    "measure": {
+      "title": "Measure work",
+      "summary": "Adds a quantity to an item of the site.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site", "item"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "item": {
+            "type": "string",
+            "title": "Item",
+            "description": "As in the BOQ.",
+            "maxLength": 160,
+            "examples": ["RCC M25 in footing"]
+          },
+          "quantity": {
+            "type": "number",
+            "title": "Quantity",
+            "description": "A minus takes back a wrong one.",
+            "minimum": -1000000000,
+            "maximum": 1000000000
+          },
+          "length": {
+            "type": "number",
+            "title": "Or length",
+            "description": "Length × width × height makes the quantity.",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "width": {
+            "type": "number",
+            "title": "Width",
+            "description": "In the same unit.",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "height": {
+            "type": "number",
+            "title": "Height or depth",
+            "description": "In the same unit.",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "number": {
+            "type": "number",
+            "title": "How many alike",
+            "description": "Like 6 footings.",
+            "minimum": 0,
+            "maximum": 1000000,
+            "default": 1
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit",
+            "description": "m3, m2, kg, nos.",
+            "maxLength": 20,
+            "examples": ["m3"]
+          },
+          "rate": {
+            "type": "number",
+            "title": "Rate in ₹",
+            "description": "For one unit; needed once for each item.",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "Left empty: today.",
+            "format": "date"
+          }
+        }
+      },
+      "example": {
+        "site": "Sharma house",
+        "item": "RCC M25 in footing",
+        "length": 1.5,
+        "width": 1.5,
+        "height": 0.4,
+        "number": 6,
+        "unit": "m3",
+        "rate": 6500
+      }
+    },
+    "bill_look": {
+      "title": "Show the next RA bill",
+      "summary": "Everything measured and not billed yet, with the deductions.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "gstRate": {
+            "type": "number",
+            "title": "GST %",
+            "description": "Works contracts are mostly 18.",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 18
+          },
+          "advance": {
+            "type": "number",
+            "title": "Advance to take back in ₹",
+            "description": "Left empty: none.",
+            "minimum": 0,
+            "maximum": 1000000000000
+          }
+        }
+      },
+      "example": { "site": "Sharma house", "gstRate": 18 },
+      "phrases": [
+        "how much can i bill at the site {site} now",
+        "{site} site ka agla RA bill kitna banega",
+        "{site} साइट का अगला बिल कितना बनेगा"
+      ]
+    },
+    "bill": {
+      "title": "Write the RA bill",
+      "summary": "Gives it the next number and marks the quantities as billed.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "gstRate": {
+            "type": "number",
+            "title": "GST %",
+            "description": "Works contracts are mostly 18.",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 18
+          },
+          "advance": {
+            "type": "number",
+            "title": "Advance to take back in ₹",
+            "description": "Left empty: none.",
+            "minimum": 0,
+            "maximum": 1000000000000
+          }
+        }
+      },
+      "example": { "site": "Sharma house", "gstRate": 18 },
+      "preview": "bill_look"
+    },
+    "received": {
+      "title": "Bill was paid",
+      "summary": "Notes the day and the amount that came.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site", "bill"],
+        "properties": {
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "The name of the project.",
+            "maxLength": 100,
+            "examples": ["Sharma house"]
+          },
+          "bill": {
+            "type": "integer",
+            "title": "RA bill number",
+            "description": "Its number on this site.",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount that came in ₹",
+            "description": "Left empty: all of it.",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "Left empty: today.",
+            "format": "date"
+          }
+        }
+      },
+      "example": { "site": "Sharma house", "bill": 1 }
+    }
+  },
+  "data": {
+    "sites": {
+      "title": "Sites",
+      "key": "site",
+      "limit": 100,
+      "private": true,
+      "sample": [
+        {
+          "site": "Sharma house",
+          "client": "Mr Sharma",
+          "value": 2500000,
+          "retention": 5,
+          "tds": 1
+        }
+      ],
+      "fields": {
+        "site": { "type": "string", "label": "Site", "required": true },
+        "client": { "type": "string", "label": "Client" },
+        "place": { "type": "string", "label": "Place" },
+        "value": { "type": "number", "label": "Contract", "format": "money" },
+        "retention": { "type": "number", "label": "Retention %" },
+        "tds": { "type": "number", "label": "TDS %" },
+        "photos": { "type": "string", "label": "Photo folder" }
+      }
+    },
+    "days": {
+      "title": "Daily reports",
+      "key": "id",
+      "limit": 5000,
+      "private": true,
+      "sample": [
+        {
+          "id": "s|2026-12-01",
+          "site": "Sharma house",
+          "day": "2026-12-01",
+          "work": "Excavation",
+          "mason": 2,
+          "helper": 6
+        }
+      ],
+      "fields": {
+        "day": { "type": "date", "label": "Day", "required": true },
+        "site": { "type": "string", "label": "Site", "required": true },
+        "work": { "type": "text", "label": "Work done" },
+        "weather": { "type": "string", "label": "Weather" },
+        "mason": { "type": "integer", "label": "Masons" },
+        "helper": { "type": "integer", "label": "Helpers" },
+        "other": { "type": "integer", "label": "Others" },
+        "material": { "type": "string", "label": "Material" },
+        "problem": { "type": "string", "label": "Problem" }
+      }
+    },
+    "drawings": {
+      "title": "Drawings",
+      "key": "id",
+      "limit": 3000,
+      "private": true,
+      "fields": {
+        "site": { "type": "string", "label": "Site", "required": true },
+        "number": { "type": "string", "label": "Number", "required": true },
+        "revision": { "type": "string", "label": "Revision" },
+        "title": { "type": "string", "label": "Title" },
+        "day": { "type": "date", "label": "Came on" },
+        "before": { "type": "string", "label": "Older ones" }
+      }
+    },
+    "quantities": {
+      "title": "Quantities",
+      "key": "id",
+      "limit": 5000,
+      "private": true,
+      "sample": [
+        {
+          "id": "q1",
+          "site": "Sharma house",
+          "item": "RCC M25 in footing",
+          "quantity": 5.4,
+          "unit": "m3",
+          "rate": 6500,
+          "day": "2026-12-02"
+        }
+      ],
+      "fields": {
+        "day": { "type": "date", "label": "Day" },
+        "site": { "type": "string", "label": "Site", "required": true },
+        "item": { "type": "string", "label": "Item", "required": true },
+        "quantity": { "type": "number", "label": "Quantity" },
+        "unit": { "type": "string", "label": "Unit" },
+        "rate": { "type": "number", "label": "Rate", "format": "money" },
+        "how": { "type": "string", "label": "Measured" },
+        "bill": { "type": "integer", "label": "RA bill" }
+      }
+    },
+    "bills": {
+      "title": "RA bills",
+      "key": "id",
+      "limit": 1000,
+      "private": true,
+      "sample": [
+        {
+          "id": "Sharma house|1",
+          "number": 1,
+          "site": "Sharma house",
+          "day": "2026-11-30",
+          "gross": 1000,
+          "gst": 180,
+          "retention": 50,
+          "tds": 10,
+          "advance": 0,
+          "net": 1120
+        }
+      ],
+      "fields": {
+        "number": { "type": "integer", "label": "No" },
+        "site": { "type": "string", "label": "Site", "required": true },
+        "day": { "type": "date", "label": "Day" },
+        "gross": { "type": "number", "label": "Work done", "format": "money" },
+        "gst": { "type": "number", "label": "GST", "format": "money" },
+        "retention": { "type": "number", "label": "Retention", "format": "money" },
+        "tds": { "type": "number", "label": "TDS", "format": "money" },
+        "advance": { "type": "number", "label": "Advance", "format": "money" },
+        "net": { "type": "number", "label": "To be paid", "format": "money" },
+        "received": { "type": "number", "label": "Came", "format": "money" },
+        "paidOn": { "type": "date", "label": "Paid on" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "All my sites",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Sites",
+      "action": "overview",
+      "tiles": [
+        { "label": "Sites", "value": "siteCount" },
+        { "label": "Labour days this week", "value": "labour" },
+        { "label": "Not billed yet", "value": "unbilled", "format": "money" },
+        { "label": "Bills to come", "value": "waiting", "format": "money" },
+        { "label": "Retention held", "value": "held", "format": "money" }
+      ]
+    },
+    {
+      "id": "st",
+      "type": "table",
+      "title": "Sites",
+      "action": "overview",
+      "source": "sites",
+      "columns": [
+        { "key": "site", "label": "Site" },
+        { "key": "last", "label": "Last report", "format": "date" },
+        { "key": "labour", "label": "Labour this week" },
+        { "key": "done", "label": "Work done", "format": "money" },
+        { "key": "billed", "label": "Billed", "format": "money" },
+        { "key": "progress", "label": "Of the contract", "format": "percent" },
+        { "key": "photos", "label": "Photos" }
+      ],
+      "empty": "No site yet. Add one."
+    },
+    {
+      "id": "pr",
+      "type": "table",
+      "title": "Problems of the last 14 days",
+      "action": "overview",
+      "source": "problems",
+      "columns": [
+        { "key": "day", "label": "Day", "format": "date" },
+        { "key": "site", "label": "Site" },
+        { "key": "problem", "label": "Problem" }
+      ],
+      "empty": "No problem was noted."
+    },
+    {
+      "id": "lb",
+      "type": "chart",
+      "kind": "bar",
+      "title": "Labour in the last 14 days",
+      "action": "overview",
+      "source": "labourDays",
+      "x": "day",
+      "y": "workers",
+      "format": "number",
+      "empty": "No labour was noted."
+    },
+    {
+      "id": "dr",
+      "type": "table",
+      "title": "Valid drawings",
+      "action": "overview",
+      "source": "drawings",
+      "columns": [
+        { "key": "number", "label": "Drawing" },
+        { "key": "revision", "label": "Revision" },
+        { "key": "title", "label": "Title" },
+        { "key": "site", "label": "Site" },
+        { "key": "day", "label": "Since", "format": "date" }
+      ],
+      "empty": "No drawing yet."
+    },
+    { "id": "say-project", "type": "text", "title": "", "action": "project", "source": "answer" },
+    { "id": "say-day", "type": "text", "title": "", "action": "day", "source": "answer" },
+    { "id": "say-report", "type": "text", "title": "", "action": "report", "source": "answer" },
+    { "id": "rp", "type": "text", "title": "Report", "action": "report", "source": "text" },
+    { "id": "say-drawing", "type": "text", "title": "", "action": "drawing", "source": "answer" },
+    { "id": "say-measure", "type": "text", "title": "", "action": "measure", "source": "answer" },
+    {
+      "id": "ms",
+      "type": "tiles",
+      "title": "This item now",
+      "action": "measure",
+      "tiles": [
+        { "label": "Quantity", "value": "total" },
+        { "label": "Unit", "value": "unit" },
+        { "label": "Worth", "value": "amount", "format": "money" }
+      ]
+    },
+    {
+      "id": "say-bill_look",
+      "type": "text",
+      "title": "",
+      "action": "bill_look",
+      "source": "answer"
+    },
+    {
+      "id": "bill_look-i",
+      "type": "table",
+      "title": "Items",
+      "action": "bill_look",
+      "source": "items",
+      "columns": [
+        { "key": "item", "label": "Item" },
+        { "key": "quantity", "label": "Quantity" },
+        { "key": "unit", "label": "Unit" },
+        { "key": "rate", "label": "Rate", "format": "money" },
+        { "key": "amount", "label": "Amount", "format": "money" }
+      ],
+      "empty": "Nothing is measured that is not billed."
+    },
+    {
+      "id": "bill_look-t",
+      "type": "table",
+      "title": "Bill",
+      "action": "bill_look",
+      "source": "lines",
+      "columns": [
+        { "key": "line", "label": "Line" },
+        { "key": "amount", "label": "Amount", "format": "money" }
+      ],
+      "empty": ""
+    },
+    { "id": "say-bill", "type": "text", "title": "", "action": "bill", "source": "answer" },
+    {
+      "id": "bill-i",
+      "type": "table",
+      "title": "Items",
+      "action": "bill",
+      "source": "items",
+      "columns": [
+        { "key": "item", "label": "Item" },
+        { "key": "quantity", "label": "Quantity" },
+        { "key": "unit", "label": "Unit" },
+        { "key": "rate", "label": "Rate", "format": "money" },
+        { "key": "amount", "label": "Amount", "format": "money" }
+      ],
+      "empty": "Nothing is measured that is not billed."
+    },
+    {
+      "id": "bill-t",
+      "type": "table",
+      "title": "Bill",
+      "action": "bill",
+      "source": "lines",
+      "columns": [
+        { "key": "line", "label": "Line" },
+        { "key": "amount", "label": "Amount", "format": "money" }
+      ],
+      "empty": ""
+    },
+    { "id": "say-received", "type": "text", "title": "", "action": "received", "source": "answer" },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [
+        { "label": "Sites", "value": "data:sites" },
+        { "label": "Daily reports", "value": "data:days" },
+        { "label": "Drawings", "value": "data:drawings" },
+        { "label": "RA bills", "value": "data:bills" }
+      ]
+    },
+    {
+      "id": "ds",
+      "type": "table",
+      "title": "Sites",
+      "source": "data:sites",
+      "columns": [
+        { "key": "site", "label": "Site" },
+        { "key": "client", "label": "Client" },
+        { "key": "place", "label": "Place" },
+        { "key": "value", "label": "Contract", "format": "money" },
+        { "key": "retention", "label": "Retention %" },
+        { "key": "tds", "label": "TDS %" },
+        { "key": "photos", "label": "Photo folder" }
+      ],
+      "empty": "No site yet."
+    },
+    {
+      "id": "dd",
+      "type": "table",
+      "title": "Daily reports",
+      "source": "data:days",
+      "columns": [
+        { "key": "day", "label": "Day" },
+        { "key": "site", "label": "Site" },
+        { "key": "work", "label": "Work done" },
+        { "key": "mason", "label": "Masons" },
+        { "key": "helper", "label": "Helpers" },
+        { "key": "problem", "label": "Problem" }
+      ],
+      "empty": "No report yet."
+    },
+    {
+      "id": "dq",
+      "type": "table",
+      "title": "Quantities",
+      "source": "data:quantities",
+      "columns": [
+        { "key": "day", "label": "Day" },
+        { "key": "site", "label": "Site" },
+        { "key": "item", "label": "Item" },
+        { "key": "quantity", "label": "Quantity" },
+        { "key": "unit", "label": "Unit" },
+        { "key": "bill", "label": "RA bill" }
+      ],
+      "empty": "Nothing measured yet."
+    },
+    {
+      "id": "db",
+      "type": "table",
+      "title": "RA bills",
+      "source": "data:bills",
+      "columns": [
+        { "key": "number", "label": "No" },
+        { "key": "site", "label": "Site" },
+        { "key": "day", "label": "Day" },
+        { "key": "gross", "label": "Work done", "format": "money" },
+        { "key": "net", "label": "To be paid", "format": "money" },
+        { "key": "received", "label": "Came", "format": "money" }
+      ],
+      "empty": "No bill yet."
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

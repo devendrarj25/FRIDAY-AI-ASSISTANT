@@ -71,8 +71,8 @@ describe("duplicates are the same to the last byte", () => {
   const like = (tail: string) => Buffer.concat([start, Buffer.from(tail)]);
 
   for (const [slug, ext] of [
-    ["duplicate-pdf-finder", "pdf"],
-    ["duplicate-photo-finder", "jpg"],
+    ["duplicate-file-cleaner", "pdf"],
+    ["duplicate-file-cleaner", "jpg"],
     ["downloads-cleanup", "pdf"],
   ] as const)
     it(`${slug} keeps two files that only begin the same`, async () => {
@@ -85,8 +85,8 @@ describe("duplicates are the same to the last byte", () => {
     });
 
   for (const [slug, ext] of [
-    ["duplicate-pdf-finder", "pdf"],
-    ["duplicate-photo-finder", "jpg"],
+    ["duplicate-file-cleaner", "pdf"],
+    ["duplicate-file-cleaner", "jpg"],
   ] as const)
     it(`${slug} removes a real twin into a place it can come back from`, async () => {
       put(`a/one.${ext}`, like("A"));
@@ -115,7 +115,7 @@ describe("duplicates are the same to the last byte", () => {
     const { removeAll } = require("../../electron/agent-files.cjs") as {
       removeAll: (rows: object[], input: object, ctx: object) => Promise<Result>;
     };
-    const { candidates } = await agent("duplicate-pdf-finder").plan({ folder });
+    const { candidates } = await agent("duplicate-file-cleaner").plan({ folder });
     fs.rmSync(candidates[0]!.path === second ? first : second);
     const done = await removeAll(candidates, {}, ctx());
     expect(done.deleted).toEqual([]);
@@ -126,9 +126,9 @@ describe("duplicates are the same to the last byte", () => {
 
 describe("a move never lands on a file", () => {
   it.each([
-    ["desktop-clutter-sorter", "report.pdf", {}],
-    ["screenshot-dump-organizer", "Screenshot 1.png", { maxDepth: 2 }],
-    ["pictures-year-folder-planner", "a.jpg", { maxDepth: 2 }],
+    ["loose-file-sorter", "report.pdf", {}],
+    ["loose-file-sorter", "Screenshot 1.png", {}],
+    ["photo-year-sorter", "a.jpg", {}],
   ])("%s keeps every same-named file", async (slug, name, extra) => {
     put(name, "first");
     const dest = path.join(base, "sorted");
@@ -148,11 +148,7 @@ describe("a move never lands on a file", () => {
   it("the sorters leave the folders the owner made alone", async () => {
     const inside = put("Tender 2026/report.pdf", "x");
     const shot = put("Trip/Screenshot 2.png", "x");
-    for (const slug of [
-      "desktop-clutter-sorter",
-      "screenshot-dump-organizer",
-      "pictures-year-folder-planner",
-    ])
+    for (const slug of ["loose-file-sorter", "photo-year-sorter"])
       expect((await agent(slug).plan({ folder })).candidates).toEqual([]);
     expect(fs.existsSync(inside) && fs.existsSync(shot)).toBe(true);
   });
@@ -161,7 +157,7 @@ describe("a move never lands on a file", () => {
     put("report.pdf", "mine");
     put("photo.png", "pic");
     const before = everyFile(folder).sort();
-    const done = await act("desktop-clutter-sorter");
+    const done = await act("loose-file-sorter");
     expect(done.undo?.count).toBe(2);
     expect(everyFile(folder).sort()).not.toEqual(before);
     const back = await files.undo(root, done.undo!.id);
@@ -174,9 +170,9 @@ describe("a move never lands on a file", () => {
   it("a backup copy never overwrites an older backup and is not made twice", async () => {
     const dest = path.join(base, "copies");
     put("notes.txt", "monday");
-    await act("folder-copy-planner", { dest });
+    await act("folder-backup-copier", { dest });
     put("notes.txt", "tuesday, longer");
-    const second = await act("folder-copy-planner", { dest });
+    const second = await act("folder-backup-copier", { dest });
     expect(second.copied).toEqual(["notes.txt"]);
     expect(fs.readFileSync(path.join(dest, "notes.txt"), "utf8")).toBe("monday");
     expect(everyFile(dest)).toHaveLength(2);
@@ -185,30 +181,30 @@ describe("a move never lands on a file", () => {
   it("does not copy the same file again", async () => {
     const dest = path.join(base, "copies");
     put("notes.txt", "monday");
-    await act("folder-copy-planner", { dest });
-    const again = await act("folder-copy-planner", { dest });
+    await act("folder-backup-copier", { dest });
+    const again = await act("folder-backup-copier", { dest });
     expect(again.copied).toEqual([]);
     expect(again.already).toEqual(["notes.txt"]);
   });
 });
 
 describe("what looks like rubbish but is not", () => {
-  it("zero-byte-file-cleaner keeps marker files", async () => {
+  it("junk-cleaner keeps marker files", async () => {
     for (const name of ["pkg/__init__.py", ".gitkeep", ".nojekyll", "py.typed", "app.lock"])
       put(name, "");
     put("failed-download.bin", "");
-    const done = await act("zero-byte-file-cleaner");
+    const done = await act("junk-cleaner", { olderThanDays: 0 });
     expect(done.deleted).toEqual(["failed-download.bin"]);
     expect(everyFile(folder)).toHaveLength(5);
   });
 
-  it("empty-folder-cleaner never takes a folder that got a file after the plan", async () => {
+  it("junk-cleaner never takes a folder that got a file after the plan", async () => {
     fs.mkdirSync(path.join(folder, "empty"));
     fs.mkdirSync(path.join(folder, "filled"));
     const { removeAll } = require("../../electron/agent-files.cjs") as {
       removeAll: (rows: object[], input: object, ctx: object) => Promise<Result>;
     };
-    const { candidates } = await agent("empty-folder-cleaner").plan({ folder });
+    const { candidates } = await agent("junk-cleaner").plan({ folder });
     const saved = put("filled/late.txt", "x");
     const done = await removeAll(candidates, {}, ctx());
     expect(done.deleted).toEqual(["empty"]);
@@ -221,9 +217,9 @@ describe("removing", () => {
     const no = put("no.pdf", "same");
     put("yes.pdf", "same");
     put("zz.pdf", "same");
-    const { candidates } = await agent("duplicate-pdf-finder").plan({ folder });
+    const { candidates } = await agent("duplicate-file-cleaner").plan({ folder });
     const only = candidates.map((row) => row.path).filter((file) => !file.endsWith("zz.pdf"));
-    await act("duplicate-pdf-finder", { only });
+    await act("duplicate-file-cleaner", { only });
     expect(
       everyFile(folder)
         .map((file) => path.basename(file))
@@ -267,7 +263,7 @@ describe("removing", () => {
   it("no agent removes for good or moves by itself", () => {
     const dir = path.resolve(__dirname, "../../agents/core");
     for (const slug of fs.readdirSync(dir)) {
-      const file = path.join(dir, slug, "index.cjs");
+      const file = path.join(dir, slug, slug === "shared" ? "file-job.cjs" : "index.cjs");
       if (!fs.existsSync(file)) continue;
       const code = fs.readFileSync(file, "utf8");
       expect(code, slug).not.toMatch(

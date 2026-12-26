@@ -1,0 +1,67 @@
+{
+  "id": "decision-coach",
+  "kind": "instructions",
+  "name": "Decision coach",
+  "summary": "Takes a hard choice from fog to a decision: options, doubts, effects, a record",
+  "description": "Helps with a real decision: what is really being decided, more than two options, what is assumed, which bias may play in, what happens after what happens, what would change your mind, and a short record of it. Use when the owner cannot decide, asks to think something through, or wants his argument tested.",
+  "category": "reasoning",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt"],
+  "triggers": [
+    "decision coach",
+    "decision record",
+    "devils advocate",
+    "second order effects",
+    "assumption audit",
+    "socratic question",
+    "cognitive bias"
+  ],
+  "phrases": [
+    "help me decide between {a} and {b}",
+    "think this decision through with me",
+    "play devils advocate on my plan",
+    "{a} ya {b} faisla karne me madad karo",
+    "is faisle ko soch samajh kar parkho",
+    "mere plan par sawal uthao",
+    "{a} या {b} फ़ैसला करने में मदद करो",
+    "इस फ़ैसले को सोच समझकर परखो",
+    "मेरे प्लान पर सवाल उठाओ"
+  ],
+  "aliases": [
+    "skills/custom/rsn-assumption-audit",
+    "skills/custom/rsn-bias-check",
+    "skills/custom/rsn-decision-record",
+    "skills/custom/rsn-second-order",
+    "skills/custom/rsn-socratic"
+  ],
+  "replaces": [
+    "skills/custom/rsn-assumption-audit",
+    "skills/custom/rsn-bias-check",
+    "skills/custom/rsn-decision-record",
+    "skills/custom/rsn-second-order",
+    "skills/custom/rsn-socratic"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The choice, in your own words."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "help me decide between the job in Pune and staying here"
+      }
+    }
+  ]
+}

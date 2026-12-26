@@ -39,6 +39,7 @@ export const PLUGIN_HOOKS = [
   "on-voice-end",
   "on-project-switch",
   "on-approval",
+  "on-notice",
   "on-schedule",
 ] as const;
 

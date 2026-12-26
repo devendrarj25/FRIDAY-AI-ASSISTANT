@@ -21,6 +21,7 @@ function describeProblem(problem: SelfProblem): string {
   return lines.join("\n");
 }
 
+import { agentRunIn, agentRunRoute } from "./agents-sections";
 import { atlasNotices, newNoticeMemory } from "./atlas-notices";
 import { latestReliability, subscribeSelfAtlas } from "./self-atlas";
 import { githubUpdateState, onGithubUpdate, onGithubUpdateHealth } from "./github-updates";
@@ -39,6 +40,12 @@ import { announceBackgroundTask, type TaskUpdate } from "./voice-engine/voice-ta
 let wired = false;
 
 type Notice = Parameters<typeof notifications.push>[0];
+
+/** Where a notice about a task leads: the run itself when an agent did the work, else the Tasks page. */
+const graphRoute = (graph: TaskGraph): string => {
+  const run = graph.nodes.map((node) => agentRunIn(node.instruction)).find(Boolean);
+  return run ? agentRunRoute(run) : "/tasks";
+};
 
 /**
  * What an idle pass has to say. One that broke off is a warning, under one id however often it repeats, and never good
@@ -203,7 +210,7 @@ export function announceGraphs(
         title: "Background task is waiting for you",
         detail: line,
         source: "Tasks",
-        route: "/tasks",
+        route: graphRoute(graph),
       });
       deps.speak({ taskId: `graph:${graph.id}`, kind: "needs-approval", text: line }, label);
       continue;
@@ -220,7 +227,7 @@ export function announceGraphs(
             : "Background task needs you — it failed",
         detail: `${graph.request.slice(0, 160)}\n${line}`,
         source: "Tasks",
-        route: "/tasks",
+        route: graphRoute(graph),
       });
     }
     if (deps.speak({ taskId: `graph:${graph.id}`, kind: outcome, text: line }, label)) {
@@ -307,13 +314,14 @@ function startSources(): void {
   /* --------------------------------------------------------- governance */
   governance.subscribe(() => {
     for (const item of governance.getSnapshot().pending) {
+      const agentRun = agentRunIn(item.id);
       notifications.push({
         id: `gov:${item.id}:${item.stage}`,
         level: "action",
         title: `Approval needed — ${item.title}`,
         detail: item.rationale,
         source: "Self-management",
-        route: "/self-management",
+        route: agentRun ? agentRunRoute(agentRun) : "/self-management",
       });
     }
   });

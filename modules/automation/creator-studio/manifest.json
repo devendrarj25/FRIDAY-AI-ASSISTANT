@@ -1,0 +1,412 @@
+{
+  "schema": 2,
+  "name": "creator-studio",
+  "title": "Creator Studio",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "work",
+  "icon": "film",
+  "summary": "Your videos from idea to upload: the calendar, a check of title and file, captions, clips, chapters and thumbnails.",
+  "description": "Shows every video in work with its stage and day, says what runs late, rates a title and checks the finished file before the upload. It writes captions, cuts a vertical clip, picks frames for the thumbnail and keeps what you need for the upload together. Every result is a new file; publishing is yours.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "keywords": [
+    "youtube",
+    "video queue",
+    "shorts",
+    "thumbnail",
+    "captions",
+    "reels",
+    "यूट्यूब",
+    "वीडियो"
+  ],
+  "phrases": [
+    "open the creator studio",
+    "show all my videos in work with their stages",
+    "get my video ready for upload",
+    "creator studio kholo",
+    "meri saari videos aur unki stage dikhao",
+    "video ko upload ke liye taiyar karo",
+    "क्रिएटर स्टूडियो खोलो",
+    "मेरी सारी वीडियो और उनकी स्टेज दिखाओ",
+    "वीडियो को अपलोड के लिए तैयार करो"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/saved/video-publish-kit"],
+  "actions": {
+    "overview": {
+      "title": "Videos in work",
+      "summary": "Stages, days and what runs late.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "uses": ["plugins/installed/creator-desk#upload_calendar"]
+    },
+    "add": {
+      "title": "Add a video",
+      "summary": "Puts it on the calendar.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "A working title is fine.",
+            "maxLength": 200,
+            "examples": ["How I plan my week"]
+          },
+          "date": {
+            "type": "string",
+            "title": "Goes out on",
+            "description": "Left empty: no day yet.",
+            "maxLength": 40,
+            "examples": ["2027-01-10"]
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage",
+            "description": "Where it is now.",
+            "enum": ["idea", "script", "record", "edit", "ready"],
+            "default": "idea"
+          },
+          "place": {
+            "type": "string",
+            "title": "Goes to",
+            "description": "Where it is shown.",
+            "enum": ["youtube", "shorts", "reels"],
+            "default": "youtube"
+          }
+        }
+      },
+      "example": { "title": "How I plan my week", "stage": "script" },
+      "uses": ["plugins/installed/creator-desk#add_video"]
+    },
+    "move": {
+      "title": "Move a video on",
+      "summary": "To the next stage, or the one you pick.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Video",
+            "description": "Some words of its title.",
+            "maxLength": 200,
+            "examples": ["plan my week"]
+          },
+          "stage": {
+            "type": "string",
+            "title": "Now at",
+            "description": "Left empty: the next one.",
+            "enum": ["idea", "script", "record", "edit", "ready", "published"]
+          }
+        }
+      },
+      "example": { "title": "plan my week" },
+      "uses": ["plugins/installed/creator-desk#move_on"],
+      "phrases": [
+        "move my video {title} on to {stage}",
+        "meri video {title} ab {stage} par hai",
+        "मेरी वीडियो {title} अब {stage} पर है"
+      ]
+    },
+    "drop": {
+      "title": "Take off the calendar",
+      "summary": "Files stay where they are.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Video",
+            "description": "Some words of its title.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": { "title": "plan my week" },
+      "uses": ["plugins/installed/creator-desk#drop_video"]
+    },
+    "ready": {
+      "title": "Ready for upload?",
+      "summary": "Checks the file, the title and the chapters in one go.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Video",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["episode-7.mp4"]
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "The final one.",
+            "maxLength": 200
+          },
+          "chapters": {
+            "type": "string",
+            "title": "Chapters",
+            "description": "One on each line: 0:00 Start.",
+            "format": "multiline",
+            "maxLength": 5000
+          },
+          "target": {
+            "type": "string",
+            "title": "Goes to",
+            "description": "Each place has its own limits.",
+            "enum": ["youtube", "shorts", "reels"],
+            "default": "youtube"
+          }
+        }
+      },
+      "example": { "title": "How I plan my week in 10 minutes" },
+      "timeoutMs": 180000,
+      "uses": [
+        "tools/media/creator-kit#upload_check",
+        "plugins/installed/creator-desk#check_title",
+        "tools/media/creator-kit#chapters"
+      ],
+      "phrases": [
+        "is the video {path} ready for upload",
+        "kya video {path} upload ke liye taiyar hai",
+        "क्या वीडियो {path} अपलोड के लिए तैयार है"
+      ]
+    },
+    "captions": {
+      "title": "Write captions",
+      "summary": "An SRT file from the speech, made on this PC.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Video",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["episode-7.mp4"]
+          },
+          "lang": {
+            "type": "string",
+            "title": "Language",
+            "description": "hi, en or left empty: FRIDAY hears it.",
+            "maxLength": 8,
+            "examples": ["hi"]
+          }
+        }
+      },
+      "example": { "path": "notes.txt" },
+      "timeoutMs": 600000,
+      "uses": ["tools/media/av-studio#subtitles"]
+    },
+    "clip": {
+      "title": "Cut a vertical clip",
+      "summary": "9:16 for Shorts, Reels or Status.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Video",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["episode-7.mp4"]
+          },
+          "start": {
+            "type": "string",
+            "title": "From",
+            "description": "Like 1:20.",
+            "maxLength": 32,
+            "examples": ["1:20"]
+          },
+          "end": {
+            "type": "string",
+            "title": "Until",
+            "description": "Like 1:50.",
+            "maxLength": 32,
+            "examples": ["1:50"]
+          },
+          "style": {
+            "type": "string",
+            "title": "Sides",
+            "description": "Blurred edges, or cut to fill.",
+            "enum": ["blur", "crop"],
+            "default": "blur"
+          }
+        }
+      },
+      "example": { "path": "notes.txt", "start": "0:00", "end": "0:10" },
+      "timeoutMs": 600000,
+      "uses": ["tools/media/creator-kit#vertical_clip"]
+    },
+    "thumbnails": {
+      "title": "Pick frames for the thumbnail",
+      "summary": "Saves the sharpest frames as pictures.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Video",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["episode-7.mp4"]
+          },
+          "count": {
+            "type": "integer",
+            "title": "How many",
+            "description": "Pictures.",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 6
+          }
+        }
+      },
+      "example": { "path": "notes.txt" },
+      "timeoutMs": 300000,
+      "uses": ["tools/media/creator-kit#best_frames"]
+    },
+    "chapters": {
+      "title": "Draft chapters",
+      "summary": "From captions or the video itself.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Video or captions",
+            "description": "An SRT file is faster.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["episode-7.srt"]
+          },
+          "count": {
+            "type": "integer",
+            "title": "How many",
+            "description": "About.",
+            "minimum": 3,
+            "maximum": 30,
+            "default": 8
+          }
+        }
+      },
+      "example": { "path": "notes.txt" },
+      "timeoutMs": 600000,
+      "uses": ["tools/media/creator-kit#chapters"]
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "Videos in work",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Videos",
+      "action": "overview",
+      "tiles": [
+        { "label": "In work", "value": "inWork" },
+        { "label": "Late", "value": "late" },
+        { "label": "Ready", "value": "ready" },
+        { "label": "Published this week", "value": "week" }
+      ]
+    },
+    {
+      "id": "vid",
+      "type": "table",
+      "title": "By day",
+      "action": "overview",
+      "source": "videos",
+      "columns": [
+        { "key": "title", "label": "Video" },
+        { "key": "stage", "label": "Stage" },
+        { "key": "day", "label": "Goes out", "format": "date" },
+        { "key": "place", "label": "Where" },
+        { "key": "state", "label": "State" }
+      ],
+      "empty": "No video in work. Add an idea."
+    },
+    {
+      "id": "st",
+      "type": "chart",
+      "kind": "bar",
+      "title": "By stage",
+      "action": "overview",
+      "source": "stages",
+      "x": "stage",
+      "y": "videos",
+      "format": "number",
+      "empty": "No video in work."
+    },
+    { "id": "say-add", "type": "text", "title": "", "action": "add", "source": "answer" },
+    { "id": "say-move", "type": "text", "title": "", "action": "move", "source": "answer" },
+    { "id": "say-drop", "type": "text", "title": "", "action": "drop", "source": "answer" },
+    { "id": "say-ready", "type": "text", "title": "", "action": "ready", "source": "answer" },
+    {
+      "id": "rd",
+      "type": "table",
+      "title": "Check",
+      "action": "ready",
+      "source": "checks",
+      "columns": [
+        { "key": "part", "label": "Part" },
+        { "key": "state", "label": "State" },
+        { "key": "note", "label": "Note" }
+      ],
+      "empty": "Give a file, a title or chapters."
+    },
+    { "id": "say-captions", "type": "text", "title": "", "action": "captions", "source": "answer" },
+    { "id": "say-clip", "type": "text", "title": "", "action": "clip", "source": "answer" },
+    {
+      "id": "say-thumbnails",
+      "type": "text",
+      "title": "",
+      "action": "thumbnails",
+      "source": "answer"
+    },
+    { "id": "say-chapters", "type": "text", "title": "", "action": "chapters", "source": "answer" },
+    { "id": "ch", "type": "text", "title": "Chapters", "action": "chapters", "source": "text" }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

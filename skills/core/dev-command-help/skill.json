@@ -5,8 +5,8 @@
   "category": "dev",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "text"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -18,8 +18,8 @@
     "git undo",
     "undo last commit",
     "git command",
-    "rebase",
-    "stash",
+    "git rebase",
+    "git stash",
     "robocopy",
     "powershell command",
     "windows shortcut",
@@ -28,7 +28,7 @@
     "device manager",
     "ms-settings",
     "control panel",
-    "settings page",
+    "windows settings page",
     "command explainer",
     "git recipes",
     "windows reference"
@@ -47,5 +47,45 @@
       "name": "Windows reference"
     }
   ],
-  "description": "A reference desk for the command line and for Windows itself. It holds 3 tools and picks the right one from what you ask. Command explainer: What a git, docker, npm, pip, winget, robocopy, PowerShell, curl or chmod command does, flag by flag, with danger warnings. Git recipes: The exact git commands for common situations such as undoing a commit or fixing the wrong branch. Windows reference: Keyboard shortcuts, Run-box commands and ms-settings pages found by what you want to do."
+  "description": "A reference desk for the command line and for Windows itself. It holds 3 tools and picks the right one from what you ask. Command explainer: What a git, docker, npm, pip, winget, robocopy, PowerShell, curl or chmod command does, flag by flag, with danger warnings. Git recipes: The exact git commands for common situations such as undoing a commit or fixing the wrong branch. Windows reference: Keyboard shortcuts, Run-box commands and ms-settings pages found by what you want to do.",
+  "phrases": [
+    "what does this command do {command}",
+    "how do i undo my last git commit",
+    "windows shortcut for {thing}",
+    "ye command kya karta hai {command}",
+    "last git commit undo kaise kare",
+    "{thing} ka windows shortcut batao",
+    "यह कमांड क्या करता है {command}",
+    "आखिरी गिट कमिट वापस कैसे करें",
+    "{thing} का विंडोज़ शॉर्टकट बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["explain-command", "git-recipes", "windows-help"]
+      },
+      "text": {
+        "type": "string",
+        "description": "The command, or what you want to do."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "command": "git reset --hard HEAD~1"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

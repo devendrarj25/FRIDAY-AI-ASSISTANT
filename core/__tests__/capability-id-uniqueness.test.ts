@@ -90,6 +90,8 @@ describe("combined capability ids and fresh-install listing", () => {
     }
     for (const file of agentFiles) {
       ids.push(`agents/core/${path.basename(path.dirname(file))}`);
+      // The old ids an agent took over are ids a caller can name too.
+      ids.push(...((JSON.parse(fs.readFileSync(file, "utf8")).aliases ?? []) as string[]));
     }
     for (const file of moduleFiles) {
       const rel = path.relative(path.join(ROOT, "modules"), path.dirname(file)).replace(/\\/g, "/");
@@ -123,7 +125,17 @@ describe("combined capability ids and fresh-install listing", () => {
     const agents = items.filter(
       (item) => item.tree === "agents" && item.id.startsWith("agents/core/"),
     );
-    expect(skills.length).toBeGreaterThanOrEqual(200);
+    // Sixty big skills stand for the 214 small ones of before: together with their old ids none is lost, and none twice.
+    expect(skills.length).toBeGreaterThanOrEqual(60);
+    const skillIds = items.flatMap((item) =>
+      item.tree === "skills"
+        ? [item.id, ...((item as { aliases?: string[] }).aliases ?? [])].filter((id) =>
+            id.startsWith("skills/custom/"),
+          )
+        : [],
+    );
+    expect(skillIds.length).toBeGreaterThanOrEqual(214);
+    expect(new Set(skillIds).size).toBe(skillIds.length);
     // The tools are toolkits now: at least 165 actions between them, and every one of the 178 old single-purpose
     // ids still resolves to one of them.
     const toolActions = tools.flatMap((item) => item.actions ?? []);
@@ -140,7 +152,13 @@ describe("combined capability ids and fresh-install listing", () => {
         id,
       ).toBe(true);
     }
-    expect(agents.length).toBeGreaterThanOrEqual(90);
+    // Ten file agents stand for the 98 small scanners of before; the ones that moved to a specialist count there.
+    expect(agents.length).toBe(10);
+    const answered = items.flatMap((item) =>
+      item.tree === "agents" ? ((item as { aliases?: string[] }).aliases ?? []) : [],
+    );
+    expect(new Set(answered).size).toBe(121);
+    expect(answered.length).toBe(121);
     const ids = items.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
     // The safe skill catalog ships on (it is FRIDAY's built-in skill set); background agents stay off.
@@ -169,21 +187,14 @@ describe("combined capability ids and fresh-install listing", () => {
       expect(item.enabled, item.id).toBe(actions.some((action) => action.enabled));
     }
     const modules = items.filter((item) => item.tree === "modules");
-    expect(modules.length).toBeGreaterThanOrEqual(70);
+    expect(modules).toHaveLength(17);
     expect(modules.map((item) => item.id)).toEqual(
       expect.arrayContaining([
         "modules/repo-import",
-        "modules/developer/project-scaffold",
-        "modules/developer/stack-audit",
-        "modules/developer/table-inspect",
-        "modules/developer/data-normalize",
-        "modules/developer/sqlite-inspect",
-        "modules/system/log-inspect",
-        "modules/developer/git-status-report",
-        "modules/automation/checksum-manifest",
-        "modules/communication/markdown-toc",
-        "modules/ai/gguf-inventory",
-        "modules/ui/html-headings",
+        "modules/automation/hisab",
+        "modules/communication/meeting-room",
+        "modules/developer/data-workbench",
+        "modules/system/folder-studio",
       ]),
     );
     const enabledModules = modules.filter((item) => item.enabled);
@@ -207,12 +218,12 @@ describe("combined capability ids and fresh-install listing", () => {
     expect(new Set(old).size).toBe(107);
     expect(pluginItems.filter((item) => old.includes(item.id))).toEqual([]);
     const workflowItems = items.filter((item) => item.tree === "workflows");
-    expect(workflowItems.length).toBeGreaterThanOrEqual(110);
+    expect(workflowItems.length).toBeGreaterThanOrEqual(56);
     expect(workflowItems.map((item) => item.id)).toEqual(
       expect.arrayContaining([
         "workflows/saved/morning-briefing",
         "workflows/saved/workspace-cleanup",
-        "workflows/saved/self-health",
+        "workflows/saved/weekly-pc-health",
         "workflows/saved/evening-wrapup",
         "workflows/saved/weekly-life-review",
       ]),
@@ -224,12 +235,24 @@ describe("combined capability ids and fresh-install listing", () => {
     const { items } = capabilities.list({ appRoot: ROOT, workspaceRoot: null });
     const section = items.filter((item) => ["skills", "agents"].includes(item.tree));
     const writeExecOn = section.filter((item) => item.enabled && item.risk !== "safe");
-    // Two native skills change files: they are on like the tool actions of the same work, and ask before every run.
+    // Two native skills change files: they are on like the tool actions of the same work, and ask before every run. The
+    // agents hold no code: each change is a tool action of its own that waits for the owner's yes to the exact list.
     expect(writeExecOn.map((item) => item.id).sort()).toEqual([
+      "agents/system/chief-of-staff",
+      "agents/system/creator-producer",
+      "agents/system/document-maker",
+      "agents/system/file-librarian",
+      "agents/system/money-keeper",
+      "agents/system/paperwork-helper",
+      "agents/system/pc-mechanic",
+      "agents/system/security-guard",
+      "agents/system/software-engineer",
       "skills/system/file.organise",
       "skills/system/web.download",
     ]);
     expect(writeExecOn.every((item) => item.risk === "write")).toBe(true);
+    for (const item of writeExecOn.filter((one) => one.tree === "agents"))
+      expect(fs.readdirSync(path.join(ROOT, item.id)), item.id).toEqual(["manifest.json"]);
     const safeDisabled = section.filter((item) => item.risk === "safe" && !item.enabled);
     expect(safeDisabled.length).toBeGreaterThan(0);
     // Tool actions are judged one by one: nothing exec-tier or sensitive is on, a write action that is on still asks

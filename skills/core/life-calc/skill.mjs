@@ -4,9 +4,28 @@
 // It holds 2 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Numbers and units said in Hindi or Hinglish, in the words the tools below read. */
+const units = (text) =>
+  text
+    .replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)))
+    .replace(/(\d)\s*(?:लाख)/g, "$1 lakh")
+    .replace(/(\d)\s*(?:करोड़|करोड़)/g, "$1 crore")
+    .replace(/(\d)\s*(?:हज़ार|हज़ार|हजार|hazaa?r|hajaa?r)(?![a-z])/gi, "$1 thousand")
+    .replace(/(\d)\s*(?:प्रतिशत|फ़ीसदी|फीसदी|pratishat|feesadi)/gi, "$1%")
+    .replace(/(\d)\s*(?:सालों|साल|वर्षों|वर्ष|saal|varsh)(?![a-z])/gi, "$1 years")
+    .replace(/(\d)\s*(?:महीनों|महीने|महीना|माह|mahine|mahina|maheene)(?![a-z])/gi, "$1 months")
+    .replace(/(\d)\s*(?:दिनों|दिन|din)(?![a-z])/gi, "$1 days")
+    .replace(/(\d)\s*(?:घंटे|घंटा|ghante|ghanta)(?![a-z])/gi, "$1 hours")
+    .replace(/(\d)\s*(?:मिनट|minat)(?![a-z])/gi, "$1 minutes")
+    .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
+    .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
+    .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
+const heard = units;
+
 const PARTS = [
   {
     id: "fuel-trip",
+    lead: /petrol|diesel|\bcng\b|fuel|पेट्रोल|डीज़ल/,
     gate: /fuel|petrol|diesel|cng|mileage|kmpl|trip cost|road trip|toll/,
     run: (() => {
       // Trip cost: fuel needed and its price for a distance, split between travellers, with tolls.
@@ -60,6 +79,7 @@ const PARTS = [
   },
   {
     id: "power-cost",
+    lead: /electricity|\bbijli\b|kwh|बिजली/,
     gate: /electricity|power cost|kwh|watts?|units? consumed|energy cost|bijli|light bill|\bac\b|\bfan\b|geyser|heater|fridge|tariff|per unit|appliance/,
     run: (() => {
       // Electricity cost: units (kWh) and rupees for an appliance by its power rating or a typical wattage.
@@ -154,12 +174,160 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "trv-city-hours",
+    only: true,
+    lead: /walk(?:ing)?(?: time)?\b.*\bkm|\bkm\b.*\b(?:walk|paidal)|paidal|पैदल/,
+    async run(input) {
+      const km = Number(
+        input.km ??
+          /(\d+(?:\.\d+)?)\s*(?:km|kms|kilomet|किमी|किलोमीटर)/i.exec(input.prompt ?? "")?.[1],
+      );
+      const extra = Number(input.bufferPct ?? 20);
+      if (!(km > 0))
+        return { ok: false, needsInput: ["km"], error: "How many kilometres is the walk?" };
+      const minutes = Math.round((km / 5) * 60);
+      const slow = Math.round(minutes * (1 + extra / 100));
+      return {
+        ok: true,
+        answer: `${km} km on foot take about ${minutes} minutes at 5 km an hour, ${slow} with stops and crossings (${extra}% more).`,
+        km,
+        minutes,
+        withBuffer: slow,
+      };
+    },
+  },
+  {
+    id: "trv-daily-budget",
+    only: true,
+    lead: /(?:trip|travel|holiday|daily|per day|tour).*budget|budget.*(?:per day|a day|daily|trip|din|days)|ट्रिप.*बजट|बजट.*दिन/,
+    async run(input) {
+      const said = String(input.prompt ?? "")
+        .toLowerCase()
+        .replace(/(\d),(?=\d)/g, "$1");
+      const SCALE = { k: 1e3, thousand: 1e3, hazar: 1e3, hazaar: 1e3, lakh: 1e5, lac: 1e5 };
+      const days = Number(input.days ?? /(\d+)\s*-?\s*(?:days?|din|nights?|दिन)/.exec(said)?.[1]);
+      const money =
+        /(\d+(?:\.\d+)?)\s*(k|thousand|hazaar|hazar|lakh|lac)?\b(?!\s*-?\s*(?:days?|din|nights?|log|people|दिन|लोग))/.exec(
+          said,
+        );
+      const amount = Number(
+        input.amount ?? (money ? Number(money[1]) * (SCALE[money[2]] ?? 1) : NaN),
+      );
+      if (!(amount > 0))
+        return {
+          ok: false,
+          needsInput: ["amount"],
+          error: "How much money is there for the trip?",
+        };
+      if (!(days >= 1)) return { ok: false, needsInput: ["days"], error: "For how many days?" };
+      const daily = Math.round(amount / days);
+      const part = (share) => Math.round(daily * share);
+      const split = { stay: part(0.45), food: part(0.3), local: part(0.15), spare: part(0.1) };
+      return {
+        ok: true,
+        answer: `${daily} a day for ${days} days. A start: stay ${split.stay}, food ${split.food}, local travel ${split.local}, spare ${split.spare}.`,
+        amount,
+        days,
+        daily,
+        split,
+      };
+    },
+  },
+  {
+    id: "trv-tip-table",
+    only: true,
+    lead: /\btips?\b.*(?:bill|\d)|bill.*\btip\b|टिप/,
+    async run(input) {
+      const said = String(input.prompt ?? "").replace(/(\d),(?=\d)/g, "$1");
+      const own = Number(
+        input.percent ?? /(\d+(?:\.\d+)?)\s*(?:%|percent|प्रतिशत)/i.exec(said)?.[1],
+      );
+      const amount = Number(
+        input.amount ?? /(\d+(?:\.\d+)?)(?!\s*(?:%|percent|प्रतिशत|\d|\.))/i.exec(said)?.[1],
+      );
+      if (!(amount > 0))
+        return { ok: false, needsInput: ["amount"], error: "How much is the bill?" };
+      const cents = (value) => Math.round(value * 100) / 100;
+      const tips = (own > 0 ? [own] : [5, 10, 12, 15, 18, 20]).map((pct) => ({
+        pct,
+        tip: cents((amount * pct) / 100),
+        total: cents(amount * (1 + pct / 100)),
+      }));
+      return {
+        ok: true,
+        answer: `On ${amount}: ${tips.map((one) => `${one.pct}% is ${one.tip} (together ${one.total})`).join(", ")}. In India look first whether a service charge is on the bill already; it is yours to refuse.`,
+        amount,
+        tips,
+      };
+    },
+  },
+  {
+    id: "trv-weight-pack",
+    only: true,
+    lead: /(?:pack|bag|baggage|luggage|suitcase|saman|सामान)\w*.*(?:weigh|weight|wazan|kg|वज़?न)|weight of my (?:bag|luggage)/,
+    async run(input) {
+      const said = String(input.prompt ?? "");
+      const body = String(input.text ?? /^[^\n]*?[:\n]\s*([\s\S]+)$/.exec(said)?.[1] ?? "");
+      const items = body
+        .split(/\r?\n|,(?!\d)|;/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const match =
+            /(\d+(?:\.\d+)?)\s*(kg|g|gm|grams?|kilos?|किलो|ग्राम)?(?:\s*[x×]\s*(\d+))?\s*$/i.exec(
+              line,
+            );
+          const grams = match
+            ? Number(match[1]) *
+              (/^k|किलो/i.test(match[2] ?? "") ? 1000 : 1) *
+              Number(match[3] ?? 1)
+            : null;
+          return {
+            item: (match ? line.slice(0, match.index) : line).replace(/[\s:=-]+$/, ""),
+            grams,
+          };
+        });
+      const unknown = items.filter((one) => !(one.grams > 0)).map((one) => one.item);
+      if (!items.length || unknown.length === items.length)
+        return {
+          ok: false,
+          needsInput: ["text"],
+          error: "I need the things with their weight, like shoes 900 g, laptop 1.8 kg.",
+        };
+      const head = said.slice(0, body ? said.lastIndexOf(body) : undefined);
+      const limit = /(\d+(?:\.\d+)?)\s*(?:kg|kilo|किलो)/i.exec(head)?.[1];
+      const cap = Number(input.capGrams ?? (limit ? Number(limit) * 1000 : NaN));
+      const total = items.reduce((sum, one) => sum + (one.grams ?? 0), 0);
+      const kg = (grams) => `${Math.round(grams / 10) / 100} kg`;
+      return {
+        ok: true,
+        answer: `Together ${kg(total)}${cap > 0 ? `: ${total > cap ? `${kg(total - cap)} over` : `${kg(cap - total)} under`} the limit of ${kg(cap)}` : ". Tell me the airline's limit to compare (it stands on the ticket)"}.${unknown.length ? ` Without a weight: ${unknown.join(", ")}.` : ""}`,
+        totalGrams: total,
+        ...(cap > 0 ? { capGrams: cap, over: total > cap } : {}),
+        items,
+        unknown,
+      };
+    },
+  },
 ];
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "fuel-trip": ["mileage"],
+  "power-cost": ["watts"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(said.normalize("NFC")) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -169,10 +337,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -181,6 +358,11 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

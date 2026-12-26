@@ -1,0 +1,89 @@
+{
+  "id": "risk-review",
+  "kind": "instructions",
+  "name": "Risk review",
+  "summary": "Looks for trouble before it comes, ranks it, and learns from what went wrong",
+  "description": "Two looks at trouble: before (imagine the plan failed, list why, rank by likelihood and impact, decide what to do) and after (what happened, five whys, the causes, what changes). Use when the owner asks what can go wrong, wants a risk list, a pre-mortem, or a post-mortem of something that failed.",
+  "category": "reasoning",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "risks", "lines"],
+  "compute": "scripts/register.mjs",
+  "allowedTools": ["tools/productivity/task-planner#add_task"],
+  "triggers": [
+    "risk review",
+    "risk register",
+    "pre mortem",
+    "post mortem",
+    "five whys",
+    "root cause"
+  ],
+  "phrases": [
+    "what can go wrong with {plan}",
+    "make a risk register for {project}",
+    "do a post mortem of {incident}",
+    "{plan} me kya galat ho sakta hai",
+    "{project} ke risk ki list banao",
+    "{incident} kyun fail hua post mortem karo",
+    "{plan} में क्या गलत हो सकता है",
+    "{project} के जोखिम की सूची बनाओ",
+    "{incident} का पोस्ट मॉर्टम करो"
+  ],
+  "aliases": [
+    "skills/custom/rsn-five-whys",
+    "skills/custom/rsn-post-mortem",
+    "skills/custom/rsn-pre-mortem",
+    "skills/custom/rsn-risk-register"
+  ],
+  "replaces": [
+    "skills/custom/rsn-five-whys",
+    "skills/custom/rsn-post-mortem",
+    "skills/custom/rsn-pre-mortem",
+    "skills/custom/rsn-risk-register"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The plan or what happened; risk lines like Vendor late | 4 | 3 | second vendor."
+      },
+      "risks": {
+        "type": "array",
+        "description": "Rows {risk, likelihood, impact, action, owner, after}, 1 to 5 each."
+      },
+      "lines": {
+        "type": "array",
+        "description": "The same as plain lines with | between the parts."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "lines": ["Vendor late | 4 | 3 | second vendor", "Rain | high | very high"]
+      },
+      "expect": {
+        "rows": [
+          {
+            "risk": "Rain",
+            "score": 20,
+            "band": "act now"
+          },
+          {
+            "risk": "Vendor late",
+            "score": 12,
+            "band": "plan for it"
+          }
+        ],
+        "withoutAction": ["Rain"]
+      }
+    }
+  ]
+}

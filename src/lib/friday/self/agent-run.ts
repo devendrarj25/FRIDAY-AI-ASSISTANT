@@ -600,7 +600,7 @@ function settle(run: AgentRunRecord, step: AgentRunStep, result: AgentCallResult
   if (step.private) run.private = true;
   if (step.sensitive) run.sensitive = true;
   if (step.private || step.sensitive) step.detail = `${step.state}: shown to you only`;
-  const undo = isRecord(result.value) ? result.value["undo"] : null;
+  const undo = isRecord(result.value) ? (result.value["takeBack"] ?? result.value["undo"]) : null;
   if (isRecord(undo) && typeof undo["id"] === "string")
     run.undo = { id: undo["id"], count: Number(undo["count"]) || 0 };
   for (const file of filesIn(result.value))
@@ -794,17 +794,49 @@ const hasFree = (run: AgentRunRecord) =>
 
 /* -------------------------------------------------------------------- check */
 
-/** What a result says, short: its own words, its counts, or the size of its list. */
+const FACTS_OF_THE_RUN = new Set([
+  "ok",
+  "id",
+  "dryRun",
+  "at",
+  "now",
+  "ms",
+  "engine",
+  "source",
+  "mode",
+]);
+/** What a row of a list is called: "NIT 12.pdf", ".pdf 3", "Pune 150". */
+function rowName(row: unknown): string {
+  if (!isRecord(row)) return typeof row === "string" || typeof row === "number" ? String(row) : "";
+  const name = ["name", "title", "drive", "from", "path", "type", "key", "id"]
+    .map((key) => row[key])
+    .find((item) => typeof item === "string" && item);
+  const size = ["free", "size", "value", "count", "total"]
+    .map((key) => row[key])
+    .find((item) => typeof item === "number" || (typeof item === "string" && item));
+  return name ? `${oneLine(name, 60)}${size === undefined ? "" : ` ${String(size)}`}` : "";
+}
+function listLine(items: unknown[]): string {
+  const names = items.slice(0, 5).map(rowName).filter(Boolean);
+  if (!names.length) return String(items.length);
+  return `${names.join(", ")}${items.length > names.length ? ` and ${items.length - names.length} more` : ""}`;
+}
+
+/** What a result says, short: its own words, its counts, or the first names of its lists. */
 export function summaryOf(value: unknown): string {
   if (value === undefined || value === null) return "";
   if (!isRecord(value)) return textOf(value);
-  for (const key of ["summary", "text", "answer", "message", "note", "line"])
+  // The answer of a skill that a tool used, or a method the owner's request is worked by.
+  if (isRecord(value["answer"])) return summaryOf(value["answer"]);
+  if (typeof value["instructions"] === "string")
+    return `${String(value["name"] ?? "The method")}: ${oneLine(value["instructions"], 500)}`;
+  for (const key of ["summary", "text", "answer", "message", "line"])
     if (typeof value[key] === "string" && (value[key] as string).trim())
       return value[key] as string;
   const parts: string[] = [];
   for (const [key, item] of Object.entries(value)) {
-    if (key === "ok" || key === "id" || key === "dryRun" || item === null || item === "") continue;
-    if (Array.isArray(item)) parts.push(`${humanize(key)}: ${item.length}`);
+    if (FACTS_OF_THE_RUN.has(key) || item === null || item === "") continue;
+    if (Array.isArray(item)) parts.push(`${humanize(key)}: ${listLine(item)}`);
     else if (typeof item === "number" || typeof item === "string")
       parts.push(`${humanize(key)}: ${oneLine(item, 80)}`);
     if (parts.length >= 8) break;

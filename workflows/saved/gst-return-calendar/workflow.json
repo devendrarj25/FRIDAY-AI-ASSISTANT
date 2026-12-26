@@ -1,0 +1,338 @@
+{
+  "schema": 2,
+  "id": "gst-return-calendar",
+  "name": "GST return calendar",
+  "version": "2.0.0",
+  "summary": "The GST dates of this month for your kind of filing, your sales invoices beside them, and a task for each. Files nothing.",
+  "description": "The GST dates of this month for your kind of filing, your sales invoices beside them, and a task for each. Files nothing.",
+  "category": "business",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["gst return", "gstr-1", "gstr-3b", "gst dates"],
+  "phrases": [
+    "which gst returns are due this month",
+    "set up my gst dates",
+    "gst return dates for this month",
+    "is mahine gst return kab bharna hai",
+    "gst ki tarikh batao aur task bana do",
+    "gst return ka calendar banao",
+    "इस महीने जीएसटी रिटर्न कब भरना है",
+    "जीएसटी की तारीख बताओ",
+    "जीएसटी रिटर्न का कैलेंडर बनाओ"
+  ],
+  "aliases": ["workflows/saved/gst-invoice-filename-pass", "workflows/saved/ra-bill-filename-pass"],
+  "example": "GSTR-1 by the 11th, GSTR-3B by the 20th, FY 2026-27.",
+  "inputs": [
+    {
+      "name": "filer",
+      "label": "How you file",
+      "type": "choice",
+      "options": ["Monthly", "Quarterly, 22nd states", "Quarterly, 24th states", "Composition"],
+      "default": "Monthly",
+      "required": true,
+      "help": "Quarterly (QRMP): your state decides between the 22nd and the 24th."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 7th at 10am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "covered",
+      "label": "Is this month in the checked table?",
+      "kind": "branch",
+      "if": {
+        "value": [
+          "2026-04",
+          "2026-05",
+          "2026-06",
+          "2026-07",
+          "2026-08",
+          "2026-09",
+          "2026-10",
+          "2026-11",
+          "2026-12",
+          "2027-01",
+          "2027-02",
+          "2027-03"
+        ],
+        "op": "not-contains",
+        "than": "{{now.month}}"
+      },
+      "then": [
+        {
+          "id": "old",
+          "label": "The table has ended",
+          "kind": "stop",
+          "message": "My GST dates are checked for FY 2026-27 only (April 2026 to March 2027), so I give none for {{now.month}}. Look at gst.gov.in.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "sales",
+      "label": "Sales invoices",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "invoice_list",
+      "args": {
+        "limit": 50
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "dates",
+      "label": "Each date of the table",
+      "kind": "for-each",
+      "items": [
+        {
+          "what": "GSTR-1",
+          "filer": "Monthly",
+          "day": 11,
+          "due": "{{now.month}}-11",
+          "months": [
+            "{{now.year}}-01",
+            "{{now.year}}-04",
+            "{{now.year}}-07",
+            "{{now.year}}-10",
+            "{{now.year}}-02",
+            "{{now.year}}-03",
+            "{{now.year}}-05",
+            "{{now.year}}-06",
+            "{{now.year}}-08",
+            "{{now.year}}-09",
+            "{{now.year}}-11",
+            "{{now.year}}-12"
+          ],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://www.caclubindia.com/articles/gstr-due-dates-for-fy-2026-27-with-annual-return-gstr9-and-gst-audit-gstr9c-56945.asp",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "GSTR-3B and the tax",
+          "filer": "Monthly",
+          "day": 20,
+          "due": "{{now.month}}-20",
+          "months": [
+            "{{now.year}}-01",
+            "{{now.year}}-04",
+            "{{now.year}}-07",
+            "{{now.year}}-10",
+            "{{now.year}}-02",
+            "{{now.year}}-03",
+            "{{now.year}}-05",
+            "{{now.year}}-06",
+            "{{now.year}}-08",
+            "{{now.year}}-09",
+            "{{now.year}}-11",
+            "{{now.year}}-12"
+          ],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://tutorial.gst.gov.in/userguide/returns/GSTR3B.htm",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "GSTR-1 of the quarter",
+          "filer": "Quarterly, 22nd states, 24th states",
+          "day": 13,
+          "due": "{{now.month}}-13",
+          "months": ["{{now.year}}-01", "{{now.year}}-04", "{{now.year}}-07", "{{now.year}}-10"],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://www.caclubindia.com/articles/gstr-due-dates-for-fy-2026-27-with-annual-return-gstr9-and-gst-audit-gstr9c-56945.asp",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "GSTR-3B of the quarter",
+          "filer": "Quarterly, 22nd states",
+          "day": 22,
+          "due": "{{now.month}}-22",
+          "months": ["{{now.year}}-01", "{{now.year}}-04", "{{now.year}}-07", "{{now.year}}-10"],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://tutorial.gst.gov.in/userguide/returns/GSTR3B.htm",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "GSTR-3B of the quarter",
+          "filer": "Quarterly, 24th states",
+          "day": 24,
+          "due": "{{now.month}}-24",
+          "months": ["{{now.year}}-01", "{{now.year}}-04", "{{now.year}}-07", "{{now.year}}-10"],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://tutorial.gst.gov.in/userguide/returns/GSTR3B.htm",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "PMT-06 tax payment",
+          "filer": "Quarterly, 22nd states, 24th states",
+          "day": 25,
+          "due": "{{now.month}}-25",
+          "months": [
+            "{{now.year}}-02",
+            "{{now.year}}-03",
+            "{{now.year}}-05",
+            "{{now.year}}-06",
+            "{{now.year}}-08",
+            "{{now.year}}-09",
+            "{{now.year}}-11",
+            "{{now.year}}-12"
+          ],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://www.caclubindia.com/articles/gstr-due-dates-for-fy-2026-27-with-annual-return-gstr9-and-gst-audit-gstr9c-56945.asp",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "CMP-08 of the quarter",
+          "filer": "Composition",
+          "day": 18,
+          "due": "{{now.month}}-18",
+          "months": ["{{now.year}}-01", "{{now.year}}-04", "{{now.year}}-07", "{{now.year}}-10"],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://www.caclubindia.com/articles/gstr-due-dates-for-fy-2026-27-with-annual-return-gstr9-and-gst-audit-gstr9c-56945.asp",
+          "checkedAt": "2026-12-26"
+        }
+      ],
+      "steps": [
+        {
+          "id": "mine",
+          "label": "Is it yours, and still ahead?",
+          "kind": "branch",
+          "if": {
+            "all": [
+              {
+                "any": [
+                  {
+                    "value": "{{item.filer}}",
+                    "op": "equals",
+                    "than": "{{input.filer}}"
+                  },
+                  {
+                    "all": [
+                      {
+                        "value": "{{input.filer}}",
+                        "op": "contains",
+                        "than": "Quarterly"
+                      },
+                      {
+                        "value": "{{item.filer}}",
+                        "op": "equals",
+                        "than": "Quarterly, 22nd states, 24th states"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "value": "{{item.months}}",
+                "op": "contains",
+                "than": "{{now.month}}"
+              },
+              {
+                "value": "{{now.day}}",
+                "op": "at-most",
+                "than": "{{item.day}}"
+              }
+            ]
+          },
+          "then": [
+            {
+              "id": "there",
+              "label": "Is the task there already?",
+              "kind": "tool",
+              "ref": "tools/productivity/task-planner",
+              "action": "list_tasks",
+              "args": {
+                "filter": "all",
+                "text": "{{item.what}} ({{now.month}})",
+                "limit": 1
+              },
+              "risk": "safe"
+            },
+            {
+              "id": "say",
+              "label": "Say the date",
+              "kind": "notify",
+              "title": "{{item.what}}: by {{item.due}}",
+              "text": "FY 2026-27. The usual date; the government sometimes moves it, so check gst.gov.in. FRIDAY files nothing.",
+              "level": "action",
+              "ref": "notify",
+              "risk": "safe"
+            },
+            {
+              "id": "task",
+              "label": "Add a task",
+              "kind": "tool",
+              "ref": "tools/productivity/task-planner",
+              "action": "add_task",
+              "args": {
+                "text": "{{item.what}} ({{now.month}})",
+                "dueAt": "{{item.due}} 18:00",
+                "list": "GST"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.there.count}}",
+                "op": "at-most",
+                "than": 0
+              },
+              "undo": "Remove the task.",
+              "undoStep": {
+                "ref": "tools/productivity/task-planner",
+                "action": "remove",
+                "args": {
+                  "task": "{{result.task.id}}"
+                }
+              }
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "ref": "for-each",
+      "risk": "safe"
+    },
+    {
+      "id": "books",
+      "label": "Your invoices",
+      "kind": "notify",
+      "title": "Your sales invoices",
+      "text": "{{steps.sales.answer}}",
+      "if": {
+        "value": "{{steps.sales.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "GST return calendar did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

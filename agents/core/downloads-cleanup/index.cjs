@@ -5,24 +5,19 @@
 //   run()   — moves to the Recycle Bin ONLY the files in an approved plan (dryRun defaults true)
 const fs = require("node:fs");
 const path = require("node:path");
-const os = require("node:os");
-const agentFiles = require("../../../electron/agent-files.cjs");
+const {
+  agentFiles,
+  humanSize,
+  named,
+  notThere,
+  plural,
+  remove,
+} = require("../shared/file-job.cjs");
 
-const DEFAULT_FOLDER = path.join(os.homedir(), "Downloads");
-
-function humanSize(bytes) {
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${Math.round(value * 10) / 10} ${units[unit]}`;
-}
+const DEFAULT_FOLDER = agentFiles.defaultFolder("Downloads");
 
 async function plan({ folder = DEFAULT_FOLDER, olderThanDays = 60, largeMb = 512 } = {}, ctx = {}) {
-  if (!fs.existsSync(folder)) return { ok: false, error: `Folder not found: ${folder}` };
+  if (!fs.existsSync(folder)) return notThere(folder);
   const cutoff = Date.now() - Number(olderThanDays) * 86400000;
   const files = [];
   for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
@@ -70,6 +65,9 @@ async function plan({ folder = DEFAULT_FOLDER, olderThanDays = 60, largeMb = 512
     reclaim: humanSize(total),
     reclaimBytes: total,
     actionable: candidates.length > 0,
+    summary: candidates.length
+      ? `${plural(candidates.length, "file")} (${humanSize(total)}) of ${files.length} in ${folder} can go: ${stale.length} not touched for ${Number(olderThanDays)} days, ${duplicates.length} exact copies. ${named(candidates)}.`
+      : `Nothing to clean in ${folder} (${plural(files.length, "file")} looked at).`,
   };
 }
 
@@ -85,8 +83,7 @@ async function run(input = {}, ctx = {}) {
   if (!input.approved)
     return { ...preview, dryRun: true, error: "Deletion requires an approved plan." };
 
-  const done = await agentFiles.removeAll(preview.candidates, input, ctx);
-  return { ...preview, dryRun: false, ...done, freed: agentFiles.freed(preview.candidates, done) };
+  return { ...preview, dryRun: false, ...(await remove(preview.candidates, input, ctx)) };
 }
 
 module.exports = { plan, run, DEFAULT_FOLDER };

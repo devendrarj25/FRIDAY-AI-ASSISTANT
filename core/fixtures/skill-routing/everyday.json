@@ -1,0 +1,762 @@
+{
+ "about": "What the owner says for the built-in skills with ids a to m and what they became, and talk that must start none of them. Read by core/__tests__/skill-routing-shipped.test.ts.",
+ "requests": [
+  {
+   "pick": "itr-prep-india",
+   "lang": "en",
+   "say": "help me file my ITR, salary is 14 lakh"
+  },
+  {
+   "pick": "itr-prep-india",
+   "lang": "en",
+   "say": "which ITR form is right for me"
+  },
+  {
+   "pick": "itr-prep-india",
+   "lang": "hinglish",
+   "say": "ITR bharna hai is saal ka"
+  },
+  {
+   "pick": "itr-prep-india",
+   "lang": "hinglish",
+   "say": "mere liye kaunsa itr form sahi hai"
+  },
+  {
+   "pick": "itr-prep-india",
+   "lang": "hi",
+   "say": "मुझे आईटीआर भरना है"
+  },
+  {
+   "pick": "capital-gains-india",
+   "lang": "en",
+   "say": "work out the capital gains from my broker csv"
+  },
+  {
+   "pick": "capital-gains-india",
+   "lang": "en",
+   "say": "how much ltcg tax on my mutual fund units"
+  },
+  {
+   "pick": "capital-gains-india",
+   "lang": "hinglish",
+   "say": "mere shares ka capital gains nikalo"
+  },
+  {
+   "pick": "capital-gains-india",
+   "lang": "hinglish",
+   "say": "flat bechne par kitna tax lagega"
+  },
+  {
+   "pick": "capital-gains-india",
+   "lang": "hi",
+   "say": "मेरे शेयर का कैपिटल गेन निकालो"
+  },
+  {
+   "pick": "freelancer-tax-gst",
+   "lang": "en",
+   "say": "how much freelance tax on 18 lakh receipts"
+  },
+  {
+   "pick": "freelancer-tax-gst",
+   "lang": "en",
+   "say": "do i need a gst registration for my design work"
+  },
+  {
+   "pick": "freelancer-tax-gst",
+   "lang": "hinglish",
+   "say": "freelance income pe kitna tax lagega 12 lakh"
+  },
+  {
+   "pick": "freelancer-tax-gst",
+   "lang": "hinglish",
+   "say": "mujhe advance tax kab bharna hai"
+  },
+  {
+   "pick": "freelancer-tax-gst",
+   "lang": "hi",
+   "say": "क्या मुझे जीएसटी रजिस्ट्रेशन चाहिए"
+  },
+  {
+   "pick": "salary-slip-explainer",
+   "lang": "en",
+   "say": "explain my salary slip line by line"
+  },
+  {
+   "pick": "salary-slip-explainer",
+   "lang": "en",
+   "say": "what is the in hand salary on a ctc of 12 lakh"
+  },
+  {
+   "pick": "salary-slip-explainer",
+   "lang": "hinglish",
+   "say": "12 lakh ctc me in hand kitna aayega"
+  },
+  {
+   "pick": "salary-slip-explainer",
+   "lang": "hinglish",
+   "say": "meri salary slip samjhao"
+  },
+  {
+   "pick": "salary-slip-explainer",
+   "lang": "hi",
+   "say": "मेरी सैलरी स्लिप समझाओ"
+  },
+  {
+   "pick": "offer-comparison-india",
+   "lang": "en",
+   "say": "compare these two job offers for me"
+  },
+  {
+   "pick": "offer-comparison-india",
+   "lang": "en",
+   "say": "what should i ask before i sign the offer letter"
+  },
+  {
+   "pick": "offer-comparison-india",
+   "lang": "hinglish",
+   "say": "kaunsa offer lu, TCS 12 lakh ya Infosys 14 lakh"
+  },
+  {
+   "pick": "offer-comparison-india",
+   "lang": "hinglish",
+   "say": "do job offer hain compare karo"
+  },
+  {
+   "pick": "offer-comparison-india",
+   "lang": "hi",
+   "say": "कौन सा ऑफर लूँ"
+  },
+  {
+   "pick": "loan-prepay-advisor",
+   "lang": "en",
+   "say": "should i prepay my home loan or invest the money"
+  },
+  {
+   "pick": "loan-prepay-advisor",
+   "lang": "en",
+   "say": "is a part payment on my home loan worth it"
+  },
+  {
+   "pick": "loan-prepay-advisor",
+   "lang": "hinglish",
+   "say": "loan prepay karu ya sip me dalu"
+  },
+  {
+   "pick": "loan-prepay-advisor",
+   "lang": "hinglish",
+   "say": "home loan ka part payment karna chahiye kya"
+  },
+  {
+   "pick": "loan-prepay-advisor",
+   "lang": "hi",
+   "say": "लोन प्रीपे करूँ या निवेश करूँ"
+  },
+  {
+   "pick": "family-budget-reset",
+   "lang": "en",
+   "say": "find the money leaks in this bank statement"
+  },
+  {
+   "pick": "family-budget-reset",
+   "lang": "en",
+   "say": "help me cut our expenses at home"
+  },
+  {
+   "pick": "family-budget-reset",
+   "lang": "hinglish",
+   "say": "ghar ka kharcha kam karna hai"
+  },
+  {
+   "pick": "family-budget-reset",
+   "lang": "hinglish",
+   "say": "mera paisa kahan ja raha hai har mahine"
+  },
+  {
+   "pick": "family-budget-reset",
+   "lang": "hi",
+   "say": "घर का खर्च कम करना है"
+  },
+  {
+   "pick": "insurance-policy-reader",
+   "lang": "en",
+   "say": "read my health policy and tell me what is not covered"
+  },
+  {
+   "pick": "insurance-policy-reader",
+   "lang": "en",
+   "say": "what does the room rent limit in my insurance mean"
+  },
+  {
+   "pick": "insurance-policy-reader",
+   "lang": "hinglish",
+   "say": "meri insurance policy padho"
+  },
+  {
+   "pick": "insurance-policy-reader",
+   "lang": "hinglish",
+   "say": "mera claim reject ho gaya kyun"
+  },
+  {
+   "pick": "insurance-policy-reader",
+   "lang": "hi",
+   "say": "मेरी बीमा पॉलिसी पढ़ो"
+  },
+  {
+   "pick": "cyber-fraud-first-hour",
+   "lang": "en",
+   "say": "i lost 25000 in a upi fraud just now"
+  },
+  {
+   "pick": "cyber-fraud-first-hour",
+   "lang": "en",
+   "say": "money stolen from my bank account what do i do"
+  },
+  {
+   "pick": "cyber-fraud-first-hour",
+   "lang": "hinglish",
+   "say": "mere account se paise kat gaye"
+  },
+  {
+   "pick": "cyber-fraud-first-hour",
+   "lang": "hinglish",
+   "say": "otp de diya aur fraud ho gaya"
+  },
+  {
+   "pick": "cyber-fraud-first-hour",
+   "lang": "hi",
+   "say": "मेरे खाते से पैसे कट गए"
+  },
+  {
+   "pick": "consumer-complaint",
+   "lang": "en",
+   "say": "write a consumer complaint against the shop"
+  },
+  {
+   "pick": "consumer-complaint",
+   "lang": "en",
+   "say": "how do i go to consumer court for a broken fridge"
+  },
+  {
+   "pick": "consumer-complaint",
+   "lang": "hinglish",
+   "say": "company refund nahi de rahi complaint karni hai"
+  },
+  {
+   "pick": "consumer-complaint",
+   "lang": "hinglish",
+   "say": "consumer complaint kaise likhu"
+  },
+  {
+   "pick": "consumer-complaint",
+   "lang": "hi",
+   "say": "कंपनी रिफंड नहीं दे रही"
+  },
+  {
+   "pick": "rti-writer",
+   "lang": "en",
+   "say": "write an rti about the road in ward 12"
+  },
+  {
+   "pick": "rti-writer",
+   "lang": "en",
+   "say": "my rti got no answer, make the first appeal"
+  },
+  {
+   "pick": "rti-writer",
+   "lang": "hinglish",
+   "say": "sadak ke kaam par rti likho"
+  },
+  {
+   "pick": "rti-writer",
+   "lang": "hinglish",
+   "say": "rti ka jawab nahi aaya kya karu"
+  },
+  {
+   "pick": "rti-writer",
+   "lang": "hi",
+   "say": "सड़क के काम पर आरटीआई लिखो"
+  },
+  {
+   "pick": "rent-agreement-review",
+   "lang": "en",
+   "say": "review my rent agreement before i sign it"
+  },
+  {
+   "pick": "rent-agreement-review",
+   "lang": "en",
+   "say": "check the lock-in period in this lease agreement"
+  },
+  {
+   "pick": "rent-agreement-review",
+   "lang": "hinglish",
+   "say": "mera rent agreement check karo"
+  },
+  {
+   "pick": "rent-agreement-review",
+   "lang": "hinglish",
+   "say": "kiraye ka agreement dekho theek hai kya"
+  },
+  {
+   "pick": "rent-agreement-review",
+   "lang": "hi",
+   "say": "मेरा किराया एग्रीमेंट देखो"
+  },
+  {
+   "pick": "contract-redflags",
+   "lang": "en",
+   "say": "check this contract for red flags"
+  },
+  {
+   "pick": "contract-redflags",
+   "lang": "en",
+   "say": "review this nda for me"
+  },
+  {
+   "pick": "contract-redflags",
+   "lang": "hinglish",
+   "say": "ye contract dekho koi dikkat to nahi"
+  },
+  {
+   "pick": "contract-redflags",
+   "lang": "hinglish",
+   "say": "client payment nahi de raha 60 din ho gaye"
+  },
+  {
+   "pick": "contract-redflags",
+   "lang": "hi",
+   "say": "यह कॉन्ट्रैक्ट देखो"
+  },
+  {
+   "pick": "govt-form-helper",
+   "lang": "en",
+   "say": "which documents for passport do i need"
+  },
+  {
+   "pick": "govt-form-helper",
+   "lang": "en",
+   "say": "papers for a driving licence please"
+  },
+  {
+   "pick": "govt-form-helper",
+   "lang": "hinglish",
+   "say": "passport banwana hai kya chahiye"
+  },
+  {
+   "pick": "govt-form-helper",
+   "lang": "hinglish",
+   "say": "aadhaar me address badalna hai"
+  },
+  {
+   "pick": "govt-form-helper",
+   "lang": "hi",
+   "say": "मुझे पासपोर्ट बनवाना है"
+  },
+  {
+   "pick": "exam-form-photo-kit",
+   "lang": "en",
+   "say": "photo and signature size for the ssc form"
+  },
+  {
+   "pick": "exam-form-photo-kit",
+   "lang": "en",
+   "say": "make my photo 50 kb for the exam form"
+  },
+  {
+   "pick": "exam-form-photo-kit",
+   "lang": "hinglish",
+   "say": "ssc form ke liye photo 50kb ki karo"
+  },
+  {
+   "pick": "exam-form-photo-kit",
+   "lang": "hinglish",
+   "say": "form ke liye photo chhoti karo"
+  },
+  {
+   "pick": "exam-form-photo-kit",
+   "lang": "hi",
+   "say": "फॉर्म के लिए फोटो छोटी करो"
+  },
+  {
+   "pick": "job-application-kit",
+   "lang": "en",
+   "say": "tailor my resume to this job advert"
+  },
+  {
+   "pick": "job-application-kit",
+   "lang": "en",
+   "say": "write a cover letter for a data analyst job"
+  },
+  {
+   "pick": "job-application-kit",
+   "lang": "hinglish",
+   "say": "is job ke liye resume banao"
+  },
+  {
+   "pick": "job-application-kit",
+   "lang": "hinglish",
+   "say": "accountant job ke liye cover letter likho"
+  },
+  {
+   "pick": "job-application-kit",
+   "lang": "hi",
+   "say": "इस नौकरी के लिए रिज़्यूमे बनाओ"
+  },
+  {
+   "pick": "mock-interview",
+   "lang": "en",
+   "say": "start a mock interview for a sales job"
+  },
+  {
+   "pick": "mock-interview",
+   "lang": "en",
+   "say": "give me interview practice for a bank job"
+  },
+  {
+   "pick": "mock-interview",
+   "lang": "hinglish",
+   "say": "mera interview lo data analyst ke liye"
+  },
+  {
+   "pick": "mock-interview",
+   "lang": "hinglish",
+   "say": "interview ki taiyari karao"
+  },
+  {
+   "pick": "mock-interview",
+   "lang": "hi",
+   "say": "मेरा इंटरव्यू लो"
+  },
+  {
+   "pick": "lesson-from-chapter",
+   "lang": "en",
+   "say": "teach me this chapter step by step"
+  },
+  {
+   "pick": "lesson-from-chapter",
+   "lang": "en",
+   "say": "make cornell notes from this chapter"
+  },
+  {
+   "pick": "lesson-from-chapter",
+   "lang": "hinglish",
+   "say": "ye chapter padhao mujhe"
+  },
+  {
+   "pick": "lesson-from-chapter",
+   "lang": "hinglish",
+   "say": "is chapter ke notes banao"
+  },
+  {
+   "pick": "lesson-from-chapter",
+   "lang": "hi",
+   "say": "इस अध्याय के नोट्स बनाओ"
+  },
+  {
+   "pick": "message-writer",
+   "lang": "en",
+   "say": "write a mail to my landlord about the leaking tap"
+  },
+  {
+   "pick": "message-writer",
+   "lang": "en",
+   "say": "draft a polite reminder for the overdue reply"
+  },
+  {
+   "pick": "message-writer",
+   "lang": "hinglish",
+   "say": "boss ko chutti ke liye mail likho"
+  },
+  {
+   "pick": "message-writer",
+   "lang": "hinglish",
+   "say": "client ko reminder ka message likho"
+  },
+  {
+   "pick": "message-writer",
+   "lang": "hi",
+   "say": "मकान मालिक को मेल लिखो"
+  },
+  {
+   "pick": "business-papers",
+   "lang": "en",
+   "say": "write the payment terms for my invoices"
+  },
+  {
+   "pick": "business-papers",
+   "lang": "en",
+   "say": "draft a privacy notice for my shop website"
+  },
+  {
+   "pick": "business-papers",
+   "lang": "hinglish",
+   "say": "website ke liye privacy policy likho"
+  },
+  {
+   "pick": "business-papers",
+   "lang": "hinglish",
+   "say": "gst invoice ke records kitne saal rakhne hain"
+  },
+  {
+   "pick": "business-papers",
+   "lang": "hi",
+   "say": "वेबसाइट के लिए प्राइवेसी पॉलिसी लिखो"
+  },
+  {
+   "pick": "site-papers",
+   "lang": "en",
+   "say": "write the site log for today, 12 masons on the slab"
+  },
+  {
+   "pick": "site-papers",
+   "lang": "en",
+   "say": "give me the scaffold checklist"
+  },
+  {
+   "pick": "site-papers",
+   "lang": "hinglish",
+   "say": "aaj ka site log likho"
+  },
+  {
+   "pick": "site-papers",
+   "lang": "hinglish",
+   "say": "extra kaam ka change order banao"
+  },
+  {
+   "pick": "site-papers",
+   "lang": "hi",
+   "say": "आज का साइट लॉग लिखो"
+  },
+  {
+   "pick": "site-quantity-estimator",
+   "lang": "en",
+   "say": "how many bricks for a wall of 20 x 10 ft"
+  },
+  {
+   "pick": "site-quantity-estimator",
+   "lang": "en",
+   "say": "concrete for a slab 20 x 15 ft 5 inch thick"
+  },
+  {
+   "pick": "site-quantity-estimator",
+   "lang": "hinglish",
+   "say": "20 x 15 ft slab ke liye kitna cement lagega"
+  },
+  {
+   "pick": "site-quantity-estimator",
+   "lang": "hinglish",
+   "say": "20 x 10 ft deewar me kitni eent lagegi"
+  },
+  {
+   "pick": "site-quantity-estimator",
+   "lang": "hi",
+   "say": "3 मीटर की सीढ़ी में कितने स्टेप होंगे"
+  },
+  {
+   "pick": "market-study",
+   "lang": "en",
+   "say": "what is the risk reward of entry 100 stop 95 target 115"
+  },
+  {
+   "pick": "market-study",
+   "lang": "en",
+   "say": "max drawdown of 100 120 90 110 80 130"
+  },
+  {
+   "pick": "market-study",
+   "lang": "hinglish",
+   "say": "in closes ka rsi nikalo 44 45 46"
+  },
+  {
+   "pick": "market-study",
+   "lang": "hinglish",
+   "say": "position size batao entry 250 stop 240"
+  },
+  {
+   "pick": "market-study",
+   "lang": "hi",
+   "say": "इन भावों का आरएसआई निकालो"
+  },
+  {
+   "pick": "kitchen-helper",
+   "lang": "en",
+   "say": "scale this recipe from 4 to 10 people"
+  },
+  {
+   "pick": "kitchen-helper",
+   "lang": "en",
+   "say": "make a meal plan for the week from rajma, dal, kadhi"
+  },
+  {
+   "pick": "kitchen-helper",
+   "lang": "hinglish",
+   "say": "4 logon ki recipe 10 logon ke liye karo"
+  },
+  {
+   "pick": "kitchen-helper",
+   "lang": "hinglish",
+   "say": "bache hue chawal ka kya banau"
+  },
+  {
+   "pick": "kitchen-helper",
+   "lang": "hi",
+   "say": "बचे हुए चावल का क्या बनाऊँ"
+  },
+  {
+   "pick": "home-planner",
+   "lang": "en",
+   "say": "packing list for 5 nights in manali"
+  },
+  {
+   "pick": "home-planner",
+   "lang": "en",
+   "say": "make a chore roster for the three of us"
+  },
+  {
+   "pick": "home-planner",
+   "lang": "hinglish",
+   "say": "ghar ke kaam baant do"
+  },
+  {
+   "pick": "home-planner",
+   "lang": "hinglish",
+   "say": "fridge kitne saal chalta hai"
+  },
+  {
+   "pick": "home-planner",
+   "lang": "hi",
+   "say": "घर के काम बाँट दो"
+  },
+  {
+   "pick": "wellbeing-planner",
+   "lang": "en",
+   "say": "make a workout plan for 4 days"
+  },
+  {
+   "pick": "wellbeing-planner",
+   "lang": "en",
+   "say": "what goes into a first aid kit"
+  },
+  {
+   "pick": "wellbeing-planner",
+   "lang": "hinglish",
+   "say": "70 kg vajan par kitna paani piyu"
+  },
+  {
+   "pick": "wellbeing-planner",
+   "lang": "hinglish",
+   "say": "ghar ki first aid kit me kya rakhu"
+  },
+  {
+   "pick": "wellbeing-planner",
+   "lang": "hi",
+   "say": "घर की फर्स्ट एड किट में क्या रखूँ"
+  },
+  {
+   "pick": "code-review",
+   "lang": "en",
+   "say": "review this code for security problems"
+  },
+  {
+   "pick": "code-review",
+   "lang": "en",
+   "say": "do an sql review of this query"
+  },
+  {
+   "pick": "code-review",
+   "lang": "hinglish",
+   "say": "is code ka review karo"
+  },
+  {
+   "pick": "code-review",
+   "lang": "hinglish",
+   "say": "ye sql theek hai kya dekho"
+  },
+  {
+   "pick": "code-review",
+   "lang": "hi",
+   "say": "इस कोड का रिव्यू करो"
+  },
+  {
+   "pick": "code-change-kit",
+   "lang": "en",
+   "say": "write a commit message for this diff"
+  },
+  {
+   "pick": "code-change-kit",
+   "lang": "en",
+   "say": "what is the next version after 1.4.2"
+  },
+  {
+   "pick": "code-change-kit",
+   "lang": "hinglish",
+   "say": "is function ke test cases likho"
+  },
+  {
+   "pick": "code-change-kit",
+   "lang": "hinglish",
+   "say": "is change ka commit message likho"
+  },
+  {
+   "pick": "code-change-kit",
+   "lang": "hi",
+   "say": "इस बदलाव का कमिट मैसेज लिखो"
+  },
+  {
+   "pick": "meeting-notes",
+   "lang": "en",
+   "say": "make minutes from this meeting transcript"
+  },
+  {
+   "pick": "meeting-notes",
+   "lang": "en",
+   "say": "list the action items of this meeting transcript"
+  },
+  {
+   "pick": "meeting-notes",
+   "lang": "hinglish",
+   "say": "is meeting ke minutes banao"
+  },
+  {
+   "pick": "meeting-notes",
+   "lang": "hinglish",
+   "say": "meeting me kya tay hua nikalo"
+  },
+  {
+   "pick": "meeting-notes",
+   "lang": "hi",
+   "say": "इस मीटिंग के मिनट्स बनाओ"
+  }
+ ],
+ "talk": [
+  "my salary came late again this month",
+  "the interview went really well today",
+  "i am so tired of this rent",
+  "we had a nice meal with friends last night",
+  "the code broke again and i went home",
+  "that contract was a mess last year",
+  "my insurance agent talks too much",
+  "the chapter was boring",
+  "i love this kitchen",
+  "the passport office was so crowded",
+  "aaj interview accha gaya",
+  "salary aa gayi finally",
+  "mera boss bahut accha hai",
+  "kal meeting me neend aa gayi",
+  "ghar bahut ganda ho gaya hai yaar",
+  "contract mil gaya bhai",
+  "loan se tang aa gaya hoon",
+  "photo bahut achhi aayi teri",
+  "आज इंटरव्यू अच्छा गया",
+  "सैलरी आ गई भाई",
+  "कल की मीटिंग बहुत लंबी थी",
+  "घर बहुत सुंदर है",
+  "मकान मालिक अच्छा आदमी है",
+  "how was the market today, crazy right",
+  "did you sleep well",
+  "i read a book about risk",
+  "the stairs are slippery be careful",
+  "water is life",
+  "thanks for the notes",
+  "the recipe was my grandmother's"
+ ]
+}

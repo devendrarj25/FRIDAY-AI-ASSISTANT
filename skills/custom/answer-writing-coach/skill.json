@@ -1,0 +1,91 @@
+{
+  "id": "answer-writing-coach",
+  "kind": "instructions",
+  "name": "Answer writing coach",
+  "summary": "Marks an exam answer against a rubric, shows what lost marks and writes a better version",
+  "description": "Checks a written exam answer (UPSC mains, state PSC, CBSE or university): marks by a rubric, words against the limit, what is missing, and a better version that keeps the writer's own points. Use when the owner asks to check, mark or improve an answer he wrote.",
+  "category": "study",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "answer", "limit", "rubric", "keywords"],
+  "compute": "scripts/score.mjs",
+  "allowedTools": ["tools/documents/pdf-studio#ocr"],
+  "triggers": [
+    "answer writing coach",
+    "answer writing practice",
+    "evaluate my answer",
+    "mains answer writing"
+  ],
+  "phrases": [
+    "evaluate my mains answer",
+    "mark this answer out of {marks}",
+    "check my upsc answer",
+    "mera mains answer check karo",
+    "is answer ko marks do rubric se",
+    "upsc answer evaluate karo",
+    "मेरा मेन्स आंसर चेक करो",
+    "इस उत्तर को अंक दो",
+    "यूपीएससी आंसर इवैल्यूएट करो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The question and the answer pasted under it."
+      },
+      "answer": {
+        "type": "string",
+        "description": "The answer itself."
+      },
+      "limit": {
+        "type": "integer",
+        "description": "The word limit, like 150."
+      },
+      "rubric": {
+        "type": "array",
+        "description": "Rows {part, max, given}: the marks for each part."
+      },
+      "keywords": {
+        "type": "array",
+        "description": "Words a full answer must have."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "answer": "Federalism divides power. It is in the Seventh Schedule.",
+        "limit": 150,
+        "rubric": [
+          {
+            "part": "Introduction",
+            "max": 2,
+            "given": 1
+          },
+          {
+            "part": "Body",
+            "max": 6,
+            "given": 4.5
+          }
+        ],
+        "keywords": ["federalism", "GST Council"]
+      },
+      "expect": {
+        "words": 9,
+        "marks": {
+          "given": 5.5,
+          "max": 8,
+          "percent": 68.8
+        },
+        "missing": ["GST Council"]
+      }
+    }
+  ]
+}

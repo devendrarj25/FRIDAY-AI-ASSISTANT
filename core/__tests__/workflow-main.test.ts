@@ -51,7 +51,14 @@ const items = [
     aliases: { "tools/filesystem/file-list": { action: "list" } },
   },
   { id: "agents/core/look", tree: "agents", name: "Look", risk: "safe", origin: "app" },
-  { id: "agents/core/tidy", tree: "agents", name: "Tidy", risk: "write", origin: "app" },
+  {
+    id: "agents/core/tidy",
+    tree: "agents",
+    name: "Tidy",
+    risk: "write",
+    origin: "app",
+    aliases: ["agents/files/desk-sorter"],
+  },
   { id: "agents/custom/mine", tree: "agents", name: "Mine", risk: "safe", origin: "workspace" },
   { id: "skills/custom/note", tree: "skills", name: "Note", risk: "safe" },
   {
@@ -156,6 +163,8 @@ describe("the check before a workflow is switched on", () => {
         },
         { id: "a", kind: "agent", ref: "tidy", args: { goal: "{{steps.e.count}}" } },
         { id: "o", kind: "tool", ref: "tools/filesystem/file-list" },
+        // The old name of an item, whole or bare, still means it.
+        { id: "b", kind: "agent", ref: "desk-sorter", args: { goal: "x" } },
       ],
     });
     expect(answer).toMatchObject({ ok: true, risk: "write" });
@@ -263,26 +272,30 @@ describe("the owner's yes to a workflow", () => {
 });
 
 describe("the shipped workflows", () => {
-  it("each reading agent, module and skill of one that is on may run, whatever its own switch", () => {
+  it("name nothing that is missing, and nothing they need is off when they are on", () => {
     const all = (require_("../../electron/capabilities.cjs") as Any).list({
       appRoot: ROOT,
       workspaceRoot: null,
     }).items as Any[];
     const refused: string[] = [];
-    let covered = 0;
+    let named = 0;
     for (const pack of all.filter((item) => item.tree === "workflows")) {
       const now = all.map((item) => (item.id === pack.id ? { ...pack, enabled: true } : item));
       for (const step of model.flatten(pack.steps)) {
-        if (!["agent", "module", "skill"].includes(step.kind)) continue;
-        if (workflows.coversStep(now, pack.id, step.kind, step.ref)) covered += 1;
-        else if (workflows.riskOf(all, step)?.risk === "safe")
+        if (!model.REF_KINDS.has(step.kind)) continue;
+        named += 1;
+        if (
+          ["agent", "module", "skill"].includes(step.kind) &&
+          !workflows.coversStep(now, pack.id, step.kind, step.ref) &&
+          workflows.riskOf(all, step)?.risk === "safe"
+        )
           refused.push(`${pack.id} ${step.id} ${step.ref}`);
         // Nothing it names is missing.
         expect(workflows.riskOf(all, step), `${pack.id} ${step.ref}`).toBeTruthy();
       }
     }
     expect(refused).toEqual([]);
-    expect(covered).toBeGreaterThan(0);
+    expect(named).toBeGreaterThan(200);
   });
 });
 

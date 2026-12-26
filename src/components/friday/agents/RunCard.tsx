@@ -273,7 +273,7 @@ export function RunCard({
               className={SMALL}
               disabled={busy}
               title="Stops after the step it is in; Go on takes it from there"
-              onClick={() => void work.pause(run)}
+              onClick={() => work.pause(run)}
             >
               <Pause className="size-3" />
               Pause
@@ -284,7 +284,7 @@ export function RunCard({
               size="sm"
               className={SMALL}
               disabled={busy || work.halted}
-              onClick={() => void work.resume(run)}
+              onClick={() => work.resume(run)}
             >
               <Play className="size-3" />
               Resume
@@ -296,7 +296,7 @@ export function RunCard({
               variant="outline"
               className={SMALL}
               disabled={busy}
-              onClick={() => void work.stop(run)}
+              onClick={() => work.stop(run)}
             >
               <Square className="size-3" />
               Stop
@@ -309,7 +309,7 @@ export function RunCard({
               className={SMALL}
               disabled={busy}
               title={`Puts ${run.undo.count} ${run.undo.count === 1 ? "file" : "files"} back where they were`}
-              onClick={() => void work.undo(run)}
+              onClick={() => work.undo(run)}
             >
               {busy ? <Loader2 className="size-3 animate-spin" /> : <Undo2 className="size-3" />}
               Undo ({run.undo.count})
@@ -327,12 +327,12 @@ export function RunCard({
                     ? "The same request again"
                     : "This agent is not on this PC any more"
                 }
-                onClick={() => void again()}
+                onClick={() => again()}
               >
                 <RotateCcw className="size-3" />
                 Run again
               </Button>
-              <Button size="sm" variant="outline" className={SMALL} onClick={() => void copy()}>
+              <Button size="sm" variant="outline" className={SMALL} onClick={() => copy()}>
                 <Copy className="size-3" />
                 Copy report
               </Button>

@@ -1,0 +1,389 @@
+{
+  "schema": 2,
+  "name": "Chief of Staff",
+  "version": "1.0.0",
+  "summary": "Plans your day from your own tasks, reminders and what is late, and reviews your week",
+  "description": "Looks at your open tasks, what is overdue and your reminders and proposes a day with times. It also reviews the week, breaks a goal into steps, adds a task after your yes, and tells coming birthdays and holidays. It works offline.",
+  "category": "office",
+  "role": "Runs the owner's day",
+  "goal": "Every task of the day has a time or is named as not fitting, and nothing that is late is left out",
+  "instructions": "Start from the owner's own list. Never invent a task, a meeting or a time.\nLate work comes first, then what is due today, then the rest. Say which tasks did not fit.\nName what is not known: calendar events are only in the plan when they are given.\nKeep it short: the plan, what is late, one thing to start with.",
+  "tools": [
+    "tools/productivity/task-planner#plan_day",
+    "tools/productivity/task-planner#list_tasks",
+    "tools/productivity/task-planner#week_review",
+    "tools/productivity/task-planner#break_down",
+    "tools/productivity/task-planner#add_task",
+    "tools/time/reminders#list",
+    "tools/time/reminders#due",
+    "tools/productivity/contacts#birthdays",
+    "tools/time/holidays#next"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Chief of Staff shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "week",
+      "use": "tools/productivity/task-planner#week_review",
+      "title": "The week",
+      "when": [
+        "weekly review",
+        "week review",
+        "review my week",
+        "my week",
+        "hafte ka hisab",
+        "hafte ka review",
+        "hafta kaisa",
+        "हफ्ते का हिसाब",
+        "हफ्ते की समीक्षा",
+        "पूरा हफ्ता"
+      ]
+    },
+    {
+      "id": "steps",
+      "use": "tools/productivity/task-planner#break_down",
+      "title": "The steps of the goal",
+      "args": {
+        "goal": "{{prompt}}"
+      },
+      "when": [
+        "break down",
+        "break it down",
+        "small steps",
+        "into steps",
+        "chhote steps",
+        "steps me",
+        "steps mein",
+        "छोटे कदम",
+        "चरणों में"
+      ]
+    },
+    {
+      "id": "add",
+      "use": "tools/productivity/task-planner#add_task",
+      "title": "Add the task",
+      "args": {
+        "text": "{{prompt}}"
+      },
+      "when": [
+        "add a task",
+        "add task",
+        "new task",
+        "task add",
+        "task jodo",
+        "task likh",
+        "kaam jodo",
+        "काम जोड़ो",
+        "टास्क जोड़ो"
+      ]
+    },
+    {
+      "id": "list",
+      "use": "tools/productivity/task-planner#list_tasks",
+      "title": "The list afterwards",
+      "args": {
+        "filter": "open"
+      },
+      "after": ["add"],
+      "when": [
+        "add a task",
+        "add task",
+        "new task",
+        "task add",
+        "task jodo",
+        "task likh",
+        "kaam jodo",
+        "काम जोड़ो",
+        "टास्क जोड़ो"
+      ]
+    },
+    {
+      "id": "birthdays",
+      "use": "tools/productivity/contacts#birthdays",
+      "title": "Birthdays",
+      "args": {
+        "days": 30
+      },
+      "when": ["birthday", "birthdays", "janamdin", "जन्मदिन"]
+    },
+    {
+      "id": "holidays",
+      "use": "tools/time/holidays#next",
+      "title": "Next holidays",
+      "args": {
+        "count": 5
+      },
+      "when": ["holiday", "holidays", "chhutti", "chutti", "छुट्टी", "छुट्टियां"]
+    },
+    {
+      "id": "day",
+      "use": "tools/productivity/task-planner#plan_day",
+      "title": "The day",
+      "unless": [
+        "weekly review",
+        "week review",
+        "review my week",
+        "my week",
+        "hafte ka hisab",
+        "hafte ka review",
+        "break down",
+        "break it down",
+        "small steps",
+        "into steps",
+        "add a task",
+        "add task",
+        "new task",
+        "task add",
+        "task jodo",
+        "task likh",
+        "birthday",
+        "birthdays",
+        "janamdin",
+        "holiday",
+        "holidays",
+        "chhutti",
+        "chutti"
+      ]
+    },
+    {
+      "id": "late",
+      "use": "tools/productivity/task-planner#list_tasks",
+      "title": "Overdue",
+      "args": {
+        "filter": "overdue"
+      },
+      "unless": [
+        "weekly review",
+        "week review",
+        "review my week",
+        "my week",
+        "hafte ka hisab",
+        "hafte ka review",
+        "break down",
+        "break it down",
+        "small steps",
+        "into steps",
+        "add a task",
+        "add task",
+        "new task",
+        "task add",
+        "task jodo",
+        "task likh",
+        "birthday",
+        "birthdays",
+        "janamdin",
+        "holiday",
+        "holidays",
+        "chhutti",
+        "chutti"
+      ]
+    },
+    {
+      "id": "due",
+      "use": "tools/time/reminders#due",
+      "title": "Reminders due now",
+      "unless": [
+        "weekly review",
+        "week review",
+        "review my week",
+        "my week",
+        "hafte ka hisab",
+        "hafte ka review",
+        "break down",
+        "break it down",
+        "small steps",
+        "into steps",
+        "add a task",
+        "add task",
+        "new task",
+        "task add",
+        "task jodo",
+        "task likh",
+        "birthday",
+        "birthdays",
+        "janamdin",
+        "holiday",
+        "holidays",
+        "chhutti",
+        "chutti"
+      ],
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "day",
+      "path": "answer"
+    },
+    {
+      "type": "has",
+      "step": "list",
+      "path": "count",
+      "min": 1
+    },
+    {
+      "type": "has",
+      "step": "week",
+      "path": "week"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "chief-of-staff",
+    "keep": 20
+  },
+  "phrases": [
+    "what should i do today",
+    "plan my tasks for today",
+    "sort out my work for today",
+    "aaj kya karna hai",
+    "mera pura din plan karo",
+    "mere aaj ke saare kaam sahi se lagao",
+    "आज क्या करना है",
+    "मेरा पूरा दिन प्लान करो",
+    "मेरे आज के सारे काम सही से लगाओ"
+  ],
+  "triggers": [],
+  "aliases": ["agents/core/recurring-task-nudger"],
+  "evals": [
+    {
+      "name": "plans the day",
+      "prompt": "what should i do today",
+      "answers": {
+        "tools/productivity/task-planner#plan_day": {
+          "value": {
+            "answer": "10:05-10:35 Pay rent",
+            "blocks": [
+              {
+                "title": "Pay rent"
+              }
+            ],
+            "unplaced": []
+          }
+        },
+        "tools/productivity/task-planner#list_tasks@late": {
+          "value": {
+            "count": 1,
+            "answer": "1 task overdue: GST return"
+          }
+        },
+        "tools/time/reminders#due": {
+          "value": {
+            "count": 0,
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/productivity/task-planner#plan_day",
+          "tools/productivity/task-planner#list_tasks"
+        ],
+        "never": ["tools/productivity/task-planner#week_review"],
+        "says": ["Pay rent", "GST return"]
+      }
+    },
+    {
+      "name": "an empty list is told as it is",
+      "prompt": "aaj kya karna hai",
+      "answers": {
+        "tools/productivity/task-planner#plan_day": {
+          "value": {
+            "answer": "No open task to plan.",
+            "blocks": []
+          }
+        },
+        "tools/productivity/task-planner#list_tasks@late": {
+          "value": {
+            "count": 0,
+            "answer": "No task overdue."
+          }
+        },
+        "tools/time/reminders#due": {
+          "value": {
+            "count": 0,
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "says": ["No open task"]
+      }
+    },
+    {
+      "name": "reviews the week",
+      "prompt": "review my week",
+      "answers": {
+        "tools/productivity/task-planner#week_review": {
+          "value": {
+            "week": "Mon 11 Jan to Sun 17 Jan",
+            "answer": "Finished: 4. Slipped: 1."
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/task-planner#week_review"],
+        "never": ["tools/productivity/task-planner#plan_day"],
+        "says": ["Slipped: 1"]
+      }
+    },
+    {
+      "name": "a new task waits for the yes",
+      "prompt": "add a task call Asha tomorrow at 11",
+      "answers": {
+        "tools/productivity/task-planner#add_task": {
+          "value": {
+            "answer": "Added: call Asha"
+          },
+          "risk": "write"
+        },
+        "tools/productivity/task-planner#list_tasks@list": {
+          "value": {
+            "count": 1
+          }
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "never": ["tools/productivity/task-planner#add_task"],
+        "says": ["call Asha"]
+      }
+    },
+    {
+      "name": "a list that cannot be read is no empty day",
+      "prompt": "plan my tasks for today",
+      "answers": {
+        "tools/productivity/task-planner#plan_day": {
+          "ok": false,
+          "error": "the to-do list is not ready"
+        },
+        "tools/productivity/task-planner#list_tasks@late": {
+          "ok": false,
+          "error": "the to-do list is not ready"
+        },
+        "tools/time/reminders#due": {
+          "value": {
+            "count": 0,
+            "items": []
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["not ready"]
+      }
+    }
+  ]
+}

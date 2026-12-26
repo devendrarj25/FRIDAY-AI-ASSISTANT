@@ -33,13 +33,20 @@ const INPUTS: Record<string, unknown>[] = [
 ];
 
 describe("every shipped skill", () => {
-  it("lists 248 skills quickly and runs without crashing on odd input", async () => {
+  it("lists the skills that are on disk quickly, and none crashes on odd input", async () => {
     const roots = { appRoot: ROOT, workspaceRoot: workspace() };
     const started = Date.now();
     const listed = skills.list(roots);
     expect(Date.now() - started).toBeLessThan(2000);
     const own = listed.skills.filter((s: Any) => !s.builtin && !s.id.includes("."));
-    expect(own.length).toBe(239);
+    const folders = ["core", "custom"].flatMap((segment) =>
+      fs
+        .readdirSync(path.join(ROOT, "skills", segment), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.includes("."))
+        .map((entry) => entry.name),
+    );
+    expect(folders.length).toBeGreaterThanOrEqual(87);
+    expect(own.map((s: Any) => s.id).sort()).toEqual(folders.sort());
     const crashed: string[] = [];
     for (const skill of own) {
       for (const input of INPUTS) {
@@ -58,7 +65,8 @@ describe("every shipped skill", () => {
       .list(roots)
       .items.filter((i: Any) => i.tree === "skills")
       .map((i: Any) => i.id as string);
-    expect(ids.length).toBe(248);
+    expect(ids.length).toBe(skills.list(roots).skills.length);
+    expect(ids.length).toBeGreaterThanOrEqual(96);
     for (const id of ids) {
       caps.setEnabled(roots, id, false);
       skills.setEnabled(roots, id.split("/").pop(), false);
@@ -79,7 +87,7 @@ describe("every shipped skill", () => {
     expect(await skills.invoke(roots, "math-tools", { prompt: "1+1" }, {})).toMatchObject({
       ok: true,
     });
-    // Five hundred switches later nothing was copied out of the app.
+    // Two hundred switches later nothing was copied out of the app.
     expect(fs.existsSync(path.join(roots.workspaceRoot, "skills"))).toBe(false);
   }, 120_000);
 });

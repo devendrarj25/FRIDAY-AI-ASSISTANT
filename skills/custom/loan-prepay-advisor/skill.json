@@ -1,0 +1,135 @@
+{
+  "id": "loan-prepay-advisor",
+  "kind": "instructions",
+  "name": "Loan prepay advisor",
+  "summary": "Shows what a loan prepayment really saves in India.",
+  "category": "finance",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "outstanding",
+    "rate",
+    "yearsLeft",
+    "monthsLeft",
+    "emi",
+    "lump",
+    "extraMonthly",
+    "investReturn",
+    "feePercent"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/prepay.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "outstanding": {
+        "type": "number",
+        "description": "Loan amount still open",
+        "minimum": 0
+      },
+      "rate": {
+        "type": "number",
+        "description": "Yearly interest rate in percent",
+        "minimum": 0,
+        "maximum": 60
+      },
+      "yearsLeft": {
+        "type": "number",
+        "description": "Years left",
+        "minimum": 0
+      },
+      "monthsLeft": {
+        "type": "number",
+        "description": "Months left",
+        "minimum": 0
+      },
+      "emi": {
+        "type": "number",
+        "description": "Monthly EMI",
+        "minimum": 0
+      },
+      "lump": {
+        "type": "number",
+        "description": "Extra money once",
+        "minimum": 0
+      },
+      "extraMonthly": {
+        "type": "number",
+        "description": "Extra money every month",
+        "minimum": 0
+      },
+      "investReturn": {
+        "type": "number",
+        "description": "Return a year if invested instead, percent",
+        "minimum": 0
+      },
+      "feePercent": {
+        "type": "number",
+        "description": "Prepayment charge in percent",
+        "minimum": 0
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "outstanding": 3000000,
+        "rate": 8.5,
+        "yearsLeft": 20,
+        "lump": 200000
+      },
+      "expect": {
+        "asItIs": {
+          "emi": 26034.7,
+          "months": 240
+        },
+        "keepEmi": {
+          "months": 204,
+          "saved": 756579.13
+        }
+      }
+    }
+  ],
+  "phrases": [
+    "should i prepay my loan or invest",
+    "loan prepay karu ya invest",
+    "लोन प्रीपे करूँ या निवेश",
+    "what if i prepay {amount} on my loan",
+    "loan jaldi kaise khatam karu",
+    "लोन जल्दी कैसे ख़त्म करूँ",
+    "reduce emi or tenure",
+    "emi kam karu ya tenure",
+    "ईएमआई कम करूँ या समय",
+    "part payment on home loan"
+  ],
+  "triggers": [
+    "prepay",
+    "prepayment",
+    "pre-payment",
+    "part payment",
+    "foreclose loan",
+    "loan prepay",
+    "emi or tenure",
+    "लोन प्रीपे"
+  ],
+  "evals": [
+    {
+      "ask": "home loan 30 lakh 8.5% 20 years, 2 lakh extra",
+      "expect": ["3 years earlier", "7.56 lakh saved"]
+    },
+    {
+      "ask": "loan prepay karu?",
+      "expect": ["asks for the outstanding amount"]
+    },
+    {
+      "ask": "prepay ya sip 12%",
+      "expect": ["return is no promise", "after tax"]
+    }
+  ],
+  "description": "Shows what a loan prepayment really saves in India. Compares keeping the EMI and ending earlier, lowering the EMI, paying a little more every month, and investing the money instead. Use for prepay loan or invest, home loan part payment, foreclose personal loan, reduce tenure or EMI."
+}

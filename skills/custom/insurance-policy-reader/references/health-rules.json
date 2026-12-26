@@ -1,0 +1,42 @@
+{
+  "about": "What a health policy in India may ask at most, by date.",
+  "checkedAt": "2026-12-26",
+  "rules": [
+    {
+      "topic": "pre-existing disease",
+      "from": "2024-04-01",
+      "to": null,
+      "atMost": "36 months of waiting",
+      "months": 36,
+      "source": "https://www.nivabupa.com/health-insurance-articles/latest-irdai-guidelines-on-health-insurance-you-shouldnt-ignore.html"
+    },
+    {
+      "topic": "listed diseases",
+      "from": "2024-04-01",
+      "to": null,
+      "atMost": "36 months of waiting",
+      "months": 36,
+      "source": "https://irdai.gov.in/health-dept"
+    },
+    {
+      "topic": "moratorium",
+      "from": "2024-04-01",
+      "to": null,
+      "atMost": "after 60 months without a break no claim may be refused for something not told, except proven fraud",
+      "months": 60,
+      "source": "https://www.bajajfinserv.in/insurance/moratorium-period-in-health-insurance"
+    },
+    {
+      "topic": "cashless",
+      "from": "2024-07-31",
+      "to": null,
+      "atMost": "first answer within 1 hour, final answer within 3 hours of the discharge request",
+      "source": "https://irdai.gov.in/health-dept"
+    }
+  ],
+  "complaint": [
+    "The insurer's grievance officer, in writing",
+    "Bima Bharosa: https://bimabharosa.irdai.gov.in, telephone 155255",
+    "Insurance Ombudsman of the area, free, within one year of the insurer's refusal"
+  ]
+}

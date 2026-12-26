@@ -1,0 +1,371 @@
+{
+  "schema": 2,
+  "name": "Money Keeper",
+  "version": "1.0.0",
+  "summary": "Shows where your money went, compares with last month and your limits, and notes a new expense after your yes",
+  "description": "Reads your own books on this PC: this month against the last, the biggest entries, your monthly limits, udhaar and mutual funds. It notes an expense you name after your yes and reads it back. Nothing leaves this PC and nothing is paid.",
+  "category": "finance",
+  "role": "Keeps the owner's books",
+  "goal": "The money question is answered from the owner's own books, and the entries add up to the total that is told",
+  "instructions": "Use only the owner's books. Never estimate an amount.\nTell the total, what grew most against last month, and every limit that is over.\nThis is arithmetic, not advice: never say what to buy or sell, and pay nothing.",
+  "tools": [
+    "tools/productivity/money-desk#add_expense",
+    "tools/productivity/money-desk#summary",
+    "tools/productivity/money-desk#search_entries",
+    "tools/productivity/money-desk#budget_status",
+    "tools/productivity/money-desk#udhaar_balance",
+    "tools/data/mutual-funds#holdings_value",
+    "tools/data/mutual-funds#holdings_list"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Money Keeper shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "add",
+      "use": "tools/productivity/money-desk#add_expense",
+      "title": "Note it in the books",
+      "args": {
+        "text": "{{prompt}}"
+      },
+      "when": [
+        "i spent",
+        "spent",
+        "i paid",
+        "kharch kiya",
+        "kharch kiye",
+        "kharcha hua",
+        "diye",
+        "de diye",
+        "खर्च किया",
+        "खर्च किए",
+        "खर्च हुआ",
+        "note expense",
+        "log expense"
+      ]
+    },
+    {
+      "id": "check",
+      "use": "tools/productivity/money-desk#search_entries",
+      "title": "Read it back",
+      "args": {
+        "period": "today"
+      },
+      "after": ["add"],
+      "when": [
+        "i spent",
+        "spent",
+        "i paid",
+        "kharch kiya",
+        "kharch kiye",
+        "kharcha hua",
+        "diye",
+        "de diye",
+        "खर्च किया",
+        "खर्च किए",
+        "खर्च हुआ",
+        "note expense",
+        "log expense"
+      ]
+    },
+    {
+      "id": "udhaar",
+      "use": "tools/productivity/money-desk#udhaar_balance",
+      "title": "Udhaar",
+      "when": ["udhaar", "udhar", "who owes", "owes me", "lena hai", "dena hai", "उधार", "लेना है"]
+    },
+    {
+      "id": "funds",
+      "use": "tools/data/mutual-funds#holdings_value",
+      "title": "Mutual funds",
+      "when": ["mutual fund", "mutual funds", "holdings", "sip value", "म्यूचुअल फंड", "investments"]
+    },
+    {
+      "id": "month",
+      "use": "tools/productivity/money-desk#summary",
+      "title": "This month",
+      "args": {
+        "period": "month"
+      },
+      "unless": [
+        "i spent",
+        "spent",
+        "i paid",
+        "kharch kiya",
+        "kharch kiye",
+        "kharcha hua",
+        "diye",
+        "de diye",
+        "खर्च किया",
+        "खर्च किए",
+        "खर्च हुआ",
+        "note expense",
+        "log expense",
+        "udhaar",
+        "udhar",
+        "who owes",
+        "owes me",
+        "lena hai",
+        "mutual fund",
+        "mutual funds",
+        "holdings",
+        "sip value"
+      ]
+    },
+    {
+      "id": "before",
+      "use": "tools/productivity/money-desk#summary",
+      "title": "Last month",
+      "args": {
+        "period": "last-month"
+      },
+      "unless": [
+        "i spent",
+        "spent",
+        "i paid",
+        "kharch kiya",
+        "kharch kiye",
+        "kharcha hua",
+        "diye",
+        "de diye",
+        "खर्च किया",
+        "खर्च किए",
+        "खर्च हुआ",
+        "note expense",
+        "log expense",
+        "udhaar",
+        "udhar",
+        "who owes",
+        "owes me",
+        "lena hai",
+        "mutual fund",
+        "mutual funds",
+        "holdings",
+        "sip value"
+      ]
+    },
+    {
+      "id": "entries",
+      "use": "tools/productivity/money-desk#search_entries",
+      "title": "The entries",
+      "args": {
+        "period": "month",
+        "side": "expense",
+        "limit": 50
+      },
+      "unless": [
+        "i spent",
+        "spent",
+        "i paid",
+        "kharch kiya",
+        "kharch kiye",
+        "kharcha hua",
+        "diye",
+        "de diye",
+        "खर्च किया",
+        "खर्च किए",
+        "खर्च हुआ",
+        "note expense",
+        "log expense",
+        "udhaar",
+        "udhar",
+        "who owes",
+        "owes me",
+        "lena hai",
+        "mutual fund",
+        "mutual funds",
+        "holdings",
+        "sip value"
+      ]
+    },
+    {
+      "id": "limits",
+      "use": "tools/productivity/money-desk#budget_status",
+      "title": "Your limits",
+      "unless": [
+        "i spent",
+        "spent",
+        "i paid",
+        "kharch kiya",
+        "kharch kiye",
+        "kharcha hua",
+        "diye",
+        "de diye",
+        "खर्च किया",
+        "खर्च किए",
+        "खर्च हुआ",
+        "note expense",
+        "log expense",
+        "udhaar",
+        "udhar",
+        "who owes",
+        "owes me",
+        "lena hai",
+        "mutual fund",
+        "mutual funds",
+        "holdings",
+        "sip value"
+      ]
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "check",
+      "path": "count",
+      "min": 1
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "rules",
+  "memory": {
+    "namespace": "money-keeper",
+    "keep": 20
+  },
+  "phrases": [
+    "where is my money going",
+    "explain my spending this month",
+    "compare my spending with last month",
+    "mere kharche ka poora hisab samjhao",
+    "is mahine ka kharcha samjhao",
+    "मेरे खर्चे का पूरा हिसाब समझाओ",
+    "इस महीने का खर्चा समझाओ",
+    "mera paisa kis kis cheez me ja raha hai",
+    "मेरा पैसा किस किस चीज में जा रहा है"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/markets-desk"],
+  "replaces": ["agents/system/markets-desk"],
+  "evals": [
+    {
+      "name": "explains the month",
+      "prompt": "where is my money going",
+      "answers": {
+        "tools/productivity/money-desk#summary@month": {
+          "value": {
+            "answer": "spent ₹510",
+            "expense": 510
+          }
+        },
+        "tools/productivity/money-desk#summary@before": {
+          "value": {
+            "answer": "spent ₹300"
+          }
+        },
+        "tools/productivity/money-desk#search_entries@entries": {
+          "value": {
+            "count": 2,
+            "spent": 510,
+            "answer": "2 entries, spent ₹510"
+          }
+        },
+        "tools/productivity/money-desk#budget_status": {
+          "value": {
+            "answer": "groceries over by ₹50"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/productivity/money-desk#summary",
+          "tools/productivity/money-desk#budget_status"
+        ],
+        "never": ["tools/productivity/money-desk#add_expense"],
+        "says": ["₹510", "over by ₹50"]
+      }
+    },
+    {
+      "name": "an expense waits for the yes",
+      "prompt": "I spent 450 on groceries today",
+      "answers": {
+        "tools/productivity/money-desk#add_expense": {
+          "value": {
+            "answer": "Noted"
+          },
+          "risk": "write"
+        },
+        "tools/productivity/money-desk#search_entries@check": {
+          "value": {
+            "count": 1
+          }
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "never": ["tools/productivity/money-desk#add_expense"],
+        "says": ["450"]
+      }
+    },
+    {
+      "name": "reads a new entry back",
+      "prompt": "chai pe 60 rupaye kharch kiye",
+      "answers": {
+        "tools/productivity/money-desk#add_expense": {
+          "value": {
+            "answer": "Noted: ₹60 chai"
+          },
+          "risk": "write"
+        },
+        "tools/productivity/money-desk#search_entries@check": {
+          "value": {
+            "count": 1,
+            "answer": "1 entry ₹60"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/productivity/money-desk#add_expense",
+          "tools/productivity/money-desk#search_entries"
+        ],
+        "says": ["₹60 chai"]
+      }
+    },
+    {
+      "name": "udhaar",
+      "prompt": "who owes me money, udhaar",
+      "answers": {
+        "tools/productivity/money-desk#udhaar_balance": {
+          "value": {
+            "answer": "Ravi owes you ₹500"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/money-desk#udhaar_balance"],
+        "never": ["tools/productivity/money-desk#summary"],
+        "says": ["Ravi"]
+      }
+    },
+    {
+      "name": "no entry was written",
+      "prompt": "maine 200 kharch kiye",
+      "answers": {
+        "tools/productivity/money-desk#add_expense": {
+          "value": {
+            "answer": "Noted"
+          },
+          "risk": "write"
+        },
+        "tools/productivity/money-desk#search_entries@check": {
+          "value": {
+            "count": 0
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["at least 1 expected"]
+      }
+    }
+  ]
+}

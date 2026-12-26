@@ -1,0 +1,368 @@
+{
+  "schema": 2,
+  "id": "tax-papers-folder",
+  "name": "Tax papers folder",
+  "version": "2.0.0",
+  "summary": "Looks for the papers of your tax return on this PC, says what is missing and copies what is there into one folder.",
+  "description": "Looks for the papers of your tax return on this PC, says what is missing and copies what is there into one folder.",
+  "category": "business",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["tax papers", "itr documents", "form 16"],
+  "phrases": [
+    "collect my tax papers",
+    "which papers are missing for my tax return",
+    "make a folder with my itr documents",
+    "itr ke kagaz ikattha karo",
+    "tax return ke kaun se papers missing hain",
+    "tax ke saare papers ek folder me rakho",
+    "आईटीआर के कागज़ इकट्ठा करो",
+    "टैक्स रिटर्न के कौन से कागज़ नहीं हैं",
+    "टैक्स के सारे कागज़ एक फोल्डर में रखो"
+  ],
+  "aliases": ["workflows/saved/tax-season-filename-pass"],
+  "example": "Form 16 found, AIS missing.",
+  "inputs": [
+    {
+      "name": "year",
+      "label": "Year the papers are for",
+      "type": "text",
+      "default": "{{now.year}}",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "yearly on 1 april"
+    },
+    {
+      "kind": "schedule",
+      "when": "yearly on 1 june"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "salary",
+      "label": "Look for: salary paper",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "form 16",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "ais",
+      "label": "Look for: AIS statement",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "AIS",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "interest",
+      "label": "Look for: bank interest",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "interest certificate",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "insurance",
+      "label": "Look for: insurance premium",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "premium receipt",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "rent",
+      "label": "Look for: rent receipt",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "rent receipt",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "invest",
+      "label": "Look for: investment proof",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "capital gain",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "list",
+      "label": "Show the checklist",
+      "kind": "notify",
+      "title": "Tax papers {{input.year}}",
+      "text": "Salary paper: {{steps.salary.files.0.name || \"missing\"}}\nAIS (from incometax.gov.in): {{steps.ais.files.0.name || \"missing\"}}\nBank interest: {{steps.interest.files.0.name || \"missing\"}}\nInsurance: {{steps.insurance.files.0.name || \"missing\"}}\nRent receipts: {{steps.rent.files.0.name || \"missing\"}}\nCapital gains: {{steps.invest.files.0.name || \"missing\"}}\nFound by their names only: look whether each is the right year.",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "any",
+      "label": "Was anything found?",
+      "kind": "branch",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.salary.files.0.path}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.ais.files.0.path}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.interest.files.0.path}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.insurance.files.0.path}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.rent.files.0.path}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.invest.files.0.path}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "ok",
+          "label": "Copy them",
+          "kind": "ask",
+          "question": "Copy the papers that were found into “Tax papers {{input.year}}”? The originals stay where they are.",
+          "ref": "ask",
+          "risk": "safe"
+        },
+        {
+          "id": "yes",
+          "label": "Did you say yes?",
+          "kind": "branch",
+          "if": {
+            "value": "{{steps.ok.answer}}",
+            "op": "yes"
+          },
+          "then": [
+            {
+              "id": "dir",
+              "label": "Make the folder",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "mkdir",
+              "args": {
+                "path": "Tax papers {{input.year}}"
+              },
+              "risk": "write",
+              "undo": "Delete the empty folder.",
+              "onError": "stop"
+            },
+            {
+              "id": "c_salary",
+              "label": "Copy the salary paper",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "copy",
+              "args": {
+                "from": "{{steps.salary.files.0.path}}",
+                "to": "Tax papers {{input.year}}/{{steps.salary.files.0.name}}"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.salary.files.0.path}}",
+                "op": "not-empty"
+              },
+              "onError": "continue",
+              "undo": "Delete the copy.",
+              "undoStep": {
+                "ref": "tools/filesystem/files",
+                "action": "delete",
+                "args": {
+                  "path": "Tax papers {{input.year}}/{{steps.salary.files.0.name}}"
+                }
+              }
+            },
+            {
+              "id": "c_ais",
+              "label": "Copy the AIS paper",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "copy",
+              "args": {
+                "from": "{{steps.ais.files.0.path}}",
+                "to": "Tax papers {{input.year}}/{{steps.ais.files.0.name}}"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.ais.files.0.path}}",
+                "op": "not-empty"
+              },
+              "onError": "continue",
+              "undo": "Delete the copy.",
+              "undoStep": {
+                "ref": "tools/filesystem/files",
+                "action": "delete",
+                "args": {
+                  "path": "Tax papers {{input.year}}/{{steps.ais.files.0.name}}"
+                }
+              }
+            },
+            {
+              "id": "c_interest",
+              "label": "Copy the interest paper",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "copy",
+              "args": {
+                "from": "{{steps.interest.files.0.path}}",
+                "to": "Tax papers {{input.year}}/{{steps.interest.files.0.name}}"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.interest.files.0.path}}",
+                "op": "not-empty"
+              },
+              "onError": "continue",
+              "undo": "Delete the copy.",
+              "undoStep": {
+                "ref": "tools/filesystem/files",
+                "action": "delete",
+                "args": {
+                  "path": "Tax papers {{input.year}}/{{steps.interest.files.0.name}}"
+                }
+              }
+            },
+            {
+              "id": "c_insurance",
+              "label": "Copy the insurance paper",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "copy",
+              "args": {
+                "from": "{{steps.insurance.files.0.path}}",
+                "to": "Tax papers {{input.year}}/{{steps.insurance.files.0.name}}"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.insurance.files.0.path}}",
+                "op": "not-empty"
+              },
+              "onError": "continue",
+              "undo": "Delete the copy.",
+              "undoStep": {
+                "ref": "tools/filesystem/files",
+                "action": "delete",
+                "args": {
+                  "path": "Tax papers {{input.year}}/{{steps.insurance.files.0.name}}"
+                }
+              }
+            },
+            {
+              "id": "c_rent",
+              "label": "Copy the rent paper",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "copy",
+              "args": {
+                "from": "{{steps.rent.files.0.path}}",
+                "to": "Tax papers {{input.year}}/{{steps.rent.files.0.name}}"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.rent.files.0.path}}",
+                "op": "not-empty"
+              },
+              "onError": "continue",
+              "undo": "Delete the copy.",
+              "undoStep": {
+                "ref": "tools/filesystem/files",
+                "action": "delete",
+                "args": {
+                  "path": "Tax papers {{input.year}}/{{steps.rent.files.0.name}}"
+                }
+              }
+            },
+            {
+              "id": "c_invest",
+              "label": "Copy the investment paper",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "copy",
+              "args": {
+                "from": "{{steps.invest.files.0.path}}",
+                "to": "Tax papers {{input.year}}/{{steps.invest.files.0.name}}"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.invest.files.0.path}}",
+                "op": "not-empty"
+              },
+              "onError": "continue",
+              "undo": "Delete the copy.",
+              "undoStep": {
+                "ref": "tools/filesystem/files",
+                "action": "delete",
+                "args": {
+                  "path": "Tax papers {{input.year}}/{{steps.invest.files.0.name}}"
+                }
+              }
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Tax papers folder did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

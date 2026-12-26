@@ -4,9 +4,35 @@
 // It holds 4 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Numbers and units said in Hindi or Hinglish, in the words the tools below read. */
+const units = (text) =>
+  text
+    .replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)))
+    .replace(/(\d)\s*(?:लाख)/g, "$1 lakh")
+    .replace(/(\d)\s*(?:करोड़|करोड़)/g, "$1 crore")
+    .replace(/(\d)\s*(?:हज़ार|हज़ार|हजार|hazaa?r|hajaa?r)(?![a-z])/gi, "$1 thousand")
+    .replace(/(\d)\s*(?:प्रतिशत|फ़ीसदी|फीसदी|pratishat|feesadi)/gi, "$1%")
+    .replace(/(\d)\s*(?:सालों|साल|वर्षों|वर्ष|saal|varsh)(?![a-z])/gi, "$1 years")
+    .replace(/(\d)\s*(?:महीनों|महीने|महीना|माह|mahine|mahina|maheene)(?![a-z])/gi, "$1 months")
+    .replace(/(\d)\s*(?:दिनों|दिन|din)(?![a-z])/gi, "$1 days")
+    .replace(/(\d)\s*(?:घंटे|घंटा|ghante|ghanta)(?![a-z])/gi, "$1 hours")
+    .replace(/(\d)\s*(?:मिनट|minat)(?![a-z])/gi, "$1 minutes")
+    .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
+    .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
+    .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
+const heard = (text) =>
+  units(text)
+    .replace(/ईएमआई|\bkisht\b|किस्त/gi, "emi")
+    .replace(/एसआईपी/g, "sip")
+    .replace(/एफडी/g, "fd")
+    .replace(/\bbyaj\b|ब्याज/gi, "interest")
+    .replace(/(\d+(?:\.\d+)?)\s+ka\s+(\d+(?:\.\d+)?)\s*(?:%|percent)/gi, "$2% of $1")
+    .replace(/(\d+(?:\.\d+)?)\s+का\s+(\d+(?:\.\d+)?)\s*%/g, "$2% of $1");
+
 const PARTS = [
   {
     id: "in-emi-sip",
+    lead: /\b(?:emi|sip|lump ?sum)\b/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: in-emi-sip
@@ -177,6 +203,7 @@ const PARTS = [
   },
   {
     id: "in-fd-compound",
+    lead: /\bfd\b|fixed deposit|compound interest/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: in-fd-compound
@@ -254,6 +281,7 @@ const PARTS = [
   },
   {
     id: "in-split-bill",
+    lead: /split .*bill|bill .*split/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: in-split-bill
@@ -271,7 +299,18 @@ const PARTS = [
           .replace(/₹|\brs\b\.?|\binr\b/g, " ");
         let tip = input.tip != null ? Number(input.tip) : 0;
         let tax = input.tax != null ? Number(input.tax) : 0;
-        let people = input.people != null ? Number(input.people) : null;
+        // "Asha, Ravi and Meena" is three people; "me" is one of them.
+        const called = (list) =>
+          String(list)
+            .split(/\s*[,;&\n]\s*|\s+(?:and|aur|plus|और)\s+/i)
+            .map((name) => name.trim())
+            .filter((name) => /^\p{L}/u.test(name));
+        let names = Array.isArray(input.people)
+          ? input.people.map(String)
+          : input.people != null && !Number.isFinite(Number(input.people))
+            ? called(input.people)
+            : [];
+        let people = names.length || (input.people != null ? Number(input.people) : null);
 
         let m = new RegExp(`${NUM}\\s*%\\s*tip|tip\\s*(?:of\\s*)?${NUM}\\s*%`).exec(t);
         if (m) {
@@ -291,6 +330,18 @@ const PARTS = [
         if (m) {
           if (people == null) people = Number(m[1]);
           t = t.replace(m[0], " ");
+        }
+        if (people == null) {
+          const said =
+            /(?:among|between)\s+([^\d%.?!]+)/iu.exec(String(input?.prompt ?? "")) ??
+            /^\s*([^\d%.?!]+?)\s+(?:ke beech|me baa?nto|mein baa?nto|में बाँटो|के बीच)/iu.exec(
+              String(input?.prompt ?? "").replace(
+                /^[^\d]*[\d,.]+\s*(?:ka|का)?\s*(?:bill|बिल)?/iu,
+                "",
+              ),
+            );
+          names = said ? called(said[1].replace(/\s+with\s.*$/i, "")) : [];
+          if (names.length > 1) people = names.length;
         }
         let total = input.total != null ? Number(input.total) : null;
         if (total == null) {
@@ -318,9 +369,17 @@ const PARTS = [
           tipAmount: r2(tipAmount),
           grandTotal: r2(grand),
           people,
+          ...(names.length > 1
+            ? {
+                shares: names.map((name, at) => ({
+                  name,
+                  pays: (base + (at < extra ? 1 : 0)) / 100,
+                })),
+              }
+            : {}),
           perPerson,
           extraPaisaPayers: extra,
-          answer: `Total ₹${inr(grand)} for ${people}: ₹${inr(perPerson)} each${extra ? `, and ${extra} of you pay one paisa more so the bill adds up` : ""}.`,
+          answer: `Total ₹${inr(grand)} for ${names.length > 1 ? names.join(", ") : people}: ₹${inr(perPerson)} each${extra ? `, and ${extra} of you pay one paisa more so the bill adds up` : ""}.`,
         };
       }
 
@@ -467,10 +526,52 @@ const PARTS = [
   },
 ];
 
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/किश्त|किस्त|\bkist\b|\bkisht\b|\bmonthly instal?lment\b/gi, "emi"],
+  [/(?:लोगों|लोग|दोस्तों|दोस्त) (?:में|के बीच)/gi, "people"],
+  [/\b(?:logon|logo|log|doston|dost) (?:me|mein|ke beech)\b/gi, "people"],
+  [/बिल/gi, "bill"],
+  [/(?:बाँटो|बांटो|बाँट दो|baa?nto|baa?nt do)/gi, "split"],
+  [/लोन/gi, "loan"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "in-emi-sip": (line) => [
+    ...(/\d/.test(line.replace(/\d+(?:\.\d+)?\s*(?:%|years?|months?)/g, ""))
+      ? []
+      : [/\bsip\b/.test(line) ? "monthly" : "principal"]),
+    ...(/\d\s*(?:%|percent)/.test(line) ? [] : ["rate"]),
+    ...(/\d\s*(?:years?|months?)/.test(line) ? [] : ["years"]),
+  ],
+  "in-split-bill": (line) => (/\d/.test(line) ? ["people"] : ["total"]),
+  "in-fd-compound": (line) => [
+    ...(/\d/.test(line.replace(/\d+(?:\.\d+)?\s*(?:%|years?|months?)/g, ""))
+      ? []
+      : [/\bsip\b/.test(line) ? "monthly" : "principal"]),
+    ...(/\d\s*(?:%|percent)/.test(line) ? [] : ["rate"]),
+    ...(/\d\s*(?:years?|months?)/.test(line) ? [] : ["years"]),
+  ],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -480,10 +581,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -492,6 +602,11 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

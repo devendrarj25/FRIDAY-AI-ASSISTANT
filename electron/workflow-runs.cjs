@@ -105,6 +105,14 @@ function list(root, { id = "", limit = 20, onlyOpen = false } = {}) {
   };
 }
 
+/** Forgets the runs that are over, for "Clear history". One that still runs or waits for the owner stays. */
+function clear(root) {
+  if (!root) return 0;
+  const over = all(root).filter((run) => !open(run));
+  for (const run of over) fs.rmSync(fileOf(root, run.runId), { force: true });
+  return over.length;
+}
+
 function read(root, runId) {
   if (!root || !isRunId(runId)) return fail("That run is no longer kept.");
   const run = readFile(fileOf(root, runId));
@@ -132,4 +140,4 @@ function logRow(run) {
   };
 }
 
-module.exports = { DIR, KEEP, KEEP_MS, isRunId, save, list, read, logRow };
+module.exports = { DIR, KEEP, KEEP_MS, isRunId, save, list, read, clear, logRow };

@@ -4,6 +4,37 @@
 // It holds 4 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Numbers and units said in Hindi or Hinglish, in the words the tools below read. */
+const units = (text) =>
+  text
+    .replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)))
+    .replace(/(\d)\s*(?:लाख)/g, "$1 lakh")
+    .replace(/(\d)\s*(?:करोड़|करोड़)/g, "$1 crore")
+    .replace(/(\d)\s*(?:हज़ार|हज़ार|हजार|hazaa?r|hajaa?r)(?![a-z])/gi, "$1 thousand")
+    .replace(/(\d)\s*(?:प्रतिशत|फ़ीसदी|फीसदी|pratishat|feesadi)/gi, "$1%")
+    .replace(/(\d)\s*(?:सालों|साल|वर्षों|वर्ष|saal|varsh)(?![a-z])/gi, "$1 years")
+    .replace(/(\d)\s*(?:महीनों|महीने|महीना|माह|mahine|mahina|maheene)(?![a-z])/gi, "$1 months")
+    .replace(/(\d)\s*(?:दिनों|दिन|din)(?![a-z])/gi, "$1 days")
+    .replace(/(\d)\s*(?:घंटे|घंटा|ghante|ghanta)(?![a-z])/gi, "$1 hours")
+    .replace(/(\d)\s*(?:मिनट|minat)(?![a-z])/gi, "$1 minutes")
+    .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
+    .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
+    .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
+const heard = (text) =>
+  units(text)
+    .replace(/मील/g, "miles")
+    .replace(/फ़ुट|फुट|फ़ीट|फीट/g, "feet")
+    .replace(/इंच/g, "inches")
+    .replace(/(?<=\d\s?)(?:मीटर)/g, " m")
+    .replace(/पाउंड/g, "pounds")
+    .replace(/एकड़/g, "acre")
+    // "5 km me kitne miles", "5 km kitne miles hote hain", "5 km को miles में बदलो"
+    .replace(
+      /(\d\s*[a-z°²³]+)\s+(?:(?:me|mein|में|=)\s+)?(?:kitn[aei]|कितने|कितना|कितनी)\s+([a-z°²³]+)/i,
+      "$1 to $2",
+    )
+    .replace(/(\d\s*[a-z°²³]+)\s+(?:ko|को)\s+([a-z°²³]+)\s*(?:me|mein|में)/i, "$1 to $2");
+
 const PARTS = [
   {
     id: "ops-unit-convert",
@@ -38,6 +69,10 @@ const PARTS = [
         floz: ["volume", 0.0295735295625, ["floz", "fluidounce"]],
         tbsp: ["volume", 0.01478676478125, ["tbsp", "tablespoon"]],
         tsp: ["volume", 0.00492892159375, ["tsp", "teaspoon"]],
+        pint: ["volume", 0.473176473, ["pint"]],
+        m3: ["volume", 1000, ["m3", "m³", "cum", "cubicmeter", "cubicmetre"]],
+        ft3: ["volume", 28.316846592, ["ft3", "ft³", "cft", "cubicfoot", "cubicfeet"]],
+        yd3: ["volume", 764.554857984, ["yd3", "yd³", "cubicyard"]],
         sqm: ["area", 1, ["sqm", "squaremeter", "squaremetre", "m2", "m²"]],
         sqft: ["area", 0.09290304, ["sqft", "squarefeet", "squarefoot", "ft2", "ft²"]],
         sqyd: ["area", 0.83612736, ["sqyd", "squareyard"]],
@@ -72,7 +107,7 @@ const PARTS = [
       async function run(input = {}) {
         const text = String(input?.prompt ?? input?.text ?? "").toLowerCase();
         const m =
-          /(-?\d+(?:\.\d+)?)\s*([a-z°²/]+(?:\s[a-z°²/]+){0,2}?)\s+(?:to|in|into|se|mein)\s+([a-z°²/]+(?:\s[a-z°²/]+){0,2})/.exec(
+          /(-?\d+(?:\.\d+)?)\s*([a-z°²³/]+[23]?(?:\s[a-z°²³/]+){0,2}?)\s+(?:to|in|into|se|mein|me)\s+([a-z°²³/]+[23]?(?:\s[a-z°²³/]+){0,2})/.exec(
             text,
           );
         const value = input.value != null ? Number(input.value) : m ? Number(m[1]) : NaN;
@@ -166,6 +201,7 @@ const PARTS = [
   },
   {
     id: "ops-download-time",
+    lead: /download .*(?:time|how long|kitn[aei]|कितन)|(?:time|how long).* download/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: ops-download-time
@@ -381,12 +417,56 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "con-unit-convert",
+    only: true,
+    run: (input) => partOf("ops-unit-convert").run(input),
+  },
+  {
+    id: "hom-unit-kitchen",
+    only: true,
+    run: (input) =>
+      partOf("ops-unit-convert").run({
+        ...input,
+        // In the kitchen an ounce is a measure of volume.
+        ...(input.from === "oz" ? { from: "floz" } : {}),
+        ...(input.to === "oz" ? { to: "floz" } : {}),
+      }),
+  },
 ];
+
+const partOf = (id) => PARTS.find((part) => part.id === id);
+
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/एकड़/gi, "acre"],
+  [/हेक्टेयर/gi, "hectare"],
+  [/\bhow many ([a-z]+)(?: are there)? in (?:a |an )?(\d[\d.,]*)\s*([a-z]+)/gi, "$2 $3 to $1"],
+  [/(\d[\d.]*\s*[a-z]+)\s+को\s+([a-z]+)\s*में.*/gi, "$1 to $2"],
+  [/डाउनलोड/gi, "download"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "ops-download-time": (line) => (/\d\s*(?:[kmgt]i?b|bytes?)\b/.test(line) ? ["speed"] : ["size"]),
+};
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -396,10 +476,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -408,6 +497,11 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id]?.(prompt) ?? []);
+      const needsInput = r?.needsInput ?? lacks;
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

@@ -1,77 +1,137 @@
 {
+  "schema": 2,
   "id": "weekly-life-review",
-  "name": "Weekly life-review chain",
-  "version": "1.0.0",
-  "description": "Sunday close: upcoming ICS titles, overdue dated files, git dirty names, disk hotspot, desk notes, Slack digest only if connected, then a local weekly status. Nothing is posted to the web.",
-  "category": "office",
-  "risk": "safe",
+  "name": "My week in review",
+  "version": "2.0.0",
+  "summary": "Wins, slips, money and the screen of next week, kept as a note.",
+  "description": "Wins, slips, money and the screen of next week, kept as a note.",
+  "category": "daily",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "weekly Sunday 17:00",
   "author": "FRIDAY library",
+  "keywords": ["weekly review", "week summary"],
+  "phrases": [
+    "do my weekly review",
+    "how was my week",
+    "write the review of my week as a note",
+    "mere hafte ka review note bana do",
+    "mera hafta kaisa raha",
+    "hafte ki jeet aur galtiyan batao",
+    "मेरे हफ्ते का रिव्यू नोट बना दो",
+    "मेरा हफ्ता कैसा रहा",
+    "इस हफ्ते क्या अच्छा हुआ क्या छूटा"
+  ],
+  "aliases": ["workflows/saved/weekly-status-rollup", "workflows/saved/incident-self-health-week"],
+  "example": "5 done, 2 slipped, spent 8,200 rupees, Monday is a holiday.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every sunday 6pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Read upcoming .ics event titles",
-      "kind": "agent",
-      "ref": "agents/core/ics-upcoming-events",
-      "risk": "safe"
+      "id": "week",
+      "label": "Tasks of the week",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "week_review",
+      "args": {
+        "week": "this"
+      },
+      "risk": "safe",
+      "onError": "stop"
     },
     {
-      "id": "s2",
-      "label": "Flag overdue dated filenames",
-      "kind": "agent",
-      "ref": "agents/core/overdue-dated-filename-scanner",
-      "risk": "safe"
+      "id": "money",
+      "label": "Money of the week",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "summary",
+      "args": {
+        "period": "week"
+      },
+      "risk": "safe",
+      "onError": "continue"
     },
     {
-      "id": "s3",
-      "label": "Scan git dirty files (names only)",
-      "kind": "agent",
-      "ref": "agents/core/git-dirty-scanner",
-      "risk": "safe"
+      "id": "holidays",
+      "label": "Next holidays",
+      "kind": "tool",
+      "ref": "tools/time/holidays",
+      "action": "next",
+      "args": {
+        "count": 2
+      },
+      "risk": "safe",
+      "onError": "continue"
     },
     {
-      "id": "s4",
-      "label": "Measure workspace disk hotspot",
-      "kind": "agent",
-      "ref": "agents/core/disk-hotspot-walker",
-      "risk": "safe"
+      "id": "reminders",
+      "label": "Open reminders",
+      "kind": "tool",
+      "ref": "tools/time/reminders",
+      "action": "list",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
     },
     {
-      "id": "s5",
-      "label": "Word-count desk notes",
-      "kind": "agent",
-      "ref": "agents/core/text-notes-wordcount",
-      "risk": "safe"
-    },
-    {
-      "id": "s6",
-      "label": "Slack digest if connected",
+      "id": "calendar",
+      "label": "Coming events",
       "kind": "connector",
-      "ref": "slack",
+      "ref": "google-calendar",
+      "action": "upcoming",
+      "args": {},
+      "optional": true,
+      "onError": "continue",
       "risk": "safe"
     },
     {
-      "id": "s7",
-      "label": "Harvest TODO comments",
-      "kind": "agent",
-      "ref": "agents/core/workspace-todo-scanner",
+      "id": "tell",
+      "label": "Show the week",
+      "kind": "notify",
+      "title": "Your week",
+      "text": "{{steps.week.answer}}\nNext holiday: {{steps.holidays.answer || \"not known\"}}",
+      "ref": "notify",
       "risk": "safe"
     },
     {
-      "id": "s8",
-      "label": "Draft a weekly status blurb",
-      "kind": "skill",
-      "ref": "skills/custom/com-status-update",
+      "id": "review",
+      "label": "Write the review",
+      "kind": "brain",
+      "prompt": "Write a weekly review: wins, slips, money, what next week holds, and three priorities taken from the open tasks. At most twelve short lines. Use only what is in the data.",
+      "data": "Tasks: {{steps.week.answer}}\nMoney: {{steps.money.answer || \"nothing in the books\"}}\nReminders open: {{steps.reminders.count || \"none\"}}\nComing events: {{steps.calendar || \"calendar not connected\"}}\nHolidays: {{steps.holidays.answer || \"not known\"}}",
+      "private": true,
+      "ref": "brain",
       "risk": "safe"
     },
     {
-      "id": "s9",
-      "label": "Keep the review local — no web post",
-      "kind": "note",
-      "ref": "weekly-review",
+      "id": "note",
+      "label": "Keep it as a note",
+      "kind": "tool",
+      "ref": "tools/productivity/notes-memory",
+      "action": "note_add",
+      "args": {
+        "title": "Week review {{now.date}}",
+        "text": "{{steps.review.text}}"
+      },
+      "risk": "write",
+      "undo": "Delete the note “Week review” of that day.",
+      "onError": "stop"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "My week in review did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

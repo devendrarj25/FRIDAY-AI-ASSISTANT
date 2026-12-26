@@ -9,6 +9,7 @@ const EMPTY = {
   done: {},
   asks: {},
   sources: {},
+  notices: {},
   last: null,
   call: false,
   away: false,
@@ -274,17 +275,33 @@ module.exports = {
         }))
         .sort((a, b) => b.failed + b.finished - a.failed - a.finished)
         .slice(0, 20);
+      const notices = Object.entries(state.notices)
+        .map(([source, row]) => ({ source, shown: row.shown, closedUnread: row.closed }))
+        .sort((a, b) => b.shown - a.shown)
+        .slice(0, 20);
+      const spoken = notices
+        .slice(0, 8)
+        .map(
+          (row) =>
+            `- ${row.source}: ${plural(row.shown, "notice")}${row.closedUnread ? `, ${row.closedUnread} closed unread` : ""}`,
+        );
+      const heard = spoken.length
+        ? ["My own notices, by the part of me that sent them:", ...spoken]
+        : [];
       return {
         ok: true,
         sources: rows,
-        answer: rows.length
-          ? rows
-              .map(
-                (row) =>
-                  `- ${row.name}: ${row.failed} failed, ${row.finished} finished${row.muted ? " (muted)" : row.onlySundays ? " (Sundays only)" : ""}`,
-              )
-              .join("\n")
-          : "No source made a sound yet.",
+        notices,
+        answer:
+          rows.length || heard.length
+            ? [
+                ...rows.map(
+                  (row) =>
+                    `- ${row.name}: ${row.failed} failed, ${row.finished} finished${row.muted ? " (muted)" : row.onlySundays ? " (Sundays only)" : ""}`,
+                ),
+                ...heard,
+              ].join("\n")
+            : "No source made a sound yet.",
       };
     });
     const setMute =
@@ -369,6 +386,19 @@ module.exports = {
         else delete state.asks[id];
       }
       state.asks = trim(state.asks, 20);
+    }),
+  // FRIDAY's own notices are only counted: which part of her speaks, and which notices he closes unread.
+  "on-notice": (payload, ctx) =>
+    change(ctx, (state) => {
+      for (const row of payload.batch || [payload]) {
+        const source = String(row.source || "").slice(0, 60);
+        if (!source) continue;
+        const kept = state.notices[source] || { shown: 0, closed: 0 };
+        if (row.outcome === "shown") kept.shown += 1;
+        if (row.outcome === "dismissed") kept.closed += 1;
+        state.notices[source] = { ...kept, at: row.at || Date.now() };
+      }
+      state.notices = trim(state.notices);
     }),
   "on-meeting-start": (_payload, ctx) =>
     change(ctx, (state) => {

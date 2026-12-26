@@ -1,0 +1,195 @@
+{
+  "id": "wellbeing-planner",
+  "name": "Wellbeing planner",
+  "summary": "Sleep, water, breaks, stretching, a training week, food labels, logs and a first aid box",
+  "category": "health",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["part", "hours", "target", "kg", "minutes", "days", "text", "prompt"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "private": true,
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "part": {
+        "type": "string",
+        "enum": [
+          "sleep",
+          "water",
+          "breaks",
+          "stretch",
+          "training",
+          "food-label",
+          "habits",
+          "symptoms",
+          "vaccines",
+          "first-aid"
+        ],
+        "description": "Pick one tool by name; left out, the words decide"
+      },
+      "hours": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "description": "Hours slept per night"
+      },
+      "target": {
+        "type": "number",
+        "description": "Hours wanted per night"
+      },
+      "kg": {
+        "type": "number",
+        "description": "Body weight in kg"
+      },
+      "minutes": {
+        "type": "number",
+        "description": "Minutes"
+      },
+      "days": {
+        "type": "number",
+        "description": "Training days a week"
+      },
+      "text": {
+        "type": "string",
+        "description": "Label, habits or entries as text"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The request in your own words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "sleep 6, 7, 5.5, 8, 6"
+      },
+      "expect": {
+        "debt": 7.5,
+        "average": 6.5
+      }
+    },
+    {
+      "input": {
+        "prompt": "how much water should i drink at 70 kg"
+      },
+      "expect": {
+        "litres": 2.45,
+        "glasses": 10
+      }
+    },
+    {
+      "input": {
+        "prompt": "food label: energy 480 kcal, protein 7 g, sugar 24 g, fat 20 g, sodium 650 mg"
+      },
+      "expect": {
+        "high": ["sugar", "fat", "sodium"]
+      }
+    }
+  ],
+  "phrases": [
+    "how much sleep debt do i have",
+    "{weight} vajan par kitna paani piyu",
+    "{weight} वज़न पर कितना पानी पियूँ",
+    "how much water should i drink at {weight}",
+    "subah {time} uthna hai kab soun",
+    "हफ़्ते के {days} दिन का वर्कआउट प्लान बनाओ",
+    "make a workout plan for {days} days",
+    "ghar ki first aid kit me kya rakhu",
+    "घर की फर्स्ट एड किट में क्या रखूँ",
+    "give me a {minutes} minute stretch"
+  ],
+  "triggers": [
+    "sleep debt",
+    "workout split",
+    "workout plan",
+    "stretch sequence",
+    "stretching routine",
+    "screen break",
+    "eye break",
+    "20-20-20",
+    "food label",
+    "nutrition label",
+    "habit grid",
+    "habit tracker grid",
+    "symptom log",
+    "vaccine record",
+    "first aid kit",
+    "hydration plan",
+    "फर्स्ट एड किट",
+    "वर्कआउट प्लान"
+  ],
+  "aliases": [
+    "skills/custom/hlt-first-aid-kit",
+    "skills/custom/hlt-food-label",
+    "skills/custom/hlt-habit-tracker",
+    "skills/custom/hlt-hydration-plan",
+    "skills/custom/hlt-screen-break",
+    "skills/custom/hlt-sleep-debt",
+    "skills/custom/hlt-stretch-flow",
+    "skills/custom/hlt-symptom-log",
+    "skills/custom/hlt-vaccine-record",
+    "skills/custom/hlt-workout-split"
+  ],
+  "replaces": [
+    "skills/custom/hlt-first-aid-kit",
+    "skills/custom/hlt-food-label",
+    "skills/custom/hlt-habit-tracker",
+    "skills/custom/hlt-hydration-plan",
+    "skills/custom/hlt-screen-break",
+    "skills/custom/hlt-sleep-debt",
+    "skills/custom/hlt-stretch-flow",
+    "skills/custom/hlt-symptom-log",
+    "skills/custom/hlt-vaccine-record",
+    "skills/custom/hlt-workout-split"
+  ],
+  "parts": [
+    {
+      "id": "hlt-first-aid-kit",
+      "name": "First-aid kit checklist"
+    },
+    {
+      "id": "hlt-food-label",
+      "name": "Food-label decode"
+    },
+    {
+      "id": "hlt-habit-tracker",
+      "name": "Habit tracker grid"
+    },
+    {
+      "id": "hlt-hydration-plan",
+      "name": "Hydration reminder math"
+    },
+    {
+      "id": "hlt-screen-break",
+      "name": "Screen-break schedule"
+    },
+    {
+      "id": "hlt-sleep-debt",
+      "name": "Sleep-debt sketch"
+    },
+    {
+      "id": "hlt-stretch-flow",
+      "name": "Stretch sequence"
+    },
+    {
+      "id": "hlt-symptom-log",
+      "name": "Symptom log template"
+    },
+    {
+      "id": "hlt-vaccine-record",
+      "name": "Vaccine record template"
+    },
+    {
+      "id": "hlt-workout-split",
+      "name": "Workout split template"
+    }
+  ],
+  "description": "Plans everyday health: hours of sleep that are missing and when to go to bed, water by weight, eye and walking breaks, a timed stretch, a training week, what a food label is high in, a habit grid, a symptom log for the doctor, a vaccine record and a first aid box. Signs of an emergency are answered first with 112 and 108. General guidance, no diagnosis; what is said stays on this PC."
+}

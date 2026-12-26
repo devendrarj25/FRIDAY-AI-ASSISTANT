@@ -71,7 +71,20 @@ const MB: Record<string, number> = {
 /** The agent's names (its name, its id's last part, its aliases) taken out, and the facts in what is left. */
 export function readRequest(prompt: string, names: readonly string[]): AgentRequest {
   const text = withoutOrder(prompt, names);
-  const read = extractArgs(text, PARAMS, { strict: true });
+  // An age or a size behind a folder ("in D:\\Work older than 30 days") is read by itself, below.
+  const places = text
+    .replace(
+      new RegExp(
+        `(?:\\b(?:and|which|that|are|jo)\\s+)*(?:older|bigger|larger|over|more|above)\\s+(?:than\\s+)?${AGE.source}`,
+        "giu",
+      ),
+      " ",
+    )
+    .replace(
+      new RegExp(`(?:older|bigger|larger|over|more|above)\\s+(?:than\\s+)?${SIZE.source}`, "giu"),
+      " ",
+    );
+  const read = extractArgs(places, PARAMS, { strict: true });
   const input: AgentInput = {};
   if (typeof read["folder"] === "string" && read["folder"].trim()) input.folder = read["folder"];
   const age = AGE.exec(text);

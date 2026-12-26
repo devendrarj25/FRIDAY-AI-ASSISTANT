@@ -1,0 +1,274 @@
+{
+  "schema": 2,
+  "name": "Creator Producer",
+  "version": "1.0.0",
+  "summary": "Checks a video for upload and makes captions, a cut without silences, a vertical clip or thumbnail frames after your yes",
+  "description": "Takes a video you name: length, size, loudness, black frames and quiet parts. On request it writes subtitles from the speech on this PC, cuts silences, makes a vertical clip, saves the best frames for a thumbnail or drafts chapters. Your original is never changed and nothing is uploaded.",
+  "category": "media",
+  "role": "Prepares a video for publishing",
+  "goal": "The video is checked against what the platform asks, and each new file was made beside the untouched original",
+  "instructions": "Check first; name what the platform would refuse or show badly.\nMake only what was asked. Every new file stands beside the original.\nUpload nothing.",
+  "tools": [
+    "tools/media/av-studio#info",
+    "tools/media/av-studio#loudness",
+    "tools/media/creator-kit#upload_check",
+    "tools/media/creator-kit#find_silence",
+    "tools/media/creator-kit#cut_silence",
+    "tools/media/av-studio#subtitles",
+    "tools/media/creator-kit#captions_style",
+    "tools/media/creator-kit#vertical_clip",
+    "tools/media/creator-kit#best_frames",
+    "tools/media/creator-kit#chapters",
+    "tools/media/image-studio#thumbnail"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Creator Producer shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "info",
+      "use": "tools/media/av-studio#info",
+      "title": "The video",
+      "args": {
+        "path": "{{input.folder}}"
+      }
+    },
+    {
+      "id": "quiet",
+      "use": "tools/media/creator-kit#find_silence",
+      "title": "Quiet parts",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["info"],
+      "when": ["silence", "silences", "pauses", "khamoshi", "सन्नाटा", "चुप्पी", "cut the quiet"]
+    },
+    {
+      "id": "cut",
+      "use": "tools/media/creator-kit#cut_silence",
+      "title": "Cut the silences",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["quiet"],
+      "when": ["silence", "silences", "pauses", "khamoshi", "सन्नाटा", "चुप्पी", "cut the quiet"]
+    },
+    {
+      "id": "cutinfo",
+      "use": "tools/media/av-studio#info",
+      "title": "The cut video",
+      "args": {
+        "path": "{{steps.cut.file || steps.cut.out || steps.cut.path}}"
+      },
+      "after": ["cut"],
+      "when": ["silence", "silences", "pauses", "khamoshi", "सन्नाटा", "चुप्पी", "cut the quiet"]
+    },
+    {
+      "id": "captions",
+      "use": "tools/media/av-studio#subtitles",
+      "title": "Write the subtitles",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["info"],
+      "when": ["caption", "captions", "subtitle", "subtitles", "कैप्शन", "सबटाइटल"]
+    },
+    {
+      "id": "clip",
+      "use": "tools/media/creator-kit#vertical_clip",
+      "title": "Make the vertical clip",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["info"],
+      "when": ["short", "shorts", "reel", "reels", "vertical", "status", "रील", "शॉर्ट"]
+    },
+    {
+      "id": "frames",
+      "use": "tools/media/creator-kit#best_frames",
+      "title": "Save the best frames",
+      "args": {
+        "path": "{{input.folder}}",
+        "count": 4
+      },
+      "after": ["info"],
+      "when": ["thumbnail", "thumbnails", "thumb", "थंबनेल"]
+    },
+    {
+      "id": "chapters",
+      "use": "tools/media/creator-kit#chapters",
+      "title": "Chapters",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["info"],
+      "when": ["chapter", "chapters", "चैप्टर"]
+    },
+    {
+      "id": "check",
+      "use": "tools/media/creator-kit#upload_check",
+      "title": "Ready to upload?",
+      "args": {
+        "path": "{{input.folder}}",
+        "target": "youtube"
+      },
+      "after": ["info"],
+      "unless": [
+        "silence",
+        "silences",
+        "pauses",
+        "khamoshi",
+        "सन्नाटा",
+        "चुप्पी",
+        "cut the quiet",
+        "caption",
+        "captions",
+        "subtitle",
+        "subtitles",
+        "कैप्शन",
+        "सबटाइटल",
+        "thumbnail",
+        "thumbnails",
+        "thumb",
+        "थंबनेल",
+        "chapter",
+        "chapters",
+        "चैप्टर"
+      ]
+    }
+  ],
+  "done": [
+    {
+      "type": "ok",
+      "step": "info"
+    }
+  ],
+  "budget": {
+    "steps": 8,
+    "minutes": 30,
+    "modelCalls": 4
+  },
+  "check": "rules",
+  "memory": {
+    "namespace": "creator-producer",
+    "keep": 20
+  },
+  "folders": {
+    "ask": true
+  },
+  "phrases": [
+    "get my video ready to upload {file}",
+    "prepare the video {file} for youtube",
+    "{file} video ko upload ke liye taiyaar karo",
+    "youtube ke liye {file} taiyaar karo",
+    "{file} वीडियो को अपलोड के लिए तैयार करो",
+    "यूट्यूब के लिए {file} तैयार करो",
+    "check my video {file} before i upload it",
+    "{file} video upload se pehle check karo",
+    "{file} वीडियो अपलोड से पहले जांचो"
+  ],
+  "triggers": [],
+  "aliases": [],
+  "evals": [
+    {
+      "name": "checks a video",
+      "prompt": "get my video ready to upload D:\\v\\site.mp4",
+      "answers": {
+        "tools/media/av-studio#info": {
+          "value": {
+            "summary": "3 min 20 s, 1080p"
+          }
+        },
+        "tools/media/creator-kit#upload_check": {
+          "value": {
+            "summary": "Loudness is too low"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/media/av-studio#info", "tools/media/creator-kit#upload_check"],
+        "never": ["tools/media/creator-kit#cut_silence"],
+        "says": ["too low"]
+      }
+    },
+    {
+      "name": "asks which video",
+      "prompt": "get my video ready to upload",
+      "answers": {},
+      "expect": {
+        "status": "waiting",
+        "never": ["tools/media/av-studio#info"]
+      }
+    },
+    {
+      "name": "a cut waits for the yes",
+      "prompt": "cut the silences out of D:\\v\\site.mp4",
+      "answers": {
+        "tools/media/av-studio#info@info": {
+          "value": {
+            "summary": "3 min"
+          }
+        },
+        "tools/media/creator-kit#find_silence": {
+          "value": {
+            "count": 4,
+            "summary": "4 quiet parts"
+          }
+        },
+        "tools/media/creator-kit#cut_silence": {
+          "value": {},
+          "risk": "write"
+        },
+        "tools/media/av-studio#info@cutinfo": {
+          "value": {}
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "uses": ["tools/media/creator-kit#find_silence"],
+        "never": ["tools/media/creator-kit#cut_silence"],
+        "says": ["site.mp4"]
+      }
+    },
+    {
+      "name": "captions",
+      "prompt": "write subtitles for D:\\v\\site.mp4",
+      "answers": {
+        "tools/media/av-studio#info": {
+          "value": {
+            "summary": "3 min"
+          }
+        },
+        "tools/media/av-studio#subtitles": {
+          "value": {
+            "summary": "site.srt, 42 lines"
+          },
+          "risk": "write"
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/media/av-studio#subtitles"],
+        "says": ["42 lines"]
+      }
+    },
+    {
+      "name": "no video",
+      "prompt": "prepare the video D:\\v\\none.mp4 for youtube",
+      "answers": {
+        "tools/media/av-studio#info": {
+          "ok": false,
+          "error": "There is no file none.mp4."
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "never": ["tools/media/creator-kit#upload_check"],
+        "says": ["no file none.mp4"]
+      }
+    }
+  ]
+}

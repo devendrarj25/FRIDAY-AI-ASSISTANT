@@ -1,0 +1,102 @@
+{
+  "id": "consumer-complaint",
+  "kind": "instructions",
+  "name": "Consumer complaint",
+  "summary": "Builds an Indian consumer complaint step by step with dates.",
+  "category": "law",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["paid", "day", "company", "issue"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/plan.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "paid": {
+        "type": "number",
+        "description": "Amount paid",
+        "minimum": 0
+      },
+      "day": {
+        "type": "string",
+        "description": "Day of the purchase or refusal"
+      },
+      "company": {
+        "type": "string",
+        "description": "Company or shop"
+      },
+      "issue": {
+        "type": "string",
+        "description": "What went wrong, in few words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "paid": 45000,
+        "day": "2026-09-10",
+        "company": "Shop",
+        "issue": "defective goods",
+        "today": "2026-12-26"
+      },
+      "expect": {
+        "commission": "District Commission",
+        "fee": 0,
+        "lastDay": "2028-09-10"
+      }
+    },
+    {
+      "input": {
+        "paid": 700000,
+        "day": "2026-09-10",
+        "today": "2026-12-26"
+      },
+      "expect": {
+        "fee": 200
+      }
+    }
+  ],
+  "phrases": [
+    "file a consumer complaint against {company}",
+    "company refund nahi de rahi",
+    "कंपनी रिफंड नहीं दे रही",
+    "they are not giving my refund",
+    "refund nahi de rahe complaint karni hai",
+    "उपभोक्ता शिकायत लिखो",
+    "complaint for a defective product",
+    "kharab saman ki shikayat karni hai",
+    "ख़राब सामान की शिकायत करनी है"
+  ],
+  "triggers": [
+    "consumer complaint",
+    "consumer court",
+    "consumer forum",
+    "refund nahi",
+    "not giving refund",
+    "e-jagriti",
+    "उपभोक्ता शिकायत",
+    "रिफंड नहीं"
+  ],
+  "evals": [
+    {
+      "ask": "fridge kharab nikla 45000, refund nahi de rahe",
+      "expect": ["letter with 15 days", "1915", "District Commission, no fee"]
+    },
+    {
+      "ask": "bank ne charge kaat liya",
+      "expect": ["RBI ombudsman instead"]
+    },
+    {
+      "ask": "bought to resell",
+      "expect": ["no consumer case"]
+    }
+  ],
+  "description": "Builds an Indian consumer complaint step by step with dates. Letter to the company, National Consumer Helpline 1915, then the right commission on e-Jagriti with fee and last day. Use for refund not given, defective product, not delivered, service refused, complaint against a shop, seller, airline or builder.",
+  "allowedTools": ["tools/documents/documents#make", "tools/time/reminders#add"]
+}

@@ -1,0 +1,478 @@
+{
+  "schema": 2,
+  "name": "job-board",
+  "title": "Job Board",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "work",
+  "icon": "list-checks",
+  "summary": "Every application in one table: stage, next step, who to ask, and whether your CV fits the advert.",
+  "description": "Keeps each application with its stage, the next step and its day, and says which ones have been quiet too long. It compares your CV with an advert and names the words that are missing, writes a short follow-up in English, Hinglish or Hindi for you to send, and puts the next step into your tasks. It applies nowhere and sends nothing.",
+  "permissions": ["fs.read"],
+  "entry": "index.cjs",
+  "enabled": false,
+  "private": true,
+  "keywords": [
+    "job",
+    "application",
+    "interview",
+    "cv",
+    "resume",
+    "naukri",
+    "career",
+    "नौकरी",
+    "इंटरव्यू"
+  ],
+  "phrases": [
+    "open the job board",
+    "show all my job applications with their stage",
+    "which applications need a follow up",
+    "job board kholo",
+    "meri saari job applications aur unki stage dikhao",
+    "kaun si application me follow up karna hai",
+    "जॉब बोर्ड खोलो",
+    "मेरे सारे नौकरी के आवेदन और उनकी स्टेज दिखाओ",
+    "किन आवेदनों में फॉलो अप करना है बताओ"
+  ],
+  "home": { "view": "seen" },
+  "workflows": ["workflows/saved/career-prep-chain"],
+  "actions": {
+    "overview": {
+      "title": "All applications",
+      "summary": "Stages, next steps and what went quiet.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "quietDays": {
+            "type": "integer",
+            "title": "Quiet after days",
+            "description": "No answer for this long needs a follow-up.",
+            "minimum": 1,
+            "maximum": 90,
+            "default": 7
+          }
+        }
+      },
+      "example": { "quietDays": 7 }
+    },
+    "add": {
+      "title": "Add an application",
+      "summary": "Or a job you found and may apply for.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["company", "role"],
+        "properties": {
+          "company": {
+            "type": "string",
+            "title": "Company",
+            "description": "Who hires.",
+            "maxLength": 120,
+            "examples": ["Example Works"]
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "What for.",
+            "maxLength": 160,
+            "examples": ["Site engineer"]
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage",
+            "description": "Where it stands.",
+            "enum": [
+              "found",
+              "applied",
+              "test",
+              "interview",
+              "offer",
+              "joined",
+              "refused",
+              "given up"
+            ],
+            "default": "applied"
+          },
+          "day": {
+            "type": "string",
+            "title": "Since",
+            "description": "Left empty: today.",
+            "format": "date"
+          },
+          "link": {
+            "type": "string",
+            "title": "Advert",
+            "description": "Its address.",
+            "maxLength": 2000
+          },
+          "contact": {
+            "type": "string",
+            "title": "Contact",
+            "description": "Name of the person there.",
+            "maxLength": 160
+          },
+          "salary": {
+            "type": "string",
+            "title": "Pay",
+            "description": "As in the advert.",
+            "maxLength": 80
+          },
+          "papers": {
+            "type": "string",
+            "title": "Sent",
+            "description": "Which CV and papers.",
+            "maxLength": 300,
+            "examples": ["CV-2.pdf, degree"]
+          }
+        }
+      },
+      "example": { "company": "Sample Office", "role": "Accountant", "stage": "applied" }
+    },
+    "move": {
+      "title": "Something happened",
+      "summary": "New stage, next step and its day.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["which"],
+        "properties": {
+          "which": {
+            "type": "string",
+            "title": "Application",
+            "description": "Company, or company and role.",
+            "maxLength": 200,
+            "examples": ["Example Works"]
+          },
+          "stage": {
+            "type": "string",
+            "title": "Now at",
+            "description": "Left empty: stays.",
+            "enum": [
+              "found",
+              "applied",
+              "test",
+              "interview",
+              "offer",
+              "joined",
+              "refused",
+              "given up"
+            ]
+          },
+          "next": {
+            "type": "string",
+            "title": "Next step",
+            "description": "What you do next.",
+            "maxLength": 200,
+            "examples": ["Prepare for the interview"]
+          },
+          "nextDay": {
+            "type": "string",
+            "title": "By",
+            "description": "The day of the next step.",
+            "format": "date"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "description": "What was said.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "which": "Example Works",
+        "stage": "interview",
+        "next": "Prepare",
+        "nextDay": "2099-01-05"
+      }
+    },
+    "follow_up": {
+      "title": "Write a follow-up",
+      "summary": "A short polite text; you send it yourself.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["which"],
+        "properties": {
+          "which": {
+            "type": "string",
+            "title": "Application",
+            "description": "Company, or company and role.",
+            "maxLength": 200,
+            "examples": ["Example Works"]
+          },
+          "language": {
+            "type": "string",
+            "title": "Language",
+            "description": "Of the text.",
+            "enum": ["English", "Hinglish", "Hindi"],
+            "default": "English"
+          },
+          "name": {
+            "type": "string",
+            "title": "Your name",
+            "description": "At the end of the text.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": { "which": "Example Works" },
+      "phrases": [
+        "write a follow up for my application at {which}",
+        "{which} ki application ka follow up likho",
+        "{which} के आवेदन का फॉलो अप लिखो"
+      ]
+    },
+    "fit": {
+      "title": "Does my CV fit",
+      "summary": "Words of the advert that are in your CV, and those that are missing.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cv"],
+        "properties": {
+          "cv": {
+            "type": "string",
+            "title": "Your CV",
+            "description": "PDF, Word or text.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["CV.pdf"]
+          },
+          "advert": {
+            "type": "string",
+            "title": "Advert",
+            "description": "Paste its text.",
+            "format": "multiline",
+            "maxLength": 30000
+          },
+          "link": {
+            "type": "string",
+            "title": "Or its address",
+            "description": "FRIDAY reads the page.",
+            "maxLength": 2000
+          }
+        }
+      },
+      "example": {
+        "cv": "notes.txt",
+        "advert": "We need a site engineer with AutoCAD and concrete experience."
+      },
+      "uses": ["tools/documents/documents#extract", "tools/browser/web#extract_text"],
+      "phrases": [
+        "does my cv {cv} fit the job at {link}",
+        "mera cv {cv} is job {link} ke layak hai kya",
+        "मेरा सीवी {cv} इस नौकरी {link} के लायक है क्या"
+      ]
+    },
+    "task": {
+      "title": "Next step into my tasks",
+      "summary": "Adds the next step with its day.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["which"],
+        "properties": {
+          "which": {
+            "type": "string",
+            "title": "Application",
+            "description": "Company, or company and role.",
+            "maxLength": 200,
+            "examples": ["Example Works"]
+          }
+        }
+      },
+      "example": { "which": "Example Works" },
+      "uses": ["tools/productivity/task-planner#add_task"]
+    }
+  },
+  "data": {
+    "applications": {
+      "title": "Applications",
+      "key": "id",
+      "limit": 1000,
+      "private": true,
+      "sample": [
+        {
+          "id": "a1",
+          "company": "Example Works",
+          "role": "Site engineer",
+          "stage": "applied",
+          "since": "2026-12-01",
+          "next": "Ask for an answer",
+          "nextDay": "2026-12-10",
+          "history": "2026-12-01 applied"
+        }
+      ],
+      "fields": {
+        "company": { "type": "string", "label": "Company", "required": true },
+        "role": { "type": "string", "label": "Role", "required": true },
+        "stage": {
+          "type": "string",
+          "label": "Stage",
+          "enum": [
+            "found",
+            "applied",
+            "test",
+            "interview",
+            "offer",
+            "joined",
+            "refused",
+            "given up"
+          ]
+        },
+        "since": { "type": "date", "label": "Since" },
+        "next": { "type": "string", "label": "Next step" },
+        "nextDay": { "type": "date", "label": "By" },
+        "contact": { "type": "string", "label": "Contact" },
+        "salary": { "type": "string", "label": "Pay" },
+        "papers": { "type": "string", "label": "Sent" },
+        "link": { "type": "string", "label": "Advert" },
+        "history": { "type": "text", "label": "What happened" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "All applications",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Applications",
+      "action": "overview",
+      "tiles": [
+        { "label": "Running", "value": "active" },
+        { "label": "Interviews", "value": "interviews" },
+        { "label": "Offers", "value": "offers" },
+        { "label": "Quiet", "value": "quiet" },
+        { "label": "Answered", "value": "answered", "format": "percent" }
+      ]
+    },
+    {
+      "id": "nx",
+      "type": "table",
+      "title": "What to do next",
+      "action": "overview",
+      "source": "todo",
+      "columns": [
+        { "key": "company", "label": "Company" },
+        { "key": "role", "label": "Role" },
+        { "key": "step", "label": "Step" },
+        { "key": "day", "label": "By", "format": "date" },
+        { "key": "when", "label": "When" }
+      ],
+      "empty": "Nothing to do now."
+    },
+    {
+      "id": "ap",
+      "type": "table",
+      "title": "Running",
+      "action": "overview",
+      "source": "running",
+      "columns": [
+        { "key": "company", "label": "Company" },
+        { "key": "role", "label": "Role" },
+        { "key": "stage", "label": "Stage" },
+        { "key": "since", "label": "Since", "format": "date" },
+        { "key": "next", "label": "Next step" },
+        { "key": "contact", "label": "Contact" }
+      ],
+      "empty": "No application runs. Add one."
+    },
+    {
+      "id": "fn",
+      "type": "chart",
+      "kind": "bar",
+      "title": "By stage",
+      "action": "overview",
+      "source": "stages",
+      "x": "stage",
+      "y": "count",
+      "format": "number",
+      "empty": "No application yet."
+    },
+    { "id": "say-add", "type": "text", "title": "", "action": "add", "source": "answer" },
+    { "id": "say-move", "type": "text", "title": "", "action": "move", "source": "answer" },
+    {
+      "id": "say-follow_up",
+      "type": "text",
+      "title": "",
+      "action": "follow_up",
+      "source": "answer"
+    },
+    { "id": "ft", "type": "text", "title": "Text", "action": "follow_up", "source": "text" },
+    { "id": "say-fit", "type": "text", "title": "", "action": "fit", "source": "answer" },
+    {
+      "id": "fs",
+      "type": "tiles",
+      "title": "Fit",
+      "action": "fit",
+      "tiles": [
+        { "label": "Words covered", "value": "percent", "format": "percent" },
+        { "label": "In your CV", "value": "have" },
+        { "label": "Missing", "value": "lack" }
+      ]
+    },
+    {
+      "id": "mi",
+      "type": "table",
+      "title": "Missing in your CV",
+      "action": "fit",
+      "source": "missing",
+      "columns": [
+        { "key": "word", "label": "Word" },
+        { "key": "times", "label": "In the advert" }
+      ],
+      "empty": "Nothing important is missing."
+    },
+    {
+      "id": "ha",
+      "type": "table",
+      "title": "Already there",
+      "action": "fit",
+      "source": "there",
+      "columns": [
+        { "key": "word", "label": "Word" },
+        { "key": "times", "label": "In the advert" }
+      ],
+      "empty": "Nothing yet."
+    },
+    { "id": "say-task", "type": "text", "title": "", "action": "task", "source": "answer" },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [{ "label": "Applications", "value": "data:applications" }]
+    },
+    {
+      "id": "all",
+      "type": "table",
+      "title": "Applications",
+      "source": "data:applications",
+      "columns": [
+        { "key": "company", "label": "Company" },
+        { "key": "role", "label": "Role" },
+        { "key": "stage", "label": "Stage" },
+        { "key": "since", "label": "Since" },
+        { "key": "next", "label": "Next step" },
+        { "key": "nextDay", "label": "By" }
+      ],
+      "empty": "No application yet."
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

@@ -1,0 +1,234 @@
+{
+  "id": "kitchen-helper",
+  "name": "Kitchen helper",
+  "summary": "Scales recipes, plans the week, merges shopping lists and knows what replaces what",
+  "category": "cooking",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "part",
+    "from",
+    "to",
+    "servings",
+    "people",
+    "flourGrams",
+    "kg",
+    "kind",
+    "days",
+    "text",
+    "prompt"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "part": {
+        "type": "string",
+        "enum": [
+          "scale",
+          "split",
+          "baker",
+          "roast-time",
+          "week",
+          "shopping",
+          "swap",
+          "spices",
+          "leftovers",
+          "prep"
+        ],
+        "description": "Pick one tool by name; left out, the words decide"
+      },
+      "from": {
+        "type": "number",
+        "description": "Recipe is for how many"
+      },
+      "to": {
+        "type": "number",
+        "description": "You cook for how many"
+      },
+      "servings": {
+        "type": "number",
+        "description": "Servings in the pot"
+      },
+      "people": {
+        "type": "number",
+        "description": "People at the table"
+      },
+      "flourGrams": {
+        "type": "number",
+        "description": "Flour in grams"
+      },
+      "kg": {
+        "type": "number",
+        "description": "Weight in kg"
+      },
+      "kind": {
+        "type": "string",
+        "description": "Kind of meat"
+      },
+      "days": {
+        "type": "number",
+        "description": "Days to plan"
+      },
+      "text": {
+        "type": "string",
+        "description": "Ingredients, dishes or steps, one per line"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The request in your own words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "scale from 4 to 10 people: 200 g flour, 2 eggs, 1/2 tsp salt"
+      },
+      "expect": {
+        "factor": 2.5
+      }
+    },
+    {
+      "input": {
+        "prompt": "baker's percent: flour 500 g, water 325 g, salt 10 g"
+      },
+      "expect": {
+        "hydration": 65
+      }
+    },
+    {
+      "input": {
+        "prompt": "meal plan: rajma, kadhi, dal, chole"
+      },
+      "expect": {
+        "cookTimes": 7
+      }
+    },
+    {
+      "input": {
+        "prompt": "egg nahi hai cake me kya dalu"
+      },
+      "expect": {
+        "part": "swap"
+      }
+    }
+  ],
+  "phrases": [
+    "scale this recipe from {from} to {to} people",
+    "{from} logon ki recipe {to} logon ke liye karo",
+    "{from} लोगों की रेसिपी {to} लोगों के लिए करो",
+    "what can i use instead of {ingredient} in cooking",
+    "{ingredient} nahi hai khane me kya dalu",
+    "{ingredient} की जगह खाने में क्या डालूँ",
+    "make a meal plan for the week",
+    "bache hue {food} ka kya banau",
+    "बचे हुए {food} का क्या बनाऊँ",
+    "merge these grocery lists"
+  ],
+  "triggers": [
+    "recipe scaler",
+    "scale recipe",
+    "scale the recipe",
+    "meal plan",
+    "meal slots",
+    "weekly menu",
+    "grocery list",
+    "shopping list from recipes",
+    "baker's percentage",
+    "baker's percent",
+    "substitute for",
+    "leftover ideas",
+    "leftovers",
+    "spice pairing",
+    "mise en place",
+    "roast time",
+    "bache hue chawal",
+    "servings split",
+    "बचे हुए"
+  ],
+  "aliases": [
+    "skills/custom/ckn-baker-ratio",
+    "skills/custom/ckn-cook-time",
+    "skills/custom/ckn-grocery-merge",
+    "skills/custom/ckn-leftover-ideas",
+    "skills/custom/ckn-meal-week",
+    "skills/custom/ckn-mise-en-place",
+    "skills/custom/ckn-scale-recipe",
+    "skills/custom/ckn-spice-pair",
+    "skills/custom/ckn-sub-pantry",
+    "skills/custom/ckn-yield-split",
+    "skills/custom/hom-meal-slots",
+    "skills/custom/hom-pantry-list"
+  ],
+  "replaces": [
+    "skills/custom/ckn-baker-ratio",
+    "skills/custom/ckn-cook-time",
+    "skills/custom/ckn-grocery-merge",
+    "skills/custom/ckn-leftover-ideas",
+    "skills/custom/ckn-meal-week",
+    "skills/custom/ckn-mise-en-place",
+    "skills/custom/ckn-scale-recipe",
+    "skills/custom/ckn-spice-pair",
+    "skills/custom/ckn-sub-pantry",
+    "skills/custom/ckn-yield-split",
+    "skills/custom/hom-meal-slots",
+    "skills/custom/hom-pantry-list"
+  ],
+  "parts": [
+    {
+      "id": "ckn-baker-ratio",
+      "name": "Baker's percentages"
+    },
+    {
+      "id": "ckn-cook-time",
+      "name": "Cook-time sketch"
+    },
+    {
+      "id": "ckn-grocery-merge",
+      "name": "Recipe grocery merge"
+    },
+    {
+      "id": "ckn-leftover-ideas",
+      "name": "Leftover idea list"
+    },
+    {
+      "id": "ckn-meal-week",
+      "name": "Seven-day meal slots"
+    },
+    {
+      "id": "ckn-mise-en-place",
+      "name": "Mise en place list"
+    },
+    {
+      "id": "ckn-scale-recipe",
+      "name": "Recipe scaler"
+    },
+    {
+      "id": "ckn-spice-pair",
+      "name": "Spice pairing notes"
+    },
+    {
+      "id": "ckn-sub-pantry",
+      "name": "Pantry substitution notes"
+    },
+    {
+      "id": "ckn-yield-split",
+      "name": "Servings split"
+    },
+    {
+      "id": "hom-meal-slots",
+      "name": "Leftover meal slots"
+    },
+    {
+      "id": "hom-pantry-list",
+      "name": "Pantry grocery merge"
+    }
+  ],
+  "description": "Scales a recipe to any number of people, splits a pot into portions, turns a dough into baker's percentages, gives roasting times with the safe core temperature, plans a week so that each dinner is the next lunch, merges the shopping of several recipes, names what replaces a missing ingredient, what a spice goes with, what to make of leftovers, and what to prepare before the flame. Indian kitchen first."
+}

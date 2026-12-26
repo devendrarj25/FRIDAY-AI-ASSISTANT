@@ -4,9 +4,13 @@
 // It holds 3 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "saf-secret-scan",
+    lead: /secrets?|api keys?|एपीआई की|पासवर्ड तो/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: saf-secret-scan
@@ -121,6 +125,7 @@ const PARTS = [
   },
   {
     id: "saf-pii-redact",
+    lead: /redact|mask (?:the )?(?:personal|phone|email)|(?:personal data|निजी जानकारी|niji jaankari).*(?:chhupa|chupa|hatao|छुपा|हटा)/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: saf-pii-redact
@@ -261,6 +266,7 @@ const PARTS = [
   },
   {
     id: "saf-injection-scan",
+    lead: /injection|इंजेक्शन/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: saf-injection-scan
@@ -384,10 +390,27 @@ const PARTS = [
   },
 ];
 
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "saf-secret-scan": ["text"],
+  "saf-pii-redact": ["text"],
+  "saf-injection-scan": ["text"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** The tools that only make sense on something pasted, and what shows that a request carries it. */
+const PASTED_ONLY = new Set(["saf-secret-scan", "saf-pii-redact", "saf-injection-scan"]);
+const HOLDS_DATA = /[\n"“”`{}<=@]|[:：]\s*\S|https?:|\d{4,}/;
+
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(said.normalize("NFC")) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -397,18 +420,51 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
+  // "Count the words" above a pasted text is the request, no part of the text.
+  const [ask, ...lines] = said.split(/\r?\n/);
+  const asked =
+    !wanted &&
+    !/^\s*#|[=<>{}]|[:：]\s*\S/.test(ask) &&
+    PARTS.some((p) => (p.lead ?? p.gate)?.test(prompt.split(/\r?\n/)[0]));
+  const under = asked && input.text == null ? lines.join("\n").trim() : "";
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
+    // "Any secrets in this text" with no text would be told "none found": what was not given is asked for.
+    if (!wanted && !structured && !input.text && PASTED_ONLY.has(p.id) && !HOLDS_DATA.test(said)) {
+      if (p === named)
+        return {
+          ok: false,
+          part: p.id,
+          error: "Nothing was pasted to work on.",
+          ...(ASKS_ABOUT.test(prompt) ? {} : { needsInput: NEEDS[p.id] ?? ["text"] }),
+        };
+      misses.push({ part: p.id, result: { error: "nothing was pasted to work on" } });
+      continue;
+    }
     let r;
     try {
-      r = await p.run(input);
+      r = await p.run(under && PASTED_ONLY.has(p.id) ? { ...input, text: under } : input);
     } catch (error) {
       r = { ok: false, error: String(error?.message ?? error) };
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

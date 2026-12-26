@@ -48,6 +48,312 @@
    "keywords": [
     "tenders closing"
    ]
+  },
+  {
+   "id": "agents/system/chief-of-staff",
+   "name": "Chief of Staff",
+   "phrases": [
+    "what should i do today",
+    "plan my tasks for today",
+    "sort out my work for today",
+    "aaj kya karna hai",
+    "mera pura din plan karo",
+    "mere aaj ke saare kaam sahi se lagao",
+    "आज क्या करना है",
+    "मेरा पूरा दिन प्लान करो",
+    "मेरे आज के सारे काम सही से लगाओ"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/researcher",
+   "name": "Researcher",
+   "phrases": [
+    "research {topic} in depth",
+    "find out about {topic} with sources",
+    "dig into {topic} and tell me the facts",
+    "{topic} ke baare me achhe se research karo",
+    "{topic} par gehri research karo sources ke saath",
+    "{topic} पर गहराई से रिसर्च करो",
+    "{topic} के बारे में सूत्रों के साथ बताओ",
+    "{topic} ke bare me pakke sources ke saath pata karo",
+    "{topic} के तथ्य खोजकर बताओ सूत्रों के साथ"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/money-keeper",
+   "name": "Money Keeper",
+   "phrases": [
+    "where is my money going",
+    "explain my spending this month",
+    "compare my spending with last month",
+    "mere kharche ka poora hisab samjhao",
+    "is mahine ka kharcha samjhao",
+    "मेरे खर्चे का पूरा हिसाब समझाओ",
+    "इस महीने का खर्चा समझाओ",
+    "mera paisa kis kis cheez me ja raha hai",
+    "मेरा पैसा किस किस चीज में जा रहा है"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/tax-clerk",
+   "name": "Tax and GST Clerk",
+   "phrases": [
+    "work out the gst and tax for me",
+    "prepare my gst papers",
+    "which of my invoices are still unpaid and what tax is in them",
+    "mera gst aur tax ka kaam taiyaar karo",
+    "gst return ke kagaz taiyaar karo",
+    "मेरा जीएसटी और टैक्स का काम तैयार करो",
+    "जीएसटी रिटर्न के कागज तैयार करो",
+    "kaun se invoice baki hain aur unme kitna tax hai",
+    "कौन से इनवॉइस बाकी हैं और उनमें कितना टैक्स है"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/pc-mechanic",
+   "name": "PC Mechanic",
+   "phrases": [
+    "my pc is slow, find out why",
+    "why is my computer so slow",
+    "find out what is wrong with my pc",
+    "clean up the temp files and free space on my pc",
+    "mera pc theek se jaancho kya dikkat hai",
+    "computer me kya kharabi hai pata karo",
+    "मेरे पीसी की पूरी जांच करो",
+    "कंप्यूटर में क्या खराबी है पता करो",
+    "mera pc slow kyu hai pata karo",
+    "मेरा पीसी धीमा क्यों है पता करो"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/file-librarian",
+   "name": "File Librarian",
+   "phrases": [
+    "put my files in order",
+    "organise my messy folder",
+    "tidy up my {folder} folder",
+    "meri files vyavasthit karo",
+    "{folder} folder ko sahi se jamao",
+    "मेरी फाइलें सही से जमाओ",
+    "{folder} फोल्डर को सही से जमाओ",
+    "list the tenders and bills in {folder}",
+    "bikhre hue folder ko vyavasthit karo",
+    "मेरे बिखरे फोल्डर को व्यवस्थित करो"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/security-guard",
+   "name": "Security Guard",
+   "phrases": [
+    "check the security of my pc",
+    "give my pc a full security check",
+    "is this file safe to open {file}",
+    "pc ki security jaancho",
+    "mere pc ki poori suraksha jaanch karo",
+    "पीसी की सुरक्षा जांचो",
+    "मेरे पीसी की पूरी सुरक्षा जांच करो",
+    "ye file kholna safe hai kya {file}",
+    "यह फाइल खोलना सुरक्षित है क्या {file}"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/document-maker",
+   "name": "Document Maker",
+   "phrases": [
+    "make a proper document from {file}",
+    "turn {file} into a finished document",
+    "read {file} and make a clean document of it",
+    "{file} ko achhe document me badlo",
+    "{file} se saaf document banao",
+    "{file} को अच्छे दस्तावेज़ में बदलो",
+    "{file} से साफ दस्तावेज़ बनाओ",
+    "{file} padh kar pakka document taiyaar karo",
+    "{file} पढ़कर पक्का दस्तावेज़ तैयार करो"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/data-analyst",
+   "name": "Data Analyst",
+   "phrases": [
+    "analyse the sheet {file}",
+    "what stands out in {file}",
+    "find the main points in the data of {file}",
+    "{file} ka data samjhao",
+    "{file} me khaas kya hai batao",
+    "{file} का डेटा समझाओ",
+    "{file} में खास क्या है बताओ",
+    "{file} ke data ki main baatein batao",
+    "{file} के डेटा की मुख्य बातें बताओ"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/software-engineer",
+   "name": "Software Engineer",
+   "phrases": [
+    "fix the bug in my project {bug}",
+    "find where the code goes wrong {bug}",
+    "repair the failing test in my project",
+    "mere project ka bug theek karo",
+    "code me galti dhundo {bug}",
+    "मेरे प्रोजेक्ट का बग ठीक करो",
+    "कोड में गलती ढूंढो",
+    "mere project ka fail test theek karo",
+    "मेरे प्रोजेक्ट का फेल टेस्ट ठीक करो"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/repo-watcher",
+   "name": "Repo Watcher",
+   "phrases": [
+    "what is new in my repository",
+    "check on my github project",
+    "any open pull requests or failed runs in my repo",
+    "meri repo me kya naya hai",
+    "mera github project dekho",
+    "मेरी रिपॉजिटरी में क्या नया है",
+    "मेरा गिटहब प्रोजेक्ट देखो",
+    "meri repo ke khule pull request aur failed run dikhao",
+    "मेरी रिपॉजिटरी के खुले पुल रिक्वेस्ट दिखाओ"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/study-coach",
+   "name": "Study Coach",
+   "phrases": [
+    "what should i study today",
+    "help me revise",
+    "make study cards from {file}",
+    "aaj kya padhna hai",
+    "mujhe revision karao",
+    "आज क्या पढ़ना है",
+    "मुझे रिवीजन कराओ",
+    "{file} se study cards banao",
+    "{file} से स्टडी कार्ड बनाओ"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/travel-planner",
+   "name": "Travel Planner",
+   "phrases": [
+    "plan my whole trip from {from} to {to}",
+    "plan a trip from {from} to {to} with distance and weather",
+    "{from} se {to} trip ka poora plan banao",
+    "{place} trip ka poora plan mausam aur doori ke saath",
+    "{from} से {to} यात्रा का पूरा प्लान बनाओ",
+    "{place} यात्रा का पूरा प्लान मौसम और दूरी के साथ",
+    "make a full travel plan for {place}",
+    "{place} ghumne ka poora plan banao raste aur mausam ke saath",
+    "{place} घूमने का पूरा प्लान बनाओ रास्ते और मौसम के साथ"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/creator-producer",
+   "name": "Creator Producer",
+   "phrases": [
+    "get my video ready to upload {file}",
+    "prepare the video {file} for youtube",
+    "{file} video ko upload ke liye taiyaar karo",
+    "youtube ke liye {file} taiyaar karo",
+    "{file} वीडियो को अपलोड के लिए तैयार करो",
+    "यूट्यूब के लिए {file} तैयार करो",
+    "check my video {file} before i upload it",
+    "{file} video upload se pehle check karo",
+    "{file} वीडियो अपलोड से पहले जांचो"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/site-engineer",
+   "name": "Site and Tender Engineer",
+   "phrases": [
+    "read this tender {file}",
+    "check this boq {file}",
+    "work out the material for my site {work}",
+    "is tender ko padho {file}",
+    "site ka material nikalo {work}",
+    "इस टेंडर को पढ़ो {file}",
+    "साइट का मटेरियल निकालो",
+    "is boq ko check karo {file}",
+    "इस बीओक्यू को जांचो {file}"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/job-hunter",
+   "name": "Job Hunter",
+   "phrases": [
+    "match my resume with this job {job}",
+    "does my resume fit the job {job}",
+    "prepare me for the interview for {role}",
+    "mere resume ko is job se milao {job}",
+    "{role} ke interview ki taiyaari karao",
+    "मेरे रिज्यूमे को इस नौकरी से मिलाओ",
+    "इंटरव्यू की तैयारी कराओ",
+    "is naukri ke liye mera resume theek hai kya {job}",
+    "इस नौकरी के लिए मेरा रिज्यूमे ठीक है क्या"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/paperwork-helper",
+   "name": "Paperwork Helper",
+   "phrases": [
+    "help me with the paperwork for {matter}",
+    "write an rti application about {matter}",
+    "what papers do i need for a rent agreement",
+    "{matter} ke kagaz taiyaar karo",
+    "{matter} ke liye rti likho",
+    "{matter} के कागज तैयार करो",
+    "{matter} के लिए आरटीआई लिखो",
+    "{matter} ke liye kaun se kagaz chahiye",
+    "{matter} के लिए कौन से कागज चाहिए"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/automation-builder",
+   "name": "Automation Builder",
+   "phrases": [
+    "help me automate {chore}",
+    "how can i automate {chore}",
+    "{chore} apne aap ho jaye aisa karo",
+    "{chore} ko automate kaise karu",
+    "{chore} अपने आप हो जाए ऐसा करो",
+    "{chore} को ऑटोमेट कैसे करूं",
+    "set up {chore} to run by itself",
+    "{chore} roz apne aap chale aisa setup karo",
+    "{chore} रोज अपने आप चले ऐसा सेटअप करो"
+   ],
+   "keywords": []
+  },
+  {
+   "id": "agents/system/everyday-helper",
+   "name": "Everyday Helper",
+   "phrases": [
+    "help me quickly with {job}",
+    "just sort this out for me {job}",
+    "{job} me jaldi madad karo",
+    "{job} jaldi se nipta do",
+    "{job} में जल्दी मदद करो",
+    "{job} जल्दी से निपटा दो",
+    "take care of this small job {job}",
+    "{job} ye chhota kaam kar do",
+    "{job} यह छोटा काम कर दो"
+   ],
+   "keywords": []
   }
  ],
  "requests": [
@@ -470,6 +776,396 @@
    "say": "ask the research desk agent about cement prices",
    "lang": "en",
    "pick": "research-desk"
+  },
+  {
+   "say": "what should i do today",
+   "lang": "hinglish",
+   "pick": "chief-of-staff"
+  },
+  {
+   "say": "sort out my work for today",
+   "lang": "en",
+   "pick": "chief-of-staff"
+  },
+  {
+   "say": "mera pura din plan karo",
+   "lang": "hinglish",
+   "pick": "chief-of-staff"
+  },
+  {
+   "say": "aaj kya karna hai",
+   "lang": "hinglish",
+   "pick": "chief-of-staff"
+  },
+  {
+   "say": "आज क्या करना है",
+   "lang": "hi",
+   "pick": "chief-of-staff"
+  },
+  {
+   "say": "research solar pumps in depth",
+   "lang": "en",
+   "pick": "researcher"
+  },
+  {
+   "say": "find out about fly ash bricks with sources",
+   "lang": "en",
+   "pick": "researcher"
+  },
+  {
+   "say": "solar pump ke baare me achhe se research karo",
+   "lang": "hinglish",
+   "pick": "researcher"
+  },
+  {
+   "say": "सोलर पंप पर गहराई से रिसर्च करो",
+   "lang": "hi",
+   "pick": "researcher"
+  },
+  {
+   "say": "where is my money going",
+   "lang": "en",
+   "pick": "money-keeper"
+  },
+  {
+   "say": "explain my spending this month",
+   "lang": "en",
+   "pick": "money-keeper"
+  },
+  {
+   "say": "mere kharche ka poora hisab samjhao",
+   "lang": "hinglish",
+   "pick": "money-keeper"
+  },
+  {
+   "say": "इस महीने का खर्चा समझाओ",
+   "lang": "hi",
+   "pick": "money-keeper"
+  },
+  {
+   "say": "prepare my gst papers",
+   "lang": "en",
+   "pick": "tax-clerk"
+  },
+  {
+   "say": "work out the gst and tax for me",
+   "lang": "hinglish",
+   "pick": "tax-clerk"
+  },
+  {
+   "say": "mera gst aur tax ka kaam taiyaar karo",
+   "lang": "hinglish",
+   "pick": "tax-clerk"
+  },
+  {
+   "say": "जीएसटी रिटर्न के कागज तैयार करो",
+   "lang": "hi",
+   "pick": "tax-clerk"
+  },
+  {
+   "say": "my pc is slow, find out why",
+   "lang": "en",
+   "pick": "pc-mechanic"
+  },
+  {
+   "say": "find out what is wrong with my pc",
+   "lang": "en",
+   "pick": "pc-mechanic"
+  },
+  {
+   "say": "mera pc theek se jaancho kya dikkat hai",
+   "lang": "hinglish",
+   "pick": "pc-mechanic"
+  },
+  {
+   "say": "मेरे पीसी की पूरी जांच करो",
+   "lang": "hi",
+   "pick": "pc-mechanic"
+  },
+  {
+   "say": "put my files in order",
+   "lang": "en",
+   "pick": "file-librarian"
+  },
+  {
+   "say": "tidy up my Documents folder",
+   "lang": "en",
+   "pick": "file-librarian"
+  },
+  {
+   "say": "meri files vyavasthit karo",
+   "lang": "hinglish",
+   "pick": "file-librarian"
+  },
+  {
+   "say": "मेरी फाइलें सही से जमाओ",
+   "lang": "hi",
+   "pick": "file-librarian"
+  },
+  {
+   "say": "check the security of my pc",
+   "lang": "en",
+   "pick": "security-guard"
+  },
+  {
+   "say": "give my pc a full security check",
+   "lang": "en",
+   "pick": "security-guard"
+  },
+  {
+   "say": "pc ki security jaancho",
+   "lang": "hinglish",
+   "pick": "security-guard"
+  },
+  {
+   "say": "पीसी की सुरक्षा जांचो",
+   "lang": "hi",
+   "pick": "security-guard"
+  },
+  {
+   "say": "make a proper document from C:\\notes\\site.txt",
+   "lang": "en",
+   "pick": "document-maker"
+  },
+  {
+   "say": "C:\\notes\\site.txt se saaf document banao",
+   "lang": "hinglish",
+   "pick": "document-maker"
+  },
+  {
+   "say": "C:\\notes\\site.txt को अच्छे दस्तावेज़ में बदलो",
+   "lang": "hi",
+   "pick": "document-maker"
+  },
+  {
+   "say": "what stands out in D:\\Work\\sales.csv",
+   "lang": "en",
+   "pick": "data-analyst"
+  },
+  {
+   "say": "D:\\Work\\sales.csv ka data samjhao",
+   "lang": "hinglish",
+   "pick": "data-analyst"
+  },
+  {
+   "say": "D:\\Work\\sales.csv का डेटा समझाओ",
+   "lang": "hi",
+   "pick": "data-analyst"
+  },
+  {
+   "say": "fix the bug in my project",
+   "lang": "en",
+   "pick": "software-engineer"
+  },
+  {
+   "say": "mere project ka bug theek karo",
+   "lang": "hinglish",
+   "pick": "software-engineer"
+  },
+  {
+   "say": "मेरे प्रोजेक्ट का बग ठीक करो",
+   "lang": "hi",
+   "pick": "software-engineer"
+  },
+  {
+   "say": "what is new in my repository",
+   "lang": "en",
+   "pick": "repo-watcher"
+  },
+  {
+   "say": "meri repo me kya naya hai",
+   "lang": "hinglish",
+   "pick": "repo-watcher"
+  },
+  {
+   "say": "मेरी रिपॉजिटरी में क्या नया है",
+   "lang": "hi",
+   "pick": "repo-watcher"
+  },
+  {
+   "say": "what should i study today",
+   "lang": "en",
+   "pick": "study-coach"
+  },
+  {
+   "say": "help me revise",
+   "lang": "hinglish",
+   "pick": "study-coach"
+  },
+  {
+   "say": "aaj kya padhna hai",
+   "lang": "hinglish",
+   "pick": "study-coach"
+  },
+  {
+   "say": "आज क्या पढ़ना है",
+   "lang": "hi",
+   "pick": "study-coach"
+  },
+  {
+   "say": "मुझे रिवीजन कराओ",
+   "lang": "hi",
+   "pick": "study-coach"
+  },
+  {
+   "say": "plan my whole trip from Jaipur to Udaipur",
+   "lang": "en",
+   "pick": "travel-planner"
+  },
+  {
+   "say": "Jaipur se Udaipur trip ka poora plan banao",
+   "lang": "hinglish",
+   "pick": "travel-planner"
+  },
+  {
+   "say": "जयपुर से उदयपुर यात्रा का पूरा प्लान बनाओ",
+   "lang": "hi",
+   "pick": "travel-planner"
+  },
+  {
+   "say": "get my video ready to upload D:\\v\\site.mp4",
+   "lang": "en",
+   "pick": "creator-producer"
+  },
+  {
+   "say": "youtube ke liye D:\\v\\site.mp4 taiyaar karo",
+   "lang": "hinglish",
+   "pick": "creator-producer"
+  },
+  {
+   "say": "read this tender D:\\site\\nit.pdf",
+   "lang": "en",
+   "pick": "site-engineer"
+  },
+  {
+   "say": "site ka material nikalo",
+   "lang": "hinglish",
+   "pick": "site-engineer"
+  },
+  {
+   "say": "साइट का मटेरियल निकालो",
+   "lang": "hi",
+   "pick": "site-engineer"
+  },
+  {
+   "say": "match my resume with this job https://example.com/job",
+   "lang": "en",
+   "pick": "job-hunter"
+  },
+  {
+   "say": "prepare me for the interview for site engineer",
+   "lang": "hinglish",
+   "pick": "job-hunter"
+  },
+  {
+   "say": "इंटरव्यू की तैयारी कराओ",
+   "lang": "hi",
+   "pick": "job-hunter"
+  },
+  {
+   "say": "help me with the paperwork for my passport",
+   "lang": "hinglish",
+   "pick": "paperwork-helper"
+  },
+  {
+   "say": "passport ke kagaz taiyaar karo",
+   "lang": "hinglish",
+   "pick": "paperwork-helper"
+  },
+  {
+   "say": "पासपोर्ट के कागज तैयार करो",
+   "lang": "hi",
+   "pick": "paperwork-helper"
+  },
+  {
+   "say": "help me automate my monthly report",
+   "lang": "hinglish",
+   "pick": "automation-builder"
+  },
+  {
+   "say": "how can i automate my backups",
+   "lang": "en",
+   "pick": "automation-builder"
+  },
+  {
+   "say": "backup ko automate kaise karu",
+   "lang": "hinglish",
+   "pick": "automation-builder"
+  },
+  {
+   "say": "help me quickly with this sum",
+   "lang": "hinglish",
+   "pick": "everyday-helper"
+  },
+  {
+   "say": "ye hisab jaldi se nipta do",
+   "lang": "hinglish",
+   "pick": "everyday-helper"
+  },
+  {
+   "say": "इस काम में जल्दी मदद करो",
+   "lang": "hi",
+   "pick": "everyday-helper"
+  },
+  {
+   "say": "run the pc mechanic agent",
+   "lang": "en",
+   "do": "run",
+   "item": "pc-mechanic"
+  },
+  {
+   "say": "money keeper agent chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "money-keeper"
+  },
+  {
+   "say": "turn off the travel planner agent",
+   "lang": "en",
+   "do": "disable",
+   "item": "travel-planner"
+  },
+  {
+   "say": "file librarian agent band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "file-librarian"
+  },
+  {
+   "say": "what does the tax and gst clerk agent do",
+   "lang": "en",
+   "do": "describe",
+   "item": "tax-clerk"
+  },
+  {
+   "say": "study coach agent kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "study-coach"
+  },
+  {
+   "say": "why did the researcher agent fail",
+   "lang": "en",
+   "do": "why",
+   "item": "researcher"
+  },
+  {
+   "say": "test the data analyst agent",
+   "lang": "en",
+   "do": "test",
+   "item": "data-analyst"
+  },
+  {
+   "say": "job hunter agent on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "job-hunter"
+  },
+  {
+   "say": "stop the repo watcher agent",
+   "lang": "en",
+   "do": "stop",
+   "item": "repo-watcher"
   }
  ],
  "talk": [
@@ -502,6 +1198,21 @@
   "kaise ho",
   "tell me something nice",
   "passport agent se bacho",
-  "football agents earn a lot"
+  "football agents earn a lot",
+  "my pc is new",
+  "money is tight this month",
+  "i love my trip to Goa last year",
+  "the security guard at the gate is nice",
+  "my study went well",
+  "work is slow today",
+  "mera din achha tha",
+  "paisa hi sab kuch nahi hai",
+  "the site is muddy",
+  "maine kal research paper padha",
+  "आज मौसम अच्छा है",
+  "my job is boring",
+  "he is a data analyst",
+  "she is a software engineer",
+  "tax is too high in this country"
  ]
 }

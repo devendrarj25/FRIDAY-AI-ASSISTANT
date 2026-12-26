@@ -552,9 +552,13 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
       approve: (run: unknown) => Promise<{ allowed: boolean; reason?: string }>;
     };
     const gated: unknown[][] = [];
+    const moduleTools = require_("../../electron/module-tools.cjs");
     const deps: Deps = {
+      moduleTools,
+      moduleRunner: () => undefined,
       ipcMain: { handle: (_name: string, fn: typeof handler) => (handler = fn) },
       fridayModules: {
+        find: () => null,
         invoke: async (_roots: unknown, _id: string, _input: unknown, given: typeof ctx) => {
           ctx = given;
           return { ok: true };
@@ -590,6 +594,23 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
         expect.objectContaining({ policyKeys: ["modules/a/b"] }),
       ],
     ]);
+    // Only a shipped action that leaves every change to the tools it names is asked about by those tools instead. An added
+    // module that says the same of itself is asked about here, and so is a shipped one that names no tool.
+    const manifestFile = resolve(__dirname, "../../modules/automation/hisab/manifest.json");
+    const names = JSON.parse(readFileSync(manifestFile, "utf8")).actions as Record<
+      string,
+      { risk?: string; uses?: string[] }
+    >;
+    const [viaTools] = Object.entries(names).find(([, a]) => a.risk === "write" && a.uses?.length)!;
+    const tierFor = async (origin: string, name: string) => {
+      gated.length = 0;
+      const item = { id: "modules/a/b", title: "B", origin, manifestFile };
+      await ctx!.approve({ item, action: { name, title: "Do", risk: "write" }, args });
+      return gated[0]![1];
+    };
+    expect(await tierFor("app", viaTools)).toBe("safe");
+    expect(await tierFor("workspace", viaTools)).toBe("write");
+    expect(await tierFor("app", "no_such_action")).toBe("write");
     // A page that is not FRIDAY's own window cannot run an item that was never checked.
     expect(ctx!.test).toBe(false);
     expect(source).not.toContain("askOwnerForTool(");

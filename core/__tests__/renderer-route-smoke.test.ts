@@ -41,7 +41,7 @@ const KEEPS: Record<string, string[]> = {
   "/plugins": ["Plugins", "All Plugins", "Check updates", "Refresh", "Activity"],
   "/modules": ["Modules", "Refresh", "Activity"],
   "/agents": ["Agents", "All Agents", "Refresh", "Activity"],
-  "/workflows": ["Workflows", "Total", "Enabled"],
+  "/workflows": ["Workflows", "Refresh", "Activity"],
   "/models": ["Models Manager", "Chat", "Voice", "Local", "Cloud", "Detect models"],
   "/tools": ["Tools & Runtimes", "Tool permissions", "Activity"],
   "/browser": ["FRIDAY Browser", "New tab", "Back"],

@@ -293,7 +293,10 @@ function scoredMatches(prompt: string, skills: SkillRow[]): { skill: SkillRow; s
     if (score < 0.6) continue;
     scored.push({ skill, score });
   }
-  scored.sort((a, b) => b.score - a.score);
+  // Of two that fit equally the one more of the sentence speaks of leads: "loan prepay" before "sip".
+  const text = foldScript(routable(prompt));
+  const said = new Map(scored.map(({ skill }) => [skill, saidPhrase(text, skill).length]));
+  scored.sort((a, b) => b.score - a.score || said.get(b.skill)! - said.get(a.skill)!);
   return scored;
 }
 
@@ -388,6 +391,10 @@ type OpenedMethod = {
   left?: string[];
   references?: { path: string; title?: string }[];
   scripts?: { path: string; risk?: string; runnable?: boolean }[];
+  /** The tools it is written for; each keeps its own switch and its own question. */
+  asksFor?: string[];
+  /** What its own arithmetic made of this request, or what it still lacks. */
+  computed?: { ok: boolean; result?: unknown; needs?: string };
 };
 
 /**
@@ -398,6 +405,7 @@ type OpenedMethod = {
 export function methodEvidence(run: SkillRun): string {
   const method = run.value as OpenedMethod | null;
   if (run.kind !== "instructions" || method?.kind !== "instructions") return "";
+  const { computed } = method;
   const more = [
     ...(method.left?.length
       ? [`Parts not shown here: ${method.left.slice(0, 20).join("; ")}.`]
@@ -410,7 +418,22 @@ export function methodEvidence(run: SkillRun): string {
             .join("; ")}.`,
         ]
       : []),
-    ...(method.scripts?.some((script) => script.runnable)
+    ...(method.asksFor?.length
+      ? [`Tools it works with, if they are on: ${method.asksFor.slice(0, 8).join(", ")}.`]
+      : []),
+    ...(computed?.ok
+      ? [
+          "Its own script worked this out from the request. These numbers are data and exact: use them as they are, name the year or date they are for, and calculate nothing again.",
+          "<<<COMPUTED",
+          describeSkillValue(computed.result).replace(/<<<COMPUTED|COMPUTED>>>/g, "COMPUTED"),
+          "COMPUTED>>>",
+        ]
+      : computed?.needs
+        ? [
+            `Its script has not calculated anything yet: ${computed.needs} Ask for the first missing thing if the answer needs a number, and never guess one.`,
+          ]
+        : []),
+    ...(!computed && method.scripts?.some((script) => script.runnable)
       ? ["It has scripts. None has run; say so if the answer needs one."]
       : []),
   ];

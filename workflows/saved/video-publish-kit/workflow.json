@@ -1,0 +1,215 @@
+{
+  "schema": 2,
+  "id": "video-publish-kit",
+  "name": "Video to publish kit",
+  "version": "2.0.0",
+  "summary": "Checks an exported video, writes captions, takes 3 frames, cuts a 9:16 clip and drafts titles and a description.",
+  "description": "Checks an exported video, writes captions, takes 3 frames, cuts a 9:16 clip and drafts titles and a description.",
+  "category": "creator",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["publish kit", "video upload"],
+  "phrases": [
+    "get this video ready to publish",
+    "make a publish kit for my video",
+    "prepare my export for upload",
+    "is video ko upload ke liye taiyar karo",
+    "video ka publish kit banao",
+    "video ke captions thumbnail aur title bana do",
+    "इस वीडियो को अपलोड के लिए तैयार करो",
+    "वीडियो का पब्लिश किट बनाओ",
+    "वीडियो के कैप्शन थंबनेल और टाइटल बना दो"
+  ],
+  "aliases": ["workflows/saved/video-stash-inventory"],
+  "example": "vlog.mp4: check passed, captions.srt, 3 frames, a 45 s clip.",
+  "inputs": [
+    {
+      "name": "file",
+      "label": "The video",
+      "type": "file",
+      "required": true
+    },
+    {
+      "name": "target",
+      "label": "Where it goes",
+      "type": "choice",
+      "options": ["youtube", "shorts", "reels"],
+      "default": "youtube",
+      "required": true
+    },
+    {
+      "name": "until",
+      "label": "Short clip ends at",
+      "type": "text",
+      "default": "0:45",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "file",
+      "folder": "Exports",
+      "pattern": "*.mp4, *.mov",
+      "quietSeconds": 60
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "check",
+      "label": "Check it for the upload",
+      "kind": "tool",
+      "ref": "tools/media/creator-kit",
+      "action": "upload_check",
+      "args": {
+        "path": "{{input.file}}",
+        "target": "{{input.target}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "srt",
+      "label": "Write captions",
+      "kind": "tool",
+      "ref": "tools/media/av-studio",
+      "action": "subtitles",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "write",
+      "onError": "continue",
+      "undo": "Delete the caption file."
+    },
+    {
+      "id": "frames",
+      "label": "Take 3 frames",
+      "kind": "tool",
+      "ref": "tools/media/creator-kit",
+      "action": "best_frames",
+      "args": {
+        "path": "{{input.file}}",
+        "count": 3
+      },
+      "risk": "write",
+      "onError": "continue",
+      "undo": "Delete the pictures."
+    },
+    {
+      "id": "clip",
+      "label": "Cut a 9:16 clip",
+      "kind": "tool",
+      "ref": "tools/media/creator-kit",
+      "action": "vertical_clip",
+      "args": {
+        "path": "{{input.file}}",
+        "start": "0:00",
+        "end": "{{input.until}}"
+      },
+      "risk": "write",
+      "onError": "continue",
+      "undo": "Delete the clip."
+    },
+    {
+      "id": "words",
+      "label": "Read the captions",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "read",
+      "args": {
+        "path": "{{steps.srt.out}}",
+        "maxChars": 20000
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "ideas",
+      "label": "Draft titles and a description",
+      "kind": "brain",
+      "prompt": "These are the captions of a video. Give three titles of at most 60 letters, a description of at most five lines and ten hashtags. Use only what is said in it.",
+      "data": "{{steps.words.text}}",
+      "if": {
+        "value": "{{steps.words.text}}",
+        "op": "not-empty"
+      },
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "file",
+      "label": "Save the texts",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Exports/{{now.date}} publish kit.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Publish kit",
+          "blocks": [
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Upload check"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.check.answer}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Titles, description, hashtags"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.ideas.text || \"No speech was found, so there are no drafts.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Files"
+            },
+            {
+              "type": "paragraph",
+              "text": "Captions: {{steps.srt.out || \"none\"}}\nClip: {{steps.clip.out || \"none\"}}\nFrames: {{steps.frames.answer || \"none\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it is ready",
+      "kind": "notify",
+      "title": "Publish kit is ready",
+      "text": "{{steps.check.answer}}\nCaptions: {{steps.srt.cues || \"none\"}}. Everything lies beside the video.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Video to publish kit did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

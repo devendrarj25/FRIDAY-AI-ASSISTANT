@@ -1,0 +1,105 @@
+{
+  "id": "release-checklist",
+  "kind": "instructions",
+  "name": "Release guide",
+  "summary": "Gets a version out safely: number, notes, checks and the way back",
+  "description": "Prepares a software release: works out the next version from the commits, writes the notes in groups, goes through the checks, and plans the way back before anything goes out. It reads and prepares; the publishing step stays with the owner. Use when the owner wants to release, tag, ship a version or write release notes.",
+  "category": "developer",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "current", "commits", "version", "changes", "date"],
+  "compute": "scripts/next-version.mjs",
+  "allowedTools": [
+    "tools/developer/git-code#log",
+    "tools/developer/git-code#status",
+    "tools/developer/git-code#changelog_draft",
+    "tools/developer/dev-runner#run_tests"
+  ],
+  "triggers": [
+    "release guide",
+    "release checklist",
+    "release notes",
+    "version note stamp",
+    "semver bump"
+  ],
+  "phrases": [
+    "prepare the release of my app",
+    "what is the next version after {version}",
+    "write release notes from these commits",
+    "app ka release taiyar karo",
+    "{version} ke baad agla version kya hoga",
+    "in commits se release notes likho",
+    "ऐप की रिलीज़ तैयार करो",
+    "इन कमिट से रिलीज़ नोट्स लिखो",
+    "अगला वर्ज़न नंबर क्या होगा"
+  ],
+  "aliases": ["skills/custom/off-version-stamp"],
+  "replaces": ["skills/custom/off-version-stamp"],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The version of now, with the commits pasted under it."
+      },
+      "current": {
+        "type": "string",
+        "description": "The version of now, like 1.4.2."
+      },
+      "commits": {
+        "type": "array",
+        "description": "The commit messages since the last release."
+      },
+      "version": {
+        "type": "string",
+        "description": "A version you already chose, for a note from plain lines."
+      },
+      "changes": {
+        "type": "array",
+        "description": "Plain lines of what changed, for a chosen version."
+      },
+      "date": {
+        "type": "string",
+        "description": "The day of the release."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "current": "1.4.2",
+        "commits": ["feat: add export", "fix(ui): right total", "chore: tidy"]
+      },
+      "expect": {
+        "next": "1.5.0",
+        "bump": "minor",
+        "notInNotes": 1
+      }
+    },
+    {
+      "input": {
+        "current": "1.4.2",
+        "commits": ["feat!: new file format"]
+      },
+      "expect": {
+        "next": "2.0.0",
+        "bump": "major"
+      }
+    },
+    {
+      "input": {
+        "version": "1.5.0",
+        "changes": ["Export to Excel"]
+      },
+      "expect": {
+        "notes": "## 1.5.0\n\n- Export to Excel"
+      }
+    }
+  ]
+}

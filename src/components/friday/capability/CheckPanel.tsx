@@ -49,7 +49,7 @@ export function CheckPanel({
           variant="outline"
           className="h-8"
           disabled={!supported || busy}
-          onClick={() => void run()}
+          onClick={() => run()}
         >
           {busy ? (
             <Loader2 className="size-4 animate-spin" />

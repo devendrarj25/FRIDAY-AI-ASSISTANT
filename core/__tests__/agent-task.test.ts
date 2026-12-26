@@ -389,6 +389,36 @@ describe("pause, cancel, stop, restart", () => {
     expect(calls.map((call) => call.action)).toEqual(["find", "drop"]);
   });
 
+  it("an agent that is off keeps working for the owner who started it, after a restart too, and nobody else gets through", async () => {
+    const { spec } = readSpec({ name: "coder", risk: "write" }, { hasCode: true });
+    const coded = agent("coder", {}, { enabled: false, kind: "code", risk: "write", spec });
+    items = [coded];
+    const asked: { id: string; allowDisabled: unknown }[] = [];
+    const seen = (id: string, _input: unknown, options: { allowDisabled?: boolean } = {}) => {
+      asked.push({ id, allowDisabled: options.allowDisabled });
+      return options.allowDisabled
+        ? { ok: true, value: { candidates: [{ path: "/x/a" }] }, planHash: "h" }
+        : { ok: false, disabled: true, error: "Agent is disabled." };
+    };
+    doors = { plan: seen, run: seen } as unknown as Partial<AgentDoors>;
+    expect(await startAgentRun({ agentId: coded.id, goal: "", trigger: "chat" })).toMatchObject({
+      ok: false,
+    });
+    const id = await start("coder", { allowDisabled: true });
+    await waitForAgentRun(id, 5000);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(run(id).allowDisabled).toBe(true);
+    expect(run(id).status).toBe("waiting");
+    const before = asked.length;
+    resetAgentTasks();
+    resetAgentRuns({ keepStored: true });
+    await approveAgentRun(id);
+    await waitForAgentRun(id, 5000);
+    expect(asked.length).toBeGreaterThan(before);
+    expect(asked.every((call) => call.allowDisabled === true)).toBe(true);
+    expect(run(id).error ?? "").not.toMatch(/disabled/);
+  });
+
   it("a change that was under way when the app closed is never repeated", async () => {
     const base = await waitForAgentRun(await start("finder"), 5000);
     agentRuns.put({

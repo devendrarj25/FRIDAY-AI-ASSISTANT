@@ -29,6 +29,7 @@ const events = require("./plugin-events.cjs");
 const capabilities = lazyModule(() => require("./capabilities.cjs"));
 const toolLifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
 const toolPack = lazyModule(() => require("./tool-pack.cjs"));
+const trust = lazyModule(() => require("./capability-trust.cjs"));
 const store = lazyModule(() => require("./plugin-store.cjs"));
 const harness = lazyModule(() => require("./plugin-harness.cjs"));
 const sandbox = lazyModule(() => require("./sandbox.cjs"));
@@ -244,11 +245,19 @@ function inferHookRisk(item) {
 const isShipped = (item) => (item.origin || "app") === "app";
 const wantsHostAccess = (facts) => facts.permissions.includes("host");
 
-/** One plugin as this host works with it. `granted` is the owner's yes to exactly what it asks for. */
+/**
+ * One plugin as this host works with it. `granted` is the owner's yes to exactly what it asks for. `hears` lets it follow
+ * its events: with that yes, or as FRIDAY's own plugin whose permissions show and change nothing private. Without the yes
+ * its safe tool actions work and every changing one is refused by the broker and the gate.
+ */
 function hold(item, workspaceRoot) {
   const facts = factsOf(item);
   const shipped = isShipped(item);
   const code = shipped || !facts.wantsYes ? "" : codeHash(item);
+  const granted =
+    Boolean(workspaceRoot) &&
+    (store.isGranted(workspaceRoot, item.id, facts.manifest, code) ||
+      (shipped && onlyReads(item, facts, workspaceRoot)));
   return {
     id: item.id,
     slug: pluginSlug(item.id || item.path),
@@ -260,10 +269,8 @@ function hold(item, workspaceRoot) {
     facts,
     codeHash: code,
     risk: inferHookRisk({ risk: item.risk, permissions: facts.permissions }),
-    granted:
-      Boolean(workspaceRoot) &&
-      (store.isGranted(workspaceRoot, item.id, facts.manifest, code) ||
-        (shipped && onlyReads(item, facts, workspaceRoot))),
+    granted,
+    hears: granted || (shipped && !permissions.wantsYes(facts.permissions)),
     dataDir: dataDirFor(item.path, item.id, workspaceRoot),
   };
 }
@@ -642,18 +649,20 @@ function settingsOf(plugin, workspaceRoot) {
  */
 function runDir(plugin, workspaceRoot) {
   if (plugin.shipped || !workspaceRoot) return plugin.path;
+  const manifestFile = manifestPath(plugin.path);
+  const manifestData = fs.readFileSync(manifestFile);
+  const manifest = readJson(manifestFile);
   const pack = toolPack.readPackFiles(plugin.path, { tree: "plugins" });
   if (!pack.ok) throw new Error(pack.error);
-  const manifestFile = manifestPath(plugin.path);
-  const hash = toolPack
-    .packHash(plugin.facts.manifest, pack.files, { tree: "plugins" })
-    .slice(0, 20);
+  const sha256 = toolPack.packHash(manifest || {}, pack.files, { tree: "plugins" });
+  // Asked of the very bytes that are copied: a file may have been swapped since the question before the start.
+  const row = trust.trustOf(workspaceRoot, plugin.id);
+  const problem = toolLifecycle.pinProblem(manifest, sha256, { row, noun: "plugin" });
+  if (problem) throw Object.assign(new Error(problem), { changed: true });
+  const hash = sha256.slice(0, 20);
   const base = path.join(workspaceRoot, "temporary", "processing", "plugin-packs");
   const dir = path.join(base, `${plugin.slug}-${hash}`);
-  const files = [
-    ...pack.files,
-    { path: path.basename(manifestFile), data: fs.readFileSync(manifestFile) },
-  ];
+  const files = [...pack.files, { path: path.basename(manifestFile), data: manifestData }];
   const same = files.every((file) => {
     try {
       return fs
@@ -1101,6 +1110,9 @@ async function load(rootOrRoots, id, services, { foreground = true, allowDisable
       state.trusted = false;
     }
     if (halted(services)) return fail(HALTED, { halted: true });
+    // The question may have stood open for a while; the files must still be the ones that passed.
+    const now = mayNotRun(roots, plugin, { allowDisabled });
+    if (now) return now;
   }
 
   if (state.trusted) {
@@ -1313,6 +1325,7 @@ async function invoke(rootOrRoots, id, command, args, services, options = {}) {
     } catch (error) {
       return fail(messageOf(error), {
         ...(error?.code === "TIMEOUT" ? { timedOut: true } : {}),
+        ...(error?.changed ? { changed: true } : {}),
         ...(halted(services) ? { halted: true, error: HALTED } : {}),
         sandboxed: !state.trusted,
       });
@@ -1559,7 +1572,7 @@ async function fireBatch(roots, plugin, hook, batch, services, { timeoutMs, urge
 
 /** Does the owner's yes cover this event run? With no yes and nobody to ask, the plugin does not run. */
 async function mayHear(plugin, hook, payload, options, services) {
-  if (plugin.granted) return null;
+  if (plugin.hears) return null;
   const authorize = options.authorizeHook || services.authorizeHook;
   const refused = (error) => ({ ok: false, id: plugin.id, denied: true, risk: plugin.risk, error });
   if (typeof authorize !== "function")
@@ -1869,7 +1882,7 @@ function tick(now = Date.now()) {
     .due(hearing.map((plugin) => ({ id: plugin.id, manifest: plugin.facts.manifest })));
   for (const { id, payload } of due) {
     const plugin = hearing.find((one) => one.id === id);
-    if (!plugin.granted && plugin.facts.wantsYes) continue;
+    if (!plugin.hears && plugin.facts.wantsYes) continue;
     void getQueue().pushOne("on-schedule", events.cleanPayload("on-schedule", payload), {
       id,
       shared: isShared(plugin),

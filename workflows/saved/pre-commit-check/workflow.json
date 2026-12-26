@@ -1,0 +1,209 @@
+{
+  "schema": 2,
+  "id": "pre-commit-check",
+  "name": "Before commit check",
+  "version": "2.0.0",
+  "summary": "Looks for keys in the changed code, runs the tests, writes the commit text and commits after your yes.",
+  "description": "Looks for keys in the changed code, runs the tests, writes the commit text and commits after your yes.",
+  "category": "code",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["pre-commit", "commit check"],
+  "phrases": [
+    "check my changes before i commit",
+    "is my code ready to commit",
+    "commit my work after a check",
+    "commit se pehle check karo",
+    "mera code commit ke layak hai kya",
+    "check karke commit kar do",
+    "कमिट से पहले चेक करो",
+    "मेरा कोड कमिट के लायक है क्या",
+    "चेक करके कमिट कर दो"
+  ],
+  "aliases": ["workflows/saved/pre-commit-hygiene-chain"],
+  "example": "2 files, no key found, tests passed: fix: read the last row.",
+  "inputs": [],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "status",
+      "label": "What changed",
+      "kind": "tool",
+      "ref": "tools/developer/git-code",
+      "action": "status",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "clean",
+      "label": "Is nothing changed?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.status.dirty}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "none",
+          "label": "Nothing to commit",
+          "kind": "stop",
+          "message": "Nothing is changed, so there is nothing to commit.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "diff",
+      "label": "The changes",
+      "kind": "tool",
+      "ref": "tools/developer/git-code",
+      "action": "diff",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "keys",
+      "label": "Look for keys and passwords",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "grep",
+      "args": {
+        "pattern": "(api[_-]?key|secret|passwd|password|private[_-]?key)\\s*[:=]\\s*['\"][^'\"\\s]{8,}['\"]",
+        "ignoreCase": true,
+        "maxHits": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "leak",
+      "label": "Is one in the code?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.keys.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "warn",
+          "label": "Warn",
+          "kind": "notify",
+          "title": "A key may be in the code",
+          "text": "{{steps.keys.hits.0.file}}, line {{steps.keys.hits.0.line}}. Take it out, then run this again.",
+          "level": "warn",
+          "ref": "notify",
+          "risk": "safe"
+        },
+        {
+          "id": "leaks",
+          "label": "Not committed",
+          "kind": "stop",
+          "message": "A key or password seems to be in the code ({{steps.keys.count}} place(s)), so nothing was committed.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "scripts",
+      "label": "Has it tests",
+      "kind": "tool",
+      "ref": "tools/developer/dev-runner",
+      "action": "npm_scripts",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "tests",
+      "label": "Run the tests",
+      "kind": "tool",
+      "ref": "tools/developer/dev-runner",
+      "action": "run_tests",
+      "args": {},
+      "risk": "exec",
+      "if": {
+        "value": "{{steps.scripts.scripts.test}}",
+        "op": "not-empty"
+      },
+      "optional": true,
+      "onError": "stop",
+      "undo": "Tests change nothing."
+    },
+    {
+      "id": "message",
+      "label": "Write the commit text",
+      "kind": "brain",
+      "prompt": "Write one commit subject in Conventional Commit form (feat, fix, docs, refactor, test or chore) of at most 70 letters for these changes. Only the line itself.",
+      "data": "{{steps.diff.output}}",
+      "output": {
+        "subject": "text"
+      },
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Commit",
+      "kind": "ask",
+      "question": "Commit these files?\n{{steps.status.dirty}}\nTests: {{steps.tests.answer || steps.tests.summary || \"not run: the project has none, or running them is off in Tools, Dev Runner\"}}",
+      "fields": [
+        {
+          "name": "subject",
+          "label": "Commit text",
+          "type": "text",
+          "required": true,
+          "default": "{{steps.message.subject}}"
+        }
+      ],
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "commit",
+      "label": "Commit",
+      "kind": "tool",
+      "ref": "tools/developer/git-code",
+      "action": "commit",
+      "args": {
+        "message": "{{steps.ok.subject}}",
+        "paths": ["."]
+      },
+      "risk": "write",
+      "undo": "git reset --soft HEAD~1 takes the commit back and keeps the changes.",
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it is committed",
+      "kind": "notify",
+      "title": "Committed",
+      "text": "{{steps.ok.subject}}",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Before commit check did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

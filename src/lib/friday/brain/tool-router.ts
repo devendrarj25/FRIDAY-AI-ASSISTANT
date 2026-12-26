@@ -259,7 +259,7 @@ export const extrasOf = (action: ToolActionInfo | null | undefined): ActionExtra
 
 const phrasesOf = (action: ToolActionInfo | null | undefined): string[] =>
   Array.isArray(extrasOf(action).phrases)
-    ? (extrasOf(action).phrases as unknown[]).map(String).slice(0, 8)
+    ? (extrasOf(action).phrases as unknown[]).map(String).slice(0, 60)
     : [];
 
 /** The names an action's requirements give (programs and Python modules), as findable words. */

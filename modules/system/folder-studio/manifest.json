@@ -1,0 +1,744 @@
+{
+  "schema": 2,
+  "name": "folder-studio",
+  "title": "Folder Studio",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "files",
+  "icon": "folder",
+  "summary": "One folder in full: what takes the space, doubles, empty folders, old and big files, and it cleans up after your yes.",
+  "description": "Pick a folder and see its size, its kinds of files, the biggest folders and files, doubles, empty folders and links, and how much it grew since the last look. Doubles and files you tick go to the Recycle Bin, and many names are changed in one go; both can be undone. Reading changes nothing.",
+  "permissions": ["fs.read"],
+  "entry": "main.py",
+  "enabled": false,
+  "keywords": [
+    "folder report",
+    "folder size",
+    "disk usage",
+    "duplicates",
+    "big files",
+    "empty folders",
+    "jagah",
+    "जगह"
+  ],
+  "phrases": [
+    "give me a full report of the folder {folder}",
+    "what takes the space in {folder}",
+    "why is {folder} so big",
+    "{folder} me jagah kya le raha hai",
+    "{folder} folder ki poori report do",
+    "{folder} itna bada kyun hai",
+    "{folder} में जगह क्या ले रहा है",
+    "{folder} फ़ोल्डर की पूरी रिपोर्ट दो",
+    "{folder} इतना बड़ा क्यों है"
+  ],
+  "aliases": {
+    "modules/system/disk-usage": { "action": "scan", "names": { "limit": "top" } },
+    "modules/system/folder-inventory": { "action": "scan" },
+    "modules/system/extension-histogram": { "action": "scan" },
+    "modules/developer/duplicate-hash": { "action": "duplicates" },
+    "modules/developer/large-files": { "action": "find", "args": { "kind": "largest" } },
+    "modules/system/mtime-recent": { "action": "find", "args": { "kind": "recent" } },
+    "modules/system/documents-inventory": { "action": "find", "args": { "kind": "documents" } },
+    "modules/system/image-inventory": { "action": "find", "args": { "kind": "photos" } },
+    "modules/system/media-inventory": { "action": "find", "args": { "kind": "videos and music" } },
+    "modules/developer/empty-dirs": { "action": "find", "args": { "kind": "empty folders" } },
+    "modules/system/symlink-list": { "action": "find", "args": { "kind": "links" } },
+    "modules/system/broken-symlink-list": { "action": "find", "args": { "kind": "broken links" } },
+    "modules/automation/backup-index": { "action": "find", "args": { "kind": "backup copies" } },
+    "modules/ai/gguf-inventory": { "action": "find", "args": { "kind": "local AI models" } },
+    "modules/system/unix-mode-report": { "action": "find", "args": { "kind": "open rights" } },
+    "modules/developer/bom-report": { "action": "text_check" },
+    "modules/developer/line-ending-report": { "action": "text_check" },
+    "modules/system/utf8-check": { "action": "text_check" },
+    "modules/developer/shebang-scan": { "action": "text_check" },
+    "modules/automation/rename-preview": {
+      "action": "rename_look",
+      "apply": "rename",
+      "args": { "change": "add text" }
+    }
+  },
+  "replaces": [
+    "modules/system/disk-usage",
+    "modules/system/folder-inventory",
+    "modules/system/extension-histogram",
+    "modules/developer/duplicate-hash",
+    "modules/developer/large-files",
+    "modules/system/mtime-recent",
+    "modules/system/documents-inventory",
+    "modules/system/image-inventory",
+    "modules/system/media-inventory",
+    "modules/developer/empty-dirs",
+    "modules/system/symlink-list",
+    "modules/system/broken-symlink-list",
+    "modules/automation/backup-index",
+    "modules/ai/gguf-inventory",
+    "modules/system/unix-mode-report",
+    "modules/developer/bom-report",
+    "modules/developer/line-ending-report",
+    "modules/system/utf8-check",
+    "modules/developer/shebang-scan",
+    "modules/automation/rename-preview"
+  ],
+  "home": { "action": "", "view": "seen" },
+  "workflows": [
+    "workflows/saved/downloads-auto-sort",
+    "workflows/saved/folder-growth-snapshot",
+    "workflows/saved/huge-file-census"
+  ],
+  "actions": {
+    "scan": {
+      "title": "Folder report",
+      "summary": "Size, kinds of files, the biggest folders and files, and how it grew since the last look.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to read, with everything inside it.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Downloads"]
+          },
+          "top": {
+            "type": "integer",
+            "title": "Rows",
+            "description": "How many of the biggest to list.",
+            "minimum": 3,
+            "maximum": 100,
+            "default": 15
+          }
+        }
+      },
+      "example": { "folder": "." }
+    },
+    "duplicates": {
+      "title": "Find doubles",
+      "summary": "Files with exactly the same content, and the space the extra copies take.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to read, with everything inside it.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Downloads"]
+          },
+          "minKB": {
+            "type": "integer",
+            "title": "From this size in KB",
+            "description": "Smaller files are left out.",
+            "minimum": 0,
+            "maximum": 1000000,
+            "default": 1
+          }
+        }
+      },
+      "example": { "folder": "." },
+      "phrases": [
+        "find double files in {folder} with the folder studio",
+        "{folder} me double files dhundo folder studio se",
+        "{folder} में डबल फाइलें ढूंढो फोल्डर स्टूडियो से"
+      ]
+    },
+    "clear_doubles": {
+      "title": "Move the extra copies to the Recycle Bin",
+      "summary": "Keeps the oldest file of each group and sends the others to the Recycle Bin.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to read, with everything inside it.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Downloads"]
+          },
+          "minKB": {
+            "type": "integer",
+            "title": "From this size in KB",
+            "description": "Smaller files are left out.",
+            "minimum": 0,
+            "maximum": 1000000,
+            "default": 1
+          }
+        }
+      },
+      "example": { "folder": "." },
+      "preview": "duplicates",
+      "uses": ["tools/filesystem/disk-analyzer#recycle"]
+    },
+    "find": {
+      "title": "Find files of one kind",
+      "summary": "Big, new, old, photos, documents, empty folders, links and more.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to read, with everything inside it.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Downloads"]
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "What to look for.",
+            "enum": [
+              "largest",
+              "recent",
+              "old",
+              "photos",
+              "videos and music",
+              "documents",
+              "archives",
+              "empty folders",
+              "links",
+              "broken links",
+              "backup copies",
+              "unfinished downloads",
+              "local AI models",
+              "open rights"
+            ],
+            "default": "largest"
+          },
+          "days": {
+            "type": "integer",
+            "title": "Older than, in days",
+            "description": "For “old”: not changed for this long.",
+            "minimum": 1,
+            "maximum": 36500,
+            "default": 365
+          },
+          "minMB": {
+            "type": "number",
+            "title": "At least this many MB",
+            "description": "For “largest”.",
+            "minimum": 0,
+            "maximum": 1000000,
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Rows",
+            "description": "How many to list.",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 100
+          }
+        }
+      },
+      "example": { "folder": ".", "kind": "largest" },
+      "phrases": [
+        "list the {kind} files in {folder} with the folder studio",
+        "folder studio se {folder} ki {kind} files dikhao",
+        "फोल्डर स्टूडियो से {folder} की {kind} फाइलें दिखाओ"
+      ]
+    },
+    "recycle_look": {
+      "title": "Check the files",
+      "summary": "Whether they are there and how much space they give back.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "title": "Files and folders",
+            "description": "Full paths, one on each line. Copy them from a list above.",
+            "maxItems": 200,
+            "items": { "type": "string", "maxLength": 4096 }
+          }
+        }
+      },
+      "example": { "paths": ["notes.txt"] }
+    },
+    "recycle": {
+      "title": "Move to the Recycle Bin",
+      "summary": "Sends the files you name to the Recycle Bin, where you can take them back.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "title": "Files and folders",
+            "description": "Full paths, one on each line. Copy them from a list above.",
+            "maxItems": 200,
+            "items": { "type": "string", "maxLength": 4096 }
+          }
+        }
+      },
+      "example": { "paths": ["notes.txt"] },
+      "preview": "recycle_look",
+      "uses": ["tools/filesystem/disk-analyzer#recycle"]
+    },
+    "rename_look": {
+      "title": "Show the new names",
+      "summary": "The old and the new name of every file; nothing changes.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "change"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "Only the files directly in it, not in folders inside.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Downloads"]
+          },
+          "change": {
+            "type": "string",
+            "title": "Change",
+            "description": "What to do with the names.",
+            "enum": [
+              "clean up names",
+              "small letters",
+              "add text",
+              "number them",
+              "date first",
+              "find and replace"
+            ]
+          },
+          "prefix": {
+            "type": "string",
+            "title": "Text before",
+            "description": "For “add text”: what goes before the name.",
+            "maxLength": 60
+          },
+          "suffix": {
+            "type": "string",
+            "title": "Text after",
+            "description": "For “add text”: what goes after the name, before the ending.",
+            "maxLength": 60
+          },
+          "find": {
+            "type": "string",
+            "title": "Find",
+            "description": "For “find and replace”: these words in the name.",
+            "maxLength": 120
+          },
+          "replace": {
+            "type": "string",
+            "title": "Put instead",
+            "description": "For “find and replace”. Left empty: the words are taken out.",
+            "maxLength": 120
+          },
+          "text": {
+            "type": "string",
+            "title": "New name",
+            "description": "For “number them”: Goa gives Goa-01, Goa-02.",
+            "maxLength": 60,
+            "examples": ["Goa"]
+          },
+          "ext": {
+            "type": "string",
+            "title": "Only this ending",
+            "description": "For example jpg. Left empty: every file.",
+            "maxLength": 12
+          }
+        }
+      },
+      "example": { "folder": ".", "change": "small letters" },
+      "uses": ["tools/filesystem/bulk-rename#preview"]
+    },
+    "rename": {
+      "title": "Change the names",
+      "summary": "Changes the names as shown. Undo puts them back.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "change"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "Only the files directly in it, not in folders inside.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Downloads"]
+          },
+          "change": {
+            "type": "string",
+            "title": "Change",
+            "description": "What to do with the names.",
+            "enum": [
+              "clean up names",
+              "small letters",
+              "add text",
+              "number them",
+              "date first",
+              "find and replace"
+            ]
+          },
+          "prefix": {
+            "type": "string",
+            "title": "Text before",
+            "description": "For “add text”: what goes before the name.",
+            "maxLength": 60
+          },
+          "suffix": {
+            "type": "string",
+            "title": "Text after",
+            "description": "For “add text”: what goes after the name, before the ending.",
+            "maxLength": 60
+          },
+          "find": {
+            "type": "string",
+            "title": "Find",
+            "description": "For “find and replace”: these words in the name.",
+            "maxLength": 120
+          },
+          "replace": {
+            "type": "string",
+            "title": "Put instead",
+            "description": "For “find and replace”. Left empty: the words are taken out.",
+            "maxLength": 120
+          },
+          "text": {
+            "type": "string",
+            "title": "New name",
+            "description": "For “number them”: Goa gives Goa-01, Goa-02.",
+            "maxLength": 60,
+            "examples": ["Goa"]
+          },
+          "ext": {
+            "type": "string",
+            "title": "Only this ending",
+            "description": "For example jpg. Left empty: every file.",
+            "maxLength": 12
+          }
+        }
+      },
+      "example": { "folder": ".", "change": "small letters" },
+      "preview": "rename_look",
+      "uses": [
+        "tools/filesystem/bulk-rename#replace",
+        "tools/filesystem/bulk-rename#number",
+        "tools/filesystem/bulk-rename#date_prefix",
+        "tools/filesystem/bulk-rename#change_case",
+        "tools/filesystem/bulk-rename#clean_names"
+      ]
+    },
+    "undo_names": {
+      "title": "Put the old names back",
+      "summary": "Undoes the last change of many names.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "uses": ["tools/filesystem/bulk-rename#undo_last"]
+    },
+    "text_check": {
+      "title": "Check the text files",
+      "summary": "Files that are no proper UTF-8, mixed line ends, byte marks at the start, and scripts with a start line.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to read, with everything inside it.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Downloads"]
+          }
+        }
+      },
+      "example": { "folder": "." },
+      "phrases": [
+        "check the text files in {folder} for broken letters",
+        "{folder} ki text files me kharab akshar dhundo",
+        "{folder} की टेक्स्ट फाइलों में खराब अक्षर ढूंढो"
+      ]
+    }
+  },
+  "data": {
+    "scans": {
+      "title": "Looked at before",
+      "key": "id",
+      "limit": 300,
+      "full": "drop-oldest",
+      "fields": {
+        "folder": { "type": "string", "label": "Folder" },
+        "bytes": { "type": "number", "label": "Size", "format": "bytes" },
+        "files": { "type": "integer", "label": "Files" },
+        "at": { "type": "datetime", "label": "Looked at" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-scan",
+      "type": "form",
+      "title": "Report of a folder",
+      "action": "scan",
+      "submit": "Show the report"
+    },
+    { "id": "say-scan", "type": "text", "title": "", "action": "scan", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Summary",
+      "action": "scan",
+      "tiles": [
+        { "label": "Size", "value": "bytes", "format": "bytes" },
+        { "label": "Files", "value": "files" },
+        { "label": "Folders", "value": "folders" },
+        { "label": "Since last look", "value": "grown", "format": "bytes" },
+        { "label": "Empty folders", "value": "emptyCount" },
+        { "label": "Broken links", "value": "brokenCount" }
+      ]
+    },
+    {
+      "id": "kinds",
+      "type": "chart",
+      "kind": "pie",
+      "title": "By kind",
+      "action": "scan",
+      "source": "kinds",
+      "x": "kind",
+      "y": "bytes",
+      "format": "bytes",
+      "empty": "The folder is empty."
+    },
+    {
+      "id": "dirs",
+      "type": "table",
+      "title": "Biggest folders",
+      "action": "scan",
+      "source": "topDirs",
+      "columns": [
+        { "key": "dir", "label": "Folder" },
+        { "key": "files", "label": "Files" },
+        { "key": "bytes", "label": "Size", "format": "bytes" }
+      ],
+      "empty": "No folder inside it."
+    },
+    {
+      "id": "big",
+      "type": "table",
+      "title": "Biggest files",
+      "action": "scan",
+      "source": "largest",
+      "columns": [
+        { "key": "path", "label": "File" },
+        { "key": "bytes", "label": "Size", "format": "bytes" },
+        { "key": "changed", "label": "Changed", "format": "date" }
+      ],
+      "empty": "No file in it."
+    },
+    {
+      "id": "types",
+      "type": "table",
+      "title": "By file ending",
+      "action": "scan",
+      "source": "types",
+      "columns": [
+        { "key": "type", "label": "Ending" },
+        { "key": "files", "label": "Files" },
+        { "key": "bytes", "label": "Size", "format": "bytes" },
+        { "key": "percent", "label": "Share", "format": "percent" }
+      ],
+      "empty": "No file in it."
+    },
+    {
+      "id": "say-duplicates",
+      "type": "text",
+      "title": "",
+      "action": "duplicates",
+      "source": "answer"
+    },
+    {
+      "id": "say-clear_doubles",
+      "type": "text",
+      "title": "",
+      "action": "clear_doubles",
+      "source": "answer"
+    },
+    {
+      "id": "dsum",
+      "type": "tiles",
+      "title": "Doubles",
+      "action": "duplicates",
+      "tiles": [
+        { "label": "Groups", "value": "groupCount" },
+        { "label": "Extra copies", "value": "extraCount" },
+        { "label": "Space they take", "value": "wasted", "format": "bytes" }
+      ]
+    },
+    {
+      "id": "dup",
+      "type": "table",
+      "title": "Same content",
+      "action": "duplicates",
+      "source": "groups",
+      "columns": [
+        { "key": "keep", "label": "Kept" },
+        { "key": "copies", "label": "Copies" },
+        { "key": "extra", "label": "Extra copies" },
+        { "key": "wasted", "label": "Space", "format": "bytes" }
+      ],
+      "empty": "No doubles found."
+    },
+    { "id": "say-find", "type": "text", "title": "", "action": "find", "source": "answer" },
+    {
+      "id": "found",
+      "type": "table",
+      "title": "Found",
+      "action": "find",
+      "source": "found",
+      "columns": [
+        { "key": "path", "label": "Path" },
+        { "key": "bytes", "label": "Size", "format": "bytes" },
+        { "key": "changed", "label": "Changed", "format": "date" },
+        { "key": "note", "label": "Note" }
+      ],
+      "empty": "Nothing of that kind is there."
+    },
+    {
+      "id": "say-recycle_look",
+      "type": "text",
+      "title": "",
+      "action": "recycle_look",
+      "source": "answer"
+    },
+    {
+      "id": "rl",
+      "type": "table",
+      "title": "Would go to the Recycle Bin",
+      "action": "recycle_look",
+      "source": "items",
+      "columns": [
+        { "key": "path", "label": "Path" },
+        { "key": "kind", "label": "Kind" },
+        { "key": "bytes", "label": "Size", "format": "bytes" }
+      ],
+      "empty": "None of them is there."
+    },
+    { "id": "say-recycle", "type": "text", "title": "", "action": "recycle", "source": "answer" },
+    {
+      "id": "say-rename_look",
+      "type": "text",
+      "title": "",
+      "action": "rename_look",
+      "source": "answer"
+    },
+    {
+      "id": "names",
+      "type": "table",
+      "title": "New names",
+      "action": "rename_look",
+      "source": "changes",
+      "columns": [
+        { "key": "from", "label": "Now" },
+        { "key": "to", "label": "Then" }
+      ],
+      "empty": "No name would change."
+    },
+    { "id": "say-rename", "type": "text", "title": "", "action": "rename", "source": "answer" },
+    {
+      "id": "say-undo_names",
+      "type": "text",
+      "title": "",
+      "action": "undo_names",
+      "source": "answer"
+    },
+    {
+      "id": "say-text_check",
+      "type": "text",
+      "title": "",
+      "action": "text_check",
+      "source": "answer"
+    },
+    {
+      "id": "tsum",
+      "type": "tiles",
+      "title": "Text files",
+      "action": "text_check",
+      "tiles": [
+        { "label": "Read", "value": "checked" },
+        { "label": "No proper UTF-8", "value": "invalidCount" },
+        { "label": "Mixed line ends", "value": "mixedCount" },
+        { "label": "With a byte mark", "value": "markCount" }
+      ]
+    },
+    {
+      "id": "bad",
+      "type": "table",
+      "title": "To look at",
+      "action": "text_check",
+      "source": "problems",
+      "columns": [
+        { "key": "path", "label": "File" },
+        { "key": "problem", "label": "What" }
+      ],
+      "empty": "Every text file is in order."
+    },
+    {
+      "id": "scripts",
+      "type": "table",
+      "title": "Scripts with a start line",
+      "action": "text_check",
+      "source": "scripts",
+      "columns": [
+        { "key": "path", "label": "File" },
+        { "key": "line", "label": "Start line" }
+      ],
+      "empty": "None."
+    },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [{ "label": "Reports so far", "value": "data:scans" }]
+    },
+    {
+      "id": "hist",
+      "type": "table",
+      "title": "Looked at before",
+      "source": "data:scans",
+      "columns": [
+        { "key": "folder", "label": "Folder" },
+        { "key": "bytes", "label": "Size", "format": "bytes" },
+        { "key": "files", "label": "Files" },
+        { "key": "at", "label": "When", "format": "datetime" }
+      ],
+      "empty": "No folder was looked at yet."
+    }
+  ],
+  "selfTest": { "export": "self_test", "input": {} }
+}

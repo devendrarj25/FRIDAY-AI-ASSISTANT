@@ -86,7 +86,7 @@ beforeEach(() => {
   workspace = path.join(base, "FRIDAY");
   folder = path.join(base, "owner");
   for (const dir of [workspace, folder]) fs.mkdirSync(dir);
-  for (const slug of ["downloads-cleanup", "desktop-clutter-sorter"])
+  for (const slug of ["downloads-cleanup", "loose-file-sorter", "shared"])
     fs.cpSync(path.join(REPO, "agents/core", slug), path.join(app, "agents/core", slug), {
       recursive: true,
     });

@@ -76,7 +76,7 @@ function Result({ open, title, page }: { open: OpenModule; title: string; page: 
         <span className="ml-auto flex flex-wrap items-center gap-1">
           {answer.ok && views.length ? (
             <>
-              <Button size="sm" variant="outline" className={SMALL} onClick={() => void copy()}>
+              <Button size="sm" variant="outline" className={SMALL} onClick={() => copy()}>
                 <Copy className="size-3" />
                 Copy
               </Button>
@@ -120,7 +120,7 @@ function Result({ open, title, page }: { open: OpenModule; title: string; page: 
             className="h-8"
             disabled={running !== null}
             title="Runs with exactly the values of this report, and asks you first"
-            onClick={() => void open.goOn()}
+            onClick={() => open.goOn()}
           >
             {running === next.act.name ? (
               <Loader2 className="size-4 animate-spin" />

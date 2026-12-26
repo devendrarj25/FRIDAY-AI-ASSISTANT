@@ -1,77 +1,225 @@
 {
+  "schema": 2,
   "id": "construction-weekly-pack",
-  "name": "Construction weekly pack",
-  "version": "1.0.0",
-  "description": "Friday site pack from filenames only: tender/NIT names, BOQ sheets, RA bills, drawings, GST invoices, work orders, ISO naming, then a local go/no-go note.",
-  "category": "tender",
-  "risk": "safe",
+  "name": "Site papers of the week",
+  "version": "2.0.0",
+  "summary": "Finds this week's RA bills, work orders, drawings, measurement sheets and site reports by name and says what is missing.",
+  "description": "Finds this week's RA bills, work orders, drawings, measurement sheets and site reports by name and says what is missing.",
+  "category": "site",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "weekly Friday 16:00",
   "author": "FRIDAY library",
+  "keywords": ["site papers", "ra bill", "work order", "drawing"],
+  "phrases": [
+    "collect the site papers of this week",
+    "which construction papers came this week",
+    "weekly pack for my construction site",
+    "is hafte ke site ke kagaz nikalo",
+    "ra bill drawing aur work order dhundo is hafte ke",
+    "site ka weekly pack banao",
+    "साइट की इस हफ्ते की फाइलें और बिल दिखाओ",
+    "आरए बिल और ड्रॉइंग ढूंढो इस हफ्ते की",
+    "साइट का वीकली पैक बनाओ"
+  ],
+  "aliases": ["workflows/saved/work-order-filename-pass"],
+  "example": "RA bill 4 and 2 drawings came; no measurement sheet.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every friday 4pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Scan tender filenames",
-      "kind": "agent",
-      "ref": "agents/core/tender-filename-scanner",
-      "risk": "safe"
+      "id": "bills",
+      "label": "RA bills",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "ra bill",
+        "period": "this_week",
+        "limit": 10
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s2",
-      "label": "Find BOQ spreadsheets",
-      "kind": "agent",
-      "ref": "agents/core/boq-spreadsheet-finder",
-      "risk": "safe"
+      "id": "orders",
+      "label": "Work orders",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "work order",
+        "period": "this_week",
+        "limit": 10
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s3",
-      "label": "Scan RA bill filenames",
-      "kind": "agent",
-      "ref": "agents/core/ra-bill-filename-scanner",
-      "risk": "safe"
+      "id": "drawings",
+      "label": "Drawings",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "drawing",
+        "period": "this_week",
+        "limit": 10
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s4",
-      "label": "Scan drawing revisions",
-      "kind": "agent",
-      "ref": "agents/core/drawing-revision-scanner",
-      "risk": "safe"
+      "id": "sheets",
+      "label": "Measurement sheets",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "measurement",
+        "period": "this_week",
+        "limit": 10
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s5",
-      "label": "List GST invoice filenames",
-      "kind": "agent",
-      "ref": "agents/core/gst-invoice-filename-lister",
-      "risk": "safe"
+      "id": "reports",
+      "label": "Site reports",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "site report",
+        "period": "this_week",
+        "limit": 10
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s6",
-      "label": "Scan work-order filenames",
-      "kind": "agent",
-      "ref": "agents/core/work-order-filename-scanner",
-      "risk": "safe"
+      "id": "tasks",
+      "label": "Open site tasks",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "list_tasks",
+      "args": {
+        "filter": "open",
+        "list": "Site",
+        "limit": 20
+      },
+      "risk": "safe",
+      "onError": "continue"
     },
     {
-      "id": "s7",
-      "label": "Audit ISO naming",
-      "kind": "agent",
-      "ref": "agents/core/iso-naming-auditor",
-      "risk": "safe"
+      "id": "file",
+      "label": "Save the pack",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Site reports/Week to {{now.date}}.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Site papers of the week to {{now.date}}",
+          "blocks": [
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "RA bills"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.bills.files.0.name || \"none this week\"}} ({{steps.bills.count || \"0\"}})"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Work orders"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.orders.files.0.name || \"none this week\"}} ({{steps.orders.count || \"0\"}})"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Drawings"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.drawings.files.0.name || \"none this week\"}} ({{steps.drawings.count || \"0\"}})"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Measurement sheets"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.sheets.files.0.name || \"none this week\"}} ({{steps.sheets.count || \"0\"}})"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Site reports"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.reports.files.0.name || \"none this week\"}} ({{steps.reports.count || \"0\"}})"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Open tasks"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.tasks.answer || \"none\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
     },
     {
-      "id": "s8",
-      "label": "Load a phase checklist",
-      "kind": "skill",
-      "ref": "skills/custom/con-phase-checklist",
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Site papers of the week",
+      "text": "RA bills {{steps.bills.count || \"0\"}}, work orders {{steps.orders.count || \"0\"}}, drawings {{steps.drawings.count || \"0\"}}, measurement sheets {{steps.sheets.count || \"0\"}}, site reports {{steps.reports.count || \"0\"}}. Found by their names.",
+      "ref": "notify",
       "risk": "safe"
-    },
+    }
+  ],
+  "onFail": [
     {
-      "id": "s9",
-      "label": "Keep the weekly site pack local",
-      "kind": "note",
-      "ref": "construction-weekly",
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Site papers of the week did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

@@ -386,7 +386,8 @@ function mergeRequires(toolkit, action) {
 }
 
 /** Up to 8 example phrasings of an action (English, Hinglish, Devanagari), for the router and "Ask FRIDAY". */
-function normalizePhrases(raw) {
+/** Example sentences, each once. An action needs a few; an item with one door carries those of three languages. */
+function normalizePhrases(raw, max = 8) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   for (const entry of raw) {
@@ -395,7 +396,7 @@ function normalizePhrases(raw) {
       .trim()
       .slice(0, 160);
     if (text && !out.includes(text)) out.push(text);
-    if (out.length >= 8) break;
+    if (out.length >= max) break;
   }
   return out;
 }
@@ -703,8 +704,16 @@ function normalize(
       : null;
   const risk = toolSpec
     ? toolSpec.actions.reduce((tier, action) => maxRisk(tier, action.risk), "safe")
-    : tierOf(m.risk);
-  const name = String(m.name || path.basename(target, path.extname(target)));
+    : tree === "modules" && isPlain(m.actions)
+      ? Object.values(m.actions).reduce(
+          (tier, action) => maxRisk(tier, tierOf(action?.risk)),
+          tierOf(m.risk),
+        )
+      : tierOf(m.risk);
+  const plainName = String(m.name || path.basename(target, path.extname(target)));
+  // A module is an app with a title of its own; its `name` is often only the folder's.
+  const name =
+    tree === "modules" && m.title && /^[a-z0-9._-]+$/.test(plainName) ? String(m.title) : plainName;
   const said = saidByManifest(tree, m, state.missingDependencies);
   // What came from outside may have other names of its own, never the id of something else.
   if (
@@ -856,10 +865,13 @@ function saidByManifest(tree, m, missing) {
     ...(tree === "tools"
       ? {}
       : {
-          aliases: words(m.aliases, 200),
+          // A merged module says with each old id which of its actions that one is now.
+          aliases: words(isPlain(m.aliases) ? Object.keys(m.aliases) : m.aliases, 200),
           ...(m.replaces ? { replaces: words(m.replaces, 200) } : {}),
         }),
-    phrases: normalizePhrases(m.phrases),
+    phrases: normalizePhrases(m.phrases, tree === "tools" ? 8 : 60),
+    // Works for other items and is no entry of its own on a page.
+    ...(m.hidden === true ? { hidden: true } : {}),
     triggers: words(m.triggers, 80),
     needs: [...missing, ...programs.filter((name) => BIN_NAME.test(name) && !programHere(name))],
   };
@@ -1574,6 +1586,7 @@ function* refreshSteps(final, workspaceRoot) {
   Object.freeze(items);
   final.result = { ...final.about, items, counts };
   final.byId = null;
+  final.oldIds = null;
   final.rows = null;
   final.derived.clear();
   return final;
@@ -1587,13 +1600,28 @@ function inheritSwitch(item, overrides) {
   if (item.origin !== "app" || !item.aliases?.length) return item;
   const parked = isPlain(overrides.prunedToggles) ? overrides.prunedToggles : {};
   const said = (id) => (typeof overrides[id] === "boolean" ? overrides[id] : parked[id]);
-  const was = item.replaces?.length ? item.replaces : item.aliases.length === 1 ? item.aliases : [];
+  const was = item.replaces?.length
+    ? item.replaces
+    : item.aliases.filter((alias) => alias.includes("/"));
   const enabled = item.aliases.some((id) => said(id) === true)
     ? true
     : was.length && was.every((id) => said(id) === false)
       ? false
       : item.enabled;
   return enabled === item.enabled ? item : { ...item, enabled };
+}
+
+/** Is this the old name an item goes by: the whole one, or its last part? */
+const isAlias = (item, wanted) =>
+  Array.isArray(item?.aliases) &&
+  item.aliases.some((alias) => alias === wanted || alias.endsWith(`/${wanted}`));
+
+/** The item of a list that an old id means now, of any kind but the tools (resolveToolIdIn reads theirs), or null. */
+function findByAlias(items, wanted) {
+  const key = String(wanted || "");
+  if (!key) return null;
+  const hits = (items || []).filter((item) => isAlias(item, key));
+  return hits.find((item) => item.aliases.includes(key)) || hits[0] || null;
 }
 
 function* finalSteps(entry, appRoot, workspaceRoot, state) {
@@ -1642,6 +1670,7 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
     },
     result: null,
     byId: null,
+    oldIds: null,
     rows: null,
     derived: new Map(),
   };
@@ -1748,6 +1777,27 @@ function getById(roots, id) {
   const final = currentFinal(roots);
   if (!final.byId) final.byId = new Map(final.result.items.map((item) => [item.id, item]));
   return final.byId.get(String(id || "")) || null;
+}
+
+/** The id an item has today: the same one when it is listed, else the item that took an old id over, else as it came. */
+function currentId(roots, id) {
+  const wanted = String(id || "");
+  const tree = wanted.split("/")[0];
+  if (tree === "tools" || !wanted.includes("/") || getById(roots, wanted)) return wanted;
+  const final = currentFinal(roots);
+  if (!final.oldIds) {
+    final.oldIds = new Map();
+    const items = final.result.items.filter((item) => Array.isArray(item.aliases));
+    // What ships comes first: an added item never takes the name of a shipped one's past.
+    for (const item of [
+      ...items.filter((one) => one.origin === "app"),
+      ...items.filter((one) => one.origin !== "app"),
+    ])
+      for (const alias of item.aliases)
+        if (alias.startsWith(`${item.tree}/`) && !final.oldIds.has(alias))
+          final.oldIds.set(alias, item.id);
+  }
+  return final.oldIds.get(wanted) || wanted;
 }
 
 /**
@@ -1919,7 +1969,12 @@ function resolveToolId(roots, id) {
 /** The record key for a toggle of `id`: a legacy tool id is rewritten to its toolkit action. */
 function toggleKey(listing, id) {
   const key = String(id ?? "");
-  if (!key.startsWith("tools/") || !listing) return { key };
+  if (!listing) return { key };
+  if (!key.startsWith("tools/")) {
+    // An old id switches the item that took it over; a listed id is never one.
+    const item = findExactIn(listing, key) || (key.includes("/") && findExactAlias(listing, key));
+    return item ? { key: item.id, item } : { key };
+  }
   const resolved = resolveToolIdIn(listing, key);
   if (!resolved) return { key, unknownTool: key.includes("#") };
   const target = resolved.action ? `${resolved.toolkitId}#${resolved.action}` : resolved.toolkitId;
@@ -1943,6 +1998,12 @@ function applyToggle(record, change, resolved) {
     delete record[key];
     if (item && key === item.id)
       for (const action of item.actions || []) delete record[`${item.id}#${action.name}`];
+    // Back to how it ships: what was said about the ones it took over goes too, or it would count again.
+    if (item && Array.isArray(item.aliases))
+      for (const alias of item.aliases) {
+        delete record[alias];
+        if (isPlain(record.prunedToggles)) delete record.prunedToggles[alias];
+      }
     return;
   }
   const on = Boolean(change.enabled);
@@ -1989,6 +2050,15 @@ function setEnabled(roots, id, enabled, options = {}) {
     enabled: Boolean(enabled),
     error: refused ? refused.reason : undefined,
   };
+}
+
+/** The listed item of the same kind that an exact old id means now. */
+function findExactAlias(listing, id) {
+  const hits = (listing.items || []).filter(
+    (item) =>
+      Array.isArray(item.aliases) && item.aliases.includes(id) && id.startsWith(`${item.tree}/`),
+  );
+  return hits.find((item) => item.origin === "app") || hits[0] || null;
 }
 
 /** The listed item with exactly this id (a suffix does not count here). */
@@ -2057,9 +2127,7 @@ function setEnabledMany(roots, changes) {
   if (!workspaceRoot)
     return { ok: false, error: "no workspace root selected", applied: [], refused: [] };
   const wanted = Array.isArray(changes) ? changes.filter(isPlain) : [];
-  const needsCatalog = wanted.some(
-    (change) => String(change.id ?? "").startsWith("tools/") || change.enabled === true,
-  );
+  const needsCatalog = wanted.some((change) => String(change.id ?? "").includes("/"));
   let listing = null;
   if (needsCatalog) {
     try {
@@ -3617,8 +3685,11 @@ module.exports = {
   resetIndex,
   indexStats,
   getById,
+  currentId,
+  inheritSwitch,
   derived,
   findIn,
+  findByAlias,
   rows,
   getRow,
   setFacts,

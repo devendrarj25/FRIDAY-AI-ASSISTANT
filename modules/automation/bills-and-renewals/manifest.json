@@ -1,0 +1,302 @@
+{
+  "schema": 2,
+  "name": "bills-and-renewals",
+  "title": "Bills and Renewals",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "money",
+  "icon": "calendar",
+  "summary": "Every due date in one table: EMI, rent, recharge, insurance, licence, domain, and what they cost a year.",
+  "description": "The page of the Bill and Renewal Radar: it shows every bill with its next day, what is late, what each month will take and what everything costs a year. Add a bill in any rhythm, mark one as paid (into your books as well, if you want) and see when it was paid before. The radar reminds you seven, three and one day before. Nothing is ever paid from here.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "private": true,
+  "keywords": ["bills", "emi", "renewal", "due dates", "subscriptions", "insurance", "बिल", "किस्त"],
+  "phrases": [
+    "open bills and renewals",
+    "show every bill and renewal in one table",
+    "what do all my subscriptions cost a year",
+    "bills aur renewals kholo",
+    "saare bill aur renewal ek table me dikhao",
+    "meri saari subscriptions saal ka kitna leti hain",
+    "बिल और रिन्यूअल खोलो",
+    "सारे बिल और रिन्यूअल एक टेबल में दिखाओ",
+    "मेरी सारी सब्सक्रिप्शन साल का कितना लेती हैं"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/saved/monthly-bills", "workflows/saved/due-date-guard"],
+  "actions": {
+    "overview": {
+      "title": "Every due date",
+      "summary": "What is due, what is late, and what it all costs.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days ahead",
+            "description": "How far to look.",
+            "minimum": 1,
+            "maximum": 400,
+            "default": 90
+          }
+        }
+      },
+      "example": { "days": 90 },
+      "private": true,
+      "uses": ["plugins/installed/bill-radar#bills_due", "plugins/installed/bill-radar#bill_costs"]
+    },
+    "add": {
+      "title": "Add a bill or renewal",
+      "summary": "FRIDAY reminds you before its day.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "due"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "What it is.",
+            "maxLength": 80,
+            "examples": ["Car insurance"]
+          },
+          "due": {
+            "type": "string",
+            "title": "Next day",
+            "description": "5 Jan, 2027-01-05 or “5 tarikh”.",
+            "maxLength": 40,
+            "examples": ["5 Jan"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount in ₹",
+            "description": "Left empty when it changes.",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "every": {
+            "type": "string",
+            "title": "How often",
+            "description": "Its rhythm.",
+            "enum": ["once", "week", "month", "quarter", "half_year", "year"],
+            "default": "month"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "What it is.",
+            "enum": [
+              "bill",
+              "EMI",
+              "recharge",
+              "rent",
+              "insurance",
+              "licence",
+              "domain",
+              "subscription",
+              "tax",
+              "other"
+            ],
+            "default": "bill"
+          },
+          "autopay": {
+            "type": "boolean",
+            "title": "Paid by itself",
+            "description": "It is taken from your account; FRIDAY only tells you."
+          }
+        }
+      },
+      "example": { "name": "Electricity", "amount": 1800, "due": "5", "every": "month" },
+      "uses": ["plugins/installed/bill-radar#add_bill"],
+      "phrases": [
+        "add {name} due {due} to bills and renewals",
+        "bills and renewals me {name} {due} ko jodo",
+        "बिल और रिन्यूअल में {name} {due} को जोड़ो"
+      ]
+    },
+    "paid": {
+      "title": "Mark as paid",
+      "summary": "Moves it to its next day. It pays nothing.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Bill",
+            "description": "Its name in the table.",
+            "maxLength": 80,
+            "examples": ["Electricity"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount in ₹",
+            "description": "Left empty: the usual one.",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "day": {
+            "type": "string",
+            "title": "Paid on",
+            "description": "Left empty: today.",
+            "maxLength": 40
+          },
+          "books": {
+            "type": "boolean",
+            "title": "Note it in my hisab too",
+            "description": "Adds the payment to your books as an expense.",
+            "default": false
+          }
+        }
+      },
+      "example": { "name": "Electricity" },
+      "private": true,
+      "uses": [
+        "plugins/installed/bill-radar#bills_due",
+        "plugins/installed/bill-radar#bill_paid",
+        "tools/productivity/money-desk#add_expense"
+      ]
+    },
+    "history": {
+      "title": "When was it paid",
+      "summary": "The payments of one bill.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Bill",
+            "description": "Its name in the table.",
+            "maxLength": 80,
+            "examples": ["Electricity"]
+          }
+        }
+      },
+      "example": { "name": "Electricity" },
+      "private": true,
+      "uses": ["plugins/installed/bill-radar#bill_history"],
+      "phrases": [
+        "when did i pay the {name} bill and how much",
+        "{name} ka bill kab kab bhara aur kitna",
+        "{name} का बिल कब कब भरा और कितना"
+      ]
+    },
+    "remove": {
+      "title": "Take off the list",
+      "summary": "FRIDAY stops watching it and forgets its payments.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Bill",
+            "description": "Its name in the table.",
+            "maxLength": 80,
+            "examples": ["Electricity"]
+          }
+        }
+      },
+      "example": { "name": "Electricity" },
+      "uses": ["plugins/installed/bill-radar#remove_bill"]
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "Every due date",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Bills",
+      "action": "overview",
+      "tiles": [
+        { "label": "Watched", "value": "watched" },
+        { "label": "Late", "value": "late" },
+        { "label": "Next 7 days", "value": "week", "format": "money" },
+        { "label": "Next 30 days", "value": "month", "format": "money" },
+        { "label": "A month on average", "value": "perMonth", "format": "money" },
+        { "label": "A year", "value": "perYear", "format": "money" }
+      ]
+    },
+    {
+      "id": "due",
+      "type": "table",
+      "title": "By date",
+      "action": "overview",
+      "source": "bills",
+      "columns": [
+        { "key": "name", "label": "Name" },
+        { "key": "kind", "label": "Kind" },
+        { "key": "amount", "label": "Amount", "format": "money" },
+        { "key": "due", "label": "Due", "format": "date" },
+        { "key": "when", "label": "When" },
+        { "key": "rhythm", "label": "How often" },
+        { "key": "paidBy", "label": "Paid" }
+      ],
+      "empty": "Nothing is due in this time. Add a bill first."
+    },
+    {
+      "id": "mon",
+      "type": "chart",
+      "kind": "bar",
+      "title": "What each month takes",
+      "action": "overview",
+      "source": "months",
+      "x": "month",
+      "y": "amount",
+      "format": "money",
+      "empty": "No bill with an amount in this time."
+    },
+    {
+      "id": "cost",
+      "type": "table",
+      "title": "Costs a year, dearest first",
+      "action": "overview",
+      "source": "costs",
+      "columns": [
+        { "key": "name", "label": "Name" },
+        { "key": "every", "label": "How often" },
+        { "key": "amount", "label": "Each time", "format": "money" },
+        { "key": "perYear", "label": "A year", "format": "money" }
+      ],
+      "empty": "No bill with an amount yet."
+    },
+    { "id": "say-add", "type": "text", "title": "", "action": "add", "source": "answer" },
+    { "id": "say-paid", "type": "text", "title": "", "action": "paid", "source": "answer" },
+    { "id": "say-history", "type": "text", "title": "", "action": "history", "source": "answer" },
+    {
+      "id": "ph",
+      "type": "table",
+      "title": "Payments",
+      "action": "history",
+      "source": "paid",
+      "columns": [
+        { "key": "day", "label": "Paid on", "format": "date" },
+        { "key": "amount", "label": "Amount", "format": "money" },
+        { "key": "for", "label": "For the day", "format": "date" }
+      ],
+      "empty": "Not paid from here yet."
+    },
+    { "id": "say-remove", "type": "text", "title": "", "action": "remove", "source": "answer" }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

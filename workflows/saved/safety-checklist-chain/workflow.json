@@ -1,56 +1,263 @@
 {
+  "schema": 2,
   "id": "safety-checklist-chain",
-  "name": "Safety checklist chain",
-  "version": "1.0.0",
-  "description": "Electrical, general, and heights safety checklists plus RFI — templates, not a certified audit.",
-  "category": "tender",
-  "risk": "safe",
+  "name": "Site safety check",
+  "version": "2.0.0",
+  "summary": "Eight safety questions for a building site, a dated record of the answers and a task for what is not right.",
+  "description": "Eight safety questions for a building site, a dated record of the answers and a task for what is not right.",
+  "category": "site",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "on demand",
   "author": "FRIDAY library",
+  "keywords": ["safety check", "safety checklist", "site safety"],
+  "phrases": [
+    "do the site safety check",
+    "run the safety checklist for my site",
+    "safety round on the site today",
+    "site ki safety check karo",
+    "safety checklist bharwao",
+    "aaj site pe suraksha dekhni hai",
+    "साइट की सेफ्टी चेक करो",
+    "साइट की सेफ्टी रिपोर्ट भरो",
+    "आज साइट पर सुरक्षा देखनी है"
+  ],
+  "example": "Block B: 7 right, scaffold not tied: task for today.",
+  "inputs": [
+    {
+      "name": "site",
+      "label": "Name of the site",
+      "type": "text",
+      "required": true,
+      "help": "It names the file too, so without / or :."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every monday 9am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Safety-electrical checklist",
-      "kind": "skill",
-      "ref": "skills/custom/con-safety-electrical",
+      "id": "look",
+      "label": "The round",
+      "kind": "ask",
+      "question": "Safety round at {{input.site}}: is it right?",
+      "fields": [
+        {
+          "name": "helmets",
+          "label": "Everybody wears helmet and shoes",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "edges",
+          "label": "Edges and shafts are closed off",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "scaffold",
+          "label": "Scaffold is tied and has its boards",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "harness",
+          "label": "Harness worn above 2 metres",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "electric",
+          "label": "Cables whole, switch box with ELCB",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "trench",
+          "label": "Trenches are shored, soil kept away",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "fire",
+          "label": "Fire extinguisher and first aid there",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "clean",
+          "label": "Ways are clear and lit",
+          "type": "choice",
+          "options": ["Right", "Not right"],
+          "default": "Right",
+          "required": true
+        },
+        {
+          "name": "note",
+          "label": "What you saw",
+          "type": "text"
+        }
+      ],
+      "expiresMinutes": 480,
+      "ref": "ask",
       "risk": "safe"
     },
     {
-      "id": "s2",
-      "label": "Safety-general checklist",
-      "kind": "skill",
-      "ref": "skills/custom/con-safety-general",
+      "id": "file",
+      "label": "Write the record",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Site reports/{{now.date}} {{input.site}} safety.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Safety round: {{input.site}}, {{now.date}}",
+          "blocks": [
+            {
+              "type": "table",
+              "header": true,
+              "rows": [
+                ["Point", "State"],
+                ["Helmet and shoes", "{{steps.look.helmets}}"],
+                ["Edges and shafts", "{{steps.look.edges}}"],
+                ["Scaffold", "{{steps.look.scaffold}}"],
+                ["Harness above 2 m", "{{steps.look.harness}}"],
+                ["Cables and ELCB", "{{steps.look.electric}}"],
+                ["Trenches", "{{steps.look.trench}}"],
+                ["Fire and first aid", "{{steps.look.fire}}"],
+                ["Clear ways, light", "{{steps.look.clean}}"]
+              ]
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Seen"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.look.note || \"Nothing noted.\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "fix",
+      "label": "What is not right",
+      "kind": "for-each",
+      "items": [
+        {
+          "what": "Helmet and shoes",
+          "right": "{{steps.look.helmets}}"
+        },
+        {
+          "what": "Close edges and shafts",
+          "right": "{{steps.look.edges}}"
+        },
+        {
+          "what": "Tie the scaffold",
+          "right": "{{steps.look.scaffold}}"
+        },
+        {
+          "what": "Harness above 2 metres",
+          "right": "{{steps.look.harness}}"
+        },
+        {
+          "what": "Cables and ELCB",
+          "right": "{{steps.look.electric}}"
+        },
+        {
+          "what": "Shore the trenches",
+          "right": "{{steps.look.trench}}"
+        },
+        {
+          "what": "Fire extinguisher and first aid",
+          "right": "{{steps.look.fire}}"
+        },
+        {
+          "what": "Clear and light the ways",
+          "right": "{{steps.look.clean}}"
+        }
+      ],
+      "steps": [
+        {
+          "id": "task",
+          "label": "Add a task for today",
+          "kind": "tool",
+          "ref": "tools/productivity/task-planner",
+          "action": "add_task",
+          "args": {
+            "text": "Safety at {{input.site}}: {{item.what}}",
+            "dueAt": "today 9pm",
+            "priority": "high",
+            "list": "Site"
+          },
+          "risk": "write",
+          "if": {
+            "value": "{{item.right}}",
+            "op": "equals",
+            "than": "Not right"
+          },
+          "undo": "Remove the task.",
+          "undoStep": {
+            "ref": "tools/productivity/task-planner",
+            "action": "remove",
+            "args": {
+              "task": "{{result.task.id}}"
+            }
+          }
+        }
+      ],
+      "ref": "for-each",
       "risk": "safe"
     },
     {
-      "id": "s3",
-      "label": "Safety-heights checklist",
-      "kind": "skill",
-      "ref": "skills/custom/con-safety-heights",
+      "id": "tell",
+      "label": "Say it is kept",
+      "kind": "notify",
+      "title": "Safety round is kept",
+      "text": "{{input.site}}, {{now.date}}. Everything that is not right became a task for today. Stop work at a place that is not safe.",
+      "ref": "notify",
       "risk": "safe"
-    },
+    }
+  ],
+  "onFail": [
     {
-      "id": "s4",
-      "label": "RFI checklist",
-      "kind": "skill",
-      "ref": "skills/custom/con-rfi-checklist",
-      "risk": "safe"
-    },
-    {
-      "id": "s5",
-      "label": "Phase checklist",
-      "kind": "skill",
-      "ref": "skills/custom/con-phase-checklist",
-      "risk": "safe"
-    },
-    {
-      "id": "s6",
-      "label": "Keep the filled checklist local — not a certified audit",
-      "kind": "note",
-      "ref": "safety-check",
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Site safety check did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

@@ -1,0 +1,398 @@
+{
+  "schema": 2,
+  "name": "project-doctor",
+  "title": "Project Doctor",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "computer",
+  "icon": "code",
+  "summary": "One look at a project: what it is made of, tests, licence, secrets, what is missing, a score and the next fix.",
+  "description": "Reads a project folder and gives it a score out of 100 with every reason: README, licence, tests, lock file, .gitignore, forgotten .env, private key files, uncommitted work, Docker and workflow files, open notes. Each finding says how to fix it, worst first. One part can be read in full, known flaws of its packages are looked up online when you ask, and a new project starts from a template.",
+  "permissions": ["fs.read", "git"],
+  "entry": "main.py",
+  "enabled": false,
+  "keywords": ["project check", "project health", "code project", "repo check", "stack", "प्रोजेक्ट"],
+  "phrases": [
+    "check up my project in {folder}",
+    "what is missing in the project {folder}",
+    "how healthy is the project {folder}",
+    "{folder} project ki jaanch karo",
+    "{folder} project me kya kami hai",
+    "{folder} project ka score batao",
+    "{folder} प्रोजेक्ट की जांच करो",
+    "{folder} प्रोजेक्ट में क्या कमी है",
+    "{folder} प्रोजेक्ट का स्कोर बताओ"
+  ],
+  "aliases": {
+    "modules/developer/stack-audit": { "action": "checkup" },
+    "modules/developer/package-scripts": { "action": "part", "args": { "part": "npm scripts" } },
+    "modules/developer/tsconfig-inspect": {
+      "action": "part",
+      "args": { "part": "TypeScript settings" }
+    },
+    "modules/developer/cargo-bin-names": { "action": "part", "args": { "part": "Rust package" } },
+    "modules/developer/go-mod-line": { "action": "part", "args": { "part": "Go module" } },
+    "modules/developer/dockerfile-inspect": { "action": "part", "args": { "part": "Dockerfile" } },
+    "modules/developer/compose-service-list": {
+      "action": "part",
+      "args": { "part": "Docker Compose" }
+    },
+    "modules/developer/makefile-targets": { "action": "part", "args": { "part": "Makefile" } },
+    "modules/developer/workflow-list": { "action": "part", "args": { "part": "GitHub workflows" } },
+    "modules/developer/test-inventory": { "action": "part", "args": { "part": "tests" } },
+    "modules/developer/coverage-artifact-scan": {
+      "action": "part",
+      "args": { "part": "coverage files" }
+    },
+    "modules/developer/license-files": { "action": "part", "args": { "part": "licence" } },
+    "modules/developer/readme-headings": { "action": "part", "args": { "part": "README" } },
+    "modules/developer/changelog-head": { "action": "part", "args": { "part": "changelog" } },
+    "modules/developer/editorconfig-keys": {
+      "action": "part",
+      "args": { "part": "editor settings" }
+    },
+    "modules/developer/gitignore-audit": { "action": "part", "args": { "part": "gitignore" } },
+    "modules/developer/env-key-audit": { "action": "part", "args": { "part": "env files" } },
+    "modules/developer/secret-filename-scan": {
+      "action": "part",
+      "args": { "part": "private files" }
+    },
+    "modules/developer/python-requires-list": {
+      "action": "part",
+      "args": { "part": "Python packages" }
+    },
+    "modules/developer/todo-comment-scan": { "action": "part", "args": { "part": "open notes" } },
+    "modules/developer/loc-by-extension": { "action": "part", "args": { "part": "lines of code" } },
+    "modules/developer/git-status-report": { "action": "part", "args": { "part": "git status" } },
+    "modules/developer/project-scaffold": {
+      "action": "new_project",
+      "names": { "kind": "template" }
+    }
+  },
+  "replaces": [
+    "modules/developer/stack-audit",
+    "modules/developer/package-scripts",
+    "modules/developer/tsconfig-inspect",
+    "modules/developer/cargo-bin-names",
+    "modules/developer/go-mod-line",
+    "modules/developer/dockerfile-inspect",
+    "modules/developer/compose-service-list",
+    "modules/developer/makefile-targets",
+    "modules/developer/workflow-list",
+    "modules/developer/test-inventory",
+    "modules/developer/coverage-artifact-scan",
+    "modules/developer/license-files",
+    "modules/developer/readme-headings",
+    "modules/developer/changelog-head",
+    "modules/developer/editorconfig-keys",
+    "modules/developer/gitignore-audit",
+    "modules/developer/env-key-audit",
+    "modules/developer/secret-filename-scan",
+    "modules/developer/python-requires-list",
+    "modules/developer/todo-comment-scan",
+    "modules/developer/loc-by-extension",
+    "modules/developer/git-status-report",
+    "modules/developer/project-scaffold"
+  ],
+  "home": { "view": "seen" },
+  "workflows": [
+    "workflows/saved/project-morning",
+    "workflows/saved/dependency-security",
+    "workflows/saved/pre-commit-check"
+  ],
+  "actions": {
+    "checkup": {
+      "title": "Project check-up",
+      "summary": "Score, what it is made of, and every finding with its fix.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Project folder",
+            "description": "The folder that holds the project.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["projects/shop"]
+          }
+        }
+      },
+      "example": { "folder": "project" }
+    },
+    "part": {
+      "title": "One part in full",
+      "summary": "Scripts, tests, Docker, licence, packages, open notes, git and more.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Project folder",
+            "description": "The folder that holds the project.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["projects/shop"]
+          },
+          "part": {
+            "type": "string",
+            "title": "Part",
+            "description": "What to read.",
+            "enum": [
+              "npm scripts",
+              "TypeScript settings",
+              "Rust package",
+              "Go module",
+              "Dockerfile",
+              "Docker Compose",
+              "Makefile",
+              "GitHub workflows",
+              "tests",
+              "coverage files",
+              "licence",
+              "README",
+              "changelog",
+              "editor settings",
+              "gitignore",
+              "env files",
+              "private files",
+              "Python packages",
+              "open notes",
+              "lines of code",
+              "git status"
+            ],
+            "default": "npm scripts"
+          },
+          "path": {
+            "type": "string",
+            "format": "file",
+            "title": "File",
+            "description": "Instead of a folder: the one file, like a Dockerfile.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": { "folder": "project", "part": "npm scripts" },
+      "phrases": [
+        "show the {part} of the project {folder}",
+        "project {folder} ke {part} dikhao",
+        "प्रोजेक्ट {folder} के {part} दिखाओ"
+      ]
+    },
+    "flaws": {
+      "title": "Known flaws in its packages",
+      "summary": "Looks the exact versions of the lock file up in the open list of known flaws. Needs the internet.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Project folder",
+            "description": "The folder that holds the project.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["projects/shop"]
+          }
+        }
+      },
+      "example": { "folder": "project" },
+      "uses": ["tools/developer/security-advisories#scan_lockfile"],
+      "phrases": [
+        "look for known flaws in the packages of the project {folder}",
+        "project {folder} ke packages me koi khatra hai kya",
+        "प्रोजेक्ट {folder} के पैकेज में कोई खतरा है क्या"
+      ]
+    },
+    "new_project": {
+      "title": "Start a new project",
+      "summary": "A small working project from a template, in a new folder.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Small letters, no spaces.",
+            "maxLength": 64,
+            "examples": ["my-shop"]
+          },
+          "template": {
+            "type": "string",
+            "title": "Kind",
+            "description": "What it starts as.",
+            "enum": ["node", "api", "python", "web"],
+            "default": "node"
+          },
+          "folder": {
+            "type": "string",
+            "title": "In which folder",
+            "description": "Left empty: the projects folder.",
+            "maxLength": 1000
+          },
+          "git": {
+            "type": "boolean",
+            "title": "Start with git",
+            "description": "Makes it a git repository.",
+            "default": true
+          }
+        }
+      },
+      "example": { "name": "sample-shop", "template": "node" },
+      "uses": ["tools/developer/dev-env#new_project"]
+    }
+  },
+  "data": {
+    "checkups": {
+      "title": "Check-ups so far",
+      "key": "id",
+      "limit": 300,
+      "full": "drop-oldest",
+      "fields": {
+        "name": { "type": "string", "label": "Project" },
+        "score": { "type": "integer", "label": "Score" },
+        "open": { "type": "integer", "label": "To fix" },
+        "at": { "type": "datetime", "label": "When" },
+        "folder": { "type": "string", "label": "Folder" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-checkup",
+      "type": "form",
+      "title": "Check a project",
+      "action": "checkup",
+      "submit": "Check it"
+    },
+    { "id": "say-checkup", "type": "text", "title": "", "action": "checkup", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Summary",
+      "action": "checkup",
+      "tiles": [
+        { "label": "Score of 100", "value": "score" },
+        { "label": "Last time", "value": "before" },
+        { "label": "Made of", "value": "stack" },
+        { "label": "Files", "value": "files" },
+        { "label": "Lines of code", "value": "lines" },
+        { "label": "Test files", "value": "tests" }
+      ]
+    },
+    {
+      "id": "find",
+      "type": "table",
+      "title": "What to fix, worst first",
+      "action": "checkup",
+      "source": "findings",
+      "columns": [
+        { "key": "weight", "label": "Points" },
+        { "key": "area", "label": "Area" },
+        { "key": "found", "label": "What I found" },
+        { "key": "fix", "label": "How to fix it" }
+      ],
+      "empty": "Nothing to fix."
+    },
+    {
+      "id": "good",
+      "type": "table",
+      "title": "In order",
+      "action": "checkup",
+      "source": "good",
+      "columns": [
+        { "key": "area", "label": "Area" },
+        { "key": "found", "label": "What I found" }
+      ],
+      "empty": "Nothing yet."
+    },
+    {
+      "id": "langs",
+      "type": "chart",
+      "kind": "bar",
+      "title": "Lines of code",
+      "action": "checkup",
+      "source": "languages",
+      "x": "type",
+      "y": "lines",
+      "format": "number",
+      "empty": "No code files."
+    },
+    { "id": "say-part", "type": "text", "title": "", "action": "part", "source": "answer" },
+    {
+      "id": "pt",
+      "type": "table",
+      "title": "Details",
+      "action": "part",
+      "source": "rows",
+      "columns": [
+        { "key": "name", "label": "Name" },
+        { "key": "value", "label": "Value" },
+        { "key": "note", "label": "Note" }
+      ],
+      "empty": "Nothing of that is in the project."
+    },
+    { "id": "say-flaws", "type": "text", "title": "", "action": "flaws", "source": "answer" },
+    {
+      "id": "fl",
+      "type": "table",
+      "title": "Packages with known flaws",
+      "action": "flaws",
+      "source": "packages",
+      "columns": [
+        { "key": "name", "label": "Package" },
+        { "key": "version", "label": "Version" },
+        { "key": "severity", "label": "How bad" },
+        { "key": "fixed", "label": "Fixed in" },
+        { "key": "id", "label": "Flaw" }
+      ],
+      "empty": "No known flaw in the versions of the lock file."
+    },
+    {
+      "id": "say-new_project",
+      "type": "text",
+      "title": "",
+      "action": "new_project",
+      "source": "answer"
+    },
+    {
+      "id": "np",
+      "type": "table",
+      "title": "Files",
+      "action": "new_project",
+      "source": "files",
+      "columns": [{ "key": "value", "label": "File" }],
+      "empty": "No file was written."
+    },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [{ "label": "Check-ups so far", "value": "data:checkups" }]
+    },
+    {
+      "id": "hist",
+      "type": "table",
+      "title": "Check-ups so far",
+      "source": "data:checkups",
+      "columns": [
+        { "key": "name", "label": "Project" },
+        { "key": "score", "label": "Score" },
+        { "key": "open", "label": "To fix" },
+        { "key": "at", "label": "When", "format": "datetime" }
+      ],
+      "empty": "No project was checked yet."
+    }
+  ],
+  "selfTest": { "export": "self_test", "input": {} }
+}

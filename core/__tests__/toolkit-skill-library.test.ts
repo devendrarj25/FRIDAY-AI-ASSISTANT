@@ -34,7 +34,7 @@ describe("the skill library", () => {
   it("finds the few skills that come closest, with one line each", async () => {
     const found = await run("find", { request: "how to split a stair rise into steps", limit: 3 });
     expect(found.ok).toBe(true);
-    expect(found.skills[0].id).toBe("con-stair-rise-run");
+    expect(found.skills[0].id).toBe("site-quantity-estimator");
     expect(found.skills.length).toBeLessThanOrEqual(3);
     expect(JSON.stringify(found).length).toBeLessThan(900);
     expect((await run("find", { request: "zzqq xxyy" })).skills).toEqual([]);
@@ -42,27 +42,27 @@ describe("the skill library", () => {
   });
 
   it("opens the inputs of a calculator and uses it with the words of the request", async () => {
-    const opened = await run("open", { skill: "Stair rise/run helper" });
+    const opened = await run("open", { skill: "Site quantity estimator" });
     expect(opened.inputs.map((input: Any) => input.name)).toContain("totalRise");
     const used = await run("use", {
       skill: "con-stair-rise-run",
       request: "stairs for a 3 m floor",
       inputs: { totalRise: 3000 },
     });
-    expect(used).toMatchObject({ ok: true, answer: { count: 17 } });
+    expect(used).toMatchObject({ ok: true, answer: { part: "stairs", risers: 18 } });
     const refused = await run("use", { skill: "con-stair-rise-run", request: "stairs" });
     expect(refused).toMatchObject({ ok: false, invalid: true });
     expect(refused.needsInput).toContain("totalRise");
     // Each run is in the one run log, under the skill and with who started it.
-    const [last] = runs.runs(root, "skills/custom/con-stair-rise-run");
+    const [last] = runs.runs(root, "skills/custom/site-quantity-estimator");
     expect(last).toMatchObject({ trigger: "model", ok: false, failure: "input" });
   });
 
   it("sees no skill that is off, and starts none that changes something", async () => {
     const roots = { appRoot: ROOT, workspaceRoot: root };
-    skills.setEnabled(roots, "con-stair-rise-run", false);
+    skills.setEnabled(roots, "site-quantity-estimator", false);
     const found = await run("find", { request: "stair rise steps" });
-    expect(found.skills.map((row: Any) => row.id)).not.toContain("con-stair-rise-run");
+    expect(found.skills.map((row: Any) => row.id)).not.toContain("site-quantity-estimator");
     expect((await run("use", { skill: "con-stair-rise-run", request: "x" })).error).toMatch(/off/);
     expect(await run("use", { skill: "file.organise", request: "sort downloads" })).toMatchObject({
       ok: false,

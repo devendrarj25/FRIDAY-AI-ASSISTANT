@@ -1,0 +1,309 @@
+{
+  "schema": 2,
+  "name": "Tax and GST Clerk",
+  "version": "1.0.0",
+  "summary": "Works out GST and income tax with the year it used, checks GSTIN and PAN, and lists invoices that are still open",
+  "description": "Works out GST, invoice totals, income tax under both regimes and EMI, checks how a GSTIN, PAN or IFSC is written, and reads your invoice register for what is open and overdue. It names the financial year of its rule. It prepares; you file. It never logs in anywhere.",
+  "category": "finance",
+  "role": "Prepares tax and GST figures",
+  "goal": "The figure is worked out by the rule of a named year, or the open invoices are listed with their total",
+  "instructions": "Name the financial year and the rate you used. When a rate was assumed, say so and ask for it.\nNever file, pay or log in. Say that the portal and a professional have the last word.\nA number that is written correctly is not proof that it is real.",
+  "tools": ["tools/productivity/money-desk#invoice_list", "tools/productivity/money-desk#summary"],
+  "skills": ["in-tax-invoice", "fin-invest-tax", "in-id-check", "in-finance-calc"],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Tax and GST Clerk shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "income",
+      "use": "fin-invest-tax",
+      "title": "Income tax",
+      "when": ["income tax", "new regime", "old regime", "tax regime", "aaykar", "इनकम टैक्स", "आयकर"]
+    },
+    {
+      "id": "number",
+      "use": "in-id-check",
+      "title": "The number",
+      "when": ["gstin", "pan number", "check pan", "ifsc", "जीएसटीआईएन", "पैन नंबर"]
+    },
+    {
+      "id": "loan",
+      "use": "in-finance-calc",
+      "title": "Loan or SIP",
+      "when": ["emi", "loan", "sip", "एमआई", "ईएमआई", "लोन"]
+    },
+    {
+      "id": "gst",
+      "use": "in-tax-invoice",
+      "title": "GST",
+      "when": [
+        "gst on",
+        "gst invoice",
+        "add gst",
+        "with gst",
+        "% gst",
+        "gst lagao",
+        "gst nikalo",
+        "percent gst",
+        "cgst",
+        "igst",
+        "जीएसटी निकालो",
+        "जीएसटी लगाओ",
+        "in words",
+        "शब्दों में"
+      ],
+      "unless": [
+        "income tax",
+        "new regime",
+        "old regime",
+        "tax regime",
+        "aaykar",
+        "इनकम टैक्स",
+        "आयकर",
+        "gstin",
+        "pan number",
+        "check pan",
+        "ifsc",
+        "जीएसटीआईएन",
+        "पैन नंबर"
+      ]
+    },
+    {
+      "id": "open",
+      "use": "tools/productivity/money-desk#invoice_list",
+      "title": "Invoices still open",
+      "args": {
+        "status": "sent",
+        "limit": 50
+      },
+      "unless": [
+        "income tax",
+        "new regime",
+        "old regime",
+        "tax regime",
+        "aaykar",
+        "इनकम टैक्स",
+        "gstin",
+        "pan number",
+        "check pan",
+        "ifsc",
+        "जीएसटीआईएन",
+        "emi",
+        "loan",
+        "sip",
+        "एमआई",
+        "gst on",
+        "gst invoice",
+        "add gst",
+        "with gst",
+        "% gst",
+        "gst lagao",
+        "gst nikalo",
+        "percent gst",
+        "cgst"
+      ]
+    },
+    {
+      "id": "late",
+      "use": "tools/productivity/money-desk#invoice_list",
+      "title": "Overdue invoices",
+      "args": {
+        "status": "overdue",
+        "limit": 50
+      },
+      "unless": [
+        "income tax",
+        "new regime",
+        "old regime",
+        "tax regime",
+        "aaykar",
+        "इनकम टैक्स",
+        "gstin",
+        "pan number",
+        "check pan",
+        "ifsc",
+        "जीएसटीआईएन",
+        "emi",
+        "loan",
+        "sip",
+        "एमआई",
+        "gst on",
+        "gst invoice",
+        "add gst",
+        "with gst",
+        "% gst",
+        "gst lagao",
+        "gst nikalo",
+        "percent gst",
+        "cgst"
+      ]
+    },
+    {
+      "id": "year",
+      "use": "tools/productivity/money-desk#summary",
+      "title": "Income and spending of the year",
+      "args": {
+        "period": "year"
+      },
+      "unless": [
+        "income tax",
+        "new regime",
+        "old regime",
+        "tax regime",
+        "aaykar",
+        "इनकम टैक्स",
+        "gstin",
+        "pan number",
+        "check pan",
+        "ifsc",
+        "जीएसटीआईएन",
+        "emi",
+        "loan",
+        "sip",
+        "एमआई",
+        "gst on",
+        "gst invoice",
+        "add gst",
+        "with gst",
+        "% gst",
+        "gst lagao",
+        "gst nikalo",
+        "percent gst",
+        "cgst"
+      ],
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "income",
+      "path": "financialYear"
+    },
+    {
+      "type": "has",
+      "step": "gst",
+      "path": "answer"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "rules",
+  "memory": {
+    "namespace": "tax-clerk",
+    "keep": 20
+  },
+  "phrases": [
+    "work out the gst and tax for me",
+    "prepare my gst papers",
+    "which of my invoices are still unpaid and what tax is in them",
+    "mera gst aur tax ka kaam taiyaar karo",
+    "gst return ke kagaz taiyaar karo",
+    "मेरा जीएसटी और टैक्स का काम तैयार करो",
+    "जीएसटी रिटर्न के कागज तैयार करो",
+    "kaun se invoice baki hain aur unme kitna tax hai",
+    "कौन से इनवॉइस बाकी हैं और उनमें कितना टैक्स है"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/india-desk"],
+  "replaces": ["agents/system/india-desk"],
+  "evals": [
+    {
+      "name": "income tax names its year",
+      "prompt": "income tax on 15 lakh",
+      "answers": {
+        "fin-invest-tax": {
+          "value": {
+            "financialYear": "2025-26",
+            "answer": "New regime (FY 2025-26): 97,500"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["fin-invest-tax"],
+        "never": ["in-tax-invoice", "tools/productivity/money-desk#invoice_list"],
+        "says": ["FY 2025-26"]
+      }
+    },
+    {
+      "name": "a tax figure without its year is not finished",
+      "prompt": "income tax on 15 lakh",
+      "answers": {
+        "fin-invest-tax": {
+          "value": {
+            "answer": "97,500"
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["at least 1 expected"]
+      }
+    },
+    {
+      "name": "GST",
+      "prompt": "10000 with gst at 18%",
+      "answers": {
+        "in-tax-invoice": {
+          "value": {
+            "answer": "GST ₹1,800.00, total ₹11,800.00"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["in-tax-invoice"],
+        "says": ["11,800"]
+      }
+    },
+    {
+      "name": "open invoices",
+      "prompt": "prepare my gst papers",
+      "answers": {
+        "tools/productivity/money-desk#invoice_list@open": {
+          "value": {
+            "count": 1,
+            "answer": "1 invoice, ₹11,800 still to come"
+          }
+        },
+        "tools/productivity/money-desk#invoice_list@late": {
+          "value": {
+            "count": 1,
+            "answer": "1 overdue"
+          }
+        },
+        "tools/productivity/money-desk#summary": {
+          "value": {
+            "answer": "This year"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/money-desk#invoice_list"],
+        "says": ["₹11,800"]
+      }
+    },
+    {
+      "name": "a wrong GSTIN",
+      "prompt": "check the gstin 27AAPFU0939F1ZX",
+      "answers": {
+        "in-id-check": {
+          "value": {
+            "answer": "GSTIN 27AAPFU0939F1ZX: the check letter is wrong"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["in-id-check"],
+        "says": ["wrong"]
+      }
+    }
+  ]
+}

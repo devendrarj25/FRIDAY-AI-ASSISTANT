@@ -368,7 +368,8 @@ export function useCapabilityPage(config: PageSetup) {
       title: `Clear the ${kind === "tools" ? "tool " : ""}run history?`,
       lines: [
         "Every line of the run log goes, for tools, skills, plugins, agents, workflows and modules: when each one ran, the decision, the result and the time it took.",
-        "What is installed, its switches and its permissions are kept. Inputs and outputs were never stored.",
+        "The kept runs of workflows go with it, with what each step did and Undo; one that still runs or waits for you stays.",
+        "What is installed, its switches and its permissions are kept. The log never held inputs or outputs.",
       ],
       confirmLabel: "Clear history",
       destructive: true,

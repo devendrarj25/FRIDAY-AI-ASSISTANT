@@ -88,6 +88,8 @@ export type AgentRunRecord = {
   goal: string;
   trigger: AgentTrigger;
   mode: AgentMode;
+  /** The owner started it on its page although it is switched off; it stays so for this run, also after a restart. */
+  allowDisabled?: boolean;
   status: AgentRunStatus;
   phase: AgentPhase;
   input: AgentInput;

@@ -48,6 +48,165 @@
    "keywords": [
     "weekly backup"
    ]
+  },
+  {
+   "id": "workflows/saved/statement-import",
+   "name": "Bank statement import",
+   "phrases": [
+    "read my bank statement and add it after my yes",
+    "go through this bank statement with me",
+    "read my bank statement file",
+    "bank statement import karo",
+    "statement ko hisab me daal do",
+    "bank ka statement padh ke entry karo",
+    "बैंक स्टेटमेंट इंपोर्ट करो",
+    "बैंक स्टेटमेंट को हिसाब में डाल दो",
+    "बैंक का स्टेटमेंट पढ़कर एंट्री करो"
+   ],
+   "keywords": [
+    "bank statement",
+    "statement import"
+   ]
+  },
+  {
+   "id": "workflows/saved/gst-return-calendar",
+   "name": "GST return calendar",
+   "phrases": [
+    "which gst returns are due this month",
+    "set up my gst dates",
+    "gst return dates for this month",
+    "is mahine gst return kab bharna hai",
+    "gst ki tarikh batao aur task bana do",
+    "gst return ka calendar banao",
+    "इस महीने जीएसटी रिटर्न कब भरना है",
+    "जीएसटी की तारीख बताओ",
+    "जीएसटी रिटर्न का कैलेंडर बनाओ"
+   ],
+   "keywords": [
+    "gst return",
+    "gstr-1",
+    "gstr-3b",
+    "gst dates"
+   ]
+  },
+  {
+   "id": "workflows/saved/downloads-auto-sort",
+   "name": "Downloads auto-sort",
+   "phrases": [
+    "sort this download",
+    "file new downloads by their kind",
+    "put my new download in the right folder",
+    "naya download sahi folder me daalo",
+    "download ko sort karo",
+    "jo download hua usko jagah pe rakho",
+    "नया डाउनलोड सही फोल्डर में डालो",
+    "डाउनलोड को सॉर्ट करो",
+    "जो डाउनलोड हुआ उसे जगह पर रखो"
+   ],
+   "keywords": [
+    "sort downloads",
+    "new download"
+   ]
+  },
+  {
+   "id": "workflows/saved/weekly-pc-health",
+   "name": "Weekly PC health",
+   "phrases": [
+    "is my pc healthy",
+    "give me the weekly pc health card",
+    "check the health of this computer",
+    "mera pc theek hai kya check karo",
+    "pc ki health report do",
+    "computer ki sehat dekho",
+    "मेरा पीसी ठीक है क्या देखो",
+    "पीसी की हेल्थ रिपोर्ट दो",
+    "कंप्यूटर की सेहत देखो"
+   ],
+   "keywords": [
+    "pc health",
+    "computer health"
+   ]
+  },
+  {
+   "id": "workflows/saved/fraud-first-hour",
+   "name": "Paisa kat gaya: first hour",
+   "phrases": [
+    "money was stolen from my account by fraud",
+    "i was scammed, what do i do now",
+    "someone took money from my upi by fraud",
+    "mere account se paisa kat gaya fraud hua",
+    "mere saath online fraud ho gaya kya karu",
+    "upi se paise ud gaye help karo",
+    "मेरे खाते से पैसा कट गया फ्रॉड हुआ",
+    "मेरे साथ ऑनलाइन ठगी हो गई क्या करूं",
+    "यूपीआई से पैसे उड़ गए मदद करो"
+   ],
+   "keywords": [
+    "cyber fraud",
+    "money stolen",
+    "1930",
+    "online fraud"
+   ]
+  },
+  {
+   "id": "workflows/saved/tender-check",
+   "name": "Tender check",
+   "phrases": [
+    "check this tender for me",
+    "should i bid on this tender",
+    "read the tender pdf and tell me the dates",
+    "ye tender padh ke batao",
+    "tender me last date aur emd kya hai",
+    "tender bharna chahiye ya nahi dekho",
+    "यह टेंडर पढ़कर बताओ",
+    "टेंडर में लास्ट डेट और ईएमडी क्या है",
+    "टेंडर भरना चाहिए या नहीं देखो"
+   ],
+   "keywords": [
+    "tender check",
+    "emd",
+    "nit",
+    "bid"
+   ]
+  },
+  {
+   "id": "workflows/saved/udhaar-follow-up",
+   "name": "Udhaar follow-up",
+   "phrases": [
+    "remind people who owe me money",
+    "who owes me money, draft a message to them",
+    "follow up on my udhaar",
+    "jinse udhaar lena hai unko message banao",
+    "udhaar ka taqaza kar do",
+    "udhaar wapas mangne ka message likho",
+    "जिनसे उधार लेना है उनको मैसेज बनाओ",
+    "उधार वालों को रिमाइंडर मैसेज बनाओ",
+    "उधार वापस मांगने का मैसेज लिखो"
+   ],
+   "keywords": [
+    "udhaar",
+    "owes me",
+    "lent money"
+   ]
+  },
+  {
+   "id": "workflows/saved/recording-to-minutes",
+   "name": "Recording to minutes",
+   "phrases": [
+    "write minutes from this recording",
+    "turn my meeting recording into notes",
+    "make minutes of the recorded meeting",
+    "recording se meeting ke minutes banao",
+    "is recording ko likh do minutes me",
+    "meeting recording ka text aur task nikalo",
+    "रिकॉर्डिंग से मीटिंग के मिनट्स बनाओ",
+    "इस रिकॉर्डिंग को लिख दो",
+    "मीटिंग रिकॉर्डिंग से काम निकालो"
+   ],
+   "keywords": [
+    "meeting minutes",
+    "recording"
+   ]
   }
  ],
  "requests": [
@@ -488,6 +647,150 @@
    "say": "साप्ताहिक बैकअप चला दो",
    "lang": "hi",
    "pick": "backup-week"
+  },
+  {
+   "say": "read my bank statement and add it after my yes",
+   "lang": "en",
+   "pick": "statement-import"
+  },
+  {
+   "say": "bank statement import karo",
+   "lang": "hinglish",
+   "pick": "statement-import"
+  },
+  {
+   "say": "बैंक स्टेटमेंट इंपोर्ट करो",
+   "lang": "hi",
+   "pick": "statement-import"
+  },
+  {
+   "say": "which gst returns are due this month",
+   "lang": "en",
+   "pick": "gst-return-calendar"
+  },
+  {
+   "say": "is mahine gst return kab bharna hai",
+   "lang": "hinglish",
+   "pick": "gst-return-calendar"
+  },
+  {
+   "say": "इस महीने जीएसटी रिटर्न कब भरना है",
+   "lang": "hi",
+   "pick": "gst-return-calendar"
+  },
+  {
+   "say": "sort this download",
+   "lang": "en",
+   "pick": "downloads-auto-sort"
+  },
+  {
+   "say": "naya download sahi folder me daalo",
+   "lang": "hinglish",
+   "pick": "downloads-auto-sort"
+  },
+  {
+   "say": "नया डाउनलोड सही फोल्डर में डालो",
+   "lang": "hi",
+   "pick": "downloads-auto-sort"
+  },
+  {
+   "say": "is my pc healthy",
+   "lang": "en",
+   "pick": "weekly-pc-health"
+  },
+  {
+   "say": "mera pc theek hai kya check karo",
+   "lang": "hinglish",
+   "pick": "weekly-pc-health"
+  },
+  {
+   "say": "मेरा पीसी ठीक है क्या देखो",
+   "lang": "hi",
+   "pick": "weekly-pc-health"
+  },
+  {
+   "say": "money was stolen from my account by fraud",
+   "lang": "en",
+   "pick": "fraud-first-hour"
+  },
+  {
+   "say": "mere account se paisa kat gaya fraud hua",
+   "lang": "hinglish",
+   "pick": "fraud-first-hour"
+  },
+  {
+   "say": "मेरे खाते से पैसा कट गया फ्रॉड हुआ",
+   "lang": "hi",
+   "pick": "fraud-first-hour"
+  },
+  {
+   "say": "check this tender for me",
+   "lang": "en",
+   "pick": "tender-check"
+  },
+  {
+   "say": "ye tender padh ke batao",
+   "lang": "hinglish",
+   "pick": "tender-check"
+  },
+  {
+   "say": "यह टेंडर पढ़कर बताओ",
+   "lang": "hi",
+   "pick": "tender-check"
+  },
+  {
+   "say": "remind people who owe me money",
+   "lang": "en",
+   "pick": "udhaar-follow-up"
+  },
+  {
+   "say": "jinse udhaar lena hai unko message banao",
+   "lang": "hinglish",
+   "pick": "udhaar-follow-up"
+  },
+  {
+   "say": "जिनसे उधार लेना है उनको मैसेज बनाओ",
+   "lang": "hi",
+   "pick": "udhaar-follow-up"
+  },
+  {
+   "say": "write minutes from this recording",
+   "lang": "en",
+   "pick": "recording-to-minutes"
+  },
+  {
+   "say": "recording se meeting ke minutes banao",
+   "lang": "hinglish",
+   "pick": "recording-to-minutes"
+  },
+  {
+   "say": "रिकॉर्डिंग से मीटिंग के मिनट्स बनाओ",
+   "lang": "hi",
+   "pick": "recording-to-minutes"
+  },
+  {
+   "say": "run the gst return calendar workflow",
+   "lang": "en",
+   "do": "run",
+   "item": "gst-return-calendar"
+  },
+  {
+   "say": "downloads auto-sort workflow chalu karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "downloads-auto-sort"
+  },
+  {
+   "say": "tender check workflow kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "tender-check"
+  },
+  {
+   "say": "why did the bank statement import workflow fail",
+   "lang": "en",
+   "do": "why",
+   "item": "statement-import"
   }
  ],
  "talk": [
@@ -520,6 +823,15 @@
   "what a day",
   "khana kha liya",
   "my boss loves the word workflow",
-  "ci workflow ka matlab"
+  "ci workflow ka matlab",
+  "my bank sent a statement yesterday",
+  "gst is confusing for small shops",
+  "he lost money in a scam last year",
+  "the tender was cancelled",
+  "downloads are slow today",
+  "udhaar lena achhi baat nahi",
+  "meeting bahut lambi thi",
+  "जीएसटी की वजह से दाम बढ़ गए",
+  "मेरा पीसी पुराना है"
  ]
 }

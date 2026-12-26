@@ -1,0 +1,66 @@
+{
+  "about": "Capital gains of a resident individual in India, by the day of sale. Rates are percent, without surcharge and the 4 percent cess.",
+  "checkedAt": "2026-12-26",
+  "equity": [
+    {
+      "from": "2018-04-01",
+      "to": "2024-07-22",
+      "longAfterMonths": 12,
+      "shortRate": 15,
+      "longRate": 10,
+      "source": "https://www.business-standard.com/budget/news/budget-2026-ltcg-tax-rates-unchanged-for-fy27-fm-sitharaman-126020100424_1.html"
+    },
+    {
+      "from": "2024-07-23",
+      "to": null,
+      "longAfterMonths": 12,
+      "shortRate": 20,
+      "longRate": 12.5,
+      "source": "https://www.business-standard.com/budget/news/budget-2026-ltcg-tax-rates-unchanged-for-fy27-fm-sitharaman-126020100424_1.html"
+    }
+  ],
+  "equityExemption": [
+    { "from": "2018-04-01", "to": "2024-03-31", "amount": 100000 },
+    { "from": "2024-04-01", "to": null, "amount": 125000 }
+  ],
+  "property": {
+    "longAfterMonths": 24,
+    "longRate": 12.5,
+    "indexedRate": 20,
+    "indexedIfBoughtBefore": "2024-07-23",
+    "newRuleFrom": "2024-07-23",
+    "source": "https://www.businesstoday.in/latest/economy/story/cbdt-notifies-cost-inflation-index-of-384-for-fy27-who-can-claim-indexation-benefits-and-how-it-affects-capital-gains-tax-543339-2026-07-16"
+  },
+  "debtFunds": "Units of a debt fund bought on or after 1 April 2023: every gain is taxed at the slab rate, however long they were held.",
+  "buyback": "From 1 April 2026 money from a buyback is taxed as a capital gain, no longer as a dividend.",
+  "costInflationIndex": {
+    "source": "https://www.incometaxindia.gov.in/w/cost-inflation-index",
+    "notified": "384 for 2026-27: CBDT notification 85/2026 of 15 July 2026",
+    "2001-02": 100,
+    "2002-03": 105,
+    "2003-04": 109,
+    "2004-05": 113,
+    "2005-06": 117,
+    "2006-07": 122,
+    "2007-08": 129,
+    "2008-09": 137,
+    "2009-10": 148,
+    "2010-11": 167,
+    "2011-12": 184,
+    "2012-13": 200,
+    "2013-14": 220,
+    "2014-15": 240,
+    "2015-16": 254,
+    "2016-17": 264,
+    "2017-18": 272,
+    "2018-19": 280,
+    "2019-20": 289,
+    "2020-21": 301,
+    "2021-22": 317,
+    "2022-23": 331,
+    "2023-24": 348,
+    "2024-25": 363,
+    "2025-26": 376,
+    "2026-27": 384
+  }
+}

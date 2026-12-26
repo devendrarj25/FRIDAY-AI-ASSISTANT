@@ -154,10 +154,11 @@ describe("an answer and a refusal", () => {
     expect(refused.needsInput[0]).toBe("totalRise");
     // Plain text from a form or a sentence is taken in the type the skill counts with.
     const ran = await skills.invoke(roots, "con-stair-rise-run", { totalRise: "3000" }, ctx);
-    expect(ran.value).toMatchObject({ ok: true, count: 17 });
+    // The old id answers with that part of the skill that took it over.
+    expect(ran.value).toMatchObject({ ok: true, part: "stairs", risers: 18, riser: 166.67 });
     expect(rows).toEqual([
       expect.objectContaining({
-        id: "skills/custom/con-stair-rise-run",
+        id: "skills/custom/site-quantity-estimator",
         ok: false,
         failure: "input",
         trigger: "chat",

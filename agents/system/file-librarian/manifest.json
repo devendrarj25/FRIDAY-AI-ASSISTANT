@@ -1,0 +1,462 @@
+{
+  "schema": 2,
+  "name": "File Librarian",
+  "version": "1.0.0",
+  "summary": "Finds, sorts and tidies the files of a folder; shows the plan first and moves nothing without your yes",
+  "description": "Looks after one folder (Downloads when you name none): what is in it, the biggest and oldest files, exact copies, empty folders, tenders, bills, drawings and contracts by name. It sorts files into folders by kind and cleans untidy names after one yes to the whole list, then looks again.",
+  "category": "filesystem",
+  "role": "Keeps the owner's folders in order",
+  "goal": "The files are found, or sorted as agreed, and every file that was moved is at its new place",
+  "instructions": "Look before you move. Show the whole list and ask once.\nNever delete: copies are listed, and the Duplicate file cleaner removes them with undo.\nAfter a change, look at the folder again and say what stayed and why.",
+  "tools": [
+    "tools/filesystem/disk-analyzer#by_type",
+    "tools/filesystem/disk-analyzer#largest_files",
+    "tools/filesystem/disk-analyzer#old_files",
+    "tools/filesystem/disk-analyzer#empty_folders",
+    "tools/filesystem/disk-analyzer#folder_sizes",
+    "tools/filesystem/files#find_duplicates",
+    "tools/filesystem/files#organize",
+    "tools/filesystem/files#list",
+    "tools/filesystem/bulk-rename#preview",
+    "tools/filesystem/bulk-rename#clean_names",
+    "tools/filesystem/pc-search#find"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's File Librarian shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "copies",
+      "use": "tools/filesystem/files#find_duplicates",
+      "title": "Exact copies",
+      "args": {
+        "folder": "{{input.folder}}"
+      },
+      "when": ["duplicate", "duplicates", "same files", "double files", "डुप्लीकेट", "एक जैसी"]
+    },
+    {
+      "id": "preview",
+      "use": "tools/filesystem/bulk-rename#preview",
+      "title": "Better names",
+      "args": {
+        "folder": "{{input.folder}}",
+        "rule": "clean_names"
+      },
+      "when": [
+        "rename",
+        "clean names",
+        "file names",
+        "naam theek",
+        "naam saaf",
+        "नाम ठीक",
+        "नाम बदलो",
+        "untidy names"
+      ]
+    },
+    {
+      "id": "rename",
+      "use": "tools/filesystem/bulk-rename#clean_names",
+      "title": "Clean the names",
+      "args": {
+        "folder": "{{input.folder}}"
+      },
+      "after": ["preview"],
+      "when": [
+        "rename",
+        "clean names",
+        "file names",
+        "naam theek",
+        "naam saaf",
+        "नाम ठीक",
+        "नाम बदलो",
+        "untidy names"
+      ],
+      "if": {
+        "value": "{{steps.preview.count}}",
+        "op": "greater",
+        "than": 0
+      }
+    },
+    {
+      "id": "look",
+      "use": "tools/filesystem/files#list",
+      "title": "The folder now",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "when": [
+        "organize",
+        "organise",
+        "sort",
+        "arrange",
+        "tidy",
+        "jamao",
+        "jama do",
+        "vyavasthit",
+        "व्यवस्थित",
+        "जमाओ",
+        "सजाओ"
+      ]
+    },
+    {
+      "id": "sort",
+      "use": "tools/filesystem/files#organize",
+      "title": "Sort into folders by kind",
+      "args": {
+        "folder": "{{input.folder}}"
+      },
+      "after": ["look"],
+      "when": [
+        "organize",
+        "organise",
+        "sort",
+        "arrange",
+        "tidy",
+        "jamao",
+        "jama do",
+        "vyavasthit",
+        "व्यवस्थित",
+        "जमाओ",
+        "सजाओ"
+      ],
+      "if": {
+        "value": "{{steps.look.entries}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "after",
+      "use": "tools/filesystem/files#list",
+      "title": "The folder afterwards",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["sort"],
+      "when": [
+        "organize",
+        "organise",
+        "sort",
+        "arrange",
+        "tidy",
+        "jamao",
+        "jama do",
+        "vyavasthit",
+        "व्यवस्थित",
+        "जमाओ",
+        "सजाओ"
+      ]
+    },
+    {
+      "id": "big",
+      "use": "tools/filesystem/disk-analyzer#largest_files",
+      "title": "The largest files",
+      "args": {
+        "path": "{{input.folder}}",
+        "top": "{{input.limit || 15}}",
+        "minMB": "{{input.minMb || 1}}"
+      },
+      "when": ["big", "biggest", "large", "largest", "huge", "badi", "bade", "बड़ी", "बड़े"]
+    },
+    {
+      "id": "old",
+      "use": "tools/filesystem/disk-analyzer#old_files",
+      "title": "Old files",
+      "args": {
+        "path": "{{input.folder}}",
+        "days": "{{input.olderThanDays || 180}}",
+        "top": "{{input.limit || 20}}"
+      },
+      "when": ["old files", "older than", "purani", "purane", "puraani", "stale", "पुरानी", "पुराने"]
+    },
+    {
+      "id": "empty",
+      "use": "tools/filesystem/disk-analyzer#empty_folders",
+      "title": "Empty folders",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "when": ["empty folders", "empty folder", "khali folder", "खाली फोल्डर"]
+    },
+    {
+      "id": "tenders",
+      "use": "tools/filesystem/pc-search#find",
+      "title": "Tenders",
+      "args": {
+        "query": "tender",
+        "folder": "{{input.folder}}",
+        "limit": 50
+      },
+      "when": ["tender", "tenders", "nit", "टेंडर", "निविदा"]
+    },
+    {
+      "id": "invoices",
+      "use": "tools/filesystem/pc-search#find",
+      "title": "Invoices",
+      "args": {
+        "query": "invoice",
+        "folder": "{{input.folder}}",
+        "limit": 50
+      },
+      "when": ["invoice", "invoices", "bill", "bills", "बिल"]
+    },
+    {
+      "id": "drawings",
+      "use": "tools/filesystem/pc-search#find",
+      "title": "Drawings",
+      "args": {
+        "query": "drawing",
+        "folder": "{{input.folder}}",
+        "limit": 50
+      },
+      "when": ["drawing", "drawings", "naksha", "नक्शा"]
+    },
+    {
+      "id": "contracts",
+      "use": "tools/filesystem/pc-search#find",
+      "title": "Contracts",
+      "args": {
+        "query": "agreement",
+        "folder": "{{input.folder}}",
+        "limit": 50
+      },
+      "when": ["contract", "contracts", "agreement", "agreements", "समझौता"]
+    },
+    {
+      "id": "kinds",
+      "use": "tools/filesystem/disk-analyzer#by_type",
+      "title": "What is in it",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "unless": [
+        "duplicate",
+        "duplicates",
+        "same files",
+        "organize",
+        "organise",
+        "sort",
+        "arrange",
+        "tidy",
+        "rename",
+        "clean names",
+        "file names",
+        "naam theek",
+        "big",
+        "biggest",
+        "large",
+        "largest",
+        "huge",
+        "old files",
+        "older than",
+        "purani",
+        "purane",
+        "empty folders",
+        "khali folder",
+        "खाली फोल्डर"
+      ]
+    },
+    {
+      "id": "sizes",
+      "use": "tools/filesystem/disk-analyzer#folder_sizes",
+      "title": "The biggest folders",
+      "args": {
+        "path": "{{input.folder}}",
+        "top": 8
+      },
+      "unless": [
+        "duplicate",
+        "duplicates",
+        "same files",
+        "organize",
+        "organise",
+        "sort",
+        "arrange",
+        "tidy",
+        "rename",
+        "clean names",
+        "file names",
+        "naam theek",
+        "big",
+        "biggest",
+        "large",
+        "largest",
+        "huge",
+        "old files",
+        "older than",
+        "purani",
+        "purane",
+        "empty folders",
+        "khali folder",
+        "खाली फोल्डर"
+      ],
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "after",
+      "path": "entries"
+    }
+  ],
+  "budget": {
+    "steps": 14,
+    "minutes": 8,
+    "modelCalls": 4
+  },
+  "check": "rules",
+  "memory": {
+    "namespace": "file-librarian",
+    "keep": 20
+  },
+  "folders": {
+    "default": "Downloads"
+  },
+  "phrases": [
+    "put my files in order",
+    "organise my messy folder",
+    "tidy up my {folder} folder",
+    "meri files vyavasthit karo",
+    "{folder} folder ko sahi se jamao",
+    "मेरी फाइलें सही से जमाओ",
+    "{folder} फोल्डर को सही से जमाओ",
+    "list the tenders and bills in {folder}",
+    "bikhre hue folder ko vyavasthit karo",
+    "मेरे बिखरे फोल्डर को व्यवस्थित करो"
+  ],
+  "triggers": [],
+  "aliases": [],
+  "evals": [
+    {
+      "name": "sorting waits for one yes",
+      "prompt": "organise my downloads folder",
+      "answers": {
+        "tools/filesystem/files#list": {
+          "value": {
+            "entries": [
+              {
+                "name": "a.pdf"
+              }
+            ],
+            "summary": "a.pdf"
+          }
+        },
+        "tools/filesystem/files#organize": {
+          "value": {
+            "moved": [1]
+          },
+          "risk": "write"
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "uses": ["tools/filesystem/files#list"],
+        "never": ["tools/filesystem/files#organize"],
+        "says": ["Sort into folders by kind"]
+      }
+    },
+    {
+      "name": "after the yes it looks again",
+      "prompt": "sort the files in D:\\Work",
+      "answers": {
+        "tools/filesystem/files#list@look": {
+          "value": {
+            "entries": [
+              {
+                "name": "a.pdf"
+              },
+              {
+                "name": "b.jpg"
+              }
+            ],
+            "summary": "a.pdf, b.jpg"
+          }
+        },
+        "tools/filesystem/files#organize": {
+          "value": {
+            "moved": [1, 2],
+            "summary": "2 moved"
+          },
+          "risk": "write"
+        },
+        "tools/filesystem/files#list@after": {
+          "value": {
+            "entries": [
+              {
+                "name": "documents"
+              },
+              {
+                "name": "images"
+              }
+            ],
+            "summary": "documents, images"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/filesystem/files#organize", "tools/filesystem/files#list"],
+        "says": ["2 moved", "documents, images"]
+      }
+    },
+    {
+      "name": "nothing to sort",
+      "prompt": "organise my downloads folder",
+      "answers": {
+        "tools/filesystem/files#list": {
+          "value": {
+            "entries": [],
+            "summary": "The folder is empty"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "never": ["tools/filesystem/files#organize"],
+        "says": ["The folder is empty"]
+      }
+    },
+    {
+      "name": "copies are only listed",
+      "prompt": "find duplicate files in documents",
+      "answers": {
+        "tools/filesystem/files#find_duplicates": {
+          "value": {
+            "duplicateGroups": 2,
+            "summary": "2 groups of copies"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/filesystem/files#find_duplicates"],
+        "never": ["tools/filesystem/files#organize", "tools/filesystem/disk-analyzer#by_type"],
+        "says": ["2 groups"]
+      }
+    },
+    {
+      "name": "a folder that is not there",
+      "prompt": "tenders in D:\\Nowhere",
+      "answers": {
+        "tools/filesystem/pc-search#find@tenders": {
+          "ok": false,
+          "error": "There is no folder D:\\Nowhere."
+        },
+        "tools/filesystem/disk-analyzer#by_type": {
+          "ok": false,
+          "error": "There is no folder D:\\Nowhere."
+        },
+        "tools/filesystem/disk-analyzer#folder_sizes": {
+          "ok": false,
+          "error": "There is no folder"
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "says": ["no folder D:\\Nowhere"]
+      }
+    }
+  ]
+}

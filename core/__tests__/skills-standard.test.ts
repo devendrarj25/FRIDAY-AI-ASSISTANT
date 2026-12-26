@@ -89,6 +89,23 @@ describe("Agent Skills format", () => {
     expect(text).toContain("name: build-the-weekly-report");
     expect(text).toContain("friday-wins: 5");
     expect(text).not.toMatch(/scripts\//);
+    expect(text).toContain("Build the weekly report. Use when the owner asks for this.");
+    // What came from a SKILL.md says already when to use it.
+    const again = exportSkillMd({
+      goal: "Build the weekly report. Use when he asks for sales.",
+      steps: [],
+      meta: {
+        version: 1,
+        wins: 0,
+        losses: 0,
+        parent: "",
+        status: "active",
+        origin: "verified-run",
+        candidateUntil: 0,
+      },
+      utility: 0,
+    });
+    expect(again.match(/use when/gi)?.length).toBe(2);
     const back = parseSkillMd(text);
     expect(back.ok).toBe(true);
     expect(back.steps.map((s) => s.instruction)).toEqual([

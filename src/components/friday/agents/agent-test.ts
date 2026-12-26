@@ -7,7 +7,6 @@ import type { InvokeItem } from "@/components/friday/capability/use-test-box";
 import { checkItem, checkText } from "@/components/friday/capability/check-item";
 import { agentItems } from "@/lib/friday/agent-runtime";
 import { mayBeCopied, reportText } from "./agent-view";
-import { pageDoors } from "./page-doors";
 
 /** A look that takes longer goes on in Work; the box says so. */
 const WAIT_MS = 5 * 60_000;
@@ -33,7 +32,6 @@ export const runAgentForTest: InvokeItem = async (id, input) => {
     trigger: "page",
     named: true,
     allowDisabled: true,
-    doors: pageDoors(api, id),
     waitMs: WAIT_MS,
     ...(folder ? { input: { folder } } : {}),
   });

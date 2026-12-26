@@ -1,0 +1,559 @@
+{
+  "schema": 2,
+  "name": "invoice-gst-register",
+  "title": "Invoice and GST Register",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "money",
+  "icon": "receipt",
+  "summary": "Your invoices and purchase bills by month: who still has to pay, the GST you owe and the GST you may take back.",
+  "description": "Shows the invoices FRIDAY's register keeps next to the purchase bills you note here, works out CGST, SGST and IGST by rate for a month, what you owe after input tax, and the days the returns are due. It checks how a GSTIN is written, makes the invoice document and marks invoices as sent or paid. It files nothing and pays nothing; your accountant has the last word.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "private": true,
+  "keywords": [
+    "gst",
+    "invoice register",
+    "input tax",
+    "gstin",
+    "gstr",
+    "purchase bill",
+    "जीएसटी",
+    "इनवॉइस"
+  ],
+  "phrases": [
+    "open the invoice and gst register",
+    "how much gst do i owe this month in all",
+    "show my sales and purchase bills with gst",
+    "invoice aur gst register kholo",
+    "is mahine kitna gst dena hai total batao",
+    "sale aur purchase bill gst ke saath dikhao",
+    "इनवॉइस और जीएसटी रजिस्टर खोलो",
+    "इस महीने कुल कितना जीएसटी देना है बताओ",
+    "बिक्री और खरीद बिल जीएसटी के साथ दिखाओ"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/saved/invoice-to-register", "workflows/saved/gst-return-calendar"],
+  "actions": {
+    "overview": {
+      "title": "The month with GST",
+      "summary": "Sales, purchases, tax to pay, who still has to pay you, and the next return dates.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "month": {
+            "type": "string",
+            "title": "Month",
+            "description": "Like 2026-12 or November 2026. Left empty: last month until its GSTR-3B is due, then this month.",
+            "maxLength": 30,
+            "examples": ["2026-12"]
+          },
+          "filing": {
+            "type": "string",
+            "title": "You file",
+            "description": "Monthly, or quarterly under QRMP.",
+            "enum": ["monthly", "quarterly"],
+            "default": "monthly"
+          }
+        }
+      },
+      "example": { "month": "2026-12" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#invoice_list"],
+      "phrases": [
+        "show the gst register of {month}",
+        "{month} ka gst register dikhao",
+        "{month} का जीएसटी रजिस्टर दिखाओ"
+      ]
+    },
+    "invoice": {
+      "title": "New invoice",
+      "summary": "Puts it in the register with the next number and works the GST out.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["customer", "amount"],
+        "properties": {
+          "customer": {
+            "type": "string",
+            "title": "Customer",
+            "description": "Who it is for.",
+            "maxLength": 120,
+            "examples": ["Example Traders"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount in ₹",
+            "description": "Before GST, unless you tick the box below.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "gstRate": {
+            "type": "number",
+            "title": "GST %",
+            "description": "0, 5, 18 or 40 for most things now; older bills may say 12 or 28.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "gstIncluded": {
+            "type": "boolean",
+            "title": "GST is in the amount",
+            "description": "FRIDAY takes it out of the amount."
+          },
+          "interstate": {
+            "type": "boolean",
+            "title": "Another state",
+            "description": "IGST instead of CGST and SGST."
+          },
+          "day": {
+            "type": "string",
+            "title": "Invoice day",
+            "description": "Left empty: today.",
+            "maxLength": 40
+          },
+          "dueDate": {
+            "type": "string",
+            "title": "To be paid by",
+            "description": "Left empty: no date.",
+            "maxLength": 60,
+            "examples": ["15 days"]
+          },
+          "sent": {
+            "type": "boolean",
+            "title": "Already sent",
+            "description": "Else it is a draft."
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "description": "What it is for.",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": { "customer": "Example Traders", "amount": 10000, "gstRate": 18 },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#invoice_register"]
+    },
+    "mark": {
+      "title": "Mark sent, paid or cancelled",
+      "summary": "Changes the state of one invoice.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number", "op"],
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Invoice number",
+            "description": "As in the register.",
+            "maxLength": 40,
+            "examples": ["INV-0001"]
+          },
+          "op": {
+            "type": "string",
+            "title": "Now it is",
+            "description": "Its new state.",
+            "enum": ["sent", "paid", "cancel"],
+            "default": "paid"
+          }
+        }
+      },
+      "example": { "number": "INV-0001", "op": "paid" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#invoice_register"]
+    },
+    "purchase": {
+      "title": "Note a purchase bill",
+      "summary": "For input tax only. It is not added to your expenses.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["supplier", "amount", "gstRate"],
+        "properties": {
+          "supplier": {
+            "type": "string",
+            "title": "Supplier",
+            "description": "Who sold it.",
+            "maxLength": 120,
+            "examples": ["Cement House"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount before GST in ₹",
+            "description": "The taxable value on the bill.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "gstRate": {
+            "type": "number",
+            "title": "GST %",
+            "description": "0, 5, 18 or 40 for most things now; older bills may say 12 or 28.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "number": {
+            "type": "string",
+            "title": "Bill number",
+            "description": "As printed.",
+            "maxLength": 60
+          },
+          "day": {
+            "type": "string",
+            "title": "Bill day",
+            "description": "Left empty: today.",
+            "format": "date"
+          },
+          "gstin": {
+            "type": "string",
+            "title": "Supplier's GSTIN",
+            "description": "Left empty: no input tax can be taken.",
+            "maxLength": 15,
+            "examples": ["27AAPFU0939F1ZV"]
+          },
+          "interstate": {
+            "type": "boolean",
+            "title": "Another state",
+            "description": "IGST instead of CGST and SGST."
+          },
+          "claim": {
+            "type": "boolean",
+            "title": "Input tax may be taken",
+            "description": "Untick it for things like food, or a car for yourself.",
+            "default": true
+          }
+        }
+      },
+      "example": { "supplier": "Cement House", "amount": 1000, "gstRate": 18, "day": "2026-12-05" },
+      "uses": ["tools/knowledge/india-codes#validate"]
+    },
+    "gstin": {
+      "title": "Check a GSTIN",
+      "summary": "Whether it is written correctly, its state and holder type.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value"],
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "GSTIN",
+            "description": "15 letters and digits.",
+            "maxLength": 20,
+            "examples": ["27AAPFU0939F1ZV"]
+          }
+        }
+      },
+      "example": { "value": "27AAPFU0939F1ZV" },
+      "private": true,
+      "uses": ["tools/knowledge/india-codes#validate"]
+    },
+    "document_look": {
+      "title": "Show the invoice",
+      "summary": "What would stand in the document.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number"],
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Invoice number",
+            "description": "As in the register.",
+            "maxLength": 40,
+            "examples": ["INV-0001"]
+          },
+          "items": {
+            "type": "string",
+            "title": "Lines",
+            "description": "One on each line: name, quantity, price. Left empty: one line with the whole amount.",
+            "format": "multiline",
+            "maxLength": 8000,
+            "examples": ["Notebook, 2, 60"]
+          }
+        }
+      },
+      "example": { "number": "INV-0001" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#invoice_list"],
+      "phrases": [
+        "show me invoice {number} before it is printed",
+        "invoice {number} kaisa dikhega batao",
+        "इनवॉइस {number} कैसा दिखेगा बताओ"
+      ]
+    },
+    "document": {
+      "title": "Make the invoice document",
+      "summary": "A Word file in exports, with your name and GSTIN on it.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number"],
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Invoice number",
+            "description": "As in the register.",
+            "maxLength": 40,
+            "examples": ["INV-0001"]
+          },
+          "items": {
+            "type": "string",
+            "title": "Lines",
+            "description": "One on each line: name, quantity, price. Left empty: one line with the whole amount.",
+            "format": "multiline",
+            "maxLength": 8000,
+            "examples": ["Notebook, 2, 60"]
+          },
+          "replace": {
+            "type": "boolean",
+            "title": "Replace the old file",
+            "description": "When this invoice was made before."
+          }
+        }
+      },
+      "example": { "number": "INV-0001" },
+      "private": true,
+      "preview": "document_look",
+      "uses": ["tools/productivity/money-desk#invoice_list", "tools/documents/documents#work"]
+    },
+    "me": {
+      "title": "My business",
+      "summary": "The name, GSTIN and address for your invoices.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Business name",
+            "description": "As on your invoices.",
+            "maxLength": 120
+          },
+          "gstin": {
+            "type": "string",
+            "title": "GSTIN",
+            "description": "Left empty when you have none.",
+            "maxLength": 15
+          },
+          "address": {
+            "type": "string",
+            "title": "Address",
+            "description": "With state and PIN code.",
+            "format": "multiline",
+            "maxLength": 500
+          }
+        }
+      },
+      "example": { "name": "Example Works" },
+      "uses": ["tools/knowledge/india-codes#validate"]
+    }
+  },
+  "data": {
+    "purchases": {
+      "title": "Purchase bills",
+      "key": "id",
+      "limit": 5000,
+      "private": true,
+      "fields": {
+        "day": { "type": "date", "label": "Day", "required": true },
+        "supplier": { "type": "string", "label": "Supplier", "required": true },
+        "number": { "type": "string", "label": "Bill number" },
+        "gstin": { "type": "string", "label": "GSTIN" },
+        "amount": { "type": "number", "label": "Before GST", "format": "money" },
+        "rate": { "type": "number", "label": "GST %" },
+        "tax": { "type": "number", "label": "GST", "format": "money" },
+        "igst": { "type": "boolean", "label": "Another state" },
+        "claim": { "type": "boolean", "label": "Input tax" }
+      }
+    },
+    "business": {
+      "title": "My business",
+      "key": "id",
+      "limit": 1,
+      "private": true,
+      "fields": {
+        "name": { "type": "string", "label": "Name" },
+        "gstin": { "type": "string", "label": "GSTIN" },
+        "address": { "type": "text", "label": "Address" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "A month with GST",
+      "action": "overview",
+      "submit": "Show the month"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "The month",
+      "action": "overview",
+      "tiles": [
+        { "label": "Sales before GST", "value": "sales", "format": "money" },
+        { "label": "GST on sales", "value": "outTax", "format": "money" },
+        { "label": "Input tax", "value": "inTax", "format": "money" },
+        { "label": "GST to pay", "value": "toPay", "format": "money" },
+        { "label": "Customers owe", "value": "unpaid", "format": "money" },
+        { "label": "Late invoices", "value": "lateCount" }
+      ]
+    },
+    {
+      "id": "ret",
+      "type": "table",
+      "title": "For the return",
+      "action": "overview",
+      "source": "heads",
+      "columns": [
+        { "key": "name", "label": "Tax" },
+        { "key": "out", "label": "On sales", "format": "money" },
+        { "key": "in", "label": "Input tax", "format": "money" },
+        { "key": "left", "label": "Difference", "format": "money" }
+      ],
+      "empty": "Nothing in this month."
+    },
+    {
+      "id": "rates",
+      "type": "table",
+      "title": "Sales by rate",
+      "action": "overview",
+      "source": "rates",
+      "columns": [
+        { "key": "rate", "label": "GST %" },
+        { "key": "value", "label": "Before GST", "format": "money" },
+        { "key": "tax", "label": "GST", "format": "money" },
+        { "key": "count", "label": "Invoices" }
+      ],
+      "empty": "No sale in this month."
+    },
+    {
+      "id": "inv",
+      "type": "table",
+      "title": "Invoices of the month",
+      "action": "overview",
+      "source": "invoices",
+      "columns": [
+        { "key": "number", "label": "Number" },
+        { "key": "date", "label": "Day" },
+        { "key": "customer", "label": "Customer" },
+        { "key": "subtotal", "label": "Before GST", "format": "money" },
+        { "key": "tax", "label": "GST", "format": "money" },
+        { "key": "total", "label": "Total", "format": "money" },
+        { "key": "state", "label": "State" }
+      ],
+      "empty": "No invoice in this month."
+    },
+    {
+      "id": "open",
+      "type": "table",
+      "title": "Still to be paid, all months",
+      "action": "overview",
+      "source": "open",
+      "columns": [
+        { "key": "number", "label": "Number" },
+        { "key": "customer", "label": "Customer" },
+        { "key": "total", "label": "Amount", "format": "money" },
+        { "key": "dueDate", "label": "Due" },
+        { "key": "state", "label": "State" }
+      ],
+      "empty": "Everybody has paid."
+    },
+    {
+      "id": "pur",
+      "type": "table",
+      "title": "Purchase bills of the month",
+      "action": "overview",
+      "source": "purchases",
+      "columns": [
+        { "key": "day", "label": "Day" },
+        { "key": "supplier", "label": "Supplier" },
+        { "key": "number", "label": "Number" },
+        { "key": "amount", "label": "Before GST", "format": "money" },
+        { "key": "tax", "label": "GST", "format": "money" },
+        { "key": "note", "label": "Input tax" }
+      ],
+      "empty": "No purchase bill in this month."
+    },
+    {
+      "id": "dates",
+      "type": "table",
+      "title": "Next dates",
+      "action": "overview",
+      "source": "dates",
+      "columns": [
+        { "key": "day", "label": "Day", "format": "date" },
+        { "key": "what", "label": "What" },
+        { "key": "when", "label": "When" }
+      ],
+      "empty": "No date."
+    },
+    { "id": "say-invoice", "type": "text", "title": "", "action": "invoice", "source": "answer" },
+    { "id": "say-mark", "type": "text", "title": "", "action": "mark", "source": "answer" },
+    { "id": "say-purchase", "type": "text", "title": "", "action": "purchase", "source": "answer" },
+    { "id": "say-gstin", "type": "text", "title": "", "action": "gstin", "source": "answer" },
+    { "id": "say-document", "type": "text", "title": "", "action": "document", "source": "answer" },
+    { "id": "say-me", "type": "text", "title": "", "action": "me", "source": "answer" },
+    {
+      "id": "say-document_look",
+      "type": "text",
+      "title": "",
+      "action": "document_look",
+      "source": "answer"
+    },
+    {
+      "id": "dl",
+      "type": "table",
+      "title": "Lines",
+      "action": "document_look",
+      "source": "items",
+      "columns": [
+        { "key": "name", "label": "Item" },
+        { "key": "qty", "label": "Quantity" },
+        { "key": "price", "label": "Price", "format": "money" },
+        { "key": "amount", "label": "Amount", "format": "money" }
+      ],
+      "empty": "No line."
+    },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [{ "label": "Purchase bills", "value": "data:purchases" }]
+    },
+    {
+      "id": "dp",
+      "type": "table",
+      "title": "Purchase bills",
+      "source": "data:purchases",
+      "columns": [
+        { "key": "day", "label": "Day" },
+        { "key": "supplier", "label": "Supplier" },
+        { "key": "number", "label": "Bill number" },
+        { "key": "gstin", "label": "GSTIN" },
+        { "key": "amount", "label": "Before GST", "format": "money" },
+        { "key": "rate", "label": "GST %" },
+        { "key": "tax", "label": "GST", "format": "money" },
+        { "key": "igst", "label": "Another state", "format": "bool" },
+        { "key": "claim", "label": "Input tax", "format": "bool" }
+      ],
+      "empty": "No purchase bill yet."
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

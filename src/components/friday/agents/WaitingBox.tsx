@@ -116,7 +116,7 @@ function Approval({
           size="sm"
           className="h-8"
           disabled={busy || work.halted || Boolean(paths && !chosen.length)}
-          onClick={() => void work.approve(run, part ? chosen : undefined)}
+          onClick={() => work.approve(run, part ? chosen : undefined)}
         >
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
           {part ? `Do it for ${chosen.length}` : "Do it"}
@@ -126,7 +126,7 @@ function Approval({
           variant="outline"
           className="h-8"
           disabled={busy || work.halted}
-          onClick={() => void work.decline(run)}
+          onClick={() => work.decline(run)}
         >
           <X className="size-4" />
           No, change nothing

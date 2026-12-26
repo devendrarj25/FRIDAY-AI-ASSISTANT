@@ -221,11 +221,18 @@ describe("FRIDAY core skills: discovered and enabled by the real runtime", () =>
     for (const id of ids) expect(byId.get(id)?.enabled, id).toBe(true);
   });
 
-  it("the 210 catalog skills that need no permission ship on too; the four that read files or the web are native, listed once", () => {
+  it("the big skills beside them ship on too and answer for all 210 small ones of before; the four that read files or the web are native, listed once", () => {
     const listed = fridaySkills.list(ROOT);
     const custom = listed.skills.filter((s) => !ids.includes(s.id) && !s.id.includes("."));
-    expect(custom.length).toBeGreaterThan(200);
+    expect(custom.length).toBeGreaterThanOrEqual(58);
     expect(custom.every((s) => s.enabled === true)).toBe(true);
+    const answered = new Set([
+      ...custom.map((s) => `skills/custom/${s.id}`),
+      ...listed.skills.flatMap((s) => (s as { aliases?: string[] }).aliases ?? []),
+    ]);
+    expect([...answered].filter((id) => id.startsWith("skills/custom/")).length).toBeGreaterThan(
+      210,
+    );
     for (const id of ["docs.extract", "tender.read", "web.read", "web.search"]) {
       const rows = listed.skills.filter((s) => s.id === id);
       expect(rows, id).toHaveLength(1);

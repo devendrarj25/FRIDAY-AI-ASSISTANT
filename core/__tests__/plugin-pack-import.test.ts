@@ -45,7 +45,7 @@ afterEach(() => {
 
 const ROOT = path.resolve(__dirname, "../..");
 const PLUGIN_DIR = path.join(ROOT, "plugins", "installed", "friday-insight");
-const SKILL_DIR = path.join(ROOT, "skills", "custom", "wrt-headlines");
+const SKILL_DIR = path.join(ROOT, "skills", "custom", "writing-coach");
 
 describe("plugin-pack heal and plugins-only prepare", () => {
   it("heals an incomplete plugin into plugin.json shape, still disabled", () => {
@@ -87,7 +87,7 @@ describe("plugin-pack heal and plugins-only prepare", () => {
 
   it("refuses a skill folder on the Plugins importer", () => {
     const dir = temp();
-    fs.cpSync(SKILL_DIR, path.join(dir, "wrt-headlines"), { recursive: true });
+    fs.cpSync(SKILL_DIR, path.join(dir, "writing-coach"), { recursive: true });
     const collected = pluginPack.collectPluginPacksFromDir(dir);
     expect(collected.nonPluginKinds).toContain("skills");
     const prepared = pluginPack.preparePluginsOnly(collected.packs, {

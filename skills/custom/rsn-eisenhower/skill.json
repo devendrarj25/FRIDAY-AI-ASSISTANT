@@ -1,15 +1,62 @@
 {
   "id": "rsn-eisenhower",
-  "name": "Priority and urgency triage",
-  "summary": "Sort tasks into urgent-important, schedule, delegate, and drop using keywords or U/I tags.",
+  "name": "Priority sorter",
+  "summary": "Sorts tasks into now, give it a day, hand over and drop",
   "category": "reasoning",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["text"],
-  "version": 1,
+  "inputs": ["prompt", "text", "tasks"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
-  "triggers": ["priority and urgency triage"],
-  "description": "Recognises `u+ i+`, `urgent`, `important`, `later`, `delegate`. A triage board, not an auto-scheduler."
+  "triggers": [
+    "priority sorter",
+    "priority and urgency triage",
+    "eisenhower matrix",
+    "urgent important matrix"
+  ],
+  "phrases": [
+    "sort these tasks by priority",
+    "which of these tasks should i do first",
+    "make an eisenhower matrix of my tasks",
+    "in kaamo ko priority se lagao",
+    "in tasks me pehle kya karu",
+    "mere kaamo ka eisenhower matrix banao",
+    "इन कामों को प्राथमिकता से लगाओ",
+    "इन कामों में पहले क्या करूं",
+    "मेरे कामों का आइज़नहावर मैट्रिक्स बनाओ"
+  ],
+  "description": "Sorts a list of tasks by urgent and important: do now, give it a day, hand over, drop. It reads plain words and your own tags (U), (I), (UI), and asks about tasks it cannot place instead of guessing.",
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The request with the tasks behind it."
+      },
+      "text": {
+        "type": "string",
+        "description": "The tasks, one a line."
+      },
+      "tasks": {
+        "type": "array",
+        "description": "The tasks as a list."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "pay gst today\ncall client next month\nscroll reels\nbuy pens"
+      },
+      "expect": {
+        "do": ["pay gst today"],
+        "plan": ["call client next month"],
+        "drop": ["scroll reels"],
+        "unsorted": ["buy pens"]
+      }
+    }
+  ]
 }

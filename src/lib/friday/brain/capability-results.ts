@@ -91,14 +91,22 @@ export function joinCapabilityRun(kind: CapabilityRunKind, run: CapabilityRunFac
         : `the "${run.name}" ${kind} failed (${run.detail}) — say so instead of pretending it ran`,
     };
   }
-  if (run.kind === "instructions")
+  if (run.kind === "instructions") {
+    const evidence = methodEvidence(run as SkillRun);
+    // The method is FRIDAY's text; what its script made of the owner's papers may be private and then stays on this PC.
+    const done = (run.value as { computed?: { ok?: boolean; result?: unknown } } | null)?.computed;
+    const sensitive =
+      done?.ok === true && (run.private === true || looksSensitive(describeToolValue(done.result)));
     return {
-      evidence: methodEvidence(run as SkillRun),
+      evidence,
       line: "",
-      note: "",
-      sensitive: false,
+      note: sensitive
+        ? `the "${run.name}" ${kind} read private details: this turn stays on this PC`
+        : "",
+      sensitive,
       untrusted: "",
     };
+  }
   if (run.private)
     return {
       evidence: `Your "${run.name}" ${kind} ${WITHHELD_OUTPUT}: it is private, so its output is shown to the owner only. Do not guess it.`,

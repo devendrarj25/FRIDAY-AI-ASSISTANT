@@ -193,6 +193,13 @@ const EVENTS = Object.freeze({
     granted: "your answer",
     at: NOW,
   }),
+  // Its words stay out: they may be about the owner's own things, and what counts here is which part of her speaks.
+  "on-notice": event("FRIDAY showed a notice, or you opened or closed one", {
+    source: "which part of her",
+    level: "info, success, warn, error or action",
+    outcome: "shown, opened or dismissed",
+    at: NOW,
+  }),
   "on-schedule": event("A time the plugin set came", {
     id: "its schedule",
     at: NOW,
@@ -409,6 +416,7 @@ function samplePayload(hook) {
     "on-voice-end": { at, ms: 60_000 },
     "on-project-switch": { id: "sample", name: "Sample project", at },
     "on-approval": { id: "sample", risk: "write", stage: "answered", granted: false, at },
+    "on-notice": { source: "tasks", level: "info", outcome: "shown", at },
     "on-schedule": { id: "sample", at, dueAt: at, late: false, data: null },
   };
   if (samples[hook]) return samples[hook];

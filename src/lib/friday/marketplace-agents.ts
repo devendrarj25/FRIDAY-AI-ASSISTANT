@@ -723,6 +723,22 @@ export const AGENT_WORK: Record<string, AgentWork> = {
   },
 };
 
+/**
+ * The entries whose work an agent that ships with FRIDAY does already, with more tools and its own checks. Such an entry
+ * opens that agent instead of installing a second, smaller one.
+ */
+export const AGENT_BUILTIN: Readonly<Record<string, string>> = {
+  "research-agent": "agents/system/researcher",
+  "coder-agent": "agents/system/software-engineer",
+  "ops-agent": "agents/system/pc-mechanic",
+  "data-agent": "agents/system/data-analyst",
+  "writer-agent": "agents/system/document-maker",
+  "planner-agent": "agents/system/chief-of-staff",
+  "scheduler-agent": "agents/system/chief-of-staff",
+  "desk-agent": "agents/system/chief-of-staff",
+  "finance-agent": "agents/system/money-keeper",
+};
+
 /** The manifest of a marketplace agent: its role, and what it works with. */
 export function agentManifest(
   slug: string,

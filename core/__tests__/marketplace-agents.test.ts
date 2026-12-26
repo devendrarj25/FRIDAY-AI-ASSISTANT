@@ -6,7 +6,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { packsForTree } from "../../src/lib/friday/marketplace";
-import { AGENT_WORK } from "../../src/lib/friday/marketplace-agents";
+import { AGENT_BUILTIN, AGENT_WORK } from "../../src/lib/friday/marketplace-agents";
 import { runAgentEvals } from "../../src/lib/friday/self/agent-evals";
 import type { AgentSpec } from "../../src/lib/friday/agent-runtime";
 
@@ -16,6 +16,7 @@ const agents = require("../../electron/agents.cjs") as {
     pack: object,
     deps: object,
   ) => Promise<{ ok: boolean; error?: string; spec: AgentSpec }>;
+  find: (roots: object, id: string) => { enabled: boolean; runnable: boolean } | null;
 };
 const roots = { appRoot: path.resolve(__dirname, "../.."), workspaceRoot: null };
 const packs = packsForTree("agents");
@@ -26,6 +27,13 @@ describe("marketplace agents", () => {
     const slugs = packs.map((pack) => pack.slug);
     expect(slugs.filter((slug) => !AGENT_WORK[slug])).toEqual([]);
     expect(Object.keys(AGENT_WORK).filter((slug) => !slugs.includes(slug))).toEqual([]);
+  });
+
+  it("one that ships with FRIDAY already names the agent that does its work", () => {
+    for (const [slug, id] of Object.entries(AGENT_BUILTIN)) {
+      expect(AGENT_WORK[slug], slug).toBeDefined();
+      expect(agents.find(roots, id), id).toMatchObject({ enabled: true, runnable: true });
+    }
   });
 
   it.each(packs.map((pack) => [pack.slug, pack] as const))(

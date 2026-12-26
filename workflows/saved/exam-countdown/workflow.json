@@ -1,0 +1,184 @@
+{
+  "schema": 2,
+  "id": "exam-countdown",
+  "name": "Exam countdown",
+  "version": "2.0.0",
+  "summary": "Days left, chapters left, how many a week that makes, and a task for this week.",
+  "description": "Days left, chapters left, how many a week that makes, and a task for this week.",
+  "category": "study",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["exam countdown", "exam plan"],
+  "phrases": [
+    "how many days until my exam and what should i study",
+    "plan my exam weeks",
+    "exam countdown with a weekly plan",
+    "exam me kitne din bache hain plan banao",
+    "exam ki taiyari ka weekly plan do",
+    "exam tak roz kitna padhna hai",
+    "परीक्षा में कितने दिन बचे हैं प्लान बनाओ",
+    "परीक्षा की तैयारी का साप्ताहिक प्लान दो",
+    "परीक्षा तक हर हफ्ते कितना पढ़ना है"
+  ],
+  "example": "74 days, 22 chapters: 3 chapters a week.",
+  "inputs": [
+    {
+      "name": "exam",
+      "label": "Name of the exam",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "date",
+      "label": "Date of the exam",
+      "type": "date",
+      "required": true
+    },
+    {
+      "name": "chapters",
+      "label": "Chapters left",
+      "type": "number",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every monday 8am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "days",
+      "label": "Days left",
+      "kind": "tool",
+      "ref": "tools/math/calc-time",
+      "action": "between",
+      "args": {
+        "from": "{{now.date}}",
+        "to": "{{input.date}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "over",
+      "label": "Is it over?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.days.backwards}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "past",
+          "label": "The exam is over",
+          "kind": "stop",
+          "message": "{{input.exam}} was on {{input.date}}. Give a new date to go on.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "week",
+      "label": "Chapters a week",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "ceil({{input.chapters}} / max(1, floor({{steps.days.days}} / 7)))"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "cards",
+      "label": "How the cards stand",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "progress",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "off",
+      "label": "Holidays until then",
+      "kind": "tool",
+      "ref": "tools/time/holidays",
+      "action": "next",
+      "args": {
+        "count": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "{{steps.days.days}} days until {{input.exam}}",
+      "text": "{{input.chapters}} chapters left: {{steps.week.value}} a week.\nCards: {{steps.cards.answer || \"none yet\"}}\n{{steps.off.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "there",
+      "label": "Is the task there already?",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "list_tasks",
+      "args": {
+        "filter": "open",
+        "text": "chapter(s) for {{input.exam}}",
+        "limit": 1
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "task",
+      "label": "Add the task of this week",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "add_task",
+      "args": {
+        "text": "Study {{steps.week.value}} chapter(s) for {{input.exam}}",
+        "dueAt": "sunday 8pm",
+        "list": "Study"
+      },
+      "risk": "write",
+      "if": {
+        "value": "{{steps.there.count}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "undo": "Remove the task.",
+      "undoStep": {
+        "ref": "tools/productivity/task-planner",
+        "action": "remove",
+        "args": {
+          "task": "{{result.task.id}}"
+        }
+      },
+      "onError": "stop"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Exam countdown did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

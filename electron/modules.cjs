@@ -18,6 +18,7 @@ const moduleData = require("./module-data.cjs");
 const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
 const runner = lazyModule(() => require("./module-runner.cjs"));
 const moduleViews = lazyModule(() => require("./module-views.cjs"));
+const agentFiles = lazyModule(() => require("./agent-files.cjs"));
 const runLog = lazyModule(() => require("./capability-runs.cjs"));
 const toolkitRuntime = lazyModule(() => require("./toolkit-runtime.cjs"));
 const tools = lazyModule(() => require("./tools.cjs"));
@@ -65,11 +66,7 @@ function find(rootOrRoots, id) {
   const wanted = String(id || "").split("#")[0];
   if (!wanted) return null;
   const items = decorated(normalizeRoots(rootOrRoots));
-  return (
-    capabilities.findIn(items, wanted) ||
-    items.find((item) => Object.hasOwn(item.aliasActions || {}, wanted)) ||
-    null
-  );
+  return capabilities.findIn(items, wanted) || capabilities.findByAlias(items, wanted) || null;
 }
 
 /* --------------------------------------------------------------- listing */
@@ -153,6 +150,16 @@ function aliasActions(raw) {
   return out;
 }
 
+/** The action an old id of this module means, by the whole id or its last part. */
+function aliasAction(item, id) {
+  const known = item.aliasActions || {};
+  const wanted = String(id || "");
+  const key = Object.hasOwn(known, wanted)
+    ? wanted
+    : Object.keys(known).find((old) => old.endsWith(`/${wanted}`));
+  return key ? known[key] : "";
+}
+
 function withRunnable(item) {
   const file = entryFile(item);
   const raw = readManifest(item);
@@ -179,6 +186,8 @@ function withRunnable(item) {
       : maxRisk(...actions.map((action) => action.risk)),
     schema: manifest.schema,
     title: manifest.title,
+    // The kernel knows a module by the name in its manifest, not by its title.
+    packName: String(raw.name || item.id.split("/").pop()),
     icon: manifest.icon,
     summary: manifest.summary,
     phrases: manifest.phrases,
@@ -405,8 +414,19 @@ function prepareArgs({ item, manifest, action, input, folders, checking = false 
   for (const [name, schema] of Object.entries(properties)) {
     if (!moduleManifest.PATH_FORMATS.has(schema.format) || missing(args, name)) continue;
     const saves = schema.format === "save" || (manifest.legacy && action.risk !== "safe");
-    const place = toolkitRuntime[saves ? "resolveWrite" : "resolveRead"]({ folders }, args[name]);
-    if (!place.ok) return { ok: false, invalid: true, error: place.error };
+    // "Downloads" is the owner's own folder of that name.
+    const own = schema.format === "folder" ? agentFiles.namedFolder(args[name]) : "";
+    const named = own && own !== path.normalize(os.homedir()) ? own : "";
+    const place = toolkitRuntime[saves ? "resolveWrite" : "resolveRead"](
+      { folders },
+      named || args[name],
+    );
+    if (!place.ok)
+      return {
+        ok: false,
+        invalid: true,
+        error: named ? `${place.error} Pick ${args[name]} with the folder button.` : place.error,
+      };
     if (!manifest.legacy && schema.format !== "save") {
       const stat = fs.statSync(place.path, { throwIfNoEntry: false });
       if (!stat) return { ok: false, invalid: true, error: `${args[name]} is not there.` };
@@ -438,7 +458,7 @@ function describeCall(rootOrRoots, id, input = {}) {
   const item = find(rootOrRoots, id);
   if (!item) return null;
   const wanted =
-    String(id).split("#")[1] || (isPlain(input) && input.action) || item.aliasActions[id] || "";
+    String(id).split("#")[1] || (isPlain(input) && input.action) || aliasAction(item, id);
   const known = Object.fromEntries(item.actions.map((action) => [action.name, action]));
   const action =
     isPlain(input) && input.apply === true && !wanted && known.apply
@@ -856,7 +876,7 @@ async function setEnabled(rootOrRoots, id, enabled, options = {}) {
       item.id,
       Boolean(enabled),
     );
-  const name = String(item.name || item.id.split("/").filter(Boolean).pop() || "");
+  const name = item.packName;
   let kernel = null;
   if (typeof options.kernelToggle === "function" && name) {
     try {
@@ -889,7 +909,7 @@ async function setEnabled(rootOrRoots, id, enabled, options = {}) {
 function kernelRows(rootOrRoots) {
   return decorated(normalizeRoots(rootOrRoots)).map((item) => ({
     id: item.id,
-    name: String(item.name || item.id.split("/").pop()),
+    name: item.packName,
     title: item.title,
     version: item.version || "0.0.0",
     description: item.summary || item.description || "",

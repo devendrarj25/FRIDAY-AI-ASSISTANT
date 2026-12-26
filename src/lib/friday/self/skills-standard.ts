@@ -156,11 +156,16 @@ const quoted = (value: string): string =>
 /** A learned skill as a SKILL.md: instructions only, with her bookkeeping in `metadata`. */
 export function exportSkillMd(skill: Pick<Skill, "goal" | "steps" | "meta" | "utility">): string {
   const name = skillSlug(skill.goal);
-  const description =
-    `${skill.goal.replace(/\s+/g, " ").trim()}. Use when the owner asks for this.`.slice(
-      0,
-      MAX_DESCRIPTION,
-    );
+  const goal = skill.goal
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.\s]+$/, "");
+  // A goal that came from a SKILL.md says already when to use it.
+  const description = (
+    /\buse (?:when|on|for)\b/i.test(goal)
+      ? `${goal}.`
+      : `${goal}. Use when the owner asks for this.`
+  ).slice(0, MAX_DESCRIPTION);
   return [
     "---",
     `name: ${name}`,

@@ -425,6 +425,9 @@ function detailsOf(item) {
     params: skillRuntime.paramsOf(manifest),
     examples: skillRuntime.examplesOf(manifest),
     private: manifest.private === true,
+    ...(kind === "instructions" && typeof manifest.compute === "string"
+      ? { compute: manifest.compute }
+      : {}),
     ...(kind === "instructions" && Array.isArray(manifest.allowedTools)
       ? { asksFor: strings(manifest.allowedTools, 60, 120) }
       : {}),
@@ -519,11 +522,13 @@ function rowOf(item) {
   };
 }
 
-/** The owner's switch of a native skill; without one it is as it ships. */
-function nativeOn(workspaceRoot, skill) {
+/** The owner's switch of a native skill, or his word about those it took over; without one it is as it ships. */
+function nativeOn(workspaceRoot, skill, item) {
   const record = workspaceRoot ? capabilities.readStateFile(workspaceRoot).value : {};
   const chosen = record?.[skill.capabilityId];
-  return typeof chosen === "boolean" ? chosen : skill.shipsOff !== true;
+  if (typeof chosen === "boolean") return chosen;
+  const ships = skill.shipsOff !== true;
+  return item ? capabilities.inheritSwitch({ ...item, enabled: ships }, record).enabled : ships;
 }
 
 function nativeRow(roots, { shipsOff, ...skill }, item) {
@@ -534,13 +539,13 @@ function nativeRow(roots, { shipsOff, ...skill }, item) {
     phrases: details?.phrases || [],
     params: details?.params || skillRuntime.paramsOf(skill),
     examples: details?.examples || [],
-    aliases: [],
-    keywords: [],
+    aliases: Array.isArray(item?.aliases) ? item.aliases : [],
+    keywords: item?.keywords || [],
     ...skill,
     kind: "native",
     version: details?.version || 1,
     author: "friday-core",
-    enabled: nativeOn(roots.workspaceRoot, { ...skill, shipsOff }),
+    enabled: nativeOn(roots.workspaceRoot, { ...skill, shipsOff }, item),
     builtin: true,
     origin: "app",
     segment: skill.capabilityId.split("/")[1],
@@ -579,7 +584,7 @@ function find(rootOrRoots, id) {
   return (
     skills.find((skill) => skill.capabilityId === wanted) ||
     (wanted.includes("/") ? null : skills.find((skill) => skill.id === wanted)) ||
-    skills.find((skill) => skill.aliases.includes(wanted)) ||
+    capabilities.findByAlias(skills, wanted) ||
     null
   );
 }
@@ -748,6 +753,39 @@ function prepareInput(skill, input) {
   return { input: { ...given, ...checked.value }, missing, errors };
 }
 
+/** Asked by the id of a small skill it took over, a big one answers with that part of itself. */
+function asPart(skill, id, input) {
+  const old = bareId(id);
+  const known = old !== skill.id && skill.parts?.some((part) => part.id === old);
+  return known && isPlain(input) && input.part === undefined ? { ...input, part: old } : input;
+}
+
+/** Today on this PC, as YYYY-MM-DD: which year's rules hold and how long is left are counted from it. */
+function localDay(now = new Date()) {
+  const two = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+/**
+ * The method of an instruction skill. One that names a `compute` script gets its arithmetic done beside it: the script runs
+ * in the sandbox on the typed inputs and the words of the request, and what it says stands under `computed`. Only a script
+ * that touches nothing (tier safe) runs without being asked for.
+ */
+async function openMethod(skill, pack, input, root) {
+  const opened = skillRuntime.openInstructions(pack, input);
+  if (!opened.ok || input.section || input.reference || !skill.compute) return opened;
+  const { prompt, budget: _budget, previous: _previous, part, ...rest } = input;
+  if (!prompt && !Object.keys(rest).length) return opened;
+  if (skillRuntime.scriptRisk(pack.files, skill.compute) !== "safe") return opened;
+  const done = await skillRuntime.compute(
+    pack,
+    skill.compute,
+    { today: localDay(), ...input },
+    { root },
+  );
+  return { ...opened, value: { ...opened.value, ...(part ? { part } : {}), computed: done } };
+}
+
 /** The tier of exactly this call: a script of an instruction skill has its own, opening the method is only reading. */
 function riskOf(rootOrRoots, id, input = {}) {
   return callRisk(find(rootOrRoots, id), input);
@@ -838,10 +876,17 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
       return finish(fail(may.error, Object.fromEntries(why.map((key) => [key, true]))));
     }
     if (skill.kind === "instructions") {
-      const opened = input?.script
-        ? await skillRuntime.runScript(may.pack, input, { root: workspace })
-        : skillRuntime.openInstructions(may.pack, input || {});
-      return finish(opened);
+      if (input?.script)
+        return finish(await skillRuntime.runScript(may.pack, input, { root: workspace }));
+      const asked = prepareInput(skill, input);
+      return finish(
+        await openMethod(
+          skill,
+          may.pack,
+          asPart(skill, id, asked.errors.length ? input || {} : asked.input),
+          workspace,
+        ),
+      );
     }
     const prepared = prepareInput(skill, input);
     if (prepared.errors.length)
@@ -849,7 +894,7 @@ async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
     const result = await lifecycle.runPack({
       root: workspace,
       pack: may.pack,
-      calls: [{ name: "run", input: prepared.input, ctx: { action: "run" } }],
+      calls: [{ name: "run", input: asPart(skill, id, prepared.input), ctx: { action: "run" } }],
       timeoutMs: 60_000,
     });
     if (!result.ok || !result.result?.ok)

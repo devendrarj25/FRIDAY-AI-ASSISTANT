@@ -65,6 +65,12 @@ const FAILURE_CLASSES = new Set([
   "cancelled",
 ]);
 const COUNTED_FAILURES = new Set(["tool", "timeout"]);
+/**
+ * Does this run say something about the item? A refusal, a missing word, no internet, a program that is not there or the
+ * owner's own Stop does not, so none of them counts as a use that failed. An old row without a class does.
+ */
+const countsForItem = (row) =>
+  row.ok === true || COUNTED_FAILURES.has(row.failure) || !FAILURE_CLASSES.has(row.failure);
 
 /**
  * The failure class of a result, from what the runtime said about it. The text of an error is read for one thing only:
@@ -166,6 +172,7 @@ function runs(workspaceRoot, id, limit = 10, { unbounded = false } = {}) {
       if (!line.trim()) continue;
       try {
         const row = JSON.parse(line);
+        if (!row?.id) continue;
         if (tree && treeOf(row.id) !== tree) continue;
         if (
           !wanted ||
@@ -255,12 +262,13 @@ function usage(workspaceRoot, { now = Date.now() } = {}) {
   const actions = {};
   const bump = (map, key, row) => {
     const entry = map[key] || (map[key] = { runs: 0, ok: 0, totalMs: 0, lastAt: 0 });
+    // It needed something the owner had to say, which is no fault of the item (reliability leaves it out too).
+    if (!row.ok && row.failure === "input") entry.asked = (entry.asked || 0) + 1;
+    entry.lastAt = Math.max(entry.lastAt, Number(row.at) || 0);
+    if (!countsForItem(row)) return;
     entry.runs += 1;
     if (row.ok) entry.ok += 1;
-    // It needed something the owner had to say, which is no fault of the item (reliability leaves it out too).
-    else if (row.failure === "input") entry.asked = (entry.asked || 0) + 1;
     entry.totalMs += Number(row.ms) || 0;
-    entry.lastAt = Math.max(entry.lastAt, Number(row.at) || 0);
   };
   const midnight = startOfDay(now);
   const resets = lifecycle.reliabilityResets(workspaceRoot);
@@ -335,12 +343,13 @@ function stats(workspaceRoot) {
   }
   const value = {};
   for (const [id, rows] of byId) {
-    const ok = rows.filter((row) => row.ok).length;
+    const counted = rows.filter(countsForItem);
+    const ok = counted.filter((row) => row.ok).length;
     const trust = reliability(rows);
     value[id] = {
-      uses: rows.length,
+      uses: counted.length,
       lastRun: Number(rows[0].at) || null,
-      success: Math.round((ok / rows.length) * 100),
+      success: counted.length ? Math.round((ok / counted.length) * 100) : null,
       health:
         trust.state === "cooling" || trust.state === "trial"
           ? "error"

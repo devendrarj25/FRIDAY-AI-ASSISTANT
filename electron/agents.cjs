@@ -101,11 +101,7 @@ function find(rootOrRoots, id) {
   const wanted = String(id || "");
   if (!wanted) return null;
   const agents = decorated(normalizeRoots(rootOrRoots));
-  return (
-    capabilities.findIn(agents, wanted) ||
-    agents.find((agent) => agent.spec.aliases.includes(wanted)) ||
-    null
-  );
+  return capabilities.findIn(agents, wanted) || capabilities.findByAlias(agents, wanted) || null;
 }
 
 /* --------------------------------------------------------------- one call */

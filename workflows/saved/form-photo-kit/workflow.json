@@ -1,0 +1,237 @@
+{
+  "schema": 2,
+  "id": "form-photo-kit",
+  "name": "Government form photo kit",
+  "version": "2.0.0",
+  "summary": "Cuts your photo to the exact pixels a form asks for and under its KB limit, and checks the result.",
+  "description": "Cuts your photo to the exact pixels a form asks for and under its KB limit, and checks the result.",
+  "category": "home",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["form photo", "photo kb", "signature size"],
+  "phrases": [
+    "make my photo the right size for a form",
+    "photo for a government form under 50 kb",
+    "resize my photo for the application form",
+    "form ke liye photo ka size theek karo",
+    "sarkari form ki photo bana do 50 kb me",
+    "photo ko form ke hisab se chhota karo",
+    "फॉर्म के लिए फोटो का साइज ठीक करो",
+    "सरकारी फॉर्म के लिए फोटो ठीक करो",
+    "फोटो को फॉर्म के हिसाब से छोटा करो"
+  ],
+  "aliases": ["workflows/saved/scanned-image-finder"],
+  "example": "photo.jpg becomes 200 × 230 pixels, 38 KB.",
+  "inputs": [
+    {
+      "name": "photo",
+      "label": "The photo or signature",
+      "type": "file",
+      "required": true
+    },
+    {
+      "name": "width",
+      "label": "Width in pixels",
+      "type": "number",
+      "default": 200,
+      "required": true
+    },
+    {
+      "name": "height",
+      "label": "Height in pixels",
+      "type": "number",
+      "default": 230,
+      "required": true
+    },
+    {
+      "name": "kb",
+      "label": "At most how many KB",
+      "type": "number",
+      "default": 50,
+      "required": true
+    }
+  ],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "look",
+      "label": "Its size now",
+      "kind": "tool",
+      "ref": "tools/media/image-studio",
+      "action": "info",
+      "args": {
+        "path": "{{input.photo}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "w",
+      "label": "Width of the cut",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "floor(min({{steps.look.width}}, {{steps.look.height}} * {{input.width}} / {{input.height}}))"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "h",
+      "label": "Height of the cut",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "floor(min({{steps.look.height}}, {{steps.look.width}} * {{input.height}} / {{input.width}}))"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "x",
+      "label": "Left edge",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "floor(({{steps.look.width}} - {{steps.w.value}}) / 2)"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "y",
+      "label": "Top edge",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "floor(({{steps.look.height}} - {{steps.h.value}}) / 3)"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "cut",
+      "label": "Cut it to the shape",
+      "kind": "tool",
+      "ref": "tools/media/image-studio",
+      "action": "crop",
+      "args": {
+        "path": "{{input.photo}}",
+        "x": "{{steps.x.value}}",
+        "y": "{{steps.y.value}}",
+        "w": "{{steps.w.value}}",
+        "h": "{{steps.h.value}}",
+        "out": "exports/form-photo-1.jpg",
+        "overwrite": true
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "onError": "stop"
+    },
+    {
+      "id": "size",
+      "label": "Set the pixels",
+      "kind": "tool",
+      "ref": "tools/media/image-studio",
+      "action": "resize",
+      "args": {
+        "path": "{{steps.cut.out}}",
+        "width": "{{input.width}}",
+        "height": "{{input.height}}",
+        "out": "exports/form-photo-2.jpg",
+        "overwrite": true
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "onError": "stop"
+    },
+    {
+      "id": "small",
+      "label": "Bring it under the limit",
+      "kind": "tool",
+      "ref": "tools/media/image-studio",
+      "action": "compress",
+      "args": {
+        "path": "{{steps.size.out}}",
+        "maxKB": "{{input.kb}}",
+        "out": "exports/form-photo.jpg",
+        "overwrite": true
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "onError": "stop"
+    },
+    {
+      "id": "check",
+      "label": "Check the pixels",
+      "kind": "tool",
+      "ref": "tools/media/image-studio",
+      "action": "info",
+      "args": {
+        "path": "{{steps.small.out}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "all": [
+          {
+            "value": "{{result.width}}",
+            "op": "equals",
+            "than": "{{input.width}}"
+          },
+          {
+            "value": "{{result.height}}",
+            "op": "equals",
+            "than": "{{input.height}}"
+          }
+        ]
+      },
+      "postcondition": "the picture does not have the pixels the form wants",
+      "onError": "stop"
+    },
+    {
+      "id": "kb",
+      "label": "Its KB",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "ceil({{steps.small.bytes}} / 1024)"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.value}}",
+        "op": "at-most",
+        "than": "{{input.kb}}"
+      },
+      "postcondition": "it could not be made small enough; ask for fewer pixels",
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it fits",
+      "kind": "notify",
+      "title": "The photo fits the form",
+      "text": "{{input.width}} × {{input.height}} pixels, {{steps.kb.value}} KB: exports/form-photo.jpg. Look at the face before you upload it.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Government form photo kit did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

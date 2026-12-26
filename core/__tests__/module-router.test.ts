@@ -114,18 +114,24 @@ describe("module router", () => {
   });
 
   it.each([
-    ["disk usage dikhao", "disk-usage"],
-    ["csv profile of data.csv", "csv-profile"],
-    ["run the module json keys", "json-keys"],
-    ["show large files", "large-files"],
-    ["zip contents of a.zip", "zip-contents"],
+    ["disk usage dikhao", "folder-studio"],
+    ["csv profile of data.csv", "data-workbench"],
+    ["run the module json keys", "data-workbench"],
+    ["show large files", "folder-studio"],
+    ["zip contents of a.zip", "data-workbench"],
+    ["mera hisab kholo", "hisab"],
+    ["show every bill and renewal in one table", "bills-and-renewals"],
+    ["backup centre kholo", "backup-centre"],
+    ["मेरे कौन से कागज़ खत्म होने वाले हैं", "personal-papers"],
   ])("finds the module for: %s", (line, slug) => {
     expect(chooseModules(line, shipped).map((item) => item.id.split("/").pop())).toEqual([slug]);
   });
 
   it("starts the action that looks, never the one that changes files", () => {
-    const [pick] = pickModules("snapshot mtimes of this folder", shipped);
-    expect(pick?.pick.action?.name).toBe("preview");
+    for (const line of ["project import module", "backup centre kholo", "open the document desk"]) {
+      const [pick] = pickModules(line, shipped);
+      expect(pick?.pick.action?.risk, line).toBe("safe");
+    }
   });
 
   it("hands over the file it was told, and asks for a folder nobody named", async () => {
@@ -137,12 +143,12 @@ describe("module router", () => {
         return { ok: true, value: { ok: true }, ms: 1 };
       },
     });
-    const [profile] = await routeModules("csv profile of data.csv");
+    const [profile] = await routeModules("open data.csv in the data workbench");
     expect(profile?.ok).toBe(true);
     expect(calls).toEqual([
       {
-        id: "modules/developer/csv-profile",
-        input: { action: "run", args: { path: "data.csv" } },
+        id: "modules/developer/data-workbench",
+        input: { action: "open", args: { path: "data.csv" } },
       },
     ]);
     const [usage] = await routeModules("disk usage dikhao");

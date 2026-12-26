@@ -227,7 +227,7 @@ function diskState(dir, { id = "", workspaceRoot = null } = {}) {
  */
 function mayRun(ctx, id, { allowDisabled = false, test = false } = {}) {
   const roots = rootsOf(ctx);
-  const itemId = plainId(id);
+  const itemId = capabilities.currentId(roots, plainId(id));
   const tree = kinds.treeOf(itemId);
   const noun = nounOf(itemId);
   const item = tree ? capabilities.getById(roots, itemId) : null;
@@ -1352,7 +1352,7 @@ function restoreVersion(id, stamp, ctx) {
 /* --------------------------------------------- read, export, duplicate */
 
 function catalogItem(roots, id) {
-  const itemId = plainId(id);
+  const itemId = capabilities.currentId(roots, plainId(id));
   return kinds.treeOf(itemId) ? capabilities.getById(roots, itemId) || null : null;
 }
 

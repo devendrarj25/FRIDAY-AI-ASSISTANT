@@ -1,70 +1,188 @@
 {
+  "schema": 2,
   "id": "morning-briefing",
-  "name": "Morning briefing chain",
-  "version": "1.0.0",
-  "description": "Local morning desk: upcoming ICS names, overdue dated files, git dirty state, disk snapshot, then a spoken-ready digest. Calendar connectors run only when connected; otherwise that step fails honestly.",
-  "category": "office",
-  "risk": "safe",
+  "name": "Morning briefing",
+  "version": "2.0.0",
+  "summary": "Today on one card: tasks, reminders, calendar, holiday, rain, bills and headlines.",
+  "description": "Today on one card: tasks, reminders, calendar, holiday, rain, bills and headlines.",
+  "category": "daily",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "daily 08:00",
+  "recommended": true,
   "author": "FRIDAY library",
+  "keywords": ["morning briefing", "subah ki report", "day overview"],
+  "phrases": [
+    "give me my morning briefing",
+    "what does my day look like",
+    "start my day with a briefing",
+    "subah ki briefing do",
+    "aaj mere liye kya kya hai",
+    "subah ki report sunao",
+    "सुबह की ब्रीफिंग दो",
+    "आज मेरे लिए क्या क्या है बताओ",
+    "सुबह की रिपोर्ट सुनाओ"
+  ],
+  "aliases": ["workflows/saved/daily-desk-playbooks"],
+  "example": "Run it at 07:30: tasks for today, rain at 5 pm, internet bill in 2 days.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "daily 7:30am"
+    },
+    {
+      "kind": "unlock",
+      "after": "06:00",
+      "oncePerDay": true,
+      "enabled": false
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Read upcoming .ics event titles",
-      "kind": "agent",
-      "ref": "agents/core/ics-upcoming-events",
-      "risk": "safe"
+      "id": "plan",
+      "label": "Plan the tasks of today",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "plan_day",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s2",
-      "label": "Flag overdue dated filenames",
-      "kind": "agent",
-      "ref": "agents/core/overdue-dated-filename-scanner",
-      "risk": "safe"
+      "id": "reminders",
+      "label": "Read the open reminders",
+      "kind": "tool",
+      "ref": "tools/time/reminders",
+      "action": "list",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s3",
-      "label": "Scan git dirty files (names only)",
-      "kind": "agent",
-      "ref": "agents/core/git-dirty-scanner",
-      "risk": "safe"
+      "id": "holiday",
+      "label": "Is today a holiday",
+      "kind": "tool",
+      "ref": "tools/time/holidays",
+      "action": "is_holiday",
+      "args": {
+        "date": "{{now.date}}"
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
     },
     {
-      "id": "s4",
-      "label": "Snapshot CPU and memory",
-      "kind": "agent",
-      "ref": "agents/core/cpu-memory-snapshot",
-      "risk": "safe"
+      "id": "rain",
+      "label": "Rain today",
+      "kind": "tool",
+      "ref": "tools/knowledge/weather",
+      "action": "rain_check",
+      "args": {
+        "when": "today"
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "optional": true,
+      "onError": "continue"
     },
     {
-      "id": "s5",
-      "label": "Measure workspace disk hotspot",
-      "kind": "agent",
-      "ref": "agents/core/disk-hotspot-walker",
-      "risk": "safe"
+      "id": "news",
+      "label": "Headlines",
+      "kind": "tool",
+      "ref": "tools/knowledge/news-feeds",
+      "action": "headlines",
+      "args": {
+        "limit": 3
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "optional": true,
+      "onError": "continue"
     },
     {
-      "id": "s6",
-      "label": "List Google Calendar events if connected",
+      "id": "bills",
+      "label": "Bills of the next days",
+      "kind": "plugin",
+      "ref": "plugins/installed/bill-radar",
+      "action": "bills_due",
+      "args": {
+        "days": 3
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "calendar",
+      "label": "Calendar of today",
       "kind": "connector",
       "ref": "google-calendar",
+      "action": "today",
+      "args": {},
+      "optional": true,
+      "onError": "continue",
+      "risk": "safe",
+      "parallel": "look"
+    },
+    {
+      "id": "birthdays",
+      "label": "Birthdays this week",
+      "kind": "tool",
+      "ref": "tools/productivity/contacts",
+      "action": "birthdays",
+      "args": {
+        "days": 7
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "card",
+      "label": "Put it on one card",
+      "kind": "brain",
+      "prompt": "Write the owner's day in at most six short lines, the most urgent first. Use only what is in the data. Leave out a part that has nothing. No greeting, no advice that is not asked.",
+      "data": "Date: {{now.weekday}} {{now.date}}\nTasks: {{steps.plan.answer || \"could not be read\"}}\nReminders: {{steps.reminders.count || \"none open\"}}\nCalendar: {{steps.calendar || \"not connected\"}}\nHoliday: {{steps.holiday.answer || \"not known\"}}\nRain: {{steps.rain.answer || \"not known: set your home city in Tools, Weather\"}}\nBills: {{steps.bills.answer || \"none noted\"}}\nHeadlines: {{steps.news.answer || \"not reached\"}}",
+      "ref": "brain",
       "risk": "safe"
     },
     {
-      "id": "s7",
-      "label": "Draft a status blurb from those findings",
-      "kind": "skill",
-      "ref": "skills/custom/com-status-update",
+      "id": "tell",
+      "label": "Show the card",
+      "kind": "notify",
+      "title": "Your day, {{now.weekday}}",
+      "text": "{{steps.card.text}}",
+      "ref": "notify",
       "risk": "safe"
     },
     {
-      "id": "s8",
-      "label": "Keep a local morning note — no web post",
-      "kind": "note",
-      "ref": "local-digest",
+      "id": "wish",
+      "label": "Birthdays, for your eyes only",
+      "kind": "notify",
+      "title": "Birthdays this week",
+      "text": "{{steps.birthdays.answer}}",
+      "if": {
+        "value": "{{steps.birthdays.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Morning briefing did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

@@ -6,26 +6,29 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "csv", "delimiter", "table", "from", "to", "prompt", "numbers"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
   "triggers": [
-    "csv",
-    "tsv",
+    "csv columns",
+    "tsv table",
     "markdown table",
     "convert table",
     "column types",
     "statistics",
-    "mean",
-    "median",
+    "mean of",
+    "median of",
     "average of",
     "standard deviation",
     "std dev",
     "outliers",
     "csv profile",
     "table converter",
-    "number statistics"
+    "number statistics",
+    "csv to json",
+    "profile a csv",
+    "profile this csv"
   ],
   "parts": [
     {
@@ -39,7 +42,160 @@
     {
       "id": "dat-stats",
       "name": "Number statistics"
+    },
+    {
+      "id": "off-table-markdown",
+      "name": "CSV to Markdown"
+    },
+    {
+      "id": "dat-column-summary",
+      "name": "Column summary"
+    },
+    {
+      "id": "dat-dedupe-keys",
+      "name": "Repeated ids"
+    },
+    {
+      "id": "dat-histogram-bins",
+      "name": "Histogram"
+    },
+    {
+      "id": "dat-join-keys",
+      "name": "Compare two id lists"
+    },
+    {
+      "id": "dat-missing-report",
+      "name": "Empty cells"
+    },
+    {
+      "id": "dat-moving-average",
+      "name": "Moving average"
+    },
+    {
+      "id": "dat-outlier-z",
+      "name": "Outliers by z-score"
+    },
+    {
+      "id": "dat-percent-change",
+      "name": "Step by step change"
+    },
+    {
+      "id": "dat-schema-infer",
+      "name": "Column types"
     }
   ],
-  "description": "Tables and numbers: profile, convert and summarise. It holds 3 tools and picks the right one from what you ask. CSV profile: Profiles pasted CSV or TSV: detects the delimiter, then reports each column's type (integer, decimal, date, boolean, text, mixed), blank and unique counts, top values and the minimum, maximum and mean of number columns, and flags damaged rows (wrong number of fields), duplicate rows, empty columns, mixed kinds, repeated header names and padded cells. Quoted fields with commas and line breaks are read correctly. Table converter: Converts a table between CSV (or TSV), a Markdown table and JSON (a list of objects). The source format is detected; say the target (csv, tsv, markdown, json). Quotes and commas in CSV cells and pipes in Markdown cells are escaped, number-looking JSON values stay numbers and a leading zero (007) stays text. Number statistics: Computes descriptive statistics for a list of numbers: count, sum, mean, median, mode, minimum, maximum, range, quartiles, population and sample standard deviation, and the outliers by the 1.5 times IQR rule."
+  "description": "Tables and numbers: profile, convert and summarise. It holds 13 tools and picks the right one from what you ask. CSV profile: Profiles pasted CSV or TSV: detects the delimiter, then reports each column's type (integer, decimal, date, boolean, text, mixed), blank and unique counts, top values and the minimum, maximum and mean of number columns, and flags damaged rows (wrong number of fields), duplicate rows, empty columns, mixed kinds, repeated header names and padded cells. Quoted fields with commas and line breaks are read correctly. Table converter: Converts a table between CSV (or TSV), a Markdown table and JSON (a list of objects). The source format is detected; say the target (csv, tsv, markdown, json). Quotes and commas in CSV cells and pipes in Markdown cells are escaped, number-looking JSON values stay numbers and a leading zero (007) stays text. Number statistics: Computes descriptive statistics for a list of numbers: count, sum, mean, median, mode, minimum, maximum, range, quartiles, population and sample standard deviation, and the outliers by the 1.5 times IQR rule. It also does: CSV to Markdown, column summary, repeated ids, histogram, compare two id lists, empty cells, moving average, outliers by z-score, step by step change, column types.",
+  "aliases": [
+    "skills/custom/off-table-markdown",
+    "skills/custom/dat-column-summary",
+    "skills/custom/dat-dedupe-keys",
+    "skills/custom/dat-histogram-bins",
+    "skills/custom/dat-join-keys",
+    "skills/custom/dat-missing-report",
+    "skills/custom/dat-moving-average",
+    "skills/custom/dat-outlier-z",
+    "skills/custom/dat-percent-change",
+    "skills/custom/dat-schema-infer"
+  ],
+  "replaces": [
+    "skills/custom/off-table-markdown",
+    "skills/custom/dat-column-summary",
+    "skills/custom/dat-dedupe-keys",
+    "skills/custom/dat-histogram-bins",
+    "skills/custom/dat-join-keys",
+    "skills/custom/dat-missing-report",
+    "skills/custom/dat-moving-average",
+    "skills/custom/dat-outlier-z",
+    "skills/custom/dat-percent-change",
+    "skills/custom/dat-schema-infer"
+  ],
+  "phrases": [
+    "convert this csv to json",
+    "profile this csv for blanks and duplicates",
+    "moving average of these numbers",
+    "is csv ko json me badlo",
+    "is csv me duplicate aur blank check karo",
+    "in numbers ka average aur median batao",
+    "इस सीएसवी को जेसन में बदलो",
+    "इस सीएसवी में डुप्लीकेट और ब्लैंक चेक करो",
+    "इन नंबरों का औसत और मीडियन बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": [
+          "dat-csv-profile",
+          "dat-table-convert",
+          "dat-stats",
+          "off-table-markdown",
+          "dat-column-summary",
+          "dat-dedupe-keys",
+          "dat-histogram-bins",
+          "dat-join-keys",
+          "dat-missing-report",
+          "dat-moving-average",
+          "dat-outlier-z",
+          "dat-percent-change",
+          "dat-schema-infer"
+        ]
+      },
+      "csv": {
+        "description": "The table as CSV text."
+      },
+      "delimiter": {
+        "type": "string",
+        "description": "The sign between two cells."
+      },
+      "table": {
+        "description": "The table as text."
+      },
+      "from": {
+        "description": "What it is now."
+      },
+      "to": {
+        "description": "What it should become."
+      },
+      "numbers": {
+        "description": "The numbers, with commas between them."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "csv to json\na,b\n1,2"
+      },
+      "expect": {
+        "part": "dat-table-convert",
+        "to": "json",
+        "rows": 1
+      }
+    },
+    {
+      "input": {
+        "prompt": "3 day moving average of 3, 5, 8, 10"
+      },
+      "expect": {
+        "part": "dat-moving-average",
+        "averages": [
+          {
+            "at": 3,
+            "value": 5.3333
+          },
+          {
+            "at": 4,
+            "value": 7.6667
+          }
+        ]
+      }
+    }
+  ]
 }

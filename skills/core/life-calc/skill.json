@@ -5,8 +5,8 @@
   "category": "life",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "mileage", "watts"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -21,7 +21,11 @@
     "kwh",
     "ac cost",
     "units consumed",
-    "electricity cost"
+    "electricity cost",
+    "trip daily budget",
+    "tip percent",
+    "packing weight",
+    "walk time"
   ],
   "parts": [
     {
@@ -31,7 +35,98 @@
     {
       "id": "power-cost",
       "name": "Electricity cost"
+    },
+    {
+      "id": "trv-city-hours",
+      "name": "Walking time"
+    },
+    {
+      "id": "trv-daily-budget",
+      "name": "Trip budget a day"
+    },
+    {
+      "id": "trv-tip-table",
+      "name": "Tip table"
+    },
+    {
+      "id": "trv-weight-pack",
+      "name": "Packing weight"
     }
   ],
-  "description": "Everyday running costs worked out exactly. It holds 2 tools and picks the right one from what you ask. Trip cost: Fuel needed and its price for a distance, tolls, and the share per traveller. Electricity cost: Units (kWh) and rupees for an appliance by rating or typical wattage."
+  "description": "Everyday running costs worked out exactly. It holds 6 tools and picks the right one from what you ask. Trip cost: Fuel needed and its price for a distance, tolls, and the share per traveller. Electricity cost: Units (kWh) and rupees for an appliance by rating or typical wattage. It also does: walking time, trip budget a day, tip table, packing weight.",
+  "aliases": [
+    "skills/custom/trv-city-hours",
+    "skills/custom/trv-daily-budget",
+    "skills/custom/trv-tip-table",
+    "skills/custom/trv-weight-pack"
+  ],
+  "replaces": [
+    "skills/custom/trv-city-hours",
+    "skills/custom/trv-daily-budget",
+    "skills/custom/trv-tip-table",
+    "skills/custom/trv-weight-pack"
+  ],
+  "phrases": [
+    "fuel cost of a {km} km road trip",
+    "electricity cost of my {appliance}",
+    "how long is a {km} km walk",
+    "{km} km ka petrol kharcha batao",
+    "{appliance} ka bijli bill kitna aayega",
+    "{km} km paidal jane me kitna time lagega",
+    "{km} किमी का पेट्रोल खर्च बताओ",
+    "{appliance} का बिजली बिल कितना आएगा",
+    "{km} किमी पैदल जाने में कितना समय लगेगा"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": [
+          "fuel-trip",
+          "power-cost",
+          "trv-city-hours",
+          "trv-daily-budget",
+          "trv-tip-table",
+          "trv-weight-pack"
+        ]
+      },
+      "mileage": {
+        "type": "string",
+        "description": "The kilometres, the mileage and the price of a litre, like 300 km, 18 km per litre, 105 rupees."
+      },
+      "watts": {
+        "type": "string",
+        "description": "The watts, the hours a day and the price of a unit, like 1500 W, 6 hours, 8 rupees."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "trip budget 15000 for 3 days"
+      },
+      "expect": {
+        "part": "trv-daily-budget",
+        "daily": 5000
+      }
+    },
+    {
+      "input": {
+        "part": "trv-weight-pack",
+        "text": "shoes 900 g\nlaptop 1.8 kg",
+        "capGrams": 7000
+      },
+      "expect": {
+        "totalGrams": 2700,
+        "over": false
+      }
+    }
+  ]
 }

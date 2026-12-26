@@ -42,11 +42,797 @@
    "name": "Loan compare",
    "phrases": [
     "compare the loans {offers}",
-    "{offers} loan compare karo",
+    "{offers} ke loan compare karo",
     "{offers} लोन की तुलना करो"
    ],
    "keywords": [
     "compare loans"
+   ]
+  },
+  {
+   "id": "skills/custom/doubt-solver-steps",
+   "name": "Doubt solver",
+   "phrases": [
+    "solve this doubt step by step",
+    "explain this numerical with steps",
+    "give me a hint for this sum",
+    "ye doubt solve karo step by step",
+    "is numerical ko steps ke saath samjhao",
+    "is sawal ka hint do pehle",
+    "यह डाउट स्टेप बाय स्टेप हल करो",
+    "इस न्यूमेरिकल को स्टेप्स के साथ समझाओ",
+    "इस सवाल का हिंट दो पहले"
+   ],
+   "keywords": [
+    "doubt solver",
+    "doubt solve",
+    "step by step solution",
+    "solve with steps"
+   ]
+  },
+  {
+   "id": "skills/custom/exam-war-plan",
+   "name": "Exam war plan",
+   "phrases": [
+    "make a study timetable for my {exam} exam",
+    "plan my syllabus before the exam",
+    "exam week checklist",
+    "{exam} exam ka timetable banao",
+    "syllabus kaise poora karu exam se pehle plan do",
+    "{exam} ki taiyari ka plan banao",
+    "{exam} परीक्षा का टाइमटेबल बनाओ",
+    "सिलेबस का स्टडी प्लान बनाओ",
+    "{exam} की तैयारी का प्लान बनाओ"
+   ],
+   "keywords": [
+    "exam war plan",
+    "study plan builder",
+    "exam week checklist",
+    "exam timetable"
+   ]
+  },
+  {
+   "id": "skills/custom/spreadsheet-detective",
+   "name": "Spreadsheet detective",
+   "phrases": [
+    "why is the total wrong in this sheet",
+    "find the mistake in this spreadsheet",
+    "this excel does not add up",
+    "is excel ka total galat kyun hai",
+    "is sheet me galti dhundo",
+    "excel me sum match nahi ho raha",
+    "इस एक्सेल का टोटल गलत क्यों है",
+    "इस शीट में गलती ढूंढो",
+    "एक्सेल में योग मैच नहीं हो रहा"
+   ],
+   "keywords": [
+    "spreadsheet detective",
+    "excel galti",
+    "sheet does not add up",
+    "total match nahi"
+   ]
+  },
+  {
+   "id": "skills/custom/data-story",
+   "name": "Data story",
+   "phrases": [
+    "what story does this data tell",
+    "give me three insights from this csv",
+    "find insights in this table",
+    "is data se kya pata chalta hai",
+    "is csv se insights nikalo",
+    "is table ki kahani batao",
+    "इस डेटा से क्या पता चलता है",
+    "इस सीएसवी से इनसाइट निकालो",
+    "इस टेबल की कहानी बताओ"
+   ],
+   "keywords": [
+    "data story",
+    "insights from this data",
+    "data insights nikalo"
+   ]
+  },
+  {
+   "id": "skills/custom/bug-hunter",
+   "name": "Bug hunter",
+   "phrases": [
+    "find the bug in this code",
+    "why does my program crash",
+    "debug this error with me",
+    "is code ka bug dhundo",
+    "mera program crash kyun ho raha hai",
+    "ye error debug karo",
+    "इस कोड का बग ढूंढो",
+    "मेरा प्रोग्राम क्रैश क्यों हो रहा है",
+    "यह एरर डीबग करो"
+   ],
+   "keywords": [
+    "bug hunter",
+    "debug this error",
+    "find the bug",
+    "git bisect"
+   ]
+  },
+  {
+   "id": "skills/custom/presentation-builder",
+   "name": "Presentation builder",
+   "phrases": [
+    "build a presentation on {topic}",
+    "make a pitch deck for {audience}",
+    "turn these notes into slides",
+    "{topic} par ppt banao",
+    "{topic} ki presentation taiyar karo",
+    "in notes ke slides banao",
+    "{topic} पर पीपीटी बनाओ",
+    "{topic} की प्रेजेंटेशन तैयार करो",
+    "इन नोट्स की स्लाइड बनाओ"
+   ],
+   "keywords": [
+    "presentation builder",
+    "pitch deck",
+    "ppt banao",
+    "presentation banao"
+   ]
+  },
+  {
+   "id": "skills/custom/shorts-from-long",
+   "name": "Shorts from long video",
+   "phrases": [
+    "make shorts from this long video",
+    "find clips for reels in this video",
+    "cut my podcast into shorts",
+    "is lambe video se shorts banao",
+    "is video se reels ke clips nikalo",
+    "podcast se shorts kaato",
+    "इस लंबे वीडियो से शॉर्ट्स बनाओ",
+    "इस वीडियो से रील के क्लिप निकालो",
+    "पॉडकास्ट से शॉर्ट्स काटो"
+   ],
+   "keywords": [
+    "shorts from long",
+    "shorts banao",
+    "reels nikalo",
+    "clips for reels"
+   ]
+  },
+  {
+   "id": "skills/custom/negotiation-coach",
+   "name": "Negotiation coach",
+   "phrases": [
+    "help me negotiate my salary",
+    "how do i ask for a raise",
+    "negotiate the rent with my landlord",
+    "salary badhwani hai kaise baat karu",
+    "kiraya kam karwana hai baat kaise karu",
+    "vendor se daam kam karwana hai",
+    "सैलरी बढ़वानी है कैसे बात करूं",
+    "किराया कम करवाना है बात कैसे करूं",
+    "वेंडर से दाम कम करवाना है"
+   ],
+   "keywords": [
+    "negotiation coach",
+    "negotiation prep",
+    "salary negotiation",
+    "ask for a raise",
+    "difficult conversation",
+    "feedback draft"
+   ]
+  },
+  {
+   "id": "skills/custom/trip-planner-india",
+   "name": "Trip planner India",
+   "phrases": [
+    "plan a {days} day trip to {place}",
+    "make an itinerary for {place}",
+    "what should i pack for {place} trip",
+    "{place} {days} din ka trip plan banao",
+    "{place} ghumne ka plan banao",
+    "{place} trip me kya pack karu",
+    "{place} {days} दिन का ट्रिप प्लान बनाओ",
+    "{place} घूमने का प्लान बनाओ",
+    "{place} ट्रिप में क्या पैक करूं"
+   ],
+   "keywords": [
+    "trip planner",
+    "trip plan",
+    "itinerary",
+    "ghumne ka plan",
+    "travel document checklist"
+   ]
+  },
+  {
+   "id": "skills/custom/health-report-explainer",
+   "name": "Health report explainer",
+   "phrases": [
+    "explain my blood test report",
+    "which values are high in my lab report",
+    "are my blood test values out of range",
+    "meri blood report samjhao",
+    "lab report me kya galat hai batao",
+    "is blood test ka matlab batao",
+    "मेरी ब्लड रिपोर्ट समझाओ",
+    "लैब रिपोर्ट में क्या गड़बड़ है बताओ",
+    "इस ब्लड टेस्ट का मतलब बताओ"
+   ],
+   "keywords": [
+    "health report explainer",
+    "blood report",
+    "lab report",
+    "blood test report"
+   ]
+  },
+  {
+   "id": "skills/custom/risk-review",
+   "name": "Risk review",
+   "phrases": [
+    "what can go wrong with {plan}",
+    "make a risk register for {project}",
+    "do a post mortem of {incident}",
+    "{plan} me kya galat ho sakta hai",
+    "{project} ke risk ki list banao",
+    "{incident} kyun fail hua post mortem karo",
+    "{plan} में क्या गलत हो सकता है",
+    "{project} के जोखिम की सूची बनाओ",
+    "{incident} का पोस्ट मॉर्टम करो"
+   ],
+   "keywords": [
+    "risk review",
+    "risk register",
+    "pre mortem",
+    "post mortem",
+    "five whys",
+    "root cause"
+   ]
+  },
+  {
+   "id": "skills/custom/digital-safety-check",
+   "name": "Digital safety check",
+   "phrases": [
+    "how do i secure my accounts",
+    "make my phone safe from hackers",
+    "is public wifi safe to use",
+    "mere accounts secure kaise karu",
+    "phone ko hack se kaise bachau",
+    "public wifi use karna safe hai kya",
+    "मेरे अकाउंट सुरक्षित कैसे करूं",
+    "फोन को हैक से कैसे बचाऊं",
+    "पब्लिक वाईफाई सुरक्षित है क्या"
+   ],
+   "keywords": [
+    "digital safety check",
+    "2fa rollout",
+    "password hygiene",
+    "device lock checklist",
+    "app permission questions",
+    "public wi fi checklist",
+    "recovery code storage",
+    "sharing link review",
+    "update cadence table",
+    "secure my accounts"
+   ]
+  },
+  {
+   "id": "skills/custom/off-action-tracker",
+   "name": "Action tracker",
+   "phrases": [
+    "make an action tracker from these notes",
+    "who has to do what by when",
+    "track these action items in a table",
+    "in notes se action tracker banao",
+    "kisko kya kab tak karna hai table banao",
+    "in tasks ka tracker banao",
+    "इन नोट्स से एक्शन ट्रैकर बनाओ",
+    "किसको क्या कब तक करना है टेबल बनाओ",
+    "इन कामों का ट्रैकर बनाओ"
+   ],
+   "keywords": [
+    "action tracker",
+    "action tracker table",
+    "task tracker table"
+   ]
+  },
+  {
+   "id": "skills/custom/off-agenda-builder",
+   "name": "Meeting agenda",
+   "phrases": [
+    "make a {minutes} minute meeting agenda",
+    "agenda for a meeting on {topics}",
+    "split the meeting time between these topics",
+    "{minutes} minute ki meeting ka agenda banao",
+    "{topics} ki meeting ka agenda bana do",
+    "meeting ka time in topics me baanto",
+    "{minutes} मिनट की मीटिंग का एजेंडा बनाओ",
+    "{topics} की मीटिंग का एजेंडा बना दो",
+    "मीटिंग का समय इन टॉपिक में बाँटो"
+   ],
+   "keywords": [
+    "meeting agenda",
+    "agenda builder",
+    "decision focused agenda"
+   ]
+  },
+  {
+   "id": "skills/custom/rsn-eisenhower",
+   "name": "Priority sorter",
+   "phrases": [
+    "sort these tasks by priority",
+    "which of these tasks should i do first",
+    "make an eisenhower matrix of my tasks",
+    "in kaamo ko priority se lagao",
+    "in tasks me pehle kya karu",
+    "mere kaamo ka eisenhower matrix banao",
+    "इन कामों को प्राथमिकता से लगाओ",
+    "इन कामों में पहले क्या करूं",
+    "मेरे कामों का आइज़नहावर मैट्रिक्स बनाओ"
+   ],
+   "keywords": [
+    "priority sorter",
+    "priority and urgency triage",
+    "eisenhower matrix",
+    "urgent important matrix"
+   ]
+  },
+  {
+   "id": "skills/custom/itr-prep-india",
+   "name": "Income tax return prep",
+   "phrases": [
+    "which itr form should i file",
+    "help me with my itr",
+    "मेरा आईटीआर भरना है",
+    "new or old regime for {salary} salary",
+    "itr bharna hai",
+    "आईटीआर कौन सा फॉर्म भरूँ",
+    "prepare my income tax return",
+    "itr bharne me madad karo",
+    "इनकम टैक्स रिटर्न की तैयारी करो",
+    "mere liye kaunsa itr form hai",
+    "ais aur form 16 match karo"
+   ],
+   "keywords": [
+    "itr bharna",
+    "itr bharni",
+    "itr form",
+    "income tax return",
+    "tax return prep",
+    "26as",
+    "form 16",
+    "which regime",
+    "kaunsa regime",
+    "file my itr",
+    "आईटीआर",
+    "इनकम टैक्स रिटर्न"
+   ]
+  },
+  {
+   "id": "skills/custom/capital-gains-india",
+   "name": "Capital gains India",
+   "phrases": [
+    "work out my capital gains",
+    "mera capital gain nikalo",
+    "मेरा कैपिटल गेन निकालो",
+    "capital gains on {what}",
+    "capital gains nikalo",
+    "शेयर बेचने पर कितना टैक्स लगेगा",
+    "ltcg tax on my shares",
+    "share bechne pe kitna tax lagega",
+    "फ्लैट बेचने पर कितना टैक्स लगेगा",
+    "tax on selling my flat",
+    "flat bechne par kitna tax lagega"
+   ],
+   "keywords": [
+    "capital gains",
+    "capital gain",
+    "ltcg",
+    "stcg",
+    "cost inflation index",
+    "कैपिटल गेन"
+   ]
+  },
+  {
+   "id": "skills/custom/salary-slip-explainer",
+   "name": "Salary slip explainer",
+   "phrases": [
+    "explain my salary slip",
+    "salary slip samjhao",
+    "मेरी सैलरी स्लिप समझाओ",
+    "explain this payslip",
+    "{ctc} ctc me in hand kitna milega",
+    "{ctc} सीटीसी में हाथ में कितना आएगा",
+    "{ctc} ctc in hand salary",
+    "pf kitna kat raha hai",
+    "सैलरी से कितना पीएफ कटता है",
+    "why did my in hand salary change"
+   ],
+   "keywords": [
+    "salary slip",
+    "payslip",
+    "pay slip",
+    "in hand salary",
+    "ctc breakup",
+    "ctc in hand",
+    "in hand kitna",
+    "in hand salary kitni",
+    "सैलरी स्लिप",
+    "सीटीसी"
+   ]
+  },
+  {
+   "id": "skills/custom/offer-comparison-india",
+   "name": "Offer comparison India",
+   "phrases": [
+    "compare these two job offers",
+    "kaunsa offer lu",
+    "कौन सा ऑफर लूँ",
+    "which job offer should i take",
+    "do offers compare karo",
+    "दोनों ऑफर की तुलना करो",
+    "{first} vs {second} which offer is better",
+    "job offer me kya puchu",
+    "जॉब ऑफर में क्या पूछूँ",
+    "questions to ask before accepting an offer"
+   ],
+   "keywords": [
+    "job offers",
+    "job offer",
+    "compare offers",
+    "kaunsa offer",
+    "offer letter",
+    "कौन सा ऑफर",
+    "जॉब ऑफर"
+   ]
+  },
+  {
+   "id": "skills/custom/loan-prepay-advisor",
+   "name": "Loan prepay advisor",
+   "phrases": [
+    "should i prepay my loan or invest",
+    "loan prepay karu ya invest",
+    "लोन प्रीपे करूँ या निवेश",
+    "what if i prepay {amount} on my loan",
+    "loan jaldi kaise khatam karu",
+    "लोन जल्दी कैसे ख़त्म करूँ",
+    "reduce emi or tenure",
+    "emi kam karu ya tenure",
+    "ईएमआई कम करूँ या समय",
+    "part payment on home loan"
+   ],
+   "keywords": [
+    "prepay",
+    "prepayment",
+    "pre-payment",
+    "part payment",
+    "foreclose loan",
+    "loan prepay",
+    "emi or tenure",
+    "लोन प्रीपे"
+   ]
+  },
+  {
+   "id": "skills/custom/family-budget-reset",
+   "name": "Family budget reset",
+   "phrases": [
+    "find leaks in my spending",
+    "help me cut our expenses",
+    "घर का ख़र्च कम करना है",
+    "where does my money go every month",
+    "ghar ka kharcha kam karna hai",
+    "मेरा पैसा कहाँ जा रहा है",
+    "make a family budget from this statement",
+    "mera paisa kahan ja raha hai",
+    "परिवार का बजट बनाओ",
+    "kharcha kam karne ka plan banao"
+   ],
+   "keywords": [
+    "family budget",
+    "cut expenses",
+    "cut our expenses",
+    "money leaks",
+    "kharcha kam",
+    "kharche kam",
+    "ख़र्च कम",
+    "खर्च कम"
+   ]
+  },
+  {
+   "id": "skills/custom/insurance-policy-reader",
+   "name": "Insurance policy reader",
+   "phrases": [
+    "read my insurance policy",
+    "meri policy padho",
+    "मेरी पॉलिसी पढ़ो",
+    "what does my health policy not cover",
+    "insurance me kya cover hai",
+    "बीमा में क्या कवर है",
+    "how much will insurance pay on a bill of {amount}",
+    "बीमा क्लेम क्यों रिजेक्ट हुआ",
+    "explain the waiting period in my policy",
+    "claim kyun reject hua"
+   ],
+   "keywords": [
+    "insurance policy",
+    "health policy",
+    "policy wording",
+    "room rent limit",
+    "waiting period",
+    "co-payment",
+    "claim reject",
+    "claim rejected",
+    "बीमा पॉलिसी",
+    "insurance cover"
+   ]
+  },
+  {
+   "id": "skills/custom/cyber-fraud-first-hour",
+   "name": "Cyber fraud first hour",
+   "phrases": [
+    "money was stolen from my account",
+    "my card was used without me",
+    "मेरे खाते से पैसे कट गए",
+    "i lost {amount} in a upi fraud",
+    "mere account se paise kat gaye",
+    "मेरे साथ यूपीआई फ्रॉड हो गया",
+    "i gave my otp to a scammer",
+    "paise kat gaye fraud ho gaya",
+    "ओटीपी दे दिया फ्रॉड हो गया",
+    "otp de diya fraud ho gaya"
+   ],
+   "keywords": [
+    "paise kat gaye",
+    "paisa kat gaya",
+    "upi fraud",
+    "cyber fraud",
+    "online fraud ho gaya",
+    "fraud ho gaya",
+    "otp scam",
+    "money stolen",
+    "पैसे कट गए",
+    "फ्रॉड हो गया",
+    "साइबर फ्रॉड"
+   ]
+  },
+  {
+   "id": "skills/custom/rent-agreement-review",
+   "name": "Rent agreement review",
+   "phrases": [
+    "review my rent agreement",
+    "rent agreement dekho",
+    "किराया एग्रीमेंट देखो",
+    "check this lease before i sign",
+    "kiraye ka agreement check karo",
+    "किराये का एग्रीमेंट चेक करो",
+    "is a deposit of {amount} okay for rent",
+    "flat kiraye pe lene se pehle kya puchu",
+    "फ्लैट किराये पर लेने से पहले क्या पूछूँ",
+    "questions to ask before renting a flat"
+   ],
+   "keywords": [
+    "rent agreement",
+    "rental agreement",
+    "lease agreement",
+    "leave and licence",
+    "kiraya agreement",
+    "kiraye ka agreement",
+    "lock-in period",
+    "किराया एग्रीमेंट"
+   ]
+  },
+  {
+   "id": "skills/custom/contract-redflags",
+   "name": "Contract red flags",
+   "phrases": [
+    "check this contract for red flags",
+    "contract dekho",
+    "यह कॉन्ट्रैक्ट देखो",
+    "review this nda",
+    "ye agreement sign karu kya",
+    "यह एग्रीमेंट साइन करूँ क्या",
+    "is this freelance contract safe to sign",
+    "client payment nahi de raha",
+    "क्लाइंट पेमेंट नहीं दे रहा",
+    "my client is not paying the invoice"
+   ],
+   "keywords": [
+    "contract dekho",
+    "review contract",
+    "check contract",
+    "contract red flags",
+    "nda",
+    "non-disclosure",
+    "client not paying",
+    "client payment nahi",
+    "कॉन्ट्रैक्ट देखो"
+   ]
+  },
+  {
+   "id": "skills/custom/govt-form-helper",
+   "name": "Government form helper",
+   "phrases": [
+    "what documents do i need for a passport",
+    "passport banwana hai",
+    "पासपोर्ट बनवाना है",
+    "papers for a driving licence",
+    "passport ke liye kya kagaz chahiye",
+    "पासपोर्ट के लिए क्या काग़ज़ चाहिए",
+    "how do i update my aadhaar address",
+    "aadhaar me address badalna hai",
+    "आधार में पता बदलना है",
+    "documents for pan correction"
+   ],
+   "keywords": [
+    "passport banwana",
+    "passport documents",
+    "documents for passport",
+    "driving licence documents",
+    "licence banwana",
+    "aadhaar update",
+    "aadhaar me address",
+    "aadhaar address change",
+    "pan correction",
+    "pan card banwana",
+    "voter card banwana",
+    "pf withdrawal documents",
+    "पासपोर्ट बनवाना",
+    "आधार अपडेट"
+   ]
+  },
+  {
+   "id": "skills/custom/exam-form-photo-kit",
+   "name": "Exam form photo kit",
+   "phrases": [
+    "make my photo {size} kb for the form",
+    "photo {size} kb ki karo",
+    "फोटो {size} केबी की करो",
+    "photo and signature size for ssc",
+    "form ke liye photo chhoti karo",
+    "फॉर्म के लिए फोटो छोटी करो",
+    "resize my signature for an exam form",
+    "ssc form ka photo size kya hai",
+    "एसएससी फॉर्म का फोटो साइज़ क्या है"
+   ],
+   "keywords": [
+    "exam photo",
+    "form photo",
+    "photo size for",
+    "signature size",
+    "photo 50kb",
+    "photo 20kb",
+    "photo 100kb",
+    "photo kb me",
+    "photo ka size",
+    "फोटो साइज़"
+   ]
+  },
+  {
+   "id": "skills/custom/mock-interview",
+   "name": "Mock interview",
+   "phrases": [
+    "take my interview for {role}",
+    "practise an interview with me",
+    "मेरा इंटरव्यू लो",
+    "start a mock interview",
+    "mera interview lo",
+    "{role} का इंटरव्यू लो",
+    "interview questions for {role}",
+    "{role} ka interview lo",
+    "इंटरव्यू की प्रैक्टिस कराओ",
+    "interview ki practice karao"
+   ],
+   "keywords": [
+    "mock interview",
+    "interview lo",
+    "interview practice",
+    "interview questions",
+    "interview ki taiyari",
+    "interview prep",
+    "इंटरव्यू लो",
+    "इंटरव्यू की तैयारी"
+   ]
+  },
+  {
+   "id": "skills/custom/lesson-from-chapter",
+   "name": "Lesson from a chapter",
+   "phrases": [
+    "make notes from this chapter",
+    "teach me this chapter",
+    "यह चैप्टर पढ़ाओ",
+    "make flashcards from {source}",
+    "quiz me on this chapter",
+    "इस अध्याय के नोट्स बनाओ",
+    "ye chapter padhao",
+    "इस पाठ का क्विज़ लो",
+    "is chapter ke notes banao",
+    "mujse is chapter ka quiz lo"
+   ],
+   "keywords": [
+    "chapter padhao",
+    "chapter notes",
+    "teach me this chapter",
+    "notes from this chapter",
+    "cornell notes",
+    "concept map",
+    "mcq from",
+    "glossary from",
+    "चैप्टर पढ़ाओ",
+    "अध्याय के नोट्स"
+   ]
+  },
+  {
+   "id": "skills/custom/site-quantity-estimator",
+   "name": "Site quantity estimator",
+   "phrases": [
+    "how much concrete for a slab {size}",
+    "{size} slab ke liye kitna cement lagega",
+    "{size} स्लैब के लिए कितना सीमेंट लगेगा",
+    "how many bricks for a wall {size}",
+    "{size} deewar me kitni eent lagegi",
+    "{size} दीवार में कितनी ईंट लगेंगी",
+    "tiles needed for {area}",
+    "{area} me kitni tiles lagegi",
+    "{height} की सीढ़ी में कितने स्टेप होंगे",
+    "how many steps for a staircase of {height}"
+   ],
+   "keywords": [
+    "concrete volume",
+    "concrete for",
+    "cement bags",
+    "brick count",
+    "bricks for",
+    "eent lagegi",
+    "sariya",
+    "rebar",
+    "tmt",
+    "tiles for",
+    "tile quantity",
+    "paint coverage",
+    "plaster area",
+    "shuttering area",
+    "excavation volume",
+    "stair rise",
+    "stair rise run",
+    "staircase steps",
+    "roofing squares",
+    "cut list",
+    "waste factor",
+    "material cost rollup",
+    "slab ke liye",
+    "construction quantity"
+   ]
+  },
+  {
+   "id": "skills/custom/kitchen-helper",
+   "name": "Kitchen helper",
+   "phrases": [
+    "scale this recipe from {from} to {to} people",
+    "{from} logon ki recipe {to} logon ke liye karo",
+    "{from} लोगों की रेसिपी {to} लोगों के लिए करो",
+    "what can i use instead of {ingredient} in cooking",
+    "{ingredient} nahi hai khane me kya dalu",
+    "{ingredient} की जगह खाने में क्या डालूँ",
+    "make a meal plan for the week",
+    "bache hue {food} ka kya banau",
+    "बचे हुए {food} का क्या बनाऊँ",
+    "merge these grocery lists"
+   ],
+   "keywords": [
+    "recipe scaler",
+    "scale recipe",
+    "scale the recipe",
+    "meal plan",
+    "meal slots",
+    "weekly menu",
+    "grocery list",
+    "shopping list from recipes",
+    "baker's percentage",
+    "baker's percent",
+    "substitute for",
+    "leftover ideas",
+    "leftovers",
+    "spice pairing",
+    "mise en place",
+    "roast time",
+    "bache hue chawal",
+    "servings split",
+    "बचे हुए"
    ]
   }
  ],
@@ -464,6 +1250,471 @@
    "say": "use the swot analysis skill for my shop",
    "lang": "en",
    "pick": "swot"
+  },
+  {
+   "say": "solve this doubt step by step for me",
+   "lang": "en",
+   "pick": "doubt-solver-steps"
+  },
+  {
+   "say": "ye doubt solve karo step by step please",
+   "lang": "hinglish",
+   "pick": "doubt-solver-steps"
+  },
+  {
+   "say": "make a study timetable for my board exam",
+   "lang": "en",
+   "pick": "exam-war-plan"
+  },
+  {
+   "say": "NEET exam ka timetable banao",
+   "lang": "hinglish",
+   "pick": "exam-war-plan"
+  },
+  {
+   "say": "बोर्ड परीक्षा का टाइमटेबल बनाओ",
+   "lang": "hi",
+   "pick": "exam-war-plan"
+  },
+  {
+   "say": "why is the total wrong in this sheet",
+   "lang": "en",
+   "pick": "spreadsheet-detective"
+  },
+  {
+   "say": "is excel ka total galat kyun hai",
+   "lang": "hinglish",
+   "pick": "spreadsheet-detective"
+  },
+  {
+   "say": "इस एक्सेल का टोटल गलत क्यों है",
+   "lang": "hi",
+   "pick": "spreadsheet-detective"
+  },
+  {
+   "say": "give me three insights from this csv",
+   "lang": "en",
+   "pick": "data-story"
+  },
+  {
+   "say": "is csv se insights nikalo",
+   "lang": "hinglish",
+   "pick": "data-story"
+  },
+  {
+   "say": "why does my program crash",
+   "lang": "en",
+   "pick": "bug-hunter"
+  },
+  {
+   "say": "mera program crash kyun ho raha hai",
+   "lang": "hinglish",
+   "pick": "bug-hunter"
+  },
+  {
+   "say": "make a pitch deck for the bank manager",
+   "lang": "en",
+   "pick": "presentation-builder"
+  },
+  {
+   "say": "solar pump ki presentation taiyar karo",
+   "lang": "hinglish",
+   "pick": "presentation-builder"
+  },
+  {
+   "say": "make shorts from this long video",
+   "lang": "en",
+   "pick": "shorts-from-long"
+  },
+  {
+   "say": "is lambe video se shorts banao",
+   "lang": "hinglish",
+   "pick": "shorts-from-long"
+  },
+  {
+   "say": "इस लंबे वीडियो से शॉर्ट्स बनाओ",
+   "lang": "hi",
+   "pick": "shorts-from-long"
+  },
+  {
+   "say": "negotiate the rent with my landlord",
+   "lang": "en",
+   "pick": "negotiation-coach"
+  },
+  {
+   "say": "kiraya kam karwana hai baat kaise karu",
+   "lang": "hinglish",
+   "pick": "negotiation-coach"
+  },
+  {
+   "say": "plan a 4 day trip to Udaipur",
+   "lang": "en",
+   "pick": "trip-planner-india"
+  },
+  {
+   "say": "Udaipur ghumne ka plan banao",
+   "lang": "hinglish",
+   "pick": "trip-planner-india"
+  },
+  {
+   "say": "उदयपुर घूमने का प्लान बनाओ",
+   "lang": "hi",
+   "pick": "trip-planner-india"
+  },
+  {
+   "say": "explain my blood test report",
+   "lang": "en",
+   "pick": "health-report-explainer"
+  },
+  {
+   "say": "meri blood report samjhao",
+   "lang": "hinglish",
+   "pick": "health-report-explainer"
+  },
+  {
+   "say": "मेरी ब्लड रिपोर्ट समझाओ",
+   "lang": "hi",
+   "pick": "health-report-explainer"
+  },
+  {
+   "say": "what can go wrong with the new shop",
+   "lang": "en",
+   "pick": "risk-review"
+  },
+  {
+   "say": "nayi dukaan me kya galat ho sakta hai",
+   "lang": "hinglish",
+   "pick": "risk-review"
+  },
+  {
+   "say": "how do i secure my accounts",
+   "lang": "en",
+   "pick": "digital-safety-check"
+  },
+  {
+   "say": "mere accounts secure kaise karu",
+   "lang": "hinglish",
+   "pick": "digital-safety-check"
+  },
+  {
+   "say": "track these action items in a table",
+   "lang": "en",
+   "pick": "off-action-tracker"
+  },
+  {
+   "say": "in notes se action tracker banao",
+   "lang": "hinglish",
+   "pick": "off-action-tracker"
+  },
+  {
+   "say": "make a 45 minute meeting agenda",
+   "lang": "en",
+   "pick": "off-agenda-builder"
+  },
+  {
+   "say": "45 minute ki meeting ka agenda banao",
+   "lang": "hinglish",
+   "pick": "off-agenda-builder"
+  },
+  {
+   "say": "which of these tasks should i do first",
+   "lang": "en",
+   "pick": "rsn-eisenhower"
+  },
+  {
+   "say": "in kaamo ko priority se lagao",
+   "lang": "hinglish",
+   "pick": "rsn-eisenhower"
+  },
+  {
+   "say": "help me file my ITR, salary is 14 lakh",
+   "lang": "en",
+   "pick": "itr-prep-india"
+  },
+  {
+   "say": "ITR bharna hai is saal ka",
+   "lang": "hinglish",
+   "pick": "itr-prep-india"
+  },
+  {
+   "say": "मुझे आईटीआर भरना है",
+   "lang": "hi",
+   "pick": "itr-prep-india"
+  },
+  {
+   "say": "work out the capital gains from my broker csv",
+   "lang": "en",
+   "pick": "capital-gains-india"
+  },
+  {
+   "say": "mere shares ka capital gains nikalo",
+   "lang": "hinglish",
+   "pick": "capital-gains-india"
+  },
+  {
+   "say": "flat bechne par kitna tax lagega",
+   "lang": "hinglish",
+   "pick": "capital-gains-india"
+  },
+  {
+   "say": "मेरे शेयर का कैपिटल गेन निकालो",
+   "lang": "hi",
+   "pick": "capital-gains-india"
+  },
+  {
+   "say": "explain my salary slip line by line",
+   "lang": "en",
+   "pick": "salary-slip-explainer"
+  },
+  {
+   "say": "what is the in hand salary on a ctc of 12 lakh",
+   "lang": "en",
+   "pick": "salary-slip-explainer"
+  },
+  {
+   "say": "12 lakh ctc me in hand kitna aayega",
+   "lang": "hinglish",
+   "pick": "salary-slip-explainer"
+  },
+  {
+   "say": "meri salary slip samjhao",
+   "lang": "hinglish",
+   "pick": "salary-slip-explainer"
+  },
+  {
+   "say": "मेरी सैलरी स्लिप समझाओ",
+   "lang": "hi",
+   "pick": "salary-slip-explainer"
+  },
+  {
+   "say": "compare these two job offers for me",
+   "lang": "en",
+   "pick": "offer-comparison-india"
+  },
+  {
+   "say": "kaunsa offer lu, TCS 12 lakh ya Infosys 14 lakh",
+   "lang": "hinglish",
+   "pick": "offer-comparison-india"
+  },
+  {
+   "say": "do job offer hain compare karo",
+   "lang": "hinglish",
+   "pick": "offer-comparison-india"
+  },
+  {
+   "say": "कौन सा ऑफर लूँ",
+   "lang": "hi",
+   "pick": "offer-comparison-india"
+  },
+  {
+   "say": "लोन प्रीपे करूँ या निवेश करूँ",
+   "lang": "hi",
+   "pick": "loan-prepay-advisor"
+  },
+  {
+   "say": "help me cut our expenses at home",
+   "lang": "en",
+   "pick": "family-budget-reset"
+  },
+  {
+   "say": "ghar ka kharcha kam karna hai",
+   "lang": "hinglish",
+   "pick": "family-budget-reset"
+  },
+  {
+   "say": "mera paisa kahan ja raha hai har mahine",
+   "lang": "hinglish",
+   "pick": "family-budget-reset"
+  },
+  {
+   "say": "घर का खर्च कम करना है",
+   "lang": "hi",
+   "pick": "family-budget-reset"
+  },
+  {
+   "say": "meri insurance policy padho",
+   "lang": "hinglish",
+   "pick": "insurance-policy-reader"
+  },
+  {
+   "say": "मेरी बीमा पॉलिसी पढ़ो",
+   "lang": "hi",
+   "pick": "insurance-policy-reader"
+  },
+  {
+   "say": "i lost 25000 in a upi fraud just now",
+   "lang": "en",
+   "pick": "cyber-fraud-first-hour"
+  },
+  {
+   "say": "money stolen from my bank account what do i do",
+   "lang": "en",
+   "pick": "cyber-fraud-first-hour"
+  },
+  {
+   "say": "mere account se paise kat gaye",
+   "lang": "hinglish",
+   "pick": "cyber-fraud-first-hour"
+  },
+  {
+   "say": "मेरे खाते से पैसे कट गए",
+   "lang": "hi",
+   "pick": "cyber-fraud-first-hour"
+  },
+  {
+   "say": "review my rent agreement before i sign it",
+   "lang": "en",
+   "pick": "rent-agreement-review"
+  },
+  {
+   "say": "mera rent agreement check karo",
+   "lang": "hinglish",
+   "pick": "rent-agreement-review"
+  },
+  {
+   "say": "मेरा किराया एग्रीमेंट देखो",
+   "lang": "hi",
+   "pick": "rent-agreement-review"
+  },
+  {
+   "say": "check this contract for red flags",
+   "lang": "en",
+   "pick": "contract-redflags"
+  },
+  {
+   "say": "review this nda for me",
+   "lang": "en",
+   "pick": "contract-redflags"
+  },
+  {
+   "say": "यह कॉन्ट्रैक्ट देखो",
+   "lang": "hi",
+   "pick": "contract-redflags"
+  },
+  {
+   "say": "which documents for passport do i need",
+   "lang": "en",
+   "pick": "govt-form-helper"
+  },
+  {
+   "say": "papers for a driving licence please",
+   "lang": "en",
+   "pick": "govt-form-helper"
+  },
+  {
+   "say": "passport banwana hai kya chahiye",
+   "lang": "hinglish",
+   "pick": "govt-form-helper"
+  },
+  {
+   "say": "aadhaar me address badalna hai",
+   "lang": "hinglish",
+   "pick": "govt-form-helper"
+  },
+  {
+   "say": "मुझे पासपोर्ट बनवाना है",
+   "lang": "hi",
+   "pick": "govt-form-helper"
+  },
+  {
+   "say": "photo and signature size for the ssc form",
+   "lang": "en",
+   "pick": "exam-form-photo-kit"
+  },
+  {
+   "say": "make my photo 50 kb for the exam form",
+   "lang": "en",
+   "pick": "exam-form-photo-kit"
+  },
+  {
+   "say": "ssc form ke liye photo 50kb ki karo",
+   "lang": "hinglish",
+   "pick": "exam-form-photo-kit"
+  },
+  {
+   "say": "form ke liye photo chhoti karo",
+   "lang": "hinglish",
+   "pick": "exam-form-photo-kit"
+  },
+  {
+   "say": "फॉर्म के लिए फोटो छोटी करो",
+   "lang": "hi",
+   "pick": "exam-form-photo-kit"
+  },
+  {
+   "say": "start a mock interview for a sales job",
+   "lang": "en",
+   "pick": "mock-interview"
+  },
+  {
+   "say": "mera interview lo data analyst ke liye",
+   "lang": "hinglish",
+   "pick": "mock-interview"
+  },
+  {
+   "say": "मेरा इंटरव्यू लो",
+   "lang": "hi",
+   "pick": "mock-interview"
+  },
+  {
+   "say": "teach me this chapter step by step",
+   "lang": "en",
+   "pick": "lesson-from-chapter"
+  },
+  {
+   "say": "make cornell notes from this chapter",
+   "lang": "en",
+   "pick": "lesson-from-chapter"
+  },
+  {
+   "say": "ye chapter padhao mujhe",
+   "lang": "hinglish",
+   "pick": "lesson-from-chapter"
+  },
+  {
+   "say": "is chapter ke notes banao",
+   "lang": "hinglish",
+   "pick": "lesson-from-chapter"
+  },
+  {
+   "say": "इस अध्याय के नोट्स बनाओ",
+   "lang": "hi",
+   "pick": "lesson-from-chapter"
+  },
+  {
+   "say": "how many bricks for a wall of 20 x 10 ft",
+   "lang": "en",
+   "pick": "site-quantity-estimator"
+  },
+  {
+   "say": "20 x 15 ft slab ke liye kitna cement lagega",
+   "lang": "hinglish",
+   "pick": "site-quantity-estimator"
+  },
+  {
+   "say": "20 x 10 ft deewar me kitni eent lagegi",
+   "lang": "hinglish",
+   "pick": "site-quantity-estimator"
+  },
+  {
+   "say": "scale this recipe from 4 to 10 people",
+   "lang": "en",
+   "pick": "kitchen-helper"
+  },
+  {
+   "say": "make a meal plan for the week from rajma, dal, kadhi",
+   "lang": "en",
+   "pick": "kitchen-helper"
+  },
+  {
+   "say": "4 logon ki recipe 10 logon ke liye karo",
+   "lang": "hinglish",
+   "pick": "kitchen-helper"
+  },
+  {
+   "say": "bache hue chawal ka kya banau",
+   "lang": "hinglish",
+   "pick": "kitchen-helper"
   }
  ],
  "talk": [
@@ -496,6 +1747,36 @@
   "aaj ka din kaisa tha",
   "tell me a joke",
   "thank you friday",
-  "motor skills of a two year old"
+  "motor skills of a two year old",
+  "the exam went well today",
+  "we had fun on our trip last year",
+  "my phone battery is low",
+  "the presentation was boring",
+  "boss ne aaj daant diya",
+  "video dekh kar so gaya",
+  "the doctor was very kind today",
+  "mera dost Pune me rehta hai",
+  "खाना बहुत अच्छा था",
+  "I had a long day at the office",
+  "my salary came late again this month",
+  "the interview went really well today",
+  "i am so tired of this rent",
+  "we had a nice meal with friends last night",
+  "the code broke again and i went home",
+  "that contract was a mess last year",
+  "my insurance agent talks too much",
+  "the chapter was boring",
+  "i love this kitchen",
+  "the passport office was so crowded",
+  "aaj interview accha gaya",
+  "salary aa gayi finally",
+  "mera boss bahut accha hai",
+  "kal meeting me neend aa gayi",
+  "ghar bahut ganda ho gaya hai yaar",
+  "contract mil gaya bhai",
+  "loan se tang aa gaya hoon",
+  "photo bahut achhi aayi teri",
+  "आज इंटरव्यू अच्छा गया",
+  "सैलरी आ गई भाई"
  ]
 }

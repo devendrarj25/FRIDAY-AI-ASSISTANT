@@ -1,63 +1,191 @@
 {
+  "schema": 2,
   "id": "action-item-harvest",
-  "name": "Action-item harvest",
-  "version": "1.0.0",
-  "description": "Pull action-shaped lines from notes, TODOs, RFIs, and meeting-ask drafts into one local list.",
-  "category": "office",
-  "risk": "safe",
+  "name": "Action items from notes",
+  "version": "2.0.0",
+  "summary": "Finds the tasks in a note or a pasted text and adds them to your list after you looked at them.",
+  "description": "Finds the tasks in a note or a pasted text and adds them to your list after you looked at them.",
+  "category": "work",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "on demand",
   "author": "FRIDAY library",
+  "keywords": ["action items", "tasks from notes"],
+  "phrases": [
+    "find the action items in my notes",
+    "turn these notes into tasks",
+    "which tasks are hidden in this text",
+    "notes me se kaam nikalo",
+    "is text se task bana do",
+    "notes ke action item list karo",
+    "नोट्स में से काम निकालो",
+    "इस टेक्स्ट से टास्क बना दो",
+    "नोट्स के एक्शन आइटम बताओ"
+  ],
+  "example": "“Asha sends the price list by Friday” becomes a task.",
+  "inputs": [
+    {
+      "name": "text",
+      "label": "The text, pasted",
+      "type": "text"
+    },
+    {
+      "name": "file",
+      "label": "Or a file with it",
+      "type": "file"
+    }
+  ],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Scan TODO comments",
-      "kind": "agent",
-      "ref": "agents/core/workspace-todo-scanner",
+      "id": "read",
+      "label": "Read the file",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "extract",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "if": {
+        "all": [
+          {
+            "value": "{{input.text}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{input.file}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Is there no text?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{input.text}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.read.text}}",
+            "op": "empty"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "ask",
+          "label": "Nothing to read",
+          "kind": "stop",
+          "message": "Give me the text or a file: I read nothing by guessing.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
     },
     {
-      "id": "s2",
-      "label": "Word-count notes for long threads",
-      "kind": "agent",
-      "ref": "agents/core/text-notes-wordcount",
+      "id": "items",
+      "label": "Find the tasks",
+      "kind": "brain",
+      "prompt": "List every task in this text as a short sentence, with who does it and by when if the text says so. Give an empty list when there is none. Never invent one.",
+      "data": "{{input.text || steps.read.text}}",
+      "output": {
+        "summary": "text",
+        "tasks": "list"
+      },
+      "ref": "brain",
       "risk": "safe"
     },
     {
-      "id": "s3",
-      "label": "Load an RFI checklist skill",
-      "kind": "skill",
-      "ref": "skills/custom/con-rfi-checklist",
+      "id": "show",
+      "label": "Show them",
+      "kind": "notify",
+      "title": "Tasks in your text",
+      "text": "{{steps.items.tasks || steps.items.summary}}",
+      "ref": "notify",
       "risk": "safe"
     },
     {
-      "id": "s4",
-      "label": "Load a phase checklist",
-      "kind": "skill",
-      "ref": "skills/custom/con-phase-checklist",
+      "id": "some",
+      "label": "Is there one?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.items.tasks}}",
+        "op": "not-empty"
+      },
+      "then": [
+        {
+          "id": "ok",
+          "label": "Add them",
+          "kind": "ask",
+          "question": "Add these {{steps.items.tasks.length}} task(s) to your list?",
+          "ref": "ask",
+          "risk": "safe"
+        },
+        {
+          "id": "yes",
+          "label": "Did you say yes?",
+          "kind": "branch",
+          "if": {
+            "value": "{{steps.ok.answer}}",
+            "op": "yes"
+          },
+          "then": [
+            {
+              "id": "each",
+              "label": "Each task",
+              "kind": "for-each",
+              "items": "{{steps.items.tasks}}",
+              "steps": [
+                {
+                  "id": "add",
+                  "label": "Add it",
+                  "kind": "tool",
+                  "ref": "tools/productivity/task-planner",
+                  "action": "add_task",
+                  "args": {
+                    "text": "{{item}}"
+                  },
+                  "risk": "write",
+                  "undo": "Remove the task.",
+                  "undoStep": {
+                    "ref": "tools/productivity/task-planner",
+                    "action": "remove",
+                    "args": {
+                      "task": "{{result.task.id}}"
+                    }
+                  }
+                }
+              ],
+              "ref": "for-each",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
-    },
+    }
+  ],
+  "onFail": [
     {
-      "id": "s5",
-      "label": "Draft a meeting ask for blockers",
-      "kind": "skill",
-      "ref": "skills/custom/com-meeting-ask",
-      "risk": "safe"
-    },
-    {
-      "id": "s6",
-      "label": "Draft a status update",
-      "kind": "skill",
-      "ref": "skills/custom/com-status-update",
-      "risk": "safe"
-    },
-    {
-      "id": "s7",
-      "label": "Keep the action list local",
-      "kind": "note",
-      "ref": "action-list",
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Action items from notes did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

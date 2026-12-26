@@ -621,7 +621,10 @@ export function planBulk(kind: BulkKind, toolkits: ToolkitView[]): BulkPlan {
  */
 export function builtinPlan(target: string, toolkits: ToolkitView[] | undefined): BulkPlan | null {
   const [kitId, actionName] = target.split("#");
-  const kit = toolkits?.find((t) => t.id === kitId);
+  // An item of another kind may have taken an older one over; the entry then means the one there is now.
+  const kit =
+    toolkits?.find((t) => t.id === kitId) ??
+    (kitId!.startsWith("tools/") ? undefined : toolkits?.find((t) => t.aliases.includes(kitId!)));
   if (!kit) return null;
   if (!actionName) return planBulk("on-selected", [kit]);
   const action = kit.actions.find((a) => a.name === actionName);

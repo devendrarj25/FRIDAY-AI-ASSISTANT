@@ -351,6 +351,25 @@ module.exports = { count: async (tools, { folder }) => {
     // A module that describes no view for an answer still gets one.
     expect(done.views?.[0]).toMatchObject({ type: "tiles" });
     expect((await modules.checkPack(loaded("js-count"), { root: workspace })).ok).toBe(true);
+
+    // "Downloads" typed in the form is the owner's own folder, once he lets FRIDAY read it.
+    const own = path.join(root, "home", "Downloads");
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, "bill.pdf"), "12345");
+    for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, path.join(root, "home"));
+    const typed = (read: string[]) =>
+      modules.invoke(
+        roots,
+        id,
+        { action: "count", args: { folder: "downloads" } },
+        { folders: { ...folders(), read } },
+      );
+    try {
+      expect((await typed([own])).value).toMatchObject({ files: 1, bytes: 5 });
+      expect((await typed([])).error).toMatch(/Pick downloads with the folder button/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -615,13 +634,13 @@ describe("the shipped modules", () => {
     for (let i = 0; i < 4100; i += 1) fs.writeFileSync(path.join(many, `f${i}.bin`), "0123456789");
     const usage = await modules.invoke(
       roots,
-      "modules/system/disk-usage",
-      { action: "run", args: { folder: many } },
+      "modules/system/folder-studio",
+      { action: "scan", args: { folder: many } },
       { allowDisabled: true },
     );
     expect(usage.ok, usage.error).toBe(true);
     expect(usage.value).toMatchObject({
-      fileCount: 4100,
+      files: 4100,
       bytes: 41_000,
       truncated: false,
       scanned: 4100,
@@ -639,18 +658,21 @@ describe("the shipped modules", () => {
     } catch {
       return context.skip();
     }
-    for (const id of [
-      "modules/automation/checksum-manifest",
-      "modules/automation/snapshot-mtimes",
-      "modules/system/folder-inventory",
-    ]) {
-      const result = await modules.invoke(roots, id, { folder: linked }, { allowDisabled: true });
-      expect(result.ok, `${id}: ${result.error}`).toBe(true);
+    for (const [id, action] of [
+      ["modules/system/backup-centre", "seal_look"],
+      ["modules/system/folder-studio", "scan"],
+      ["modules/system/folder-studio", "duplicates"],
+      ["modules/system/folder-studio", "text_check"],
+      ["modules/developer/project-doctor", "checkup"],
+    ] as const) {
+      const input = { action, args: { folder: linked } };
+      const result = await modules.invoke(roots, id, input, { allowDisabled: true });
+      expect(result.ok, `${id}#${action}: ${result.error}`).toBe(true);
     }
     const dead = await modules.invoke(
       roots,
-      "modules/system/broken-symlink-list",
-      { folder: linked },
+      "modules/system/folder-studio",
+      { action: "find", args: { folder: linked, kind: "broken links" } },
       { allowDisabled: true },
     );
     expect(JSON.stringify(dead.value)).toContain("dead.txt");
@@ -660,26 +682,30 @@ describe("the shipped modules", () => {
     const folder = path.join(workspace, "documents", "sub");
     const item = modules
       .list(roots)
-      .modules.find((one) => one.id === "modules/automation/checksum-manifest");
-    expect(item?.actions.map((action) => [action.name, action.risk])).toEqual([
-      ["preview", "safe"],
-      ["apply", "write"],
+      .modules.find((one) => one.id === "modules/system/backup-centre");
+    expect(
+      item?.actions
+        .filter((action) => ["seal_look", "seal"].includes(action.name))
+        .map((action) => [action.name, action.risk]),
+    ).toEqual([
+      ["seal_look", "safe"],
+      ["seal", "write"],
     ]);
     const file = path.join(folder, ".friday-checksums.sha256");
-    const id = "modules/automation/checksum-manifest";
+    const id = "modules/system/backup-centre";
     const looked = await modules.invoke(
       roots,
       id,
-      { action: "preview", args: { folder } },
+      { action: "seal_look", args: { folder } },
       { allowDisabled: true },
     );
-    expect(looked.value).toMatchObject({ dryRun: true, fileCount: 1 });
+    expect(looked.value).toMatchObject({ fileCount: 1 });
     expect(fs.existsSync(file)).toBe(false);
     const seen: string[] = [];
     const applied = await modules.invoke(
       roots,
       id,
-      { action: "apply", args: { folder } },
+      { action: "seal", args: { folder } },
       {
         allowDisabled: true,
         approve: async ({ action }: { action: { risk: string } }) => {
@@ -734,12 +760,12 @@ describe("git for a module", () => {
       fs.writeFileSync(path.join(repo, "new.txt"), "x");
       const status = await modules.invoke(
         roots,
-        "modules/developer/git-status-report",
-        { folder: repo },
+        "modules/developer/project-doctor",
+        { action: "part", args: { folder: repo, part: "git status" } },
         { allowDisabled: true },
       );
       expect(status.ok, status.error).toBe(true);
-      expect(status.value).toMatchObject({ untracked: ["new.txt"], clean: false });
+      expect(status.value).toMatchObject({ rows: [{ name: "new.txt", value: "new" }] });
       const id = add(
         "git-probe",
         {
@@ -825,7 +851,7 @@ describe("the list the kernel gets", () => {
       origin: "workspace",
       enabled: true,
     });
-    expect(rows.length).toBeGreaterThan(70);
+    expect(rows.filter((row) => row["origin"] === "app")).toHaveLength(17);
     expect(JSON.stringify(rows)).not.toContain("def ");
   });
 });

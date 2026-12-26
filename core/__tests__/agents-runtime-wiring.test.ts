@@ -123,14 +123,14 @@ describe("agents discovery skills/role", () => {
 });
 
 describe("chat invoke of shipped plan/run packs", () => {
-  it("disk-space-watcher plan() then dry-run run() from cycle-shaped chat", async () => {
+  it("safety-checkup plan() then dry-run run() from cycle-shaped chat", async () => {
     const workspaceRoot = temp();
-    expect(
-      capabilities.setEnabled({ workspaceRoot }, "agents/core/disk-space-watcher", true).ok,
-    ).toBe(true);
+    expect(capabilities.setEnabled({ workspaceRoot }, "agents/core/safety-checkup", true).ok).toBe(
+      true,
+    );
     const item = capabilities
       .list({ appRoot: APP, workspaceRoot })
-      .items.find((entry) => entry.id === "agents/core/disk-space-watcher");
+      .items.find((entry) => entry.id === "agents/core/safety-checkup");
     expect(item?.enabled).toBe(true);
     expect(item?.risk).toBe("safe");
     expect(item?.entry).toBe("index.cjs");
@@ -142,7 +142,7 @@ describe("chat invoke of shipped plan/run packs", () => {
     unsub.push(capabilityRegistry.registerProvider(() => [resourceFromItem(item!)]));
     resetAgentIndex();
 
-    const runs = await routeAgents("use the disk-space-watcher agent please");
+    const runs = await routeAgents("use the safety-checkup agent please");
     expect(runs).toHaveLength(1);
     expect(runs[0]!.ok).toBe(true);
     expect(runs[0]!.detail).toMatch(/planned then dry-ran/);

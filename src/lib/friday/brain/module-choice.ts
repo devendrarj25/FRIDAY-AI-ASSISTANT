@@ -64,10 +64,12 @@ function actionsOf(item: ModulePackManifest): ModuleAction[] {
   return item.risk === "safe" ? [{ name: "run", summary: item.description, params: null }] : [];
 }
 
-const packs = new WeakMap<ModulePackManifest, ToolPackManifest>();
+const packs = new WeakMap<ModulePackManifest, ToolPackManifest[]>();
+/** The tool router reads this many phrases of an action. */
+const PHRASES_READ = 8;
 
-/** A module in the shape the tool router reads. */
-function asTool(item: ModulePackManifest): ToolPackManifest {
+/** A module in the shape the tool router reads: once for each eight phrases of its actions, so that every one counts. */
+function asTools(item: ModulePackManifest): ToolPackManifest[] {
   const known = packs.get(item);
   if (known) return known;
   const actions = actionsOf(item);
@@ -86,12 +88,13 @@ function asTool(item: ModulePackManifest): ToolPackManifest {
     ...(item.healthy === false ? { healthy: false } : {}),
     actions: actions.map((action, index) => {
       const place = placeOf(action.params);
-      // The first action answers to the module's own name; the others only to their own phrases.
-      const called = index
-        ? []
-        : names.flatMap((name) =>
-            place ? [name, `${name} of {${place}}`, `{${place}} ka ${name}`] : [name],
-          );
+      // The first action answers to the module's own name, unless it has phrases enough; the others only to their own.
+      const called =
+        index || (item.phrases?.length ?? 0) >= PHRASES_READ
+          ? []
+          : names.flatMap((name) =>
+              place ? [name, `${name} of {${place}}`, `{${place}} ka ${name}`] : [name],
+            );
       return {
         name: action.name,
         summary: action.summary || item.summary || item.description,
@@ -106,8 +109,44 @@ function asTool(item: ModulePackManifest): ToolPackManifest {
       } as unknown as ToolActionInfo;
     }),
   };
-  packs.set(item, pack);
-  return pack;
+  const most = Math.max(...(pack.actions ?? []).map((one) => one.phrases?.length ?? 0));
+  const all = Array.from({ length: Math.max(1, Math.ceil(most / PHRASES_READ)) }, (_none, at) => ({
+    ...pack,
+    id: at ? `${item.id}~${at}` : item.id,
+    actions: (pack.actions ?? [])
+      .map((one) => ({
+        ...one,
+        phrases: one.phrases?.slice(at * PHRASES_READ, (at + 1) * PHRASES_READ) ?? [],
+      }))
+      .filter((one) => !at || one.phrases.length > 0),
+  }));
+  packs.set(item, all);
+  return all;
+}
+const moduleId = (packId: string) => packId.replace(/~\d+$/, "");
+
+/** "Do not", in the three ways he says it. */
+const NOT = /(?<![\p{L}\p{M}])(?:not|don'?t|never|mat|nahi|nahin|मत|नहीं)(?![\p{L}\p{M}])/iu;
+
+/**
+ * A phrase of the module said as it stands, with its blanks filled: that counts even when it is put as a question ("why is
+ * D:\Videos so big"). The same words inside a story or behind a "do not" are something else. The answer is the action.
+ */
+function saidAsItStands(line: string, item: ModulePackManifest): ModuleAction | undefined {
+  const said = line
+    .trim()
+    .replace(/^(?:(?:hey|ok|okay)\s+)?(?:friday\s*,?\s+)?(?:please\s+)?/iu, "")
+    .replace(/[\s?!.।]+$/u, "");
+  const says = (phrase: string) => {
+    const parts = phrase.split(/\{\w+\}/).map(escaped);
+    const found = new RegExp(`^${parts.join("(\\S.*?)")}$`, "iu").exec(said);
+    return found !== null && !found.slice(1).some((value) => NOT.test(value));
+  };
+  const actions = actionsOf(item);
+  return (
+    actions.find((action) => action.phrases?.some(says)) ??
+    (item.phrases?.some(says) ? actions[0] : undefined)
+  );
 }
 
 const usable = (item: ModulePackManifest) =>
@@ -123,7 +162,8 @@ export function candidateModules(
   modules: ModulePackManifest[],
 ): ModulePackManifest[] {
   const byId = new Map(modules.map((item) => [item.id, item] as const));
-  return candidateTools(prompt, modules.map(asTool)).map((tool) => byId.get(tool.id)!);
+  const found = candidateTools(prompt, modules.flatMap(asTools)).map((tool) => moduleId(tool.id));
+  return [...new Set(found)].map((id) => byId.get(id)!);
 }
 
 export type ModulePick = { item: ModulePackManifest; pick: ActionPick; step: string };
@@ -131,17 +171,26 @@ export type ModulePick = { item: ModulePackManifest; pick: ActionPick; step: str
 function pickFor(step: string, modules: ModulePackManifest[]): ModulePick | null {
   const { command } = commandPart(step);
   const shape = orderShape(command);
-  if (!shape.order) return null;
+  const exact = modules.flatMap((item) => {
+    const action = saidAsItStands(command, item);
+    return action ? [{ item, action }] : [];
+  })[0];
+  if (!shape.order && !exact) return null;
   const byId = new Map(modules.map((item) => [item.id, item] as const));
-  const named = modules.filter((item) => isNamed(command, item));
-  const pool = (named.length ? named : candidateModules(step, modules)).map(asTool);
-  lastScored = pool.length;
+  const named = exact ? [exact.item] : modules.filter((item) => isNamed(command, item));
+  const weighed = named.length ? named : candidateModules(step, modules);
+  const pool = weighed.flatMap(asTools);
+  lastScored = weighed.length;
   const ranked = scoredActions(step, pool);
-  const best = ranked.find((pick) => named.length > 0 || (pick.close ?? 0) >= MIN_CLOSE) ?? null;
-  if (best) return { item: byId.get(best.tool.id)!, pick: best, step };
+  const best = ranked.find((pick) =>
+    exact
+      ? pick.action?.name === exact.action.name
+      : named.length || (pick.close ?? 0) >= MIN_CLOSE,
+  );
+  if (best) return { item: byId.get(moduleId(best.tool.id))!, pick: best, step };
   // Called by its name in a line the router reads no action from ("folder inventory this please").
   const first = named.length === 1 ? pool[0] : undefined;
-  const action = first?.actions?.[0];
+  const action = first?.actions?.find((one) => !exact || one.name === exact.action.name);
   return first && action
     ? { item: named[0]!, pick: { tool: first, action, score: 1, pos: 0, ready: false }, step }
     : null;
@@ -196,12 +245,15 @@ export function argsOf(pick: ModulePick, previous: ModuleRun[]) {
   const missing = [...check.missing];
   const place = placeOf(params);
   // A folder with a default is still the owner's to name: his silence never means FRIDAY's own workspace.
-  if (place && !missing.includes(place)) {
+  if (place) {
     const said = args[place];
     const fallback = (params?.properties?.[place] as { default?: unknown } | undefined)?.default;
     if (said === undefined || said === fallback) {
-      if (HERE.test(pick.step)) args[place] = ".";
-      else missing.push(place);
+      const at = missing.indexOf(place);
+      if (HERE.test(pick.step)) {
+        args[place] = ".";
+        if (at >= 0) missing.splice(at, 1);
+      } else if (at < 0 && fallback !== undefined) missing.push(place);
     }
   }
   return { args, missing, errors: check.errors };

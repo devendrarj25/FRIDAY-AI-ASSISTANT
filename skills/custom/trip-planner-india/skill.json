@@ -1,0 +1,186 @@
+{
+  "id": "trip-planner-india",
+  "kind": "instructions",
+  "name": "Trip planner India",
+  "summary": "Plans real days for a trip: opening hours, travel time, rain, cost, papers, packing",
+  "description": "Plans a trip in India (or abroad) day by day: places that are open that day, travel time between them, meals, rain and holidays, the cost for everyone, papers and packing. It books and pays nothing. Use when the owner asks for a trip plan, an itinerary, a sightseeing plan or a travel budget.",
+  "category": "travel",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": [
+    "prompt",
+    "start",
+    "days",
+    "people",
+    "budget",
+    "base",
+    "dayStart",
+    "dayEnd",
+    "places",
+    "travelMinutes",
+    "perDay",
+    "transport"
+  ],
+  "compute": "scripts/day-plan.mjs",
+  "allowedTools": [
+    "tools/knowledge/maps-routes#route",
+    "tools/knowledge/weather#forecast",
+    "tools/time/holidays#long_weekends",
+    "tools/browser/web#search"
+  ],
+  "triggers": [
+    "trip planner",
+    "trip plan",
+    "itinerary",
+    "ghumne ka plan",
+    "travel document checklist",
+    "day trip to"
+  ],
+  "phrases": [
+    "plan a {days} day trip to {place}",
+    "make an itinerary for {place}",
+    "what should i pack for {place} trip",
+    "{place} {days} din ka trip plan banao",
+    "{place} ghumne ka plan banao",
+    "{place} trip me kya pack karu",
+    "{place} {days} दिन का ट्रिप प्लान बनाओ",
+    "{place} घूमने का प्लान बनाओ",
+    "{place} ट्रिप में क्या पैक करूं"
+  ],
+  "aliases": [
+    "skills/custom/trv-day-plan",
+    "skills/custom/trv-doc-checklist",
+    "skills/custom/trv-itinerary",
+    "skills/custom/trv-pack-climate"
+  ],
+  "replaces": [
+    "skills/custom/trv-day-plan",
+    "skills/custom/trv-doc-checklist",
+    "skills/custom/trv-itinerary",
+    "skills/custom/trv-pack-climate"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "Where, how many days, from when, the budget and how many people."
+      },
+      "start": {
+        "type": "string",
+        "description": "The first day, like 2027-01-10."
+      },
+      "days": {
+        "type": "integer",
+        "description": "How many days, 1 to 30."
+      },
+      "people": {
+        "type": "integer",
+        "description": "How many travel."
+      },
+      "budget": {
+        "type": "number",
+        "description": "The money for all of you."
+      },
+      "base": {
+        "type": "string",
+        "description": "The area you stay in."
+      },
+      "dayStart": {
+        "type": "string",
+        "description": "When you like to start, 09:00 when left out."
+      },
+      "dayEnd": {
+        "type": "string",
+        "description": "When you want to be back, 19:00 when left out."
+      },
+      "places": {
+        "type": "array",
+        "description": "Rows {name, area, hours, opens, closes, closedOn, ticket, must}."
+      },
+      "travelMinutes": {
+        "type": "object",
+        "description": "Minutes between areas, like {\"City>Amer\": 40}."
+      },
+      "perDay": {
+        "type": "object",
+        "description": "Money a day: {stay, food, local}."
+      },
+      "transport": {
+        "type": "number",
+        "description": "The journey there and back for all."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "start": "2027-01-10",
+        "days": 2,
+        "people": 2,
+        "budget": 15000,
+        "base": "City",
+        "places": [
+          {
+            "name": "Amber Fort",
+            "area": "Amer",
+            "hours": 2.5,
+            "opens": "08:00",
+            "closes": "17:30",
+            "ticket": 100
+          },
+          {
+            "name": "City Palace",
+            "area": "City",
+            "hours": 2,
+            "opens": "09:30",
+            "closes": "17:00",
+            "ticket": 300
+          },
+          {
+            "name": "Museum",
+            "area": "City",
+            "hours": 1.5,
+            "opens": "10:00",
+            "closes": "17:00",
+            "closedOn": ["Sunday", "Monday"]
+          }
+        ],
+        "travelMinutes": {
+          "City>Amer": 40
+        },
+        "perDay": {
+          "stay": 2500,
+          "food": 800,
+          "local": 600
+        }
+      },
+      "expect": {
+        "unseen": ["Museum (closed on every day of the trip)"],
+        "cost": {
+          "stay": 2500,
+          "food": 3200,
+          "local": 1200,
+          "tickets": 800,
+          "total": 7700,
+          "perPerson": 3850
+        }
+      }
+    },
+    {
+      "input": {
+        "prompt": "Jaipur 3 din ka plan, budget 15000, 2 log"
+      },
+      "expect": {
+        "perDay": 5000,
+        "perPersonPerDay": 2500
+      }
+    }
+  ]
+}

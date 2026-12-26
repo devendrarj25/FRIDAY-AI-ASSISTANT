@@ -86,6 +86,38 @@ describe("the question before a plugin works", () => {
     expect(plugins.insights(roots)[0]).toMatchObject({ private: true });
   });
 
+  it("does not keep FRIDAY's own silent that also may change something: it hears its times, and the change waits", async () => {
+    const roots = workspace();
+    const slug = "pc-health-guardian";
+    expect(rows(roots).get(slug)).toMatchObject({ enabled: true, needsGrant: true });
+    const used: { id: string; granted: unknown }[] = [];
+    const services = {
+      log: () => {},
+      emit: () => {},
+      on: () => () => {},
+      isHalted: () => false,
+      workspaceRoot: () => roots.workspaceRoot,
+      broker: {
+        runTool: async (id: string, _args: unknown, how: Any) => {
+          used.push({ id, granted: how.granted });
+          return { ok: false, offline: true, error: "not here" };
+        },
+        quiet: () => null,
+        notify: () => true,
+      },
+    };
+    const hear = (id: string, hook: string, payload: object) =>
+      plugins.dispatch(roots, hook, payload, { pluginId: pluginId(id), services });
+    const own = await hear(slug, "on-schedule", { id: "daily", at: Date.now() });
+    expect(own.fired[0], JSON.stringify(own)).toMatchObject({ ok: true });
+    expect(used.length).toBeGreaterThan(0);
+    expect(used.every((call) => call.granted === false)).toBe(true);
+    // One that sees private things stays silent until his yes.
+    expect(plugins.setEnabled(roots, "privacy-guard", true).ok).toBe(true);
+    const guard = await hear("privacy-guard", "on-clipboard", { text: "x", at: Date.now() });
+    expect(guard.fired[0]).toMatchObject({ denied: true, needsGrant: true });
+  }, 60_000);
+
   it("is asked for an added one with the same words", () => {
     const roots = workspace();
     writePlugin(roots.workspaceRoot, {

@@ -42,26 +42,8 @@ export const SEED_VERSION = 3;
  * FRIDAY never grants herself an exec permission the owner did not choose.
  */
 export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]> = {
-  skills: [
-    "text.summarise",
-    "text.keywords",
-    "json.transform",
-    "csv.parse",
-    "data.stats",
-    "web.readable",
-    "web.extract-links",
-    "web.rss",
-    "files.find-duplicates",
-    "files.tree",
-    "code.review",
-    "git.repo-status",
-    "system.disk-usage",
-    "system.process-report",
-    "net.latency",
-    "docs.markdown-outline",
-    "time.schedule-plan",
-    "memory.digest",
-  ],
+  // Skills ship built in (skills/core and skills/custom); what the eighteen seeded before did is in them and in Tools.
+  skills: [],
   // Tools ship built in as toolkits (tools/<category>/<toolkit>), their safe actions on: nothing to seed.
   tools: [],
   agents: [

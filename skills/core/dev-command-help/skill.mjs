@@ -4,9 +4,13 @@
 // It holds 3 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "explain-command",
+    lead: /explain .*command|what does (?:this|the) command|command (?:kya|ka matlab)|command क्या/,
     gate: /explain|what does|what is this|meaning of|flags?|options|`|\bmeans?\b/,
     run: (() => {
       // Command explainer: what a git, docker, npm, pip, winget, PowerShell, cmd or Linux command does, flag by flag, with danger warnings.
@@ -421,6 +425,7 @@ const PARTS = [
   },
   {
     id: "git-recipes",
+    lead: /\bgit\b.*\b(?:undo|amend|stash|squash|branch|revert|blame|rebase)|(?:undo|amend|squash|revert)\b.*\b(?:git|commit)/,
     gate: /\bgit\b|commit|branch|stash|rebase|undo|revert|merge|push|pull|squash|blame/,
     run: (() => {
       // Git recipes: the exact commands for common situations ("undo my last commit", "I committed to the wrong branch").
@@ -587,6 +592,7 @@ const PARTS = [
   },
   {
     id: "windows-help",
+    lead: /(?:windows|keyboard).*shortcut|shortcut .*(?:for|batao|kya)|shortcut बताओ/,
     gate: /windows|win\+|shortcut|hotkey|\.msc|\.cpl|ms-settings|run box|run dialog|settings page|task manager|device manager|control panel|keyboard/,
     run: (() => {
       // Windows reference: keyboard shortcuts, Run-box commands and ms-settings: pages, found by what you want to do.
@@ -772,10 +778,45 @@ const PARTS = [
   },
 ];
 
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [
+    /^(?:यह|ये|yeh?|ye)\s+(?:कमांड|command)\s+(?:kya karta hai|kya karti hai|क्या करता है|क्या करती है)\s*[:,-]?\s*(\S)/gi,
+    "explain command: $1",
+  ],
+  [/कमांड/gi, "command"],
+  [/गिट/gi, "git"],
+  [/कमिट/gi, "commit"],
+  [/आखिरी|पिछल[ाी]|\baakhri\b|\bpichhl[ai]\b/gi, "last"],
+  [/वापस (?:कैसे )?(?:करें|करूं|करो|लें|लूं)/gi, "undo"],
+  [/शॉर्टकट/gi, "shortcut"],
+  [/विंडोज़|विंडोज/gi, "windows"],
+  [/स्क्रीनशॉट/gi, "screenshot"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "explain-command": ["text"],
+  "windows-help": ["text"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -785,10 +826,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -797,6 +847,11 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

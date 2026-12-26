@@ -1,0 +1,37 @@
+{
+  "about": "Who bears the loss of a fraudulent electronic payment in India, by the day of the payment.",
+  "checkedAt": "2026-12-26",
+  "helpline": "1930",
+  "portal": "https://cybercrime.gov.in",
+  "bankOmbudsman": "https://cms.rbi.org.in",
+  "rules": [
+    {
+      "from": "2017-07-06",
+      "to": "2026-12-31",
+      "name": "RBI circular of 6 July 2017",
+      "zeroWithin": 3,
+      "limitedWithin": 7,
+      "days": "working days",
+      "creditWithin": "10 working days",
+      "decideWithin": 90,
+      "zero": "Fault of the bank, or a breach by a third party reported within 3 working days: the bank bears all.",
+      "late": "Reported in 4 to 7 working days: at most ₹5,000 to ₹25,000 by the kind of account. Later: the bank's own policy.",
+      "own": "If the owner gave the OTP, PIN or password away, he bears the loss until he reports; what is taken after that is the bank's.",
+      "source": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=11040"
+    },
+    {
+      "from": "2027-01-01",
+      "to": null,
+      "name": "RBI amendment directions of 24 June 2026",
+      "zeroWithin": 5,
+      "limitedWithin": null,
+      "days": "calendar days",
+      "creditWithin": "5 calendar days, on credit cards",
+      "decideWithin": 45,
+      "zero": "Fault of the bank: the bank bears all, whenever it is reported. Breach by a third party: the bank bears all when it is reported within 5 calendar days.",
+      "late": "Reported later: the bank's own policy.",
+      "own": "Own mistake: he bears the loss until he reports, but for a loss up to ₹50,000 reported to the bank and to 1930 or the portal within 5 calendar days the bank pays 85% back, at most ₹25,000, once in a lifetime (for payments of the first year of the rule).",
+      "source": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13543"
+    }
+  ]
+}

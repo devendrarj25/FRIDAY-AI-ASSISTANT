@@ -5,8 +5,8 @@
   "category": "math",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "numbers", "equation", "sizes"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -29,12 +29,16 @@
     "volume of",
     "hypotenuse",
     "simplify fraction",
-    "ratio",
+    "simplify ratio",
     "number theory",
     "combinatorics",
     "equation solver",
     "geometry",
-    "fractions and ratios"
+    "fractions and ratios",
+    "समीकरण हल",
+    "एलसीएम",
+    "solve x",
+    "solve for x"
   ],
   "parts": [
     {
@@ -62,5 +66,62 @@
       "name": "Fractions and ratios"
     }
   ],
-  "description": "Exact maths that a language model would otherwise guess. It holds 6 tools and picks the right one from what you ask. Calculator: Evaluates an arithmetic expression with its own parser: powers, roots, logs, trig, factorials. Number theory: GCD and LCM, primality, prime factors, divisors, Fibonacci and primes up to N. Combinatorics: Factorials, nCr, nPr and distinct arrangements of a word, exact for any size. Equation solver: Linear and quadratic equations (complex roots included) and two linear equations. Geometry: Area, perimeter, volume and surface of common shapes and right-triangle sides. Fractions and ratios: Simplify and combine fractions, decimal to fraction, and split an amount by a ratio."
+  "description": "Exact maths that a language model would otherwise guess. It holds 6 tools and picks the right one from what you ask. Calculator: Evaluates an arithmetic expression with its own parser: powers, roots, logs, trig, factorials. Number theory: GCD and LCM, primality, prime factors, divisors, Fibonacci and primes up to N. Combinatorics: Factorials, nCr, nPr and distinct arrangements of a word, exact for any size. Equation solver: Linear and quadratic equations (complex roots included) and two linear equations. Geometry: Area, perimeter, volume and surface of common shapes and right-triangle sides. Fractions and ratios: Simplify and combine fractions, decimal to fraction, and split an amount by a ratio.",
+  "phrases": [
+    "solve the equation {equation}",
+    "{equation} solve karo x nikalo",
+    "area of a circle with radius {r}",
+    "gcd and lcm of {a} and {b}",
+    "ye equation solve karo {equation}",
+    "{r} radius ke circle ka area nikalo",
+    "{a} aur {b} ka lcm batao",
+    "यह समीकरण हल करो {equation}",
+    "{r} रेडियस के गोले का क्षेत्रफल निकालो",
+    "{a} और {b} का एलसीएम बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["calc", "number-theory", "combinatorics", "equation", "geometry", "fraction-ratio"]
+      },
+      "numbers": {
+        "type": "string",
+        "description": "The numbers, with commas between them."
+      },
+      "equation": {
+        "type": "string",
+        "description": "The equation, like x^2-5x+6=0."
+      },
+      "sizes": {
+        "type": "string",
+        "description": "The shape and its sizes, like circle radius 7."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "x^2 - 5x + 6 = 0"
+      },
+      "expect": {
+        "roots": [3, 2]
+      }
+    },
+    {
+      "input": {
+        "prompt": "2^10 + sqrt(144)"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

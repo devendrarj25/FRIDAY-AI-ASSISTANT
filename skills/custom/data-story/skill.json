@@ -1,0 +1,69 @@
+{
+  "id": "data-story",
+  "kind": "instructions",
+  "name": "Data story",
+  "summary": "Turns a table into three findings with charts, numbers and honest caveats",
+  "description": "Reads a CSV or a sheet and tells its three most useful findings in plain words, each with its number, the chart that shows it and what to be careful about. Every number is worked out by a script. Use when the owner asks what a table, CSV or report says, or wants insights from data.",
+  "category": "data",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "csv"],
+  "compute": "scripts/findings.mjs",
+  "allowedTools": [
+    "tools/data/data-toolkit#csv",
+    "tools/documents/spreadsheets#to_csv",
+    "tools/data/charts#chart_from_csv"
+  ],
+  "triggers": ["data story", "insights from this data", "data insights nikalo"],
+  "phrases": [
+    "what story does this data tell",
+    "give me three insights from this csv",
+    "find insights in this table",
+    "is data se kya pata chalta hai",
+    "is csv se insights nikalo",
+    "is table ki kahani batao",
+    "इस डेटा से क्या पता चलता है",
+    "इस सीएसवी से इनसाइट निकालो",
+    "इस टेबल की कहानी बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want to know, with the table pasted under it."
+      },
+      "csv": {
+        "type": "string",
+        "description": "The table as CSV text, headings first."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "csv": "Month,City,Sales\nJan 2026,Jaipur,100\nJan 2026,Pune,25\nFeb 2026,Jaipur,120\nFeb 2026,Pune,30\nMar 2026,Jaipur,150\nMar 2026,Pune,50\n"
+      },
+      "expect": {
+        "rows": 6,
+        "findings": [
+          {
+            "kind": "change",
+            "text": "Sales went from 125 (Jan 2026) to 200 (Mar 2026): up 60%. It rose in 2 of 2 steps; highest Mar 2026 (200), lowest Jan 2026 (125).",
+            "chart": "line"
+          },
+          {
+            "kind": "share",
+            "chart": "bar"
+          }
+        ]
+      }
+    }
+  ]
+}

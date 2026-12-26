@@ -302,7 +302,11 @@ function freed(candidates, done) {
 
 /* -------------------------------------------------------------------- undo */
 
-function writeUndo(moves, ctx) {
+/**
+ * Writes down how a change is taken back: `moves` ({from, dest}) of files, and `contents` ({file, copy, hash}) of files
+ * that were written anew, with the copy of what stood there and the hash of what was written.
+ */
+function writeUndo(moves, ctx, contents = []) {
   const root = workspaceOf(ctx);
   if (!root) return null;
   try {
@@ -311,7 +315,7 @@ function writeUndo(moves, ctx) {
     const id = `${stampOf(new Date())}-${crypto.randomBytes(4).toString("hex")}`;
     fs.writeFileSync(
       path.join(dir, `${id}.json`),
-      `${JSON.stringify({ id, agent: ctx?.agentId || "", moves: moves.map(({ from, dest }) => ({ from, to: dest })) })}\n`,
+      `${JSON.stringify({ id, agent: ctx?.agentId || "", moves: moves.map(({ from, dest }) => ({ from, to: dest })), ...(contents.length ? { contents } : {}) })}\n`,
       { encoding: "utf8", flag: "wx" },
     );
     const old = fs
@@ -320,13 +324,23 @@ function writeUndo(moves, ctx) {
       .sort();
     for (const name of old.slice(0, Math.max(0, old.length - UNDO_KEEP)))
       fs.rmSync(path.join(dir, name));
-    return { id, count: moves.length };
+    return { id, count: moves.length + contents.length };
   } catch {
     return null;
   }
 }
 
-/** Takes the moves of one run back, last first. What cannot go back stays in the record. */
+/** Puts back what a file held, unless somebody wrote into it since. */
+async function putContentBack({ file, copy, hash }) {
+  if (!exists(file)) throw Object.assign(new Error("it is no longer there"), { gone: true });
+  if ((await hashFile(file)) !== hash)
+    throw Object.assign(new Error("it was changed again since, so it was left as it is"), {
+      gone: true,
+    });
+  await fs.promises.copyFile(copy, file);
+}
+
+/** Takes the changes of one run back, last first. What cannot go back stays in the record. */
 async function undo(root, id) {
   if (!root || !UNDO_ID.test(String(id || "")))
     return { ok: false, error: "There is nothing to undo." };
@@ -355,11 +369,28 @@ async function undo(root, id) {
       failed.push({ ...move, error: messageOf(error) });
     }
   }
+  for (const row of [...(record.contents || [])].reverse())
+    try {
+      await putContentBack(row);
+      restored.push(row.file);
+    } catch (error) {
+      failed.push({ ...row, from: row.file, gone: error.gone === true, error: messageOf(error) });
+    }
   const left = failed.filter((row) => !row.gone);
   if (left.length)
     fs.writeFileSync(
       file,
-      `${JSON.stringify({ ...record, moves: left.map(({ from, to }) => ({ from, to })).reverse() })}\n`,
+      `${JSON.stringify({
+        ...record,
+        moves: left
+          .filter((row) => row.to)
+          .map(({ from, to }) => ({ from, to }))
+          .reverse(),
+        contents: left
+          .filter((row) => row.copy)
+          .map(({ file: at, copy, hash }) => ({ file: at, copy, hash }))
+          .reverse(),
+      })}\n`,
     );
   else fs.rmSync(file, { force: true });
   return {
@@ -415,6 +446,7 @@ module.exports = {
   freed,
   moveAll,
   copyAll,
+  writeUndo,
   undo,
   defaultFolder,
 };

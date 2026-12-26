@@ -486,6 +486,8 @@ describe("bulk switches and the kernel's tool switches", () => {
       },
       capabilityRoots: () => ({ workspaceRoot: "/ws" }),
       capabilityIndex: {
+        currentId: (_roots: unknown, id: string) =>
+          id.startsWith("plugins/installed/old-") ? "plugins/installed/clips" : id,
         setEnabledMany: (...args: unknown[]) => {
           written.push(args);
           return { ok: true, applied: options.applied, refused: [] };
@@ -535,6 +537,14 @@ describe("bulk switches and the kernel's tool switches", () => {
     const yes = bulk({ trusted: true, applied: ["plugins/installed/clips"] });
     expect(await yes.run({}, one)).toMatchObject({ ok: true });
     expect(yes.written).toHaveLength(1);
+    // Said with the old ids of one plugin, it is that plugin's own question.
+    const old = bulk({ trusted: true, applied: ["plugins/installed/clips"], allows: false });
+    const parts = ["old-a", "old-b"].map((slug) => ({
+      id: `plugins/installed/${slug}`,
+      enabled: true,
+    }));
+    expect(await old.run({}, parts)).toMatchObject({ ok: false, error: "It stays off." });
+    expect(old.asked).toEqual(["plugins/installed/clips"]);
     const many = bulk({ trusted: true, applied: [], allows: false });
     await many.run({}, [...one, { id: "plugins/installed/tidy", enabled: true }]);
     await many.run({}, [{ id: "plugins/installed/clips", enabled: false }]);

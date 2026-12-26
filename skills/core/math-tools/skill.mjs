@@ -4,6 +4,28 @@
 // It holds 6 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Numbers and units said in Hindi or Hinglish, in the words the tools below read. */
+const units = (text) =>
+  text
+    .replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)))
+    .replace(/(\d)\s*(?:लाख)/g, "$1 lakh")
+    .replace(/(\d)\s*(?:करोड़|करोड़)/g, "$1 crore")
+    .replace(/(\d)\s*(?:हज़ार|हज़ार|हजार|hazaa?r|hajaa?r)(?![a-z])/gi, "$1 thousand")
+    .replace(/(\d)\s*(?:प्रतिशत|फ़ीसदी|फीसदी|pratishat|feesadi)/gi, "$1%")
+    .replace(/(\d)\s*(?:सालों|साल|वर्षों|वर्ष|saal|varsh)(?![a-z])/gi, "$1 years")
+    .replace(/(\d)\s*(?:महीनों|महीने|महीना|माह|mahine|mahina|maheene)(?![a-z])/gi, "$1 months")
+    .replace(/(\d)\s*(?:दिनों|दिन|din)(?![a-z])/gi, "$1 days")
+    .replace(/(\d)\s*(?:घंटे|घंटा|ghante|ghanta)(?![a-z])/gi, "$1 hours")
+    .replace(/(\d)\s*(?:मिनट|minat)(?![a-z])/gi, "$1 minutes")
+    .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
+    .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
+    .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
+const heard = (text) =>
+  units(text)
+    .replace(/हल करो|हल कीजिए|\bhal kar(?:o|do)\b/gi, "solve")
+    .replace(/²/g, "^2")
+    .replace(/³/g, "^3");
+
 const PARTS = [
   {
     id: "calc",
@@ -199,6 +221,7 @@ const PARTS = [
   },
   {
     id: "number-theory",
+    lead: /\b(?:gcd|hcf|lcm|prime|fibonacci|factors?)\b/,
     gate: /\bgcd\b|\bhcf\b|\blcm\b|prime|factor(?:ize|s)?\b|fibonacci|divisor/,
     run: (() => {
       // Number theory: gcd and lcm, primality, prime factors, divisors, Fibonacci, primes up to N.
@@ -409,6 +432,7 @@ const PARTS = [
   },
   {
     id: "equation",
+    lead: /\b(?:solve|equation|quadratic)\b/,
     gate: /solve|equation|quadratic|roots?|x\^2|x2|\dx\b|x\s*=/,
     run: (() => {
       // Equations: linear, quadratic (real and complex roots) and a pair of linear equations.
@@ -507,6 +531,7 @@ const PARTS = [
   },
   {
     id: "geometry",
+    lead: /\b(?:area|volume|perimeter|circumference|hypotenuse)\b|क्षेत्रफल/,
     gate: /area|volume|perimeter|circumference|hypotenuse|pythag|surface area|diagonal/,
     run: (() => {
       // Geometry: area, perimeter, volume and surface of common shapes, and the missing side of a right triangle.
@@ -639,6 +664,7 @@ const PARTS = [
   },
   {
     id: "fraction-ratio",
+    lead: /simplify|as a fraction|in ratio|ratio of \d|anupat|अनुपात/,
     gate: /fraction|simplify|ratio|proportion|\d\/\d/,
     run: (() => {
       // Fractions and ratios: simplify, add and multiply fractions, decimal to fraction, and split an amount by a ratio.
@@ -730,10 +756,39 @@ const PARTS = [
   },
 ];
 
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/एलसीएम|लघुत्तम/gi, "lcm"],
+  [/एचसीएफ|जीसीडी|महत्तम/gi, "hcf"],
+  [/रेडियस|त्रिज्या/gi, "radius"],
+  [/(?:गोले|वृत्त|सर्कल) का क्षेत्रफल/gi, "area of a circle"],
+  [/क्षेत्रफल/gi, "area"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "number-theory": ["numbers"],
+  equation: ["equation"],
+  geometry: ["sizes"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -743,10 +798,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -755,6 +819,11 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

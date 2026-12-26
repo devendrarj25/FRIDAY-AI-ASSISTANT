@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "file", "prompt", "path"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -31,5 +31,49 @@
       "name": "Windows path check"
     }
   ],
-  "description": "Checks a file name or a Windows path before you trust or use it. It holds 2 tools and picks the right one from what you ask. File type check: Says what a file name or extension is and whether opening it can run code on Windows (exe, msi, bat, ps1, js, lnk and more), rates the risk, and catches the double-extension disguise such as invoice.pdf.exe. Windows path check: Checks one or more Windows paths for the problems that break installs and file tools: forbidden characters, reserved device names (CON, NUL, COM1), trailing dots or spaces, names over 255 characters, paths near the 260-character limit, protected folders (Program Files, Windows) and cloud-synced folders. Converts between C:\\ and /mnt/c/ forms and suggests a fixed name. Text only: it never touches the disk."
+  "description": "Checks a file name or a Windows path before you trust or use it. It holds 2 tools and picks the right one from what you ask. File type check: Says what a file name or extension is and whether opening it can run code on Windows (exe, msi, bat, ps1, js, lnk and more), rates the risk, and catches the double-extension disguise such as invoice.pdf.exe. Windows path check: Checks one or more Windows paths for the problems that break installs and file tools: forbidden characters, reserved device names (CON, NUL, COM1), trailing dots or spaces, names over 255 characters, paths near the 260-character limit, protected folders (Program Files, Windows) and cloud-synced folders. Converts between C:\\ and /mnt/c/ forms and suggests a fixed name. Text only: it never touches the disk.",
+  "phrases": [
+    "is this file type safe {file}",
+    "check this windows path {path}",
+    "why is this path too long",
+    "ye file type safe hai kya {file}",
+    "ye windows path check karo {path}",
+    "ye path itna lamba kyun hai error de raha hai",
+    "यह फाइल टाइप सुरक्षित है क्या {file}",
+    "यह विंडोज़ पाथ चेक करो {path}",
+    "यह पाथ बहुत लंबा है क्या चेक करो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["ops-file-type", "ops-win-path"]
+      },
+      "file": {
+        "type": "string",
+        "description": "The name of the file."
+      },
+      "path": {
+        "type": "string",
+        "description": "The path."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "file": "report.pdf.exe"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

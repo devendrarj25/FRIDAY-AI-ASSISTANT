@@ -66,6 +66,19 @@ export const namesOf = (item: Pick<AgentItem, "id" | "name" | "spec">): string[]
   ),
 ];
 
+/** The words of an id this agent took over, when that is what it was called by; its own name says no work. */
+function oldNameIn(item: Pick<AgentItem, "spec">, called: string): string {
+  const line = ` ${called
+    .toLowerCase()
+    .split("/")
+    .pop()!
+    .replace(/[-_\s]+/g, " ")} `;
+  const words = (item.spec?.aliases ?? []).map((id) => id.split("/").pop()!.replace(/-/g, " "));
+  return (
+    words.filter((name) => line.includes(` ${name} `)).sort((a, b) => b.length - a.length)[0] ?? ""
+  );
+}
+
 const spaceOf = (item: AgentItem) =>
   item.spec?.memory?.namespace ? `shared/${item.spec.memory.namespace}` : item.id;
 
@@ -96,7 +109,14 @@ export type AgentStarted =
   { ok: true; runId: string } | { ok: false; error: string; runId?: undefined };
 
 function liveContext(item: AgentItem, run: AgentRunRecord, options: Partial<AgentStart>): Live {
-  const own = { ...(options.doors ?? doors()) };
+  const base = options.doors ?? doors();
+  const own = { ...base };
+  if (run.allowDisabled) {
+    // This one agent only: what it uses keeps its own switches.
+    const allow = (id: string) => (id === run.agentId ? { allowDisabled: true } : {});
+    own.plan = (id, input, call) => base.plan(id, input, { ...call, ...allow(id) });
+    own.run = (id, input, call) => base.run(id, input, { ...call, ...allow(id) });
+  }
   if (options.parent) delete own.child;
   else
     own.child = (agentId, goal, parent, signal) =>
@@ -126,14 +146,19 @@ export async function startAgentRun(options: AgentStart): Promise<AgentStarted> 
   const item =
     items.find((row) => row.id === wanted) ??
     items.find((row) => row.id.endsWith(`/${wanted}`)) ??
-    items.find((row) => row.spec?.aliases.includes(wanted));
+    items.find((row) =>
+      row.spec?.aliases.some((alias) => alias === wanted || alias.endsWith(`/${wanted}`)),
+    );
   if (!item) return { ok: false, error: "That agent is not on this PC." };
   if (!item.enabled && !options.allowDisabled)
     return { ok: false, error: `${item.name} is switched off. Turn it on in Agents.` };
   if (!item.spec) return { ok: false, error: `${item.name} could not be read.` };
   if (item.specErrors?.length)
     return { ok: false, error: `${item.name} is not complete: ${item.specErrors[0]}.` };
-  const request = readRequest(options.goal, namesOf(item));
+  const said = readRequest(options.goal, namesOf(item));
+  const request = said.text
+    ? said
+    : { ...said, text: oldNameIn(item, wanted) || oldNameIn(item, options.goal) };
   const choice = agentMemory.choice(item.id);
   const folder = request.input.folder ?? options.input?.folder ?? choice.folder;
   const run: AgentRunRecord = {
@@ -144,6 +169,7 @@ export async function startAgentRun(options: AgentStart): Promise<AgentStarted> 
     goal: request.text,
     trigger: options.trigger,
     mode: options.mode ?? "look",
+    ...(options.allowDisabled ? { allowDisabled: true } : {}),
     status: "queued",
     phase: "plan",
     input: {

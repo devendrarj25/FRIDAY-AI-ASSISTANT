@@ -1,0 +1,26 @@
+{
+  "name": "Duplicate file cleaner",
+  "version": "1.0.0",
+  "summary": "Finds files that are the same to the last byte and removes the extra copies you agree to",
+  "description": "Compares files by their whole content, not by name, across Documents, Downloads and Pictures or in a folder you name. One copy always stays; the others go to the Recycle Bin after your yes.",
+  "category": "maintenance",
+  "tags": ["duplicates", "photos", "pdf"],
+  "entry": "index.cjs",
+  "inputs": ["folder", "dryRun"],
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY found {count} exact copies ({reclaim}) in {folder} and wants to move them to the Recycle Bin. One copy of each stays. Review the list before allowing.",
+  "phrases": [
+    "remove the duplicate copies of my files",
+    "duplicate copies hata do ek ek rakh ke",
+    "मेरी फाइलों की डुप्लीकेट कॉपी हटाओ",
+    "clean out duplicate photos and keep one of each",
+    "delete the extra copies of the same file",
+    "ek jaisi files me se faltu copy hatao",
+    "duplicate photos hata kar ek rakho",
+    "एक जैसी फाइलों की फालतू कॉपी हटाओ",
+    "डुप्लीकेट फोटो हटाकर एक रखो"
+  ],
+  "aliases": ["agents/core/duplicate-pdf-finder", "agents/core/duplicate-photo-finder"]
+}

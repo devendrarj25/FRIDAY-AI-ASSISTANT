@@ -1,0 +1,305 @@
+{
+  "schema": 2,
+  "name": "meeting-room",
+  "title": "Meeting Room",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "work",
+  "icon": "users",
+  "summary": "Your meetings with their notes, who has to do what, the minutes ready to share, and a paper for the next one.",
+  "description": "The page of the Meeting Mate: type notes in any order and FRIDAY finds the actions in them, with the person and the day. See every open action by person, put them into your tasks, get the minutes as a text you can share, and read before the next meeting what was left open. A recording on this PC is written down here. Nothing records by itself and nothing is sent.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "keywords": ["meeting", "minutes", "mom", "action items", "notes", "baithak", "मीटिंग", "बैठक"],
+  "phrases": [
+    "open the meeting room",
+    "show all open actions from my meetings by person",
+    "who still has to do what from my meetings",
+    "meeting room kholo",
+    "meetings ke saare baaki kaam vyakti ke hisab se dikhao",
+    "meetings me kisko kya karna hai dikhao",
+    "मीटिंग रूम खोलो",
+    "मीटिंग के सारे बाकी काम व्यक्ति के हिसाब से दिखाओ",
+    "मीटिंग में किसको क्या करना है दिखाओ"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/saved/meeting-pack", "workflows/saved/recording-to-minutes"],
+  "actions": {
+    "overview": {
+      "title": "Meetings and open actions",
+      "summary": "The last meetings and what is still to do, by person.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days back",
+            "description": "How far to look.",
+            "minimum": 1,
+            "maximum": 365,
+            "default": 30
+          }
+        }
+      },
+      "example": { "days": 30 },
+      "uses": [
+        "plugins/installed/meeting-mate#meetings",
+        "plugins/installed/meeting-mate#meeting_notes"
+      ]
+    },
+    "note": {
+      "title": "Write notes",
+      "summary": "FRIDAY finds the actions in them.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "about": {
+            "type": "string",
+            "title": "Meeting",
+            "description": "Its name; a new one is started when it is not there.",
+            "maxLength": 120,
+            "examples": ["Site meeting"]
+          },
+          "text": {
+            "type": "string",
+            "title": "Notes",
+            "description": "In any order. “Ravi to send the quote by Friday” becomes an action.",
+            "format": "multiline",
+            "maxLength": 20000
+          }
+        }
+      },
+      "example": {
+        "about": "Site meeting",
+        "text": "Decided to buy cement. Ravi to send the quote by Friday."
+      },
+      "uses": ["plugins/installed/meeting-mate#meeting_note"]
+    },
+    "minutes": {
+      "title": "Minutes to share",
+      "summary": "Decisions, notes and actions as a clean text.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "about": {
+            "type": "string",
+            "title": "Which meeting",
+            "description": "Its name. Left empty: the last one.",
+            "maxLength": 120,
+            "examples": ["Site meeting"]
+          }
+        }
+      },
+      "example": {},
+      "uses": ["plugins/installed/meeting-mate#meeting_notes"],
+      "phrases": [
+        "make the minutes of my last meeting",
+        "pichhli meeting ke minutes banao",
+        "पिछली मीटिंग के मिनट्स बनाओ",
+        "make the minutes of the {about} meeting ready to share",
+        "{about} meeting ke minutes bhejne ke liye banao",
+        "{about} मीटिंग के मिनट्स भेजने के लिए बनाओ"
+      ]
+    },
+    "prepare": {
+      "title": "Paper for the next meeting",
+      "summary": "What was said last time and what is still open.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "about": {
+            "type": "string",
+            "title": "About",
+            "description": "A name or a topic.",
+            "maxLength": 120,
+            "examples": ["Site meeting"]
+          }
+        }
+      },
+      "example": { "about": "Site meeting" },
+      "uses": ["plugins/installed/meeting-mate#prepare_meeting"],
+      "phrases": [
+        "prepare my next meeting about {about}",
+        "{about} wali meeting ki taiyari karao",
+        "{about} वाली मीटिंग की तैयारी कराओ"
+      ]
+    },
+    "done": {
+      "title": "An action is done",
+      "summary": "Ticks it off.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["words"],
+        "properties": {
+          "words": {
+            "type": "string",
+            "title": "Action",
+            "description": "Some words of it.",
+            "maxLength": 200,
+            "examples": ["send the quote"]
+          }
+        }
+      },
+      "example": { "words": "send the quote" },
+      "uses": ["plugins/installed/meeting-mate#action_done"]
+    },
+    "tasks": {
+      "title": "Put the actions into my tasks",
+      "summary": "One task for each open action of the meeting.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "about": {
+            "type": "string",
+            "title": "Which meeting",
+            "description": "Its name. Left empty: the last one.",
+            "maxLength": 120,
+            "examples": ["Site meeting"]
+          }
+        }
+      },
+      "example": {},
+      "uses": [
+        "plugins/installed/meeting-mate#meeting_notes",
+        "tools/productivity/task-planner#add_task"
+      ]
+    },
+    "recording": {
+      "title": "Write down a recording",
+      "summary": "Speech to text on this PC, and the actions in it.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Recording",
+            "description": "Audio or video on this PC.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["meeting.m4a"]
+          },
+          "title": {
+            "type": "string",
+            "title": "Name of the meeting",
+            "description": "Left empty: the file's name.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": { "path": "notes.txt" },
+      "timeoutMs": 600000,
+      "uses": ["plugins/installed/meeting-mate#write_down_recording"]
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "Meetings and open actions",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Meetings",
+      "action": "overview",
+      "tiles": [
+        { "label": "Meetings", "value": "count" },
+        { "label": "Minutes in all", "value": "minutes" },
+        { "label": "Open actions", "value": "openCount" },
+        { "label": "People with work", "value": "peopleCount" }
+      ]
+    },
+    {
+      "id": "act",
+      "type": "table",
+      "title": "Still to do, by person",
+      "action": "overview",
+      "source": "open",
+      "columns": [
+        { "key": "who", "label": "Who" },
+        { "key": "action", "label": "What" },
+        { "key": "due", "label": "By" },
+        { "key": "meeting", "label": "Meeting" }
+      ],
+      "empty": "Nothing is open."
+    },
+    {
+      "id": "met",
+      "type": "table",
+      "title": "Meetings",
+      "action": "overview",
+      "source": "meetings",
+      "columns": [
+        { "key": "day", "label": "Day", "format": "date" },
+        { "key": "title", "label": "Meeting" },
+        { "key": "minutes", "label": "Minutes" },
+        { "key": "openActions", "label": "Open" }
+      ],
+      "empty": "No meeting in this time. Write notes to start one."
+    },
+    { "id": "say-note", "type": "text", "title": "", "action": "note", "source": "answer" },
+    {
+      "id": "na",
+      "type": "table",
+      "title": "Actions found",
+      "action": "note",
+      "source": "actions",
+      "columns": [
+        { "key": "who", "label": "Who" },
+        { "key": "action", "label": "What" },
+        { "key": "due", "label": "By" }
+      ],
+      "empty": "No action in these notes."
+    },
+    { "id": "say-minutes", "type": "text", "title": "", "action": "minutes", "source": "answer" },
+    { "id": "mt", "type": "text", "title": "Minutes", "action": "minutes", "source": "text" },
+    { "id": "say-prepare", "type": "text", "title": "", "action": "prepare", "source": "answer" },
+    { "id": "pt", "type": "text", "title": "Last time", "action": "prepare", "source": "text" },
+    {
+      "id": "po",
+      "type": "table",
+      "title": "Still open",
+      "action": "prepare",
+      "source": "open",
+      "columns": [
+        { "key": "who", "label": "Who" },
+        { "key": "action", "label": "What" }
+      ],
+      "empty": "Nothing is open."
+    },
+    { "id": "say-done", "type": "text", "title": "", "action": "done", "source": "answer" },
+    { "id": "say-tasks", "type": "text", "title": "", "action": "tasks", "source": "answer" },
+    {
+      "id": "say-recording",
+      "type": "text",
+      "title": "",
+      "action": "recording",
+      "source": "answer"
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

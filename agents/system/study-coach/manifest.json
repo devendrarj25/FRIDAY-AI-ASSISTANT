@@ -1,0 +1,334 @@
+{
+  "schema": 2,
+  "name": "Study Coach",
+  "version": "1.0.0",
+  "summary": "Shows the cards to revise today and your weak spots, and makes study cards from a chapter you name",
+  "description": "Reads your study decks: what is due today, what you keep forgetting and your streak. From a PDF or notes file it reads the text and drafts question cards. It explains a word, makes an exam plan, or uses the study skill that fits.",
+  "category": "study",
+  "role": "Teaches, tests and plans revision",
+  "goal": "The owner knows what to revise today, or has cards made from his own chapter that name where they came from",
+  "instructions": "Weak cards first. Ask one question at a time and wait for the answer before giving it.\nTeach only from the owner's text or a named source, and name the page.\nEncourage in one short sentence; never promise a mark.",
+  "tools": [
+    "tools/knowledge/study-cards#decks",
+    "tools/knowledge/study-cards#due_today",
+    "tools/knowledge/study-cards#progress",
+    "tools/knowledge/study-cards#quiz",
+    "tools/knowledge/study-cards#make_from_text",
+    "tools/knowledge/study-cards#make_deck",
+    "tools/knowledge/study-cards#review",
+    "tools/documents/pdf-studio#page_text",
+    "tools/documents/documents#extract",
+    "tools/knowledge/knowledge#define",
+    "tools/knowledge/knowledge#summary",
+    "tools/productivity/skill-library#find",
+    "tools/productivity/skill-library#use"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Study Coach shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "chapter",
+      "use": "tools/documents/documents#extract",
+      "title": "The chapter",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "draft",
+      "use": "tools/knowledge/study-cards#make_from_text",
+      "title": "Question cards from it",
+      "args": {
+        "text": "{{steps.chapter.text}}",
+        "count": 10
+      },
+      "after": ["chapter"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "skill",
+      "use": "tools/productivity/skill-library#find",
+      "title": "The skill that fits",
+      "args": {
+        "request": "{{prompt}}",
+        "limit": 1
+      },
+      "when": [
+        "exam",
+        "pariksha",
+        "timetable",
+        "study plan",
+        "परीक्षा",
+        "टाइमटेबल",
+        "revision plan",
+        "meaning of",
+        "what is the meaning",
+        "matlab",
+        "arth",
+        "अर्थ",
+        "मतलब",
+        "notes",
+        "flashcards",
+        "essay",
+        "नोट्स"
+      ],
+      "optional": true,
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "answer",
+      "use": "tools/productivity/skill-library#use",
+      "title": "Its answer",
+      "args": {
+        "skill": "{{steps.skill.skills.0.id}}",
+        "request": "{{prompt}}"
+      },
+      "after": ["skill"],
+      "when": [
+        "exam",
+        "pariksha",
+        "timetable",
+        "study plan",
+        "परीक्षा",
+        "टाइमटेबल",
+        "revision plan",
+        "meaning of",
+        "what is the meaning",
+        "matlab",
+        "arth",
+        "अर्थ",
+        "मतलब",
+        "notes",
+        "flashcards",
+        "essay",
+        "नोट्स"
+      ],
+      "if": {
+        "all": [
+          {
+            "value": "{{input.folder}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.skill.skills}}",
+            "op": "not-empty"
+          }
+        ]
+      }
+    },
+    {
+      "id": "due",
+      "use": "tools/knowledge/study-cards#due_today",
+      "title": "Cards to revise today",
+      "args": {
+        "limit": 20
+      },
+      "unless": [
+        "exam",
+        "pariksha",
+        "timetable",
+        "study plan",
+        "परीक्षा",
+        "टाइमटेबल",
+        "revision plan",
+        "meaning of",
+        "what is the meaning",
+        "matlab",
+        "arth",
+        "अर्थ",
+        "मतलब"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "progress",
+      "use": "tools/knowledge/study-cards#progress",
+      "title": "How it is going",
+      "unless": [
+        "exam",
+        "pariksha",
+        "timetable",
+        "study plan",
+        "परीक्षा",
+        "टाइमटेबल",
+        "revision plan",
+        "meaning of",
+        "what is the meaning",
+        "matlab",
+        "arth",
+        "अर्थ",
+        "मतलब"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "chapter",
+      "path": "text",
+      "min": 40
+    },
+    {
+      "type": "has",
+      "step": "progress",
+      "path": "answer"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "study-coach",
+    "keep": 20
+  },
+  "phrases": [
+    "what should i study today",
+    "help me revise",
+    "make study cards from {file}",
+    "aaj kya padhna hai",
+    "mujhe revision karao",
+    "आज क्या पढ़ना है",
+    "मुझे रिवीजन कराओ",
+    "{file} se study cards banao",
+    "{file} से स्टडी कार्ड बनाओ"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/study-desk"],
+  "replaces": ["agents/system/study-desk"],
+  "evals": [
+    {
+      "name": "what to revise",
+      "prompt": "what should i study today",
+      "answers": {
+        "tools/knowledge/study-cards#due_today": {
+          "value": {
+            "count": 2,
+            "answer": "2 cards due"
+          }
+        },
+        "tools/knowledge/study-cards#progress": {
+          "value": {
+            "answer": "Weak: unit of force"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/knowledge/study-cards#due_today", "tools/knowledge/study-cards#progress"],
+        "says": ["2 cards due", "unit of force"]
+      }
+    },
+    {
+      "name": "cards from a chapter",
+      "prompt": "make study cards from D:\\books\\force.pdf",
+      "answers": {
+        "tools/documents/documents#extract": {
+          "value": {
+            "text": "Force is mass times acceleration. The unit of force is the newton."
+          }
+        },
+        "tools/knowledge/study-cards#make_from_text": {
+          "value": {
+            "count": 2,
+            "summary": "2 cards drafted"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/knowledge/study-cards#make_from_text"],
+        "never": ["tools/knowledge/study-cards#due_today"],
+        "says": ["2 cards drafted"]
+      }
+    },
+    {
+      "name": "a scan without text is said",
+      "prompt": "make study cards from D:\\books\\scan.pdf",
+      "answers": {
+        "tools/documents/documents#extract": {
+          "value": {
+            "text": ""
+          }
+        },
+        "tools/knowledge/study-cards#make_from_text": {
+          "ok": false,
+          "error": "no text was given"
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["no text"]
+      }
+    },
+    {
+      "name": "an exam plan",
+      "prompt": "study plan for my exam on 6 subjects",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "study-tools"
+              }
+            ]
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "answer": "Day 1: Physics"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/skill-library#use"],
+        "never": ["tools/knowledge/study-cards#due_today"],
+        "says": ["Physics"]
+      }
+    },
+    {
+      "name": "no deck yet",
+      "prompt": "aaj kya padhna hai",
+      "answers": {
+        "tools/knowledge/study-cards#due_today": {
+          "value": {
+            "count": 0,
+            "answer": "No card is due."
+          }
+        },
+        "tools/knowledge/study-cards#progress": {
+          "value": {
+            "answer": "0 cards"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "says": ["No card is due"]
+      }
+    }
+  ]
+}

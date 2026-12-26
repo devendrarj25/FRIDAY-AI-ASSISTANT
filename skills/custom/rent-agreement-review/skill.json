@@ -1,0 +1,117 @@
+{
+  "id": "rent-agreement-review",
+  "kind": "instructions",
+  "name": "Rent agreement review",
+  "summary": "Reviews an Indian rent or leave and licence agreement before signing.",
+  "category": "law",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["agreement", "rent", "deposit", "depositMonths", "months", "risePercent", "brokerage"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/review.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "agreement": {
+        "type": "string",
+        "description": "Text of the agreement"
+      },
+      "rent": {
+        "type": "number",
+        "description": "Monthly rent",
+        "minimum": 0
+      },
+      "deposit": {
+        "type": "number",
+        "description": "Deposit in rupees",
+        "minimum": 0
+      },
+      "depositMonths": {
+        "type": "number",
+        "description": "Deposit in months of rent",
+        "minimum": 0
+      },
+      "months": {
+        "type": "number",
+        "description": "Length in months",
+        "minimum": 0
+      },
+      "risePercent": {
+        "type": "number",
+        "description": "Yearly rise in percent",
+        "minimum": 0
+      },
+      "brokerage": {
+        "type": "number",
+        "description": "Brokerage",
+        "minimum": 0
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "rent": 22000,
+        "depositMonths": 3,
+        "brokerage": 22000,
+        "months": 11
+      },
+      "expect": {
+        "moveIn": 110000,
+        "rentOverTerm": 242000,
+        "deposit": 66000
+      }
+    }
+  ],
+  "phrases": [
+    "review my rent agreement",
+    "rent agreement dekho",
+    "किराया एग्रीमेंट देखो",
+    "check this lease before i sign",
+    "kiraye ka agreement check karo",
+    "किराये का एग्रीमेंट चेक करो",
+    "is a deposit of {amount} okay for rent",
+    "flat kiraye pe lene se pehle kya puchu",
+    "फ्लैट किराये पर लेने से पहले क्या पूछूँ",
+    "questions to ask before renting a flat"
+  ],
+  "triggers": [
+    "rent agreement",
+    "rental agreement",
+    "lease agreement",
+    "leave and licence",
+    "kiraya agreement",
+    "kiraye ka agreement",
+    "lock-in period",
+    "किराया एग्रीमेंट"
+  ],
+  "aliases": ["skills/custom/law-lease-questions"],
+  "replaces": ["skills/custom/law-lease-questions"],
+  "parts": [
+    {
+      "id": "law-lease-questions",
+      "name": "Rental question list"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "agreement with 'enter at any time'",
+      "expect": ["red with the quote", "asks for 24 hours"]
+    },
+    {
+      "ask": "22000 rent, 3 months deposit",
+      "expect": ["1.1 lakh with broker", "two months where the act holds"]
+    },
+    {
+      "ask": "rent agreement dekho",
+      "expect": ["asks for the text"]
+    }
+  ],
+  "description": "Reviews an Indian rent or leave and licence agreement before signing. Checks fifteen points such as deposit, lock-in, notice, rent rise and repairs, quotes each clause, names what is missing and drafts the change to ask for. Use for rent agreement check, kiraya agreement, lease review, deposit, lock-in, questions before renting.",
+  "allowedTools": ["tools/documents/documents#pdf_text", "tools/documents/documents#docx_text"]
+}

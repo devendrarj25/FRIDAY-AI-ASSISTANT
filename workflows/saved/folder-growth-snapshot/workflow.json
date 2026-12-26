@@ -1,49 +1,152 @@
 {
+  "schema": 2,
   "id": "folder-growth-snapshot",
-  "name": "Folder growth snapshot",
-  "version": "1.0.0",
-  "description": "Snapshot folder growth, documents folder size, disk space, hotspots.",
+  "name": "Folder growth",
+  "version": "2.0.0",
+  "summary": "How big the folders are now against the last look, so you see what grows before the drive is full.",
+  "description": "How big the folders are now against the last look, so you see what grows before the drive is full.",
   "category": "files",
-  "risk": "safe",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "weekly",
   "author": "FRIDAY library",
+  "keywords": ["folder growth", "folder sizes"],
+  "phrases": [
+    "which folder grew since last time",
+    "compare my folder sizes with last week",
+    "what is growing on my drive",
+    "kaun sa folder bada ho raha hai",
+    "folder size pichhli baar se kitna badha",
+    "drive pe kya badh raha hai",
+    "पिछली बार से कौन सा फोल्डर बढ़ा",
+    "फोल्डर का साइज पिछली बार से कितना बढ़ा",
+    "ड्राइव पर क्या बढ़ रहा है"
+  ],
+  "aliases": ["workflows/saved/browser-profile-size"],
+  "example": "documents: 12.4 GB, 1.1 GB more than last week.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "Folder to watch",
+      "type": "folder",
+      "default": "documents",
+      "required": true
+    },
+    {
+      "name": "limit",
+      "label": "Speak up when it grew by more than (MB)",
+      "type": "number",
+      "default": 500,
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every sunday 10am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Snapshot folder growth",
-      "kind": "agent",
-      "ref": "agents/core/folder-growth-snapshot",
+      "id": "size",
+      "label": "Its size now",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "folder_sizes",
+      "args": {
+        "path": "{{input.folder}}",
+        "depth": 1,
+        "top": 10
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "first",
+      "label": "Is this the first look?",
+      "kind": "branch",
+      "if": {
+        "value": "{{last.size.totalBytes}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "start",
+          "label": "Keep it",
+          "kind": "notify",
+          "title": "{{input.folder}}: {{steps.size.total}}",
+          "text": "This is the first look. From now on you hear what grew.",
+          "ref": "notify",
+          "risk": "safe"
+        },
+        {
+          "id": "kept",
+          "label": "Kept",
+          "kind": "stop",
+          "message": "The size is kept to compare with.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
     },
     {
-      "id": "s2",
-      "label": "Documents folder size",
-      "kind": "agent",
-      "ref": "agents/core/documents-folder-size",
-      "risk": "safe"
+      "id": "grew",
+      "label": "What it grew by",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "round(({{steps.size.totalBytes}} - {{last.size.totalBytes}}) / 1048576)"
+      },
+      "risk": "safe",
+      "onError": "stop"
     },
     {
-      "id": "s3",
-      "label": "Watch disk space",
-      "kind": "agent",
-      "ref": "agents/core/disk-space-watcher",
+      "id": "much",
+      "label": "Is that much?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.grew.value}}",
+        "op": "greater",
+        "than": "{{input.limit}}"
+      },
+      "then": [
+        {
+          "id": "tell",
+          "label": "Say it",
+          "kind": "notify",
+          "title": "{{input.folder}} grew by {{steps.grew.value}} MB",
+          "text": "Now {{steps.size.total}}, before {{last.size.total}}. Biggest inside: {{steps.size.folders.0.path || \"no folder\"}} {{steps.size.folders.0.size}}.",
+          "level": "warn",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "quiet",
+          "label": "Little change",
+          "kind": "stop",
+          "message": "{{input.folder}} changed by {{steps.grew.value}} MB: {{steps.size.total}}.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
-    },
+    }
+  ],
+  "onFail": [
     {
-      "id": "s4",
-      "label": "Walk disk hotspots",
-      "kind": "agent",
-      "ref": "agents/core/disk-hotspot-walker",
-      "risk": "safe"
-    },
-    {
-      "id": "s5",
-      "label": "Keep the growth note local",
-      "kind": "note",
-      "ref": "folder-growth",
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Folder growth did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

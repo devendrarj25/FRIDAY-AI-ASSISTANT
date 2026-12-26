@@ -15951,7 +15951,8 @@ async function applyCapabilityToggle(key, enabled) {
 }
 
 ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
-  const key = String(id || "");
+  // An old id is the item that took it over: the question, the switch and the notice are about that one.
+  const key = capabilityIndex.currentId(capabilityRoots(), String(id || ""));
   if (enabled && key.startsWith("plugins/")) {
     const allowed = await confirmPluginGrant(key);
     if (!allowed.ok) return { id: key, enabled: false, ...allowed };
@@ -15991,7 +15992,10 @@ ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
       // `enabled: null` or `reset: true` removes the switch (a toolkit's reset clears its action switches too), so
       // the item follows its defaults again: the safe direction, open to any caller.
       const reset = change.reset === true || change.enabled === null;
-      const entry = { id: change.id, enabled: reset ? null : change.enabled === true };
+      const entry = {
+        id: capabilityIndex.currentId(capabilityRoots(), change.id),
+        enabled: reset ? null : change.enabled === true,
+      };
       if (change.reset === true) entry.reset = true;
       if (!reset && trusted && change.explicit === true) entry.explicit = true;
       return entry;
@@ -16005,8 +16009,13 @@ ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
     };
   // The switch of one plugin asks what the plugin wants, as its own channel does. A bulk switch does not ask: such a plugin
   // stays silent until the owner allows it on its page.
-  const [only] = list;
-  if (list.length === 1 && only.enabled === true && only.id.startsWith("plugins/")) {
+  // Several old ids of one plugin are that one plugin.
+  const only = list.at(-1);
+  if (
+    new Set(list.map((change) => change.id)).size === 1 &&
+    only.enabled === true &&
+    only.id.startsWith("plugins/")
+  ) {
     const allowed = await confirmPluginGrant(only.id);
     if (!allowed.ok) return { ...allowed, applied: [], refused: [] };
   }
@@ -18450,7 +18459,11 @@ ipcMain.handle("toolpacks:runs-clear", (e) => {
   // Only FRIDAY's own window (after its confirmation) may clear the journal.
   if (!fromMainWindow(e))
     return { ok: false, error: "Only the Tools page can clear the run history." };
-  return fridayTools.clearRuns(getWorkspaceRoot());
+  const cleared = fridayTools.clearRuns(getWorkspaceRoot());
+  // The kept runs of the workflows are history too; one that still runs or waits stays.
+  return cleared.ok
+    ? { ...cleared, workflowRuns: workflowRuns.clear(getWorkspaceRoot()) }
+    : cleared;
 });
 ipcMain.handle("toolpacks:jobs", () => {
   wireToolkitJobs();
@@ -18828,11 +18841,44 @@ const moduleTrigger = (options) =>
   ["chat", "voice", "page", "schedule", "event", "agent", "workflow"].includes(options?.trigger)
     ? options.trigger
     : "page";
+const moduleTools = lazyModule(() => require("./module-tools.cjs"));
+/**
+ * The run of a module with what it may ask of FRIDAY's own tools (electron/module-tools.cjs): each call it names in its
+ * manifest goes through the same gate as any other, on its own tier. A plugin that ships off and was never touched still
+ * opens its own book for a module the owner uses; one he switched off stays off.
+ */
+function moduleRunner(id) {
+  const roots = capabilityRoots();
+  const item = fridayModules.find(roots, String(id || ""));
+  const switches = capabilityIndex.readStateFile(roots.workspaceRoot);
+  return moduleTools.withTools({
+    runPack: require("./tool-lifecycle.cjs").runPack,
+    added: item?.origin === "workspace",
+    describe: (tool, args) => {
+      const call = resolveCatalogAction(roots, tool, args);
+      return call && !call.error ? call : null;
+    },
+    call: (tool, args) =>
+      invokeCatalogTool(tool, args, {
+        via: item?.id || null,
+        allowDisabled:
+          item?.origin === "app" &&
+          tool.startsWith("plugins/installed/") &&
+          switches.readable !== false &&
+          switches.value[tool.split("#")[0]] !== false,
+      }),
+  });
+}
 ipcMain.handle("modules:invoke", async (e, id, input, options) =>
   fridayModules.invoke(
     capabilityRoots(),
     String(id || ""),
-    input && typeof input === "object" ? input : {},
+    // A module that was merged into another still answers to its old id, with its old parameters.
+    moduleTools.oldInput(
+      fridayModules.find(capabilityRoots(), String(id || "")),
+      id,
+      input && typeof input === "object" ? input : {},
+    ),
     {
       allowDisabled:
         Boolean(options && options.allowDisabled) || workflowCovers(options, "module", id),
@@ -18841,11 +18887,19 @@ ipcMain.handle("modules:invoke", async (e, id, input, options) =>
       folders: await moduleFolders(),
       record: recordCatalogRun,
       // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
+      // An action that changes nothing by itself and only asks FRIDAY's tools to is asked about once, by the tool, with
+      // exactly what the tool will do.
       approve: ({ item, action, args }) =>
-        gateToolCall(`${item.id}#${action.name}`, action.risk, args, {
-          policyKeys: [item.id],
-          prompt: `Let the module “${item.title}” do “${action.title}”?`,
-        }),
+        gateToolCall(
+          `${item.id}#${action.name}`,
+          moduleTools.onlyAsksTools(item, action) ? "safe" : action.risk,
+          args,
+          {
+            policyKeys: [item.id],
+            prompt: `Let the module “${item.title}” do “${action.title}”?`,
+          },
+        ),
+      runPack: moduleRunner(id),
     },
   ),
 );

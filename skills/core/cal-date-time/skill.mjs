@@ -4,6 +4,81 @@
 // It holds 5 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Numbers and units said in Hindi or Hinglish, in the words the tools below read. */
+const units = (text) =>
+  text
+    .replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)))
+    .replace(/(\d)\s*(?:लाख)/g, "$1 lakh")
+    .replace(/(\d)\s*(?:करोड़|करोड़)/g, "$1 crore")
+    .replace(/(\d)\s*(?:हज़ार|हज़ार|हजार|hazaa?r|hajaa?r)(?![a-z])/gi, "$1 thousand")
+    .replace(/(\d)\s*(?:प्रतिशत|फ़ीसदी|फीसदी|pratishat|feesadi)/gi, "$1%")
+    .replace(/(\d)\s*(?:सालों|साल|वर्षों|वर्ष|saal|varsh)(?![a-z])/gi, "$1 years")
+    .replace(/(\d)\s*(?:महीनों|महीने|महीना|माह|mahine|mahina|maheene)(?![a-z])/gi, "$1 months")
+    .replace(/(\d)\s*(?:दिनों|दिन|din)(?![a-z])/gi, "$1 days")
+    .replace(/(\d)\s*(?:घंटे|घंटा|ghante|ghanta)(?![a-z])/gi, "$1 hours")
+    .replace(/(\d)\s*(?:मिनट|minat)(?![a-z])/gi, "$1 minutes")
+    .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
+    .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
+    .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
+const MONTH_NAMES = [
+  "jan|जनवरी|january",
+  "feb|फरवरी|फ़रवरी|february|farvari",
+  "mar|मार्च|march",
+  "apr|अप्रैल|april",
+  "may|मई|mai",
+  "jun|जून|june",
+  "jul|जुलाई|july|julai",
+  "aug|अगस्त|august|agast",
+  "sep|sept|सितंबर|सितम्बर|september|sitambar",
+  "oct|अक्टूबर|october|aktubar",
+  "nov|नवंबर|नवम्बर|november",
+  "dec|दिसंबर|दिसम्बर|december",
+];
+const DATE_WORDS = new RegExp(
+  `(?<![\\d-])(\\d{1,2})(?:st|nd|rd|th)?[ -](${MONTH_NAMES.join("|")})(?![\\p{L}\\p{M}])(?:[ ,-]+(\\d{4}))?`,
+  "giu",
+);
+const two = (value) => String(value).padStart(2, "0");
+/** Dates in words ("1 jan", "15 अगस्त 2027") as day-month-year, and the Hindi ways of asking. */
+function heard(text) {
+  const now = new Date();
+  const year = now.getFullYear();
+  const today = `${year}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+  let dates = 0;
+  const count = [...text.matchAll(DATE_WORDS)].length;
+  const line = units(text.replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit))))
+    .replace(DATE_WORDS, (_, day, name, said) => {
+      const month =
+        MONTH_NAMES.findIndex((names) => names.split("|").includes(name.toLowerCase())) + 1;
+      dates += 1;
+      // A single day without a year is the coming one; of two the first is this year's.
+      const own = `${year}-${two(month)}-${two(day)}`;
+      return `${two(day)}-${two(month)}-${said ?? (count === 1 && own < today && !/born|janm|जन्म|umar|umr|उम्र/i.test(text) ? year + 1 : year)}`;
+    })
+    .replace(/\b(?:aaj|आज|today)\b|आज/gi, today);
+  const DAY = "(\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{4}|\\d{4}-\\d{2}-\\d{2})";
+  return line
+    .replace(
+      new RegExp(
+        `${DAY}\\s*(?:se|से|to|and|-|aur|और)\\s*(?:lekar\\s*)?${DAY}(?:\\s*(?:tak|तक|ke beech|के बीच))?`,
+        "i",
+      ),
+      " between $1 and $2 ",
+    )
+    .replace(
+      new RegExp(`${DAY}\\s*(?:tak|तक|me|mein|में|ko|को)?\\s*(?=.*(?:kitne|कितने))`, "i"),
+      (all, day) => (/between/.test(line) || dates > 1 ? all : `until ${day} `),
+    )
+    .replace(
+      new RegExp(`${DAY}\\s*(?:se|से|ke|के)?\\s*(\\d+) (days|months|years)\\s*(?:baad|बाद)`, "i"),
+      "$2 $3 after $1",
+    )
+    .replace(
+      new RegExp(`${DAY}\\s*(?:se|से|ke|के)?\\s*(\\d+) (days|months|years)\\s*(?:pehle|पहले)`, "i"),
+      "$2 $3 before $1",
+    );
+}
+
 const PARTS = [
   {
     id: "ops-date-calc",
@@ -65,7 +140,7 @@ const PARTS = [
           ? parseDate(input.today)
           : (() => {
               const n = new Date();
-              return mk(n.getUTCFullYear(), n.getUTCMonth() + 1, n.getUTCDate());
+              return mk(n.getFullYear(), n.getMonth() + 1, n.getDate());
             })();
         const start =
           parseDate(input?.start ?? input?.date ?? input?.birthdate) ?? dates[0] ?? null;
@@ -152,6 +227,7 @@ const PARTS = [
   },
   {
     id: "ops-workdays",
+    lead: /working days?|work ?days?|business days?|office days?|kaam ke din|kaam ke kitne din|karya ?divas|काम के दिन|कार्य ?दिवस|कामकाजी/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: ops-workdays
@@ -288,7 +364,8 @@ const PARTS = [
   },
   {
     id: "cal-age-calc",
-    gate: /\b(age|born|birth|birthday|dob|janm|umar|old)\b/,
+    lead: /\b(?:age|born|birth|birthday|dob|janm|janam|umar|umr|how old)\b|उम्र|आयु|जन्म/,
+    gate: /\b(age|born|birth|birthday|dob|janm|janam|umar|umr|old)\b|उम्र|आयु|जन्म/,
     run: (() => {
       // FRIDAY · skill: cal-age-calc
       // Runs inside the sandbox harness, which calls run(input). Deterministic, offline, no network.
@@ -399,6 +476,7 @@ const PARTS = [
   },
   {
     id: "ops-timestamp",
+    lead: /unix|epoch|timestamp/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: ops-timestamp
@@ -491,6 +569,7 @@ const PARTS = [
   },
   {
     id: "ops-time-zone",
+    lead: /time ?zone|\d\s*(?:am|pm|baje)?\s*(?:ist|gmt|utc|pst|est|cet|jst)\b/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: ops-time-zone
@@ -712,12 +791,123 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "trv-timezone-span",
+    only: true,
+    lead: /(?:time (?:difference|gap|now)|hours? (?:ahead|behind)|utc offset).*(?:[a-z]{3})|kitne ghante (?:aage|peeche)|samay ka antar|time ka (?:antar|fark)|समय का (?:अंतर|फर्क)|समय में (?:अंतर|फर्क)/,
+    async run(input) {
+      const ZONES = {
+        utc: "UTC",
+        london: "Europe/London",
+        uk: "Europe/London",
+        paris: "Europe/Paris",
+        berlin: "Europe/Berlin",
+        germany: "Europe/Berlin",
+        dubai: "Asia/Dubai",
+        uae: "Asia/Dubai",
+        delhi: "Asia/Kolkata",
+        mumbai: "Asia/Kolkata",
+        india: "Asia/Kolkata",
+        kathmandu: "Asia/Kathmandu",
+        nepal: "Asia/Kathmandu",
+        dhaka: "Asia/Dhaka",
+        singapore: "Asia/Singapore",
+        "hong kong": "Asia/Hong_Kong",
+        tokyo: "Asia/Tokyo",
+        japan: "Asia/Tokyo",
+        sydney: "Australia/Sydney",
+        melbourne: "Australia/Melbourne",
+        "new york": "America/New_York",
+        chicago: "America/Chicago",
+        denver: "America/Denver",
+        "los angeles": "America/Los_Angeles",
+        california: "America/Los_Angeles",
+        "san francisco": "America/Los_Angeles",
+        toronto: "America/Toronto",
+        moscow: "Europe/Moscow",
+        riyadh: "Asia/Riyadh",
+        doha: "Asia/Qatar",
+        bangkok: "Asia/Bangkok",
+        colombo: "Asia/Colombo",
+      };
+      const SAID = [
+        [/लंदन/g, "london"],
+        [/दुबई/g, "dubai"],
+        [/सिंगापुर/g, "singapore"],
+        [/न्यूयॉर्क|न्यू यॉर्क/g, "new york"],
+        [/टोक्यो/g, "tokyo"],
+        [/जापान/g, "japan"],
+        [/सिडनी/g, "sydney"],
+        [/पेरिस/g, "paris"],
+        [/जर्मनी/g, "germany"],
+        [/टोरंटो/g, "toronto"],
+        [/नेपाल/g, "nepal"],
+        [/मॉस्को/g, "moscow"],
+        [/बैंकॉक/g, "bangkok"],
+        [/भारत|इंडिया/g, "india"],
+        [/दिल्ली/g, "delhi"],
+      ];
+      const said = SAID.reduce(
+        (line, [hindi, city]) => line.replace(hindi, city),
+        String(input.text ?? input.prompt ?? "")
+          .normalize("NFC")
+          .toLowerCase(),
+      );
+      const wanted = Object.keys(ZONES).filter((name) => new RegExp(`\\b${name}\\b`).test(said));
+      if (!wanted.length)
+        return {
+          ok: false,
+          needsInput: ["text"],
+          error: "Which cities? I know the big ones, like London, Dubai, Singapore and New York.",
+        };
+      const day = /^\d{4}-\d{2}-\d{2}/.exec(String(input.date ?? input.today ?? ""))?.[0];
+      const at = day ? new Date(`${day}T12:00:00Z`) : new Date();
+      const offset = (zone) => {
+        const part = new Intl.DateTimeFormat("en-GB", {
+          timeZone: zone,
+          timeZoneName: "longOffset",
+        })
+          .formatToParts(at)
+          .find((one) => one.type === "timeZoneName").value;
+        const match = /([+-])(\d{2}):(\d{2})/.exec(part);
+        return match ? (match[1] === "-" ? -1 : 1) * (+match[2] + +match[3] / 60) : 0;
+      };
+      const home = offset("Asia/Kolkata");
+      const rows = wanted.map((place) => ({
+        place,
+        utcOffsetHours: offset(ZONES[place]),
+        fromIndia: offset(ZONES[place]) - home,
+      }));
+      const title = (text) =>
+        text
+          .replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
+          .replace(/^U(k|tc|ae)$/i, (word) => word.toUpperCase());
+      return {
+        ok: true,
+        answer: `${rows.map((row) => `${title(row.place)} is ${row.fromIndia === 0 ? "on Indian time" : `${Math.abs(row.fromIndia)} hours ${row.fromIndia > 0 ? "ahead of" : "behind"} India`} (UTC${row.utcOffsetHours < 0 ? "" : "+"}${row.utcOffsetHours})`).join("; ")}. Summer time on ${at.toISOString().slice(0, 10)} is counted in.`,
+        on: at.toISOString().slice(0, 10),
+        rows,
+      };
+    },
+  },
 ];
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "cal-age-calc": ["dob"],
+  "ops-workdays": ["start"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
 const PLAIN = new Set(["prompt", "text", "previous"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(said.normalize("NFC")) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -727,10 +917,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -739,6 +938,11 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };

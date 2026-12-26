@@ -1,0 +1,276 @@
+{
+  "schema": 2,
+  "id": "document-expiry",
+  "name": "Warranty and document expiry",
+  "version": "2.0.0",
+  "summary": "Finds the end dates you told FRIDAY (passport, licence, PUC, insurance, warranty) and sets a reminder 30 days before each.",
+  "description": "Finds the end dates you told FRIDAY (passport, licence, PUC, insurance, warranty) and sets a reminder 30 days before each.",
+  "category": "home",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["document expiry", "warranty", "passport expiry", "puc"],
+  "phrases": [
+    "which of my documents expire soon",
+    "check warranty and document expiry",
+    "is my passport or insurance expiring",
+    "kaun se document expire hone wale hain",
+    "warranty aur document ki expiry check karo",
+    "puc aur insurance kab khatam ho raha hai",
+    "कौन से दस्तावेज़ एक्सपायर होने वाले हैं",
+    "वारंटी और दस्तावेज़ की एक्सपायरी देखो",
+    "पीयूसी और बीमा कब खत्म हो रहा है"
+  ],
+  "aliases": ["workflows/saved/contract-filename-scan"],
+  "example": "Car insurance ends 2027-02-10: reminder on 2027-01-11.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 1st at 10am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "notes",
+      "label": "Your notes about end dates",
+      "kind": "tool",
+      "ref": "tools/productivity/notes-memory",
+      "action": "recall",
+      "args": {
+        "query": "expires expiry valid till warranty insurance passport licence PUC",
+        "limit": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "bills",
+      "label": "Renewals you noted",
+      "kind": "plugin",
+      "ref": "plugins/installed/bill-radar",
+      "action": "bills_due",
+      "args": {
+        "days": 60
+      },
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "reminders",
+      "label": "Reminders that are set",
+      "kind": "tool",
+      "ref": "tools/time/reminders",
+      "action": "list",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Is anything known?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.notes.answer || steps.notes.text}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.notes.count}}",
+            "op": "at-most",
+            "than": 0
+          },
+          {
+            "value": "{{steps.bills.bills}}",
+            "op": "empty"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "ask",
+          "label": "Nothing is known",
+          "kind": "stop",
+          "message": "I know no end date yet. Tell me one, for example: remember my passport expires on 2027-05-14.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "dates",
+      "label": "Find the dates",
+      "kind": "brain",
+      "prompt": "List each document, policy or warranty in the data that ends within the next 120 days after {{now.date}} and has a full date. For each give an object with \"what\" and \"date\" (YYYY-MM-DD). Give an empty list when there is none. Never guess a date.",
+      "data": "Today: {{now.date}}\nNotes: {{steps.notes}}\nRenewals: {{steps.bills.answer || \"none\"}}\nReminders already set: {{steps.reminders}}",
+      "private": true,
+      "output": {
+        "summary": "text",
+        "items": "list"
+      },
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show them",
+      "kind": "notify",
+      "title": "What ends soon",
+      "text": "{{steps.dates.summary}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "some",
+      "label": "Is there a date to remind of?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.dates.items}}",
+        "op": "not-empty"
+      },
+      "then": [
+        {
+          "id": "ok",
+          "label": "Set reminders",
+          "kind": "ask",
+          "question": "Set a reminder 30 days before each of the {{steps.dates.items.length}} dates?",
+          "ref": "ask",
+          "risk": "safe"
+        },
+        {
+          "id": "yes",
+          "label": "Did you say yes?",
+          "kind": "branch",
+          "if": {
+            "value": "{{steps.ok.answer}}",
+            "op": "yes"
+          },
+          "then": [
+            {
+              "id": "each",
+              "label": "Each date",
+              "kind": "for-each",
+              "items": "{{steps.dates.items}}",
+              "steps": [
+                {
+                  "id": "early",
+                  "label": "30 days before",
+                  "kind": "tool",
+                  "ref": "tools/math/calc-time",
+                  "action": "date",
+                  "args": {
+                    "op": "add_days",
+                    "text": "{{item.date}}",
+                    "days": -30
+                  },
+                  "risk": "safe"
+                },
+                {
+                  "id": "left",
+                  "label": "Days until then",
+                  "kind": "tool",
+                  "ref": "tools/math/calc-time",
+                  "action": "between",
+                  "args": {
+                    "from": "{{now.date}}",
+                    "to": "{{steps.early.day}}"
+                  },
+                  "risk": "safe"
+                },
+                {
+                  "id": "add",
+                  "label": "Set the reminder",
+                  "kind": "tool",
+                  "ref": "tools/time/reminders",
+                  "action": "add",
+                  "args": {
+                    "text": "{{item.what}} ends on {{item.date}}",
+                    "dueAt": "{{steps.early.day}}T10:00"
+                  },
+                  "risk": "write",
+                  "if": {
+                    "all": [
+                      {
+                        "value": "{{steps.left.backwards}}",
+                        "op": "no"
+                      },
+                      {
+                        "value": "{{steps.left.days}}",
+                        "op": "greater",
+                        "than": 0
+                      }
+                    ]
+                  },
+                  "undo": "Remove the reminder.",
+                  "undoStep": {
+                    "ref": "tools/time/reminders",
+                    "action": "remove",
+                    "args": {
+                      "id": "{{result.item.id}}"
+                    }
+                  }
+                },
+                {
+                  "id": "soon",
+                  "label": "Less than 30 days: remind tomorrow",
+                  "kind": "tool",
+                  "ref": "tools/time/reminders",
+                  "action": "add",
+                  "args": {
+                    "text": "{{item.what}} ends on {{item.date}}",
+                    "dueAt": "{{now.tomorrow}}T10:00"
+                  },
+                  "risk": "write",
+                  "if": {
+                    "any": [
+                      {
+                        "value": "{{steps.left.backwards}}",
+                        "op": "yes"
+                      },
+                      {
+                        "value": "{{steps.left.days}}",
+                        "op": "at-most",
+                        "than": 0
+                      }
+                    ]
+                  },
+                  "undo": "Remove the reminder.",
+                  "undoStep": {
+                    "ref": "tools/time/reminders",
+                    "action": "remove",
+                    "args": {
+                      "id": "{{result.item.id}}"
+                    }
+                  }
+                }
+              ],
+              "ref": "for-each",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Warranty and document expiry did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

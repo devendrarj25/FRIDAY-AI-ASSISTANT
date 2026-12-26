@@ -51,7 +51,7 @@ afterEach(() => {
 
 const ROOT = path.resolve(__dirname, "../..");
 const WORKFLOW_DIR = path.join(ROOT, "workflows", "saved", "morning-briefing");
-const SKILL_DIR = path.join(ROOT, "skills", "custom", "wrt-headlines");
+const SKILL_DIR = path.join(ROOT, "skills", "custom", "writing-coach");
 
 describe("workflow-pack heal and workflows-only prepare", () => {
   it("heals an incomplete workflow into workflow.json shape, still disabled", () => {
@@ -93,7 +93,7 @@ describe("workflow-pack heal and workflows-only prepare", () => {
 
   it("refuses a skill folder on the Workflows importer", () => {
     const dir = temp();
-    fs.cpSync(SKILL_DIR, path.join(dir, "wrt-headlines"), { recursive: true });
+    fs.cpSync(SKILL_DIR, path.join(dir, "writing-coach"), { recursive: true });
     const collected = workflowPack.collectWorkflowPacksFromDir(dir);
     expect(collected.nonWorkflowKinds).toContain("skills");
     const prepared = workflowPack.prepareWorkflowsOnly(collected.packs, {

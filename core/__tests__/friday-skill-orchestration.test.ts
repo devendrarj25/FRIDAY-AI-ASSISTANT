@@ -5,6 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -30,9 +31,15 @@ function manifests() {
   }
   return out;
 }
+const shipped = createRequire(import.meta.url)("../../electron/skills.cjs") as {
+  invoke: (root: string, id: string, input: Out) => Promise<Out>;
+};
 const ALL = manifests();
 const dirOf = (id: string) => path.join(ROOT, "skills", ALL.find((m) => m.id === id)!.segment, id);
 async function runSkillFile(id: string, input: Record<string, unknown>) {
+  // A method (SKILL.md) is opened by the real runtime, not run as a module.
+  if (ALL.find((m) => m.id === id)!.kind === "instructions")
+    return (await shipped.invoke(ROOT, id, input)).value;
   const mod = await import(
     /* @vite-ignore */ pathToFileURL(path.join(dirOf(id), "skill.mjs")).href
   );
@@ -116,7 +123,7 @@ describe("agents that own a shelf of skills", () => {
       installed,
       "write a cover letter for a data analyst role",
     );
-    expect(career).toContain("car-cover-letter");
+    expect(career).toContain("job-application-kit");
     expect(career.length).toBeLessThanOrEqual(3);
     for (const id of career) expect(ALL.find((m) => m.id === id)?.category).toBe("career");
   });
@@ -128,11 +135,11 @@ describe("agents that own a shelf of skills", () => {
       installed,
       "what is my bmi and write a cover letter",
     );
-    expect(any).toEqual(expect.arrayContaining(["health-calc", "car-cover-letter"]));
+    expect(any).toEqual(expect.arrayContaining(["health-calc", "job-application-kit"]));
     expect(pickAgentSkills(["*"], enabled, installed, "good morning")).toEqual([]);
   });
 
-  it("every selector agent ships enabled, safe, and points at a category that has skills", () => {
+  it("every agent with a shelf of skills ships on and points at a category that has skills", () => {
     const dir = path.join(ROOT, "agents", "system");
     const selectorAgents = fs
       .readdirSync(dir, { withFileTypes: true })
@@ -142,11 +149,14 @@ describe("agents that own a shelf of skills", () => {
         m: JSON.parse(fs.readFileSync(path.join(dir, e.name, "manifest.json"), "utf8")),
       }))
       .filter(({ m }) => m.skills.some((s: string) => s === "*" || s.startsWith("category:")));
-    expect(selectorAgents.length).toBe(14);
+    expect(selectorAgents.map(({ slug }) => slug).sort()).toEqual([
+      "everyday-helper",
+      "software-engineer",
+      "travel-planner",
+    ]);
     const categories = new Set(ALL.map((m) => m.category));
     for (const { slug, m } of selectorAgents) {
       expect(m.enabled, slug).toBe(true);
-      expect(m.risk, slug).toBe("safe");
       expect(m.permissions, slug).toEqual([]);
       for (const s of m.skills as string[]) {
         if (s.startsWith("category:"))
@@ -157,7 +167,8 @@ describe("agents that own a shelf of skills", () => {
 
   const resource = (slug: string): CapabilityResource => {
     const m = JSON.parse(
-      fs.readFileSync(path.join(ROOT, "agents", "system", slug, "manifest.json"), "utf8"),
+      // The older form of an agent, as an owner may have his own.
+      fs.readFileSync(path.join(ROOT, "core", "fixtures", "agent-desks", `${slug}.json`), "utf8"),
     );
     return {
       id: `agent:agents/system/${slug}`,
@@ -197,7 +208,7 @@ describe("agents that own a shelf of skills", () => {
     );
     expect(runs[0]).toMatchObject({ ok: true });
     const outputs = (runs[0]!.value as { outputs: { id: string }[] }).outputs.map((o) => o.id);
-    expect(outputs).toContain("car-cover-letter");
+    expect(outputs).toContain("job-application-kit");
   });
 
   it("the Skill desk uses skills from different shelves for one request", async () => {

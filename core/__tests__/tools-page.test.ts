@@ -475,6 +475,18 @@ describe("tool-model planning rules", () => {
     expect(builtinPlan("tools/nope/missing", views)).toBeNull();
     expect(builtinPlan("tools/filesystem/files#nope", views)).toBeNull();
     expect(builtinPlan("tools/filesystem/files", undefined)).toBeNull();
+    // An entry may name an item of any kind, also by the id it had before.
+    const [first] = views;
+    const skill = {
+      ...first!,
+      id: "skills/custom/big",
+      aliases: ["skills/custom/small"],
+      actions: [{ ...first!.actions[0]!, key: "skills/custom/big", enabled: false }],
+    } as ToolkitView;
+    for (const target of ["skills/custom/big", "skills/custom/small"])
+      expect(builtinPlan(target, [skill])!.changes).toEqual([
+        { id: "skills/custom/big", enabled: true },
+      ]);
   });
 
   it("only the per-action switch is explicit, and a stored allow is never offered for write or exec", () => {

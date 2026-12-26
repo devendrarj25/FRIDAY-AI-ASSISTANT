@@ -169,8 +169,8 @@ describe("a skill said in other words", () => {
 
   it("among the shipped skills one clear match runs, and small talk reaches none", () => {
     const sure = (say: string) => sureNear(nearSkills(say, SHIPPED))?.id;
-    expect(sure("expectancy with win rate 55 avg win 200 avg loss 100")).toBe("mkt-expectancy");
-    expect(sure("draft an nda outline")).toBe("law-nda-outline");
+    expect(sure("expectancy with win rate 55 avg win 200 avg loss 100")).toBe("market-study");
+    expect(sure("review this non-disclosure contract")).toBe("contract-redflags");
     for (const say of [
       "good morning friday",
       "i am feeling tired today",
@@ -208,7 +208,7 @@ describe("a skill said in other words", () => {
     const say = "what can I cook with leftover rice";
     expect(await routeSkills(say)).toEqual([]);
     expect(desk.calls).toEqual([]);
-    expect(skillHintsOf(say)[0]!.id).toBe("ckn-leftover-ideas");
+    expect(skillHintsOf(say)[0]!.id).toBe("kitchen-helper");
     expect(skillHintsOf(say).length).toBeLessThanOrEqual(6);
     // Cheap: a few short lines, only for this very request.
     expect(skillHintNote(say).length).toBeLessThan(1100);

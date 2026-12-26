@@ -1,0 +1,614 @@
+{
+  "schema": 2,
+  "name": "hisab",
+  "title": "Hisab",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "money",
+  "icon": "wallet",
+  "summary": "Your month in one view: spent, received, budgets, udhaar, bills to come and invoices still open. Add an entry in one line.",
+  "description": "Shows the books FRIDAY already keeps in one page: what came in and went out against the same days of last month, budgets, who owes whom, the bills of the next days and the invoices still to be paid. Note an expense in one line, note udhaar, set a limit, bring in a bank statement or save a CSV. It is a view on the one set of books; it keeps no copy, pays nothing and stays on this PC.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "private": true,
+  "keywords": [
+    "hisab kitab",
+    "month money",
+    "spending overview",
+    "budget",
+    "udhaar",
+    "kharcha",
+    "हिसाब",
+    "खर्चा"
+  ],
+  "phrases": [
+    "open my hisab",
+    "give me my money month in one view",
+    "show the full hisab of this month",
+    "mera hisab kholo",
+    "is mahine ka poora hisab dikhao",
+    "paise ka pura hisaab ek jagah dikhao",
+    "मेरा हिसाब खोलो",
+    "इस महीने का पूरा हिसाब दिखाओ",
+    "पैसों का पूरा हिसाब एक जगह दिखाओ"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": [
+    "workflows/saved/month-end-hisab-close",
+    "workflows/saved/statement-import",
+    "workflows/saved/udhaar-follow-up"
+  ],
+  "actions": {
+    "overview": {
+      "title": "My money in one view",
+      "summary": "Spent, received, budgets, udhaar, bills and open invoices.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "period": {
+            "type": "string",
+            "title": "Time",
+            "description": "Which days.",
+            "enum": ["week", "month", "last-month", "year"],
+            "default": "month"
+          }
+        }
+      },
+      "example": { "period": "month" },
+      "private": true,
+      "uses": [
+        "tools/productivity/money-desk#summary",
+        "tools/productivity/money-desk#budget_status",
+        "tools/productivity/money-desk#udhaar_balance",
+        "tools/productivity/money-desk#invoice_list",
+        "plugins/installed/bill-radar#bills_due",
+        "tools/data/mutual-funds#holdings_list"
+      ]
+    },
+    "add": {
+      "title": "Note an entry",
+      "summary": "In plain words: 450 zomato dinner, or salary 50000 received.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Entry in your words",
+            "description": "Amount and what for, in any order.",
+            "maxLength": 300,
+            "examples": ["450 zomato dinner"]
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "Left empty: today. kal is yesterday here.",
+            "maxLength": 40,
+            "examples": ["kal"]
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "description": "Left empty: FRIDAY picks it.",
+            "maxLength": 40,
+            "examples": ["food"]
+          }
+        }
+      },
+      "example": { "text": "450 zomato dinner" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#add_expense"]
+    },
+    "udhaar": {
+      "title": "Note udhaar",
+      "summary": "Money lent to somebody or borrowed from him.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["person", "amount"],
+        "properties": {
+          "person": {
+            "type": "string",
+            "title": "Person",
+            "description": "Who.",
+            "maxLength": 80,
+            "examples": ["Ravi"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount in ₹",
+            "description": "How much.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "direction": {
+            "type": "string",
+            "title": "Direction",
+            "description": "Lent: he owes you. Borrowed: you owe him.",
+            "enum": ["lent", "borrowed"],
+            "default": "lent"
+          },
+          "dueDate": {
+            "type": "string",
+            "title": "Back by",
+            "description": "Left empty: no date.",
+            "maxLength": 40,
+            "examples": ["5 Jan"]
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "description": "What for.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": { "person": "Ravi", "amount": 2000, "direction": "lent" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#udhaar_add"]
+    },
+    "settle": {
+      "title": "Udhaar paid back",
+      "summary": "In full, or a part.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["person"],
+        "properties": {
+          "person": {
+            "type": "string",
+            "title": "Person",
+            "description": "Who.",
+            "maxLength": 80,
+            "examples": ["Ravi"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount in ₹",
+            "description": "Left empty: all of it.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "day": {
+            "type": "string",
+            "title": "Day",
+            "description": "Left empty: today.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": { "person": "Ravi" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#udhaar_settle"]
+    },
+    "budget": {
+      "title": "Set a monthly limit",
+      "summary": "How much a category may take in a month. FRIDAY says when it runs out.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category"],
+        "properties": {
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "description": "As in your books.",
+            "maxLength": 40,
+            "examples": ["food"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Limit in ₹",
+            "description": "For one month.",
+            "minimum": 1,
+            "maximum": 1000000000
+          },
+          "remove": {
+            "type": "boolean",
+            "title": "Remove the limit",
+            "description": "Takes the limit of this category away."
+          }
+        }
+      },
+      "example": { "category": "food", "amount": 6000 },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#budget_set"]
+    },
+    "find": {
+      "title": "Find entries",
+      "summary": "By words, category and time.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Words",
+            "description": "Payee or note.",
+            "maxLength": 120,
+            "examples": ["zomato"]
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "description": "Only this one.",
+            "maxLength": 40
+          },
+          "period": {
+            "type": "string",
+            "title": "Time",
+            "description": "Which entries.",
+            "enum": [
+              "today",
+              "yesterday",
+              "week",
+              "last-week",
+              "month",
+              "last-month",
+              "year",
+              "all"
+            ],
+            "default": "year"
+          },
+          "minAmount": {
+            "type": "number",
+            "title": "From ₹",
+            "description": "Only entries of at least this much.",
+            "minimum": 0,
+            "maximum": 1000000000
+          }
+        }
+      },
+      "example": { "query": "zomato", "period": "all" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#search_entries"],
+      "phrases": [
+        "find {query} in my hisab",
+        "mere hisab me {query} dhundo",
+        "मेरे हिसाब में {query} ढूंढो"
+      ]
+    },
+    "correct": {
+      "title": "Correct an entry",
+      "summary": "Changes or removes one entry of the books.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entry"],
+        "properties": {
+          "entry": {
+            "type": "string",
+            "title": "Entry",
+            "description": "Its words or its number from “Find entries”.",
+            "maxLength": 200,
+            "examples": ["zomato"]
+          },
+          "amount": {
+            "type": "number",
+            "title": "Right amount",
+            "description": "Left empty: stays.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "category": {
+            "type": "string",
+            "title": "Right category",
+            "description": "Left empty: stays.",
+            "maxLength": 40
+          },
+          "day": {
+            "type": "string",
+            "title": "Right day",
+            "description": "Left empty: stays.",
+            "maxLength": 40
+          },
+          "remove": {
+            "type": "boolean",
+            "title": "Remove it",
+            "description": "Takes the entry out of the books."
+          }
+        }
+      },
+      "example": { "entry": "zomato", "amount": 460 },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#fix_entry"]
+    },
+    "statement_look": {
+      "title": "Read a bank statement",
+      "summary": "Shows how it would come in; nothing is saved.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Statement",
+            "description": "CSV or Excel from your bank.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["statement.csv"]
+          },
+          "dateOrder": {
+            "type": "string",
+            "title": "Dates are written",
+            "description": "dmy: 31/12/2026. mdy: 12/31/2026.",
+            "enum": ["dmy", "mdy"],
+            "default": "dmy"
+          }
+        }
+      },
+      "example": { "path": "data.csv" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#import_preview"],
+      "phrases": [
+        "preview the bank statement {path} for my hisab",
+        "hisab ke liye bank statement {path} ka preview dikhao",
+        "हिसाब के लिए बैंक स्टेटमेंट {path} का प्रीव्यू दिखाओ"
+      ]
+    },
+    "statement": {
+      "title": "Bring the statement in",
+      "summary": "Adds its rows to the books, no row twice.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Statement",
+            "description": "CSV or Excel from your bank.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["statement.csv"]
+          },
+          "dateOrder": {
+            "type": "string",
+            "title": "Dates are written",
+            "description": "dmy: 31/12/2026. mdy: 12/31/2026.",
+            "enum": ["dmy", "mdy"],
+            "default": "dmy"
+          }
+        }
+      },
+      "example": { "path": "data.csv" },
+      "private": true,
+      "preview": "statement_look",
+      "uses": ["tools/productivity/money-desk#import_statement"]
+    },
+    "save": {
+      "title": "Save as CSV",
+      "summary": "Entries, udhaar or invoices as a file for Excel or your accountant.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "what": {
+            "type": "string",
+            "title": "What",
+            "description": "Which book.",
+            "enum": ["entries", "udhaar", "invoices"],
+            "default": "entries"
+          },
+          "period": {
+            "type": "string",
+            "title": "Time",
+            "description": "Which entries.",
+            "enum": [
+              "today",
+              "yesterday",
+              "week",
+              "last-week",
+              "month",
+              "last-month",
+              "year",
+              "all"
+            ],
+            "default": "month"
+          }
+        }
+      },
+      "example": { "what": "entries", "period": "month" },
+      "private": true,
+      "uses": ["tools/productivity/money-desk#export_csv"]
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "This month",
+      "action": "overview",
+      "submit": "Show my hisab"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Money",
+      "action": "overview",
+      "tiles": [
+        { "label": "Spent", "value": "spent", "format": "money" },
+        { "label": "Received", "value": "received", "format": "money" },
+        { "label": "Left", "value": "left", "format": "money" },
+        { "label": "Spent by now last time", "value": "before", "format": "money" },
+        { "label": "Others owe you", "value": "owedToMe", "format": "money" },
+        { "label": "You owe", "value": "iOwe", "format": "money" },
+        { "label": "Bills in 15 days", "value": "billsSoon", "format": "money" },
+        { "label": "Invoices to come", "value": "openInvoices", "format": "money" }
+      ]
+    },
+    {
+      "id": "look",
+      "type": "table",
+      "title": "Needs you",
+      "action": "overview",
+      "source": "look",
+      "columns": [
+        { "key": "what", "label": "What" },
+        { "key": "why", "label": "Why" }
+      ],
+      "empty": "Nothing needs you now."
+    },
+    {
+      "id": "cat",
+      "type": "chart",
+      "kind": "pie",
+      "title": "Where it went",
+      "action": "overview",
+      "source": "categories",
+      "x": "category",
+      "y": "spent",
+      "format": "money",
+      "empty": "Nothing spent in this time."
+    },
+    {
+      "id": "bud",
+      "type": "table",
+      "title": "Budgets",
+      "action": "overview",
+      "source": "budgets",
+      "columns": [
+        { "key": "category", "label": "Category" },
+        { "key": "spent", "label": "Spent", "format": "money" },
+        { "key": "limit", "label": "Limit", "format": "money" },
+        { "key": "left", "label": "Left", "format": "money" },
+        { "key": "percent", "label": "Used", "format": "percent" }
+      ],
+      "empty": "No limit is set yet."
+    },
+    {
+      "id": "udh",
+      "type": "table",
+      "title": "Udhaar",
+      "action": "overview",
+      "source": "people",
+      "columns": [
+        { "key": "person", "label": "Person" },
+        { "key": "balance", "label": "Balance", "format": "money" },
+        { "key": "side", "label": "Who owes" },
+        { "key": "nextDue", "label": "Back by" }
+      ],
+      "empty": "Nobody owes anybody."
+    },
+    {
+      "id": "bil",
+      "type": "table",
+      "title": "Bills to come",
+      "action": "overview",
+      "source": "bills",
+      "columns": [
+        { "key": "name", "label": "Bill" },
+        { "key": "amount", "label": "Amount", "format": "money" },
+        { "key": "due", "label": "Due", "format": "date" },
+        { "key": "when", "label": "When" }
+      ],
+      "empty": "No bill in the next 15 days."
+    },
+    {
+      "id": "pay",
+      "type": "table",
+      "title": "Paid to most",
+      "action": "overview",
+      "source": "payees",
+      "columns": [
+        { "key": "payee", "label": "To" },
+        { "key": "spent", "label": "Spent", "format": "money" }
+      ],
+      "empty": "Nothing yet."
+    },
+    { "id": "say-add", "type": "text", "title": "", "action": "add", "source": "answer" },
+    { "id": "say-udhaar", "type": "text", "title": "", "action": "udhaar", "source": "answer" },
+    { "id": "say-settle", "type": "text", "title": "", "action": "settle", "source": "answer" },
+    { "id": "say-budget", "type": "text", "title": "", "action": "budget", "source": "answer" },
+    { "id": "say-correct", "type": "text", "title": "", "action": "correct", "source": "answer" },
+    {
+      "id": "say-statement",
+      "type": "text",
+      "title": "",
+      "action": "statement",
+      "source": "answer"
+    },
+    { "id": "say-save", "type": "text", "title": "", "action": "save", "source": "answer" },
+    { "id": "say-find", "type": "text", "title": "", "action": "find", "source": "answer" },
+    {
+      "id": "fsum",
+      "type": "tiles",
+      "title": "Found",
+      "action": "find",
+      "tiles": [
+        { "label": "Entries", "value": "count" },
+        { "label": "Spent", "value": "spent", "format": "money" },
+        { "label": "Received", "value": "received", "format": "money" }
+      ]
+    },
+    {
+      "id": "ft",
+      "type": "table",
+      "title": "Entries",
+      "action": "find",
+      "source": "entries",
+      "columns": [
+        { "key": "date", "label": "Day" },
+        { "key": "payee", "label": "What" },
+        { "key": "category", "label": "Category" },
+        { "key": "amount", "label": "Amount", "format": "money" },
+        { "key": "side", "label": "Kind" },
+        { "key": "id", "label": "Number" }
+      ],
+      "empty": "No entry fits."
+    },
+    {
+      "id": "say-statement_look",
+      "type": "text",
+      "title": "",
+      "action": "statement_look",
+      "source": "answer"
+    },
+    {
+      "id": "ssum",
+      "type": "tiles",
+      "title": "In the file",
+      "action": "statement_look",
+      "tiles": [
+        { "label": "Rows", "value": "count" },
+        { "label": "Out", "value": "spent", "format": "money" },
+        { "label": "In", "value": "received", "format": "money" },
+        { "label": "Not readable", "value": "skippedCount" }
+      ]
+    },
+    {
+      "id": "st",
+      "type": "table",
+      "title": "First rows",
+      "action": "statement_look",
+      "source": "sample",
+      "columns": [
+        { "key": "date", "label": "Day" },
+        { "key": "payee", "label": "What" },
+        { "key": "category", "label": "Category" },
+        { "key": "amount", "label": "Amount", "format": "money" },
+        { "key": "side", "label": "Kind" }
+      ],
+      "empty": "No row could be read."
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

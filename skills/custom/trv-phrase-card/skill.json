@@ -1,15 +1,58 @@
 {
   "id": "trv-phrase-card",
-  "name": "Traveller phrase card",
-  "summary": "Static courtesy phrases (please, thanks, help, water) for a few language codes.",
+  "name": "Traveller phrases",
+  "summary": "Ten sentences for a trip in thirteen languages, with how to say them",
   "category": "travel",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["lang"],
-  "version": 1,
+  "inputs": ["prompt", "lang"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
-  "triggers": ["traveller phrase card"],
-  "description": "Planning helper only. FRIDAY does not book tickets, hotels, or visas. Not a translator for complex speech."
+  "triggers": ["traveller phrases", "traveller phrase card", "phrase card"],
+  "phrases": [
+    "useful phrases for a trip to {place}",
+    "basic {language} phrases for travellers",
+    "how do i say thank you in {language}",
+    "{place} trip ke liye kaam ke phrases batao",
+    "{language} ke basic phrases sikhao",
+    "{language} me dhanyavaad kaise bolte hain",
+    "{place} ट्रिप के लिए काम के वाक्य बताओ",
+    "{language} के आसान वाक्य सिखाओ",
+    "{language} में धन्यवाद कैसे बोलते हैं"
+  ],
+  "description": "The ten sentences a traveller needs, from thank you to call a doctor, in Hindi, Marathi, Gujarati, Punjabi, Bengali, Tamil, Telugu, Kannada, Malayalam, French, Spanish, German and Japanese. Name the language, the state or the city. Works offline.",
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The language or the place."
+      },
+      "lang": {
+        "type": "string",
+        "description": "The language, like tamil or ta."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "useful phrases for Kerala trip"
+      },
+      "expect": {
+        "language": "malayalam"
+      }
+    },
+    {
+      "input": {
+        "lang": "ta"
+      },
+      "expect": {
+        "language": "tamil"
+      }
+    }
+  ]
 }

@@ -10,8 +10,9 @@
  * Packs can also come from a local `.json` pack file or a remote URL, so the
  * catalog is extensible without shipping a new build.
  */
-import { agentManifest } from "./marketplace-agents";
+import { AGENT_BUILTIN, agentManifest } from "./marketplace-agents";
 import { USAGE_REPORT } from "./marketplace-modules";
+import { MARKET_SKILLS } from "./marketplace-skills";
 import { MARKET_WORKFLOWS } from "./marketplace-workflows";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import type { CapabilityTree } from "./capability-trees";
@@ -38,539 +39,14 @@ export interface MarketPack {
   /** Extra manifest fields (schedules, steps, model hints…). */
   manifest?: Record<string, unknown>;
   /**
-   * Tools, plugins and modules: the shipped toolkit (`tools/<category>/<toolkit>`) or toolkit action (`…#action`) this entry is.
-   * Installing it writes nothing; turning it on is a switch in Tools.
+   * The item that ships with FRIDAY this entry is, of any kind (`tools/<category>/<toolkit>`, `plugins/installed/<slug>`,
+   * `skills/…`, `agents/…`, `workflows/…`, `modules/…`), or one action of a toolkit (`…#action`). An old id that the item
+   * took over works too. Installing it writes nothing; turning it on is the item's own switch.
    */
   builtin?: string;
 }
 
 export const capabilityId = (pack: MarketPack) => `${pack.tree}/${pack.segment}/${pack.slug}`;
-
-/* ------------------------------------------------------------------ skills */
-
-const skill = (
-  slug: string,
-  name: string,
-  description: string,
-  category: string,
-  permissions: string[],
-  risk: MarketRisk,
-  inputs: string[],
-  code: string,
-  tags: string[],
-): MarketPack => ({
-  slug,
-  tree: "skills",
-  segment: "custom",
-  name,
-  description,
-  category,
-  version: "1.1.0",
-  author: "FRIDAY Marketplace",
-  permissions,
-  risk,
-  tags,
-  inputs,
-  code,
-});
-
-const SKILLS: MarketPack[] = [
-  skill(
-    "text.summarise",
-    "Summarise text",
-    "Condense long text into the requested number of key sentences.",
-    "language",
-    [],
-    "safe",
-    ["text", "sentences"],
-    `export async function run(input) {
-  const text = String(input.text || "");
-  const want = Number(input.sentences) || 3;
-  const parts = text.split(/(?<=[.!?])\\s+/).filter(Boolean);
-  const scored = parts.map((s, i) => ({ s, i, score: s.split(/\\s+/).length + (i === 0 ? 8 : 0) }));
-  const top = scored.sort((a, b) => b.score - a.score).slice(0, want).sort((a, b) => a.i - b.i);
-  return { summary: top.map((t) => t.s).join(" "), sentences: parts.length };
-}`,
-    ["text", "summary"],
-  ),
-  skill(
-    "text.keywords",
-    "Extract keywords",
-    "Pull the most significant keywords and their frequency out of a document.",
-    "language",
-    [],
-    "safe",
-    ["text", "limit"],
-    `const STOP = new Set("the a an and or of to in for on with is are was were it this that as by at from be".split(" "));
-export async function run(input) {
-  const words = String(input.text || "").toLowerCase().match(/[a-z][a-z'-]{2,}/g) || [];
-  const counts = {};
-  for (const w of words) if (!STOP.has(w)) counts[w] = (counts[w] || 0) + 1;
-  const limit = Number(input.limit) || 15;
-  return { keywords: Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([word, n]) => ({ word, n })) };
-}`,
-    ["nlp", "text"],
-  ),
-  skill(
-    "text.translate-prep",
-    "Segment for translation",
-    "Split text into clean translation segments with character budgets.",
-    "language",
-    [],
-    "safe",
-    ["text", "maxChars"],
-    `export async function run(input) {
-  const max = Number(input.maxChars) || 400;
-  const out = []; let buffer = "";
-  for (const part of String(input.text || "").split(/(?<=[.!?])\\s+/)) {
-    if ((buffer + " " + part).trim().length > max) { if (buffer) out.push(buffer.trim()); buffer = part; }
-    else buffer += " " + part;
-  }
-  if (buffer.trim()) out.push(buffer.trim());
-  return { segments: out, count: out.length };
-}`,
-    ["text", "i18n"],
-  ),
-  skill(
-    "json.transform",
-    "Transform JSON",
-    "Pick, rename and flatten fields of a JSON payload with a mapping spec.",
-    "developer",
-    [],
-    "safe",
-    ["data", "map"],
-    `export async function run(input) {
-  const map = input.map || {};
-  const rows = Array.isArray(input.data) ? input.data : [input.data];
-  const value = (obj, pathStr) => String(pathStr).split(".").reduce((acc, k) => (acc == null ? acc : acc[k]), obj);
-  return { rows: rows.map((row) => Object.fromEntries(Object.entries(map).map(([to, from]) => [to, value(row, from)]))) };
-}`,
-    ["json", "data"],
-  ),
-  skill(
-    "csv.parse",
-    "Parse CSV",
-    "Parse CSV text into typed rows with header detection and stats.",
-    "data",
-    [],
-    "safe",
-    ["csv", "delimiter"],
-    `export async function run(input) {
-  const d = input.delimiter || ",";
-  const lines = String(input.csv || "").trim().split(/\\r?\\n/);
-  const header = (lines.shift() || "").split(d).map((h) => h.trim());
-  const rows = lines.map((line) => Object.fromEntries(line.split(d).map((cell, i) => {
-    const raw = cell.trim(); const num = Number(raw);
-    return [header[i] || "col" + i, raw !== "" && !Number.isNaN(num) ? num : raw];
-  })));
-  return { header, rows, count: rows.length };
-}`,
-    ["csv", "data"],
-  ),
-  skill(
-    "data.stats",
-    "Numeric statistics",
-    "Mean, median, min, max, standard deviation and outliers for a number list.",
-    "data",
-    [],
-    "safe",
-    ["values"],
-    `export async function run(input) {
-  const v = (input.values || []).map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
-  if (!v.length) return { count: 0 };
-  const mean = v.reduce((a, b) => a + b, 0) / v.length;
-  const sd = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length);
-  const mid = Math.floor(v.length / 2);
-  return { count: v.length, min: v[0], max: v[v.length - 1], mean, median: v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2, sd, outliers: v.filter((n) => Math.abs(n - mean) > 2 * sd) };
-}`,
-    ["analysis", "math"],
-  ),
-  skill(
-    "web.extract-links",
-    "Extract links from a page",
-    "Fetch a URL and return every unique link with its anchor text.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url"],
-    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
-export async function run(input) {
-  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
-  const res = await fetchTimeout(String(input.url));
-  const html = await res.text();
-  const seen = new Map();
-  for (const m of html.matchAll(/<a[^>]+href="([^"]+)"[^>]*>(.*?)<\\/a>/gis)) {
-    const href = m[1]; if (href.startsWith("#")) continue;
-    if (!seen.has(href)) seen.set(href, m[2].replace(/<[^>]+>/g, "").trim());
-  }
-  return { url: input.url, links: [...seen].map(([href, text]) => ({ href, text })) };
-}`,
-    ["web", "scrape"],
-  ),
-  skill(
-    "web.readable",
-    "Readable article text",
-    "Fetch a page and strip navigation, scripts and markup down to readable text.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url"],
-    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
-export async function run(input) {
-  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
-  const html = await (await fetchTimeout(String(input.url))).text();
-  const body = html.replace(/<(script|style|nav|footer|header)[\\s\\S]*?<\\/\\1>/gi, "");
-  const text = body.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\\s+/g, " ").trim();
-  const title = (html.match(/<title>(.*?)<\\/title>/i) || [])[1] || "";
-  return { title, words: text.split(" ").length, text: text.slice(0, 20000) };
-}`,
-    ["web", "reading"],
-  ),
-  skill(
-    "web.api-probe",
-    "Probe an HTTP endpoint",
-    "Call an endpoint and report status, latency, headers and a body preview.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url", "method", "body"],
-    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
-export async function run(input) {
-  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
-  const started = Date.now();
-  const res = await fetchTimeout(String(input.url), { method: input.method || "GET", body: input.body ?? undefined, headers: input.body ? { "content-type": "application/json" } : undefined });
-  const text = await res.text();
-  return { status: res.status, ok: res.ok, ms: Date.now() - started, headers: Object.fromEntries(res.headers), preview: text.slice(0, 2000) };
-}`,
-    ["api", "http"],
-  ),
-  skill(
-    "web.rss",
-    "Read an RSS feed",
-    "Parse an RSS or Atom feed into a clean list of items.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url", "limit"],
-    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
-export async function run(input) {
-  if (!String(input?.url ?? "").trim()) return { ok: false, needsInput: ["url"], error: "Give me the address of the page (https://…)." };
-  const xml = await (await fetchTimeout(String(input.url))).text();
-  const items = [...xml.matchAll(/<(item|entry)[\\s\\S]*?<\\/\\1>/gi)].map((m) => m[0]);
-  const pick = (block, tag) => (block.match(new RegExp("<" + tag + "[^>]*>([\\\\s\\\\S]*?)</" + tag + ">", "i")) || [])[1] || "";
-  return { items: items.slice(0, Number(input.limit) || 20).map((b) => ({
-    title: pick(b, "title").replace(/<!\\[CDATA\\[|\\]\\]>/g, "").trim(),
-    link: (pick(b, "link") || (b.match(/<link[^>]+href="([^"]+)"/i) || [])[1] || "").trim(),
-    date: (pick(b, "pubDate") || pick(b, "updated")).trim(),
-  })) };
-}`,
-    ["news", "feeds"],
-  ),
-  skill(
-    "files.find-duplicates",
-    "Find duplicate files",
-    "Hash every file in a folder and report byte-identical duplicates.",
-    "files",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readdirSync, readFileSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
-import { join } from "node:path";
-export async function run(input) {
-  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
-  const seen = new Map(); const dups = [];
-  const walk = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) { if (e.name !== "node_modules" && !e.name.startsWith(".")) walk(p); continue; }
-    if (statSync(p).size > 20_000_000) continue;
-    const h = createHash("sha1").update(readFileSync(p)).digest("hex");
-    if (seen.has(h)) dups.push({ original: seen.get(h), duplicate: p }); else seen.set(h, p);
-  } };
-  walk(String(input.folder));
-  return { scanned: seen.size, duplicates: dups };
-}`,
-    ["cleanup", "disk"],
-  ),
-  skill(
-    "files.tree",
-    "Folder tree report",
-    "Walk a folder and report size, file counts and the largest items.",
-    "files",
-    ["fs.read"],
-    "safe",
-    ["folder", "depth"],
-    `import { readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
-  const root = String(input.folder); const files = [];
-  const walk = (dir, d) => { if (d < 0) return; for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) { if (e.name !== "node_modules") walk(p, d - 1); }
-    else files.push({ path: p, size: statSync(p).size });
-  } };
-  walk(root, Number(input.depth) || 3);
-  const total = files.reduce((n, f) => n + f.size, 0);
-  return { root, files: files.length, bytes: total, largest: files.sort((a, b) => b.size - a.size).slice(0, 15) };
-}`,
-    ["disk", "report"],
-  ),
-  skill(
-    "files.bulk-rename",
-    "Bulk rename files",
-    "Rename files in a folder with a find/replace pattern (dry run by default).",
-    "files",
-    ["fs.write"],
-    "write",
-    ["folder", "find", "replace", "dryRun"],
-    `import { readdirSync, renameSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
-  const dir = String(input.folder); const dry = input.dryRun !== false;
-  const changes = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (!e.isFile()) continue;
-    const next = e.name.split(String(input.find)).join(String(input.replace ?? ""));
-    if (next === e.name) continue;
-    changes.push({ from: e.name, to: next });
-    if (!dry) renameSync(join(dir, e.name), join(dir, next));
-  }
-  return { dryRun: dry, changes };
-}`,
-    ["files", "batch"],
-  ),
-  skill(
-    "code.review",
-    "Static code review",
-    "Scan source files for TODOs, long functions, console noise and secrets.",
-    "developer",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readdirSync, readFileSync } from "node:fs";
-import { join, extname } from "node:path";
-const EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".cjs", ".mjs", ".py"]);
-export async function run(input) {
-  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
-  const findings = [];
-  const walk = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) { if (!["node_modules", "dist", ".git"].includes(e.name)) walk(p); continue; }
-    if (!EXT.has(extname(e.name))) continue;
-    const lines = readFileSync(p, "utf8").split("\\n");
-    lines.forEach((line, i) => {
-      if (/TODO|FIXME|HACK/.test(line)) findings.push({ file: p, line: i + 1, kind: "todo", text: line.trim().slice(0, 160) });
-      if (/(api[_-]?key|secret|password)\\s*[:=]\\s*["'][^"']{8,}/i.test(line)) findings.push({ file: p, line: i + 1, kind: "possible-secret", text: "redacted" });
-      if (line.length > 200) findings.push({ file: p, line: i + 1, kind: "long-line", text: line.slice(0, 60) + "…" });
-    });
-  } };
-  walk(String(input.folder));
-  return { findings, count: findings.length };
-}`,
-    ["quality", "audit"],
-  ),
-  skill(
-    "code.dependency-audit",
-    "Dependency audit",
-    "Read package.json and report dependency counts, ranges and risky wildcards.",
-    "developer",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readFileSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
-  const pkg = JSON.parse(readFileSync(join(String(input.folder), "package.json"), "utf8"));
-  const all = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-  const wildcards = Object.entries(all).filter(([, r]) => /^(\\*|latest|>=)/.test(String(r)));
-  return { name: pkg.name, total: Object.keys(all).length, dependencies: Object.keys(pkg.dependencies || {}).length, dev: Object.keys(pkg.devDependencies || {}).length, wildcards };
-}`,
-    ["npm", "audit"],
-  ),
-  skill(
-    "code.scaffold",
-    "Scaffold a module",
-    "Create a typed source file plus a matching test file from a template.",
-    "developer",
-    ["fs.write"],
-    "write",
-    ["folder", "name"],
-    `import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
-  const dir = String(input.folder); const name = String(input.name);
-  mkdirSync(dir, { recursive: true });
-  const src = join(dir, name + ".ts");
-  writeFileSync(src, "export function " + name + "() {\\n  return null;\\n}\\n", "utf8");
-  const test = join(dir, name + ".test.ts");
-  writeFileSync(test, 'import { describe, it, expect } from "vitest";\\nimport { ' + name + ' } from "./' + name + '";\\n\\ndescribe("' + name + '", () => {\\n  it("runs", () => { expect(' + name + '()).toBeNull(); });\\n});\\n', "utf8");
-  return { created: [src, test] };
-}`,
-    ["scaffold", "tests"],
-  ),
-  skill(
-    "git.repo-status",
-    "Git repository report",
-    "Read the local git metadata: branch, last commits and remote origin.",
-    "developer",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  if (!String(input?.folder ?? "").trim()) return { ok: false, needsInput: ["folder"], error: "Which folder? Give me its full path." };
-  const git = join(String(input.folder), ".git");
-  if (!existsSync(git)) return { repo: false };
-  const head = readFileSync(join(git, "HEAD"), "utf8").trim();
-  const branch = head.startsWith("ref:") ? head.split("/").pop() : head.slice(0, 8);
-  let origin = null;
-  try { origin = (readFileSync(join(git, "config"), "utf8").match(/url\\s*=\\s*(.+)/) || [])[1] || null; } catch {}
-  let commits = [];
-  try { commits = readFileSync(join(git, "logs", "HEAD"), "utf8").trim().split("\\n").slice(-5).map((l) => l.split("\\t").pop()); } catch {}
-  return { repo: true, branch, origin, recent: commits, refs: existsSync(join(git, "refs", "heads")) ? readdirSync(join(git, "refs", "heads")) : [] };
-}`,
-    ["git", "vcs"],
-  ),
-  skill(
-    "system.disk-usage",
-    "Disk usage snapshot",
-    "Report free and total space plus the biggest folders under a path.",
-    "system",
-    ["system.read", "fs.read"],
-    "safe",
-    ["folder"],
-    `import { statfsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  const root = String(input.folder || process.env.FRIDAY_ROOT || "");
-  if (!root) return { error: "A folder is required (no FRIDAY folder is selected)." };
-  let disk = null;
-  try { const s = statfsSync(root); disk = { totalBytes: s.blocks * s.bsize, freeBytes: s.bfree * s.bsize }; } catch {}
-  const folders = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => {
-    let bytes = 0;
-    try { for (const f of readdirSync(join(root, e.name), { withFileTypes: true })) if (f.isFile()) bytes += statSync(join(root, e.name, f.name)).size; } catch {}
-    return { name: e.name, bytes };
-  }).sort((a, b) => b.bytes - a.bytes).slice(0, 12);
-  return { root, disk, folders };
-}`,
-    ["disk", "system"],
-  ),
-  skill(
-    "system.process-report",
-    "Process & load report",
-    "Report platform, CPU load, memory pressure and uptime of this machine.",
-    "system",
-    ["system.read"],
-    "safe",
-    [],
-    `import os from "node:os";
-export async function run() {
-  return { platform: os.platform(), release: os.release(), cpus: os.cpus().length, loadavg: os.loadavg(),
-    memory: { totalBytes: os.totalmem(), freeBytes: os.freemem(), usedPct: Math.round((1 - os.freemem() / os.totalmem()) * 100) },
-    uptimeHours: Math.round(os.uptime() / 360) / 10, user: os.userInfo().username };
-}`,
-    ["system", "monitor"],
-  ),
-  skill(
-    "net.latency",
-    "Network latency check",
-    "Measure round-trip latency to a list of hosts and report the fastest.",
-    "network",
-    ["web.access"],
-    "safe",
-    ["urls"],
-    `const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
-export async function run(input) {
-  const urls = input.urls && input.urls.length ? input.urls : ["https://1.1.1.1", "https://www.google.com", "https://api.github.com"];
-  const results = [];
-  for (const url of urls) {
-    const t = Date.now();
-    try { await fetchTimeout(url, { method: "HEAD" }); results.push({ url, ms: Date.now() - t, ok: true }); }
-    catch (e) { results.push({ url, ms: Date.now() - t, ok: false, error: String(e.message || e) }); }
-  }
-  return { results, fastest: results.filter((r) => r.ok).sort((a, b) => a.ms - b.ms)[0] || null };
-}`,
-    ["network", "diagnostics"],
-  ),
-  skill(
-    "docs.markdown-outline",
-    "Markdown outline",
-    "Build a heading outline and reading time estimate for a markdown document.",
-    "documents",
-    [],
-    "safe",
-    ["markdown"],
-    `export async function run(input) {
-  const md = String(input.markdown || "");
-  const headings = [...md.matchAll(/^(#{1,6})\\s+(.*)$/gm)].map((m) => ({ level: m[1].length, text: m[2].trim() }));
-  const words = md.split(/\\s+/).filter(Boolean).length;
-  return { headings, words, readingMinutes: Math.max(1, Math.round(words / 220)) };
-}`,
-    ["docs", "markdown"],
-  ),
-  skill(
-    "docs.changelog",
-    "Draft a changelog entry",
-    "Turn a list of changes into a formatted Keep-a-Changelog section.",
-    "documents",
-    [],
-    "safe",
-    ["version", "changes"],
-    `export async function run(input) {
-  const groups = { added: [], changed: [], fixed: [], removed: [] };
-  for (const change of input.changes || []) {
-    const text = String(change);
-    const key = /^fix/i.test(text) ? "fixed" : /^remove|^drop/i.test(text) ? "removed" : /^add|^new/i.test(text) ? "added" : "changed";
-    groups[key].push(text);
-  }
-  const date = new Date().toISOString().slice(0, 10);
-  let out = "## [" + (input.version || "unreleased") + "] - " + date + "\\n";
-  for (const [key, items] of Object.entries(groups)) if (items.length) out += "\\n### " + key[0].toUpperCase() + key.slice(1) + "\\n" + items.map((i) => "- " + i).join("\\n") + "\\n";
-  return { markdown: out, groups };
-}`,
-    ["release", "docs"],
-  ),
-  skill(
-    "time.schedule-plan",
-    "Plan a schedule",
-    "Turn tasks with durations into a realistic time-blocked plan.",
-    "productivity",
-    [],
-    "safe",
-    ["tasks", "start"],
-    `export async function run(input) {
-  let cursor = new Date(input.start || Date.now());
-  const blocks = (input.tasks || []).map((task) => {
-    const minutes = Number(task.minutes) || 30;
-    const from = new Date(cursor); cursor = new Date(cursor.getTime() + minutes * 60000);
-    return { task: task.name || String(task), from: from.toISOString(), to: cursor.toISOString(), minutes };
-  });
-  return { blocks, endsAt: cursor.toISOString(), totalMinutes: blocks.reduce((n, b) => n + b.minutes, 0) };
-}`,
-    ["planning", "time"],
-  ),
-  skill(
-    "memory.digest",
-    "Daily digest",
-    "Build a short digest from notes, tasks and highlights of the day.",
-    "productivity",
-    [],
-    "safe",
-    ["notes", "tasks"],
-    `export async function run(input) {
-  const notes = input.notes || []; const tasks = input.tasks || [];
-  const done = tasks.filter((t) => t.done); const open = tasks.filter((t) => !t.done);
-  return { headline: done.length + " done · " + open.length + " open", done: done.map((t) => t.title || t), next: open.slice(0, 5).map((t) => t.title || t),
-    highlights: notes.slice(-5), generatedAt: new Date().toISOString() };
-}`,
-    ["memory", "summary"],
-  ),
-];
 
 /* ------------------------------------------------------------------- tools */
 
@@ -758,6 +234,7 @@ const agent = (
   risk,
   tags,
   manifest: agentManifest(slug, manifest),
+  ...(AGENT_BUILTIN[slug] ? { builtin: AGENT_BUILTIN[slug] } : {}),
 });
 
 const AGENTS: MarketPack[] = [
@@ -1568,129 +1045,6 @@ module.exports = {
 // Second wave of packs. Kept in their own arrays so the original sets stay
 // untouched; they merge into the one canonical catalog below.
 
-const EXTRA_SKILLS: MarketPack[] = [
-  skill(
-    "text.rewrite",
-    "Rewrite in a tone",
-    "Rewrite text in a chosen tone: crisp, friendly, formal or Hinglish-neutral.",
-    "language",
-    [],
-    "safe",
-    ["text", "tone"],
-    `const RULES = {
-  crisp: (s) => s.replace(/\\b(very|really|actually|just|basically)\\s+/gi, ""),
-  formal: (s) => s.replace(/\\bcan't\\b/gi, "cannot").replace(/\\bwon't\\b/gi, "will not").replace(/\\bdon't\\b/gi, "do not"),
-  friendly: (s) => s.replace(/\\.\\s*$/, " 🙂"),
-};
-export async function run(input) {
-  const tone = String(input.tone || "crisp");
-  const fn = RULES[tone] || RULES.crisp;
-  const text = String(input.text || "");
-  return { tone, text: fn(text).replace(/\\s{2,}/g, " ").trim() };
-}`,
-    ["writing"],
-  ),
-  skill(
-    "text.action-items",
-    "Extract action items",
-    "Pull tasks, owners and due dates out of notes or a meeting transcript.",
-    "language",
-    [],
-    "safe",
-    ["text"],
-    `const DUE = /\\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?)\\b/i;
-export async function run(input) {
-  const lines = String(input.text || "").split(/\\n|(?<=[.!?])\\s+/);
-  const items = [];
-  for (const line of lines) {
-    if (!/\\b(todo|action|will|should|need to|must|follow up|assign)\\b/i.test(line)) continue;
-    const owner = (line.match(/@([a-z0-9._-]+)/i) || [])[1] || null;
-    const due = (line.match(DUE) || [])[0] || null;
-    items.push({ task: line.trim(), owner, due });
-  }
-  return { items, count: items.length };
-}`,
-    ["meetings", "tasks"],
-  ),
-  skill(
-    "data.dedupe",
-    "Deduplicate records",
-    "Remove duplicate rows from a dataset by one or more key fields.",
-    "data",
-    [],
-    "safe",
-    ["rows", "keys"],
-    `export async function run(input) {
-  const rows = Array.isArray(input.rows) ? input.rows : [];
-  const keys = Array.isArray(input.keys) && input.keys.length ? input.keys : null;
-  const seen = new Set(); const out = [];
-  for (const row of rows) {
-    const id = keys ? keys.map((k) => String(row?.[k] ?? "")).join("|") : JSON.stringify(row);
-    if (seen.has(id)) continue;
-    seen.add(id); out.push(row);
-  }
-  return { rows: out, removed: rows.length - out.length };
-}`,
-    ["data", "cleanup"],
-  ),
-  skill(
-    "text.diff",
-    "Compare two texts",
-    "Line-level diff between two versions of a document with a change summary.",
-    "language",
-    [],
-    "safe",
-    ["before", "after"],
-    `export async function run(input) {
-  const a = String(input.before || "").split("\\n");
-  const b = String(input.after || "").split("\\n");
-  const setA = new Set(a); const setB = new Set(b);
-  const added = b.filter((l) => !setA.has(l));
-  const removed = a.filter((l) => !setB.has(l));
-  return { added, removed, changed: added.length + removed.length, sameLines: a.length - removed.length };
-}`,
-    ["diff", "docs"],
-  ),
-  skill(
-    "plan.breakdown",
-    "Break a goal into steps",
-    "Turn a goal into ordered, checkable steps with rough effort estimates.",
-    "planning",
-    [],
-    "safe",
-    ["goal", "steps"],
-    `export async function run(input) {
-  const goal = String(input.goal || "").trim();
-  const want = Math.max(3, Math.min(Number(input.steps) || 6, 20));
-  const verbs = ["Clarify", "Research", "Draft", "Build", "Verify", "Review", "Ship", "Monitor"];
-  const steps = Array.from({ length: want }, (_, i) => ({
-    order: i + 1,
-    step: verbs[i % verbs.length] + ": " + goal,
-    effort: i < 2 ? "S" : i < want - 2 ? "M" : "S",
-  }));
-  return { goal, steps };
-}`,
-    ["planning", "self"],
-  ),
-  skill(
-    "money.split",
-    "Split expenses",
-    "Split an amount across people, with weights and rounded settlement.",
-    "utility",
-    [],
-    "safe",
-    ["amount", "people"],
-    `export async function run(input) {
-  const amount = Number(input.amount) || 0;
-  const people = Array.isArray(input.people) ? input.people : [];
-  if (!people.length) return { error: "people required" };
-  const share = Math.round((amount / people.length) * 100) / 100;
-  return { amount, share, settlement: people.map((p) => ({ person: String(p), owes: share })) };
-}`,
-    ["finance"],
-  ),
-];
-
 const EXTRA_TOOLS: MarketPack[] = [
   tool(
     "pdf-extract",
@@ -1889,8 +1243,7 @@ const EXTRA_PLUGINS: MarketPack[] = [
 
 /** Every pack in the shipped marketplace catalog. */
 export const MARKET_PACKS: MarketPack[] = [
-  ...SKILLS,
-  ...EXTRA_SKILLS,
+  ...MARKET_SKILLS,
   ...TOOLS,
   ...EXTRA_TOOLS,
   ...AGENTS,
@@ -2029,6 +1382,10 @@ const offline = { ok: false, error: "Installing capabilities needs the FRIDAY de
 
 export const marketplaceSupported = () => isDesktopApp();
 
+/** An id of an item of any kind, or of one action of a toolkit. */
+const BUILTIN_ID =
+  /^(?:tools\/[a-z0-9-]+\/[a-z0-9-]+(?:#[a-z][a-z0-9_]*)?|(?:skills|plugins|agents|workflows|modules)\/[a-z0-9-]+(?:\/[a-z0-9._-]+)?)$/;
+
 export async function installPack(pack: MarketPack): Promise<{
   ok: boolean;
   id?: string;
@@ -2038,7 +1395,9 @@ export async function installPack(pack: MarketPack): Promise<{
   exists?: boolean;
   verification?: CapabilityVerification;
 }> {
-  // A shipped toolkit is already installed: nothing is written, Tools turns it on (a plugin entry can be one too).
+  // What ships is installed already: nothing is written, its own switch turns it on.
+  if (pack.builtin && !BUILTIN_ID.test(pack.builtin))
+    return { ok: false, error: `${pack.name} names nothing that ships with FRIDAY.` };
   if (pack.builtin) return { ok: true, builtin: pack.builtin, id: pack.builtin };
   if (!isDesktopApp()) return offline;
   return (
@@ -2362,18 +1721,8 @@ export async function installWorkflowGit(url: string) {
  * no second hardcoded catalog.
  */
 export const STARTER_PACKS: Record<CapabilityTree, string[]> = {
-  skills: [
-    "text.summarise",
-    "text.action-items",
-    "files.find-duplicates",
-    "files.bulk-rename",
-    "docs.markdown-outline",
-    "web.readable",
-    "csv.parse",
-    "data.stats",
-    "system.disk-usage",
-    "plan.breakdown",
-  ],
+  // What this set once held ships with FRIDAY; this one does not.
+  skills: ["money.split"],
   tools: ["fs-search", "fs-archive", "clipboard", "screenshot-capture"],
   modules: ["usage-analytics"],
   plugins: ["notify-webhook", "template-kit"],

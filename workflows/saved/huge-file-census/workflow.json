@@ -1,67 +1,184 @@
 {
+  "schema": 2,
   "id": "huge-file-census",
-  "name": "Huge-file census",
-  "version": "1.0.0",
-  "description": "Census huge files, large logs, node_modules size, old archives, and disk hotspots without deleting anything.",
+  "name": "Big and duplicate files",
+  "version": "2.0.0",
+  "summary": "The biggest files, copies of the same file and what was not touched for a year, and the ones you name go to the Recycle Bin.",
+  "description": "The biggest files, copies of the same file and what was not touched for a year, and the ones you name go to the Recycle Bin.",
   "category": "files",
-  "risk": "safe",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "monthly",
   "author": "FRIDAY library",
+  "keywords": ["big files", "duplicate files", "old files"],
+  "phrases": [
+    "find big and duplicate files in a folder",
+    "which files waste space in this folder",
+    "show my largest files and copies",
+    "bade aur double files dhundo",
+    "folder me kaun si file jagah kha rahi hai",
+    "sabse badi files aur copies dikhao",
+    "बड़ी और डबल फाइलें ढूंढो",
+    "फोल्डर में कौन सी फाइल जगह खा रही है",
+    "सबसे बड़ी फाइलें और कॉपी दिखाओ"
+  ],
+  "aliases": [
+    "workflows/saved/duplicate-pdf-sweep",
+    "workflows/saved/old-archive-review",
+    "workflows/saved/zip-archive-census",
+    "workflows/saved/leftover-extract-pass"
+  ],
+  "example": "Downloads: movie.mkv 4.2 GB, 3 copies of plan.pdf.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "Folder to look through",
+      "type": "folder",
+      "default": "downloads",
+      "required": true
+    },
+    {
+      "name": "days",
+      "label": "Old means not changed for (days)",
+      "type": "number",
+      "default": 365,
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 10th at 11am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Find huge files",
-      "kind": "agent",
-      "ref": "agents/core/huge-file-finder",
-      "risk": "safe"
+      "id": "big",
+      "label": "The biggest",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "largest_files",
+      "args": {
+        "path": "{{input.folder}}",
+        "top": 10
+      },
+      "risk": "safe",
+      "onError": "stop"
     },
     {
-      "id": "s2",
-      "label": "Watch large logs",
-      "kind": "agent",
-      "ref": "agents/core/large-log-watcher",
-      "risk": "safe"
-    },
-    {
-      "id": "s3",
-      "label": "Audit node_modules size",
-      "kind": "agent",
-      "ref": "agents/core/node-modules-size-auditor",
-      "risk": "safe"
-    },
-    {
-      "id": "s4",
-      "label": "Find old archives",
-      "kind": "agent",
-      "ref": "agents/core/old-archive-cleaner",
-      "risk": "safe"
-    },
-    {
-      "id": "s5",
-      "label": "Walk disk hotspots",
-      "kind": "agent",
-      "ref": "agents/core/disk-hotspot-walker",
-      "risk": "safe"
-    },
-    {
-      "id": "s6",
-      "label": "Stat the workspace root",
+      "id": "copies",
+      "label": "Copies",
       "kind": "tool",
       "ref": "tools/filesystem/files",
-      "action": "stat",
+      "action": "find_duplicates",
       "args": {
-        "path": "."
+        "folder": "{{input.folder}}"
       },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "old",
+      "label": "Not changed for long",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "old_files",
+      "args": {
+        "path": "{{input.folder}}",
+        "days": "{{input.days}}",
+        "top": 10
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "list",
+      "label": "Make the list",
+      "kind": "brain",
+      "prompt": "List the biggest files with their size, the groups of copies and the old files. One line each, no advice. Use only what is in the data. Leave out a part that has nothing.",
+      "data": "Biggest:\n{{steps.big.files}}\nCopies:\n{{steps.copies.duplicates || \"none\"}}\nOld ({{input.days}} days):\n{{steps.old.files || \"none\"}}",
+      "ref": "brain",
       "risk": "safe"
     },
     {
-      "id": "s7",
-      "label": "Write a local census note",
-      "kind": "note",
-      "ref": "huge-file-census",
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Big, double and old files",
+      "text": "{{steps.list.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Which ones go",
+      "kind": "ask",
+      "question": "Which files go to the Recycle Bin? One path a line, as in the list. Leave it empty to keep all.",
+      "fields": [
+        {
+          "name": "paths",
+          "label": "Files",
+          "type": "list"
+        }
+      ],
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "some",
+      "label": "Did you name any?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.paths}}",
+        "op": "not-empty"
+      },
+      "then": [
+        {
+          "id": "bin",
+          "label": "Send them to the Recycle Bin",
+          "kind": "tool",
+          "ref": "tools/filesystem/disk-analyzer",
+          "action": "recycle",
+          "args": {
+            "paths": "{{steps.ok.paths}}"
+          },
+          "risk": "write",
+          "undo": "Restore them from the Recycle Bin.",
+          "onError": "stop"
+        },
+        {
+          "id": "done",
+          "label": "Say it is done",
+          "kind": "notify",
+          "title": "In the Recycle Bin",
+          "text": "{{steps.ok.paths}}",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "keep",
+          "label": "All stay",
+          "kind": "stop",
+          "message": "Every file stays where it is.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Big and duplicate files did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

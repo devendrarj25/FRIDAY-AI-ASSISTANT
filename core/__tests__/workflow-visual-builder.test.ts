@@ -117,12 +117,11 @@ describe("steps[] graph mapping", () => {
     const { nodes, edges } = stepsToFlow(steps);
     expect(nodes.map((node) => node.id)).toEqual(steps.map((step) => step.id));
     expect(nodes.map((node) => node.type)).toEqual(steps.map((step) => step.kind));
-    expect(nodes[0]?.data.kind).toBe("agent");
-    expect(nodes[5]?.data.kind).toBe("connector");
-    expect(nodes[6]?.data.kind).toBe("skill");
-    expect(nodes[7]?.data.kind).toBe("note");
+    expect(new Set(nodes.map((node) => node.data.kind))).toEqual(
+      new Set(["tool", "plugin", "connector", "brain", "notify"]),
+    );
     expect(edges).toHaveLength(steps.length - 1);
-    expect(edges[0]).toMatchObject({ source: "s1", target: "s2" });
+    expect(edges[0]).toMatchObject({ source: steps[0]!.id, target: steps[1]!.id });
     expect(sequentialEdges(steps).map((edge) => `${edge.source}->${edge.target}`)).toEqual(
       edges.map((edge) => `${edge.source}->${edge.target}`),
     );
@@ -133,11 +132,13 @@ describe("steps[] graph mapping", () => {
       steps,
       steps.map((step, index) => ({ id: step.id, position: { x: 0, y: index * 10 } })),
       [
-        { source: "s1", target: "s3" },
-        { source: "s3", target: "s2" },
+        { source: steps[0]!.id, target: steps[2]!.id },
+        { source: steps[2]!.id, target: steps[1]!.id },
       ],
     );
-    expect(reordered.map((step) => step.id).slice(0, 3)).toEqual(["s1", "s3", "s2"]);
+    expect(reordered.map((step) => step.id).slice(0, 3)).toEqual(
+      [0, 2, 1].map((at) => steps[at]!.id),
+    );
     expect(reordered.map((step) => ({ kind: step.kind, ref: step.ref, risk: step.risk }))).toEqual(
       expect.arrayContaining(
         steps.map((step) => ({ kind: step.kind, ref: step.ref, risk: step.risk })),

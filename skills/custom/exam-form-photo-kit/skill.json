@@ -1,0 +1,174 @@
+{
+  "id": "exam-form-photo-kit",
+  "kind": "instructions",
+  "name": "Exam form photo kit",
+  "summary": "Makes a photo, signature or PDF fit an Indian exam or government form to the exact KB and pixels.",
+  "category": "documents",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "exam",
+    "what",
+    "minKB",
+    "maxKB",
+    "width",
+    "height",
+    "dpi",
+    "sourceWidth",
+    "sourceHeight",
+    "finalBytes",
+    "finalWidth",
+    "finalHeight"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/plan.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "exam": {
+        "type": "string",
+        "enum": ["ssc", "ibps", "upsc", "neet", "licence"],
+        "description": "Exam or form"
+      },
+      "what": {
+        "type": "string",
+        "enum": ["photo", "signature"],
+        "description": "Which picture"
+      },
+      "minKB": {
+        "type": "number",
+        "description": "Smallest size in KB",
+        "minimum": 0
+      },
+      "maxKB": {
+        "type": "number",
+        "description": "Largest size in KB",
+        "minimum": 0
+      },
+      "width": {
+        "type": "number",
+        "description": "Width in pixels",
+        "minimum": 0
+      },
+      "height": {
+        "type": "number",
+        "description": "Height in pixels",
+        "minimum": 0
+      },
+      "dpi": {
+        "type": "number",
+        "description": "Dots per inch",
+        "minimum": 0
+      },
+      "sourceWidth": {
+        "type": "number",
+        "description": "Width of his picture",
+        "minimum": 0
+      },
+      "sourceHeight": {
+        "type": "number",
+        "description": "Height of his picture",
+        "minimum": 0
+      },
+      "finalBytes": {
+        "type": "number",
+        "description": "Bytes of the finished file",
+        "minimum": 0
+      },
+      "finalWidth": {
+        "type": "number",
+        "description": "Width of the finished file",
+        "minimum": 0
+      },
+      "finalHeight": {
+        "type": "number",
+        "description": "Height of the finished file",
+        "minimum": 0
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "exam": "ssc",
+        "what": "photo",
+        "sourceWidth": 3000,
+        "sourceHeight": 4000
+      },
+      "expect": {
+        "crop": {
+          "width": 3000,
+          "height": 3450,
+          "top": 138
+        },
+        "target": {
+          "width": 200,
+          "height": 230,
+          "maxKB": 50
+        }
+      }
+    },
+    {
+      "input": {
+        "exam": "ssc",
+        "what": "photo",
+        "finalBytes": 41984,
+        "finalWidth": 200,
+        "finalHeight": 230
+      },
+      "expect": {
+        "ready": true
+      }
+    }
+  ],
+  "phrases": [
+    "make my photo {size} kb for the form",
+    "photo {size} kb ki karo",
+    "फोटो {size} केबी की करो",
+    "photo and signature size for ssc",
+    "form ke liye photo chhoti karo",
+    "फॉर्म के लिए फोटो छोटी करो",
+    "resize my signature for an exam form",
+    "ssc form ka photo size kya hai",
+    "एसएससी फॉर्म का फोटो साइज़ क्या है"
+  ],
+  "triggers": [
+    "exam photo",
+    "form photo",
+    "photo size for",
+    "signature size",
+    "photo 50kb",
+    "photo 20kb",
+    "photo 100kb",
+    "photo kb me",
+    "photo ka size",
+    "फोटो साइज़"
+  ],
+  "evals": [
+    {
+      "ask": "SSC photo, mine is 3000x4000",
+      "expect": ["crop 3000 x 3450", "20 to 50 KB"]
+    },
+    {
+      "ask": "photo 50kb",
+      "expect": ["checks the finished file's bytes"]
+    },
+    {
+      "ask": "photo chhoti karo",
+      "expect": ["asks for KB or the exam"]
+    }
+  ],
+  "description": "Makes a photo, signature or PDF fit an Indian exam or government form to the exact KB and pixels. Gives the crop, size and JPEG quality, uses the image tools, and checks the finished file. Use for photo 50 KB, signature 20 KB, SSC, UPSC, IBPS, NEET photo size, compress photo for form.",
+  "allowedTools": [
+    "tools/media/image-studio#info",
+    "tools/media/image-studio#crop",
+    "tools/media/image-studio#resize",
+    "tools/media/image-studio#convert",
+    "tools/documents/pdf-studio#compress"
+  ]
+}

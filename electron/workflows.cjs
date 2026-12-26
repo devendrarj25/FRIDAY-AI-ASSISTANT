@@ -114,7 +114,11 @@ function findItem(items, kind, ref) {
     items.find((item) => item.tree === tree && String(item.id).endsWith(`/${wanted}`)) ||
     items.find((item) => {
       const aliases = Array.isArray(item.aliases) ? item.aliases : Object.keys(item.aliases || {});
-      return item.tree === tree && aliases.includes(wanted);
+      // An old step may name a bare id ("weekly-review"), as the hosts of every kind still read it.
+      return (
+        item.tree === tree &&
+        aliases.some((alias) => alias === wanted || alias.endsWith(`/${wanted}`))
+      );
     }) ||
     null
   );

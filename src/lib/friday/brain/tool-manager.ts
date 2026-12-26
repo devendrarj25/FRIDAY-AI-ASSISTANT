@@ -1931,7 +1931,7 @@ async function usedTools(
     return result(true, ask.today ? "No tool has run today." : "No tool run is recorded yet.");
   const lines = rows.slice(0, 8).map((row) => {
     const asked = row.asked ?? 0;
-    const failed = row.runs - row.ok - asked;
+    const failed = row.runs - row.ok;
     return `${row.name}: last ${ago(row.lastAt)}, ${row.runs} run${row.runs === 1 ? "" : "s"} in all${failed ? `, ${failed} failed` : ""}${asked ? `, ${asked} needed more to go on` : ""}`;
   });
   return result(

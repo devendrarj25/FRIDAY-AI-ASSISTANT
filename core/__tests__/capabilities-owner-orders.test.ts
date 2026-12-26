@@ -275,10 +275,10 @@ describe("a switch of a whole kind", () => {
 
 describe("an undo with nothing to take back", () => {
   it("changes nothing, and neither does one some lines later", async () => {
-    await chat.say("turn off the Math desk agent");
+    await chat.say("turn off the Everyday Helper agent");
     await chat.say("list my agents");
     await chat.say("undo");
-    expect((await chat.find("Math desk"))?.enabled).toBe(false);
-    expect(fs.existsSync(chat.file("agents", "system", "math-desk"))).toBe(false);
+    expect((await chat.find("Everyday Helper"))?.enabled).toBe(false);
+    expect(fs.existsSync(chat.file("agents", "system", "everyday-helper"))).toBe(false);
   }, 60_000);
 });

@@ -39,5 +39,11 @@ export function parseAgentsSearch(raw: Record<string, unknown>): AgentsLink {
 
 export const AGENTS_ADDRESS = { ...ADDRESS, parse: parseAgentsSearch };
 
+/** The run of an agent a text is about ("gov:agent-run:agent-…", the instruction of a task step), or null. Pure. */
+export const agentRunIn = (text: string): string | null => {
+  const id = text.replace(/^gov:agent-run:/, "");
+  return RUN.test(id) ? id : null;
+};
+
 /** The address that opens one run, for a notice that keeps a route as text. Pure. */
 export const agentRunRoute = (runId: string): string => `/agents?run=${encodeURIComponent(runId)}`;

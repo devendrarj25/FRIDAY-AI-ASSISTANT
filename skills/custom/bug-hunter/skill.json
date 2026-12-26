@@ -1,0 +1,80 @@
+{
+  "id": "bug-hunter",
+  "kind": "instructions",
+  "name": "Bug hunter",
+  "summary": "Finds a bug the calm way: reproduce, halve, one cause, smallest fix, a test",
+  "description": "Hunts a bug in code step by step: makes it happen on purpose, writes down guesses and what each test showed, halves the search, finds the one cause, makes the smallest fix and leaves a test that failed before. Use when the owner has an error, a crash or a wrong result in a program.",
+  "category": "developer",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "list", "results"],
+  "compute": "scripts/bisect.mjs",
+  "allowedTools": [
+    "tools/developer/dev-runner#run_tests",
+    "tools/developer/git-code#log",
+    "tools/developer/git-code#diff",
+    "tools/filesystem/code-search#grep"
+  ],
+  "triggers": ["bug hunter", "debug this error", "find the bug", "git bisect"],
+  "phrases": [
+    "find the bug in this code",
+    "why does my program crash",
+    "debug this error with me",
+    "is code ka bug dhundo",
+    "mera program crash kyun ho raha hai",
+    "ye error debug karo",
+    "इस कोड का बग ढूंढो",
+    "मेरा प्रोग्राम क्रैश क्यों हो रहा है",
+    "यह एरर डीबग करो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The error text and what you did before it."
+      },
+      "list": {
+        "type": "array",
+        "description": "Versions, steps or settings, oldest first."
+      },
+      "results": {
+        "type": "object",
+        "description": "What you know: {\"v1\":\"good\", \"v9\":\"bad\"}."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "list": ["1", "2", "3", "4", "5", "6", "7", "8"],
+        "results": {
+          "1": "good",
+          "8": "bad"
+        }
+      },
+      "expect": {
+        "next": "4",
+        "triesLeft": 3
+      }
+    },
+    {
+      "input": {
+        "list": ["1", "2", "3"],
+        "results": {
+          "1": "good",
+          "2": "bad"
+        }
+      },
+      "expect": {
+        "found": "2"
+      }
+    }
+  ]
+}

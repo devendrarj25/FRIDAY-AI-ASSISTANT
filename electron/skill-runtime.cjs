@@ -301,6 +301,31 @@ function checkInstructions(pack) {
   };
 }
 
+/** The arithmetic of a method answers each of its examples as they say it must. */
+async function checkCompute(pack, read, deps) {
+  const { manifest } = pack;
+  const checks = [...read.checks];
+  const add = (name, ok, detail) => checks.push({ name, ok, detail });
+  if (scriptRisk(pack.files, manifest.compute) !== "safe")
+    add("Arithmetic", false, `${manifest.compute} does more than calculate`);
+  else
+    for (const [index, example] of examplesOf(manifest).entries()) {
+      const done = await compute(pack, manifest.compute, example.input, deps);
+      const fits = done.ok && (example.expect === undefined || holds(example.expect, done.result));
+      add(
+        `Example ${index + 1}`,
+        fits,
+        fits
+          ? "answered"
+          : done.ok
+            ? `expected ${JSON.stringify(example.expect).slice(0, 160)}, got ${JSON.stringify(done.result).slice(0, 160)}`
+            : done.needs,
+      );
+    }
+  const bad = checks.find((check) => !check.ok);
+  return { ...read, ok: !bad, checks, ...(bad ? { error: `${bad.name}: ${bad.detail}` } : {}) };
+}
+
 /**
  * Does this skill work? A code skill answers every example it carries, in the same sandbox as a real run: an answer of
  * `{ok:false}` or one that misses what the example expects fails. Without an example its code must load, define run() and
@@ -318,7 +343,10 @@ async function checkPack(pack, deps = {}) {
       mode: "native",
       checks: [{ name: "Built in", ok: true, detail: "part of FRIDAY" }],
     };
-  if (kind === "instructions") return checkInstructions(pack);
+  if (kind === "instructions") {
+    const read = checkInstructions(pack);
+    return read.ok && manifest.compute ? checkCompute(pack, read, deps) : read;
+  }
   const entry = (pack.files || []).find((file) => file.path === pack.entry);
   if (pack.draft || !entry || HEALED.test(asBuffer(entry).toString("utf8")))
     return {
@@ -572,6 +600,20 @@ def run(input):
     return {"code": code, "printed": out.getvalue()[:200000]}
 `;
 
+/**
+ * The arithmetic of a method: its script gets the inputs as one JSON argument and prints one JSON object, or ends with a
+ * sentence saying what it lacks. `{ok, result}` or `{ok:false, needs}`; a slip here never hides the method itself.
+ */
+async function compute(pack, script, input, deps) {
+  const done = await runScript(pack, { script, args: [JSON.stringify(input)] }, deps);
+  if (!done.ok) return { ok: false, needs: String(done.error || "").slice(0, 600) };
+  try {
+    return { ok: true, result: JSON.parse(done.value.output) };
+  } catch {
+    return { ok: false, needs: "Its script did not answer in a form FRIDAY can read." };
+  }
+}
+
 /** Runs one script of an instruction skill in the sandbox. The caller has asked the gate with this script's own tier. */
 async function runScript(pack, input, { root, runPack = lifecycle.runPack, timeoutMs = 60_000 }) {
   const name = plainName(input.script);
@@ -583,7 +625,8 @@ async function runScript(pack, input, { root, runPack = lifecycle.runPack, timeo
       { unsupported: true },
     );
   const args = (Array.isArray(input.args) ? input.args : [])
-    .map((value) => String(value).slice(0, 4000))
+    // A pasted table or transcript is one argument.
+    .map((value) => String(value).slice(0, 200_000))
     .slice(0, 40);
   const result = await runPack({
     root,
@@ -630,4 +673,5 @@ module.exports = {
   checkPack,
   openInstructions,
   runScript,
+  compute,
 };

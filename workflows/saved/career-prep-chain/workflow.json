@@ -1,56 +1,214 @@
 {
+  "schema": 2,
   "id": "career-prep-chain",
-  "name": "Career prep chain",
-  "version": "1.0.0",
-  "description": "Resume bullet, STAR story, interview prep, cover letter — local drafts only.",
-  "category": "office",
-  "risk": "safe",
+  "name": "Job posting to application",
+  "version": "2.0.0",
+  "summary": "Reads a job posting, compares it with your CV and writes a cover letter and likely questions as a Word file. Applies nowhere.",
+  "description": "Reads a job posting, compares it with your CV and writes a cover letter and likely questions as a Word file. Applies nowhere.",
+  "category": "work",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "on demand",
   "author": "FRIDAY library",
+  "keywords": ["job application", "cover letter", "interview"],
+  "phrases": [
+    "prepare my application for this job",
+    "write a cover letter for this job posting",
+    "get my job application ready from this posting",
+    "is naukri ke liye application taiyar karo",
+    "job ke liye cover letter likho cv dekh ke",
+    "interview aur application ki taiyari karo",
+    "इस नौकरी के लिए आवेदन तैयार करो",
+    "नौकरी के लिए कवर लेटर लिखो",
+    "इंटरव्यू और आवेदन की तैयारी करो"
+  ],
+  "aliases": ["workflows/saved/career-week-prep"],
+  "example": "Site engineer at a builder: letter, 6 questions, 2 gaps.",
+  "inputs": [
+    {
+      "name": "job",
+      "label": "Address of the job posting",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "cv",
+      "label": "Your CV (Word, PDF or text)",
+      "type": "file",
+      "required": true
+    }
+  ],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Resume bullet skill",
-      "kind": "skill",
-      "ref": "skills/custom/car-resume-bullet",
+      "id": "posting",
+      "label": "Read the posting",
+      "kind": "tool",
+      "ref": "tools/browser/web",
+      "action": "extract_text",
+      "args": {
+        "url": "{{input.job}}",
+        "maxChars": 15000
+      },
+      "risk": "safe",
+      "retry": {
+        "times": 2,
+        "waitSeconds": 5
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "cv",
+      "label": "Read your CV",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "extract",
+      "args": {
+        "path": "{{input.cv}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.text}}",
+        "op": "not-empty"
+      },
+      "postcondition": "the CV has no text FRIDAY can read",
+      "onError": "stop"
+    },
+    {
+      "id": "kit",
+      "label": "Write the letter",
+      "kind": "brain",
+      "prompt": "Compare the CV with the posting. Write a cover letter of at most 200 words with facts of the CV only, six questions the interviewer may ask, and what the posting wants that the CV does not show. Never invent experience.",
+      "data": "Posting: {{steps.posting.text}}\nCV: {{steps.cv.text}}",
+      "private": true,
+      "output": {
+        "letter": "text",
+        "questions": "list",
+        "gaps": "list"
+      },
+      "ref": "brain",
       "risk": "safe"
     },
     {
-      "id": "s2",
-      "label": "STAR story skill",
-      "kind": "skill",
-      "ref": "skills/custom/car-star-story",
+      "id": "blind",
+      "label": "Did no model answer?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.kit.fallback}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "none",
+          "label": "No letter",
+          "kind": "stop",
+          "message": "No model answered, so no letter was written. Start a model on the Models page and run this again.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
     },
     {
-      "id": "s3",
-      "label": "Interview prep skill",
-      "kind": "skill",
-      "ref": "skills/custom/car-interview-prep",
-      "risk": "safe"
+      "id": "file",
+      "label": "Save it",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Applications/{{now.date}} application.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Application {{now.date}}",
+          "blocks": [
+            {
+              "type": "paragraph",
+              "text": "{{input.job}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Cover letter"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.kit.letter}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Questions to practise"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.kit.questions || \"None.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "What is missing in the CV"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.kit.gaps || \"Nothing was found.\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
     },
     {
-      "id": "s4",
-      "label": "Cover letter skill",
-      "kind": "skill",
-      "ref": "skills/custom/car-cover-letter",
-      "risk": "safe"
+      "id": "task",
+      "label": "Add a task",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "add_task",
+      "args": {
+        "text": "Read and send the application of {{now.date}}",
+        "dueAt": "{{now.tomorrow}} 11:00",
+        "list": "Jobs"
+      },
+      "risk": "write",
+      "undo": "Remove the task.",
+      "undoStep": {
+        "ref": "tools/productivity/task-planner",
+        "action": "remove",
+        "args": {
+          "task": "{{result.task.id}}"
+        }
+      },
+      "onError": "stop"
     },
     {
-      "id": "s5",
-      "label": "30-60-90 plan skill",
-      "kind": "skill",
-      "ref": "skills/custom/car-30-60-90",
+      "id": "tell",
+      "label": "Say it is ready",
+      "kind": "notify",
+      "title": "Application kit is ready",
+      "text": "Saved in Applications. Read it before you send it; FRIDAY sends nothing.",
+      "ref": "notify",
       "risk": "safe"
-    },
+    }
+  ],
+  "onFail": [
     {
-      "id": "s6",
-      "label": "Keep the packet local",
-      "kind": "note",
-      "ref": "career-packet",
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Job posting to application did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

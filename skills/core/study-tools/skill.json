@@ -1,12 +1,12 @@
 {
   "id": "study-tools",
-  "name": "Study planner",
+  "name": "Study tools",
   "summary": "Spaced repetition, grade conversion, exam plan and pomodoro",
   "category": "study",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "cgpa", "text"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -17,9 +17,9 @@
     "cgpa",
     "gpa",
     "percentage to cgpa",
-    "exam plan",
-    "study plan",
-    "revision plan",
+    "study calculator",
+    "study planner",
+    "revision dates",
     "pomodoro",
     "grade converter",
     "pomodoro plan"
@@ -40,7 +40,77 @@
     {
       "id": "pomodoro-plan",
       "name": "Pomodoro plan"
+    },
+    {
+      "id": "std-pomodoro",
+      "name": "Pomodoro blocks"
+    },
+    {
+      "id": "std-spaced-rep",
+      "name": "Review dates"
     }
   ],
-  "description": "Planning and arithmetic for students. It holds 4 tools and picks the right one from what you ask. Spaced repetition: When to review a card next (SM-2), or the review schedule for a new topic. Grade converter: Marks to percentage, CGPA to percentage (x9.5) and back, division by percentage. Exam plan: Learning, revision and mock-test days from the exam date and subject count. Pomodoro plan: Focus blocks with short and long breaks for the time you have."
+  "description": "Planning and arithmetic for students. It holds 6 tools and picks the right one from what you ask. Spaced repetition: When to review a card next (SM-2), or the review schedule for a new topic. Grade converter: Marks to percentage, CGPA to percentage (x9.5) and back, division by percentage. Exam plan: Learning, revision and mock-test days from the exam date and subject count. Pomodoro plan: Focus blocks with short and long breaks for the time you have. It also does: pomodoro blocks, review dates.",
+  "aliases": ["skills/custom/std-pomodoro", "skills/custom/std-spaced-rep"],
+  "replaces": ["skills/custom/std-pomodoro", "skills/custom/std-spaced-rep"],
+  "phrases": [
+    "convert my cgpa {n} to percentage",
+    "pomodoro plan for {n} hours",
+    "revision dates for {topic}",
+    "{n} cgpa ka percentage batao",
+    "{n} ghante ka pomodoro plan banao",
+    "{topic} ki revision dates do",
+    "{n} सीजीपीए का प्रतिशत बताओ",
+    "{n} घंटे का पोमोडोरो प्लान बनाओ",
+    "{topic} की रिवीज़न तारीखें दो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": [
+          "spaced-repetition",
+          "grade-convert",
+          "exam-plan",
+          "pomodoro-plan",
+          "std-pomodoro",
+          "std-spaced-rep"
+        ]
+      },
+      "cgpa": {
+        "type": "number",
+        "description": "Your CGPA."
+      },
+      "text": {
+        "type": "string",
+        "description": "The topic you want to revise."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "CGPA 8.2 to percentage"
+      },
+      "expect": {
+        "percentage": 77.9
+      }
+    },
+    {
+      "input": {
+        "part": "std-pomodoro",
+        "minutes": 120
+      },
+      "expect": {
+        "focusBlocks": 4
+      }
+    }
+  ]
 }

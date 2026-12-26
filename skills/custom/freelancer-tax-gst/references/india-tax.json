@@ -1,0 +1,137 @@
+{
+  "about": "Income tax of a resident individual below 60, by financial year (tax year since 1 April 2026). upTo null means no limit. Rates are percent.",
+  "checkedAt": "2026-12-26",
+  "years": [
+    {
+      "fy": "2024-25",
+      "from": "2024-04-01",
+      "to": "2025-03-31",
+      "name": "FY 2024-25 (AY 2025-26)",
+      "act": "Income-tax Act 1961",
+      "source": "https://www.incometax.gov.in/iec/foportal/help/individual/return-applicable-1",
+      "new": {
+        "slabs": [
+          [300000, 0],
+          [700000, 5],
+          [1000000, 10],
+          [1200000, 15],
+          [1500000, 20],
+          [null, 30]
+        ],
+        "standardDeduction": 75000,
+        "rebateIncome": 700000,
+        "rebateMax": 25000,
+        "topSurcharge": 25
+      },
+      "old": {
+        "slabs": [
+          [250000, 0],
+          [500000, 5],
+          [1000000, 20],
+          [null, 30]
+        ],
+        "standardDeduction": 50000,
+        "rebateIncome": 500000,
+        "rebateMax": 12500,
+        "topSurcharge": 37
+      }
+    },
+    {
+      "fy": "2025-26",
+      "from": "2025-04-01",
+      "to": "2026-03-31",
+      "name": "FY 2025-26 (AY 2026-27)",
+      "act": "Income-tax Act 1961",
+      "source": "https://www.incometax.gov.in/iec/foportal/help/individual/return-applicable-1",
+      "new": {
+        "slabs": [
+          [400000, 0],
+          [800000, 5],
+          [1200000, 10],
+          [1600000, 15],
+          [2000000, 20],
+          [2400000, 25],
+          [null, 30]
+        ],
+        "standardDeduction": 75000,
+        "rebateIncome": 1200000,
+        "rebateMax": 60000,
+        "topSurcharge": 25
+      },
+      "old": {
+        "slabs": [
+          [250000, 0],
+          [500000, 5],
+          [1000000, 20],
+          [null, 30]
+        ],
+        "standardDeduction": 50000,
+        "rebateIncome": 500000,
+        "rebateMax": 12500,
+        "topSurcharge": 37
+      },
+      "filing": {
+        "salary": "2026-07-31",
+        "business": "2026-08-31",
+        "audit": "2026-10-31",
+        "belated": "2026-12-31",
+        "revised": "2027-03-31",
+        "source": "https://www.businesstoday.in/personal-finance/tax/story/itr-due-dates-revised-returns-and-audit-penalties-3-big-tax-changes-from-ay-2026-27-537295-2026-06-17"
+      }
+    },
+    {
+      "fy": "2026-27",
+      "from": "2026-04-01",
+      "to": "2027-03-31",
+      "name": "tax year 2026-27",
+      "act": "Income-tax Act 2025",
+      "source": "https://www.businesstoday.in/personal-finance/tax/story/income-tax-slabs-fy-2026-27-will-rates-change-from-april-1-under-new-tax-rules-details-523303-2026-04-01",
+      "new": {
+        "slabs": [
+          [400000, 0],
+          [800000, 5],
+          [1200000, 10],
+          [1600000, 15],
+          [2000000, 20],
+          [2400000, 25],
+          [null, 30]
+        ],
+        "standardDeduction": 75000,
+        "rebateIncome": 1200000,
+        "rebateMax": 60000,
+        "topSurcharge": 25
+      },
+      "old": {
+        "slabs": [
+          [250000, 0],
+          [500000, 5],
+          [1000000, 20],
+          [null, 30]
+        ],
+        "standardDeduction": 50000,
+        "rebateIncome": 500000,
+        "rebateMax": 12500,
+        "topSurcharge": 37
+      }
+    }
+  ],
+  "cess": 4,
+  "surcharge": [
+    [5000000, 0],
+    [10000000, 10],
+    [20000000, 15],
+    [50000000, 25],
+    [null, 37]
+  ],
+  "advanceTax": {
+    "from": 10000,
+    "dates": [
+      ["06-15", 15],
+      ["09-15", 45],
+      ["12-15", 75],
+      ["03-15", 100]
+    ],
+    "presumptive": [["03-15", 100]],
+    "source": "https://www.incometax.gov.in/iec/foportal/help/individual/return-applicable-1"
+  }
+}

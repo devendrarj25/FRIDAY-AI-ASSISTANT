@@ -1,15 +1,62 @@
 {
   "id": "sec-backup-321",
-  "name": "3-2-1 backup plan",
-  "summary": "Fill a 3-2-1 backup plan template (3 copies, 2 media, 1 off-site) from locations you name.",
-  "category": "security-hygiene",
+  "name": "Backup rule check",
+  "summary": "Holds your backup places against the 3-2-1 rule and names what is missing",
+  "category": "security",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["text"],
-  "version": 1,
+  "inputs": ["prompt", "text", "places"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
-  "triggers": ["3 2 1 backup plan", "3 2 1 backup"],
-  "description": "Hygiene checklist only. Not a penetration test, not a security audit, and not a guarantee."
+  "triggers": ["backup rule check", "3 2 1 backup", "3 2 1 backup plan", "backup plan check"],
+  "phrases": [
+    "is my backup safe enough",
+    "check my backup against the 3 2 1 rule",
+    "my files are only on my {place} is that backup enough",
+    "mera backup safe hai kya check karo",
+    "backup 3 2 1 rule se check karo",
+    "meri files sirf {place} me hain backup theek hai kya",
+    "मेरा बैकअप सुरक्षित है क्या चेक करो",
+    "बैकअप 3 2 1 नियम से चेक करो",
+    "मेरी फाइलें सिर्फ {place} में हैं बैकअप ठीक है क्या"
+  ],
+  "description": "Reads where your files are kept and checks the 3-2-1 rule: three copies, two kinds of storage, one away from home, and one that is not plugged in. It names what is missing and the easiest next step. It copies nothing itself.",
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "Every place your files are kept."
+      },
+      "text": {
+        "type": "string",
+        "description": "The places, one a line."
+      },
+      "places": {
+        "type": "array",
+        "description": "The places as a list."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "laptop, external drive at home, google drive"
+      },
+      "expect": {
+        "meets321": true
+      }
+    },
+    {
+      "input": {
+        "text": "only my laptop"
+      },
+      "expect": {
+        "meets321": false
+      }
+    }
+  ]
 }

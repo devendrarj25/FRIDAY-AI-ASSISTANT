@@ -739,7 +739,7 @@ module.exports = { plan, run };
                 text: { type: "string", format: "multiline", description: "The text" },
               },
             },
-            example: { text: "one two\\nthree" },
+            example: { text: "one two\nthree" },
           },
         },
         views: [

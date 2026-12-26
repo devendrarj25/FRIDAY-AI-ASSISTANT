@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "summary": "Bring a Git project onto this PC and see at once what it is and how to start it.",
   "description": "Give the address of a public Git project and a new folder. Preview checks the address and names the folder; Import copies the project there, reads what it is made of (Node, Python, Rust and more), and lists its start commands. Every import is kept in a list. Nothing of the project is run.",
-  "category": "developer",
+  "category": "computer",
   "icon": "git-branch",
   "permissions": ["fs.read", "fs.write", "git", "network", "shell.cmd"],
   "entry": "main.py",

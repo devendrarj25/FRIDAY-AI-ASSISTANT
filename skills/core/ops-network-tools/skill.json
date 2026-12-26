@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "prompt", "port", "ip", "cidr", "contains", "code"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -47,5 +47,59 @@
       "name": "HTTP status explainer"
     }
   ],
-  "description": "Network facts without a network call. It holds 4 tools and picks the right one from what you ask. Port lookup: Looks up well-known TCP and UDP ports (SSH 22, HTTPS 443, RDP 3389, SMB 445 and more) with a safety note, and the ports FRIDAY and its tools use: the kernel on 8765, Ollama on 11434 and the Vite dev server. IP address inspector: Reads IPv4 and IPv6 addresses from text and classifies each one: private LAN, loopback, link-local, carrier-grade shared, documentation, multicast, reserved or public. Also shows the integer and hex form of an IPv4 address and expands IPv6. CIDR calculator: IPv4 subnet maths from a CIDR such as 192.168.1.0/24 or an address with a mask: network, broadcast, mask, wildcard, first and last usable host, host count and the kind of range (private, loopback, link-local, carrier-grade NAT, multicast, public). Also tells whether given addresses are inside the network. /31 and /32 are handled as the special cases they are. HTTP status explainer: Explains the common HTTP status codes (200 to 511, with the Cloudflare 52x family) and the error names that appear in logs (ENOTFOUND, ECONNRESET, ETIMEDOUT, ECONNREFUSED, EADDRINUSE, CERT_HAS_EXPIRED, UNABLE_TO_VERIFY_LEAF_SIGNATURE and more) with what to try. A status outside the list is reported as not covered, never guessed."
+  "description": "Network facts without a network call. It holds 4 tools and picks the right one from what you ask. Port lookup: Looks up well-known TCP and UDP ports (SSH 22, HTTPS 443, RDP 3389, SMB 445 and more) with a safety note, and the ports FRIDAY and its tools use: the kernel on 8765, Ollama on 11434 and the Vite dev server. IP address inspector: Reads IPv4 and IPv6 addresses from text and classifies each one: private LAN, loopback, link-local, carrier-grade shared, documentation, multicast, reserved or public. Also shows the integer and hex form of an IPv4 address and expands IPv6. CIDR calculator: IPv4 subnet maths from a CIDR such as 192.168.1.0/24 or an address with a mask: network, broadcast, mask, wildcard, first and last usable host, host count and the kind of range (private, loopback, link-local, carrier-grade NAT, multicast, public). Also tells whether given addresses are inside the network. /31 and /32 are handled as the special cases they are. HTTP status explainer: Explains the common HTTP status codes (200 to 511, with the Cloudflare 52x family) and the error names that appear in logs (ENOTFOUND, ECONNRESET, ETIMEDOUT, ECONNREFUSED, EADDRINUSE, CERT_HAS_EXPIRED, UNABLE_TO_VERIFY_LEAF_SIGNATURE and more) with what to try. A status outside the list is reported as not covered, never guessed.",
+  "phrases": [
+    "which service uses port {port}",
+    "what does http status {code} mean",
+    "subnet range of {cidr}",
+    "port {port} kis service ka hai",
+    "http status {code} ka matlab batao",
+    "{cidr} ki subnet range batao",
+    "पोर्ट {port} किस सर्विस का है",
+    "एचटीटीपी स्टेटस {code} का मतलब बताओ",
+    "{cidr} की सबनेट रेंज बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["ops-port-lookup", "ops-ip-inspect", "ops-cidr-calc", "web-http-status"]
+      },
+      "port": {
+        "description": "The port number."
+      },
+      "ip": {
+        "type": "string",
+        "description": "The address."
+      },
+      "cidr": {
+        "type": "string",
+        "description": "The network, like 192.168.1.0/24."
+      },
+      "contains": {
+        "type": "string",
+        "description": "An address to look for in it."
+      },
+      "code": {
+        "description": "The code."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "code": "502"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

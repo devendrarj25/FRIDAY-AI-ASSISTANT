@@ -1,0 +1,199 @@
+{
+  "id": "home-planner",
+  "name": "Home planner",
+  "summary": "Chores, cleaning rhythm, money envelopes, packing, plants, water and appliance life",
+  "category": "home",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "part",
+    "people",
+    "amount",
+    "nights",
+    "climate",
+    "showers",
+    "buckets",
+    "laundry",
+    "dishes",
+    "age",
+    "repair",
+    "newPrice",
+    "text",
+    "prompt"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "part": {
+        "type": "string",
+        "enum": ["chores", "cleaning", "envelopes", "packing", "plants", "water", "appliances"],
+        "description": "Pick one tool by name; left out, the words decide"
+      },
+      "people": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Names to share chores between"
+      },
+      "amount": {
+        "type": "number",
+        "description": "Money of the month"
+      },
+      "nights": {
+        "type": "number",
+        "description": "Nights away"
+      },
+      "climate": {
+        "type": "string",
+        "description": "Weather: hot, cold, rain"
+      },
+      "showers": {
+        "type": "number",
+        "description": "Showers a day"
+      },
+      "buckets": {
+        "type": "number",
+        "description": "Bucket baths a day"
+      },
+      "laundry": {
+        "type": "number",
+        "description": "Machine loads a day"
+      },
+      "dishes": {
+        "type": "number",
+        "description": "Dish washes a day"
+      },
+      "age": {
+        "type": "number",
+        "description": "Age of the appliance in years"
+      },
+      "repair": {
+        "type": "number",
+        "description": "Cost of the repair"
+      },
+      "newPrice": {
+        "type": "number",
+        "description": "Price of a new one"
+      },
+      "text": {
+        "type": "string",
+        "description": "List, one per line"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The request in your own words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "envelopes for 60000: rent 18000, food 20%, travel, savings 20%"
+      },
+      "expect": {
+        "left": 0
+      }
+    },
+    {
+      "input": {
+        "prompt": "packing list for 5 nights in manali, cold"
+      },
+      "expect": {
+        "nights": 5
+      }
+    },
+    {
+      "input": {
+        "prompt": "water use 4 showers, 1 laundry"
+      },
+      "expect": {
+        "litresPerDay": 310
+      }
+    }
+  ],
+  "phrases": [
+    "make a chore roster for {people}",
+    "ghar ke kaam baant do",
+    "घर के काम बाँट दो",
+    "split my salary into envelopes",
+    "{nights} din ke trip ke liye bag me kya le jau",
+    "{nights} दिन के लिए क्या ले जाऊँ पैकिंग",
+    "packing list for {nights} nights in {place}",
+    "fridge kitne saal chalta hai",
+    "{plant} के पौधे को पानी कब दूँ",
+    "how often should i water my {plant}"
+  ],
+  "triggers": [
+    "chore roster",
+    "chores roster",
+    "cleaning schedule",
+    "cleaning cadence",
+    "budget envelopes",
+    "money envelopes",
+    "packing list",
+    "plant watering",
+    "water my plants",
+    "household water use",
+    "appliance lifespan",
+    "repair or replace",
+    "ghar ke kaam",
+    "घर के काम",
+    "पैकिंग लिस्ट"
+  ],
+  "aliases": [
+    "skills/custom/hom-appliance-life",
+    "skills/custom/hom-budget-envelopes",
+    "skills/custom/hom-chore-roster",
+    "skills/custom/hom-cleaning-cadence",
+    "skills/custom/hom-packing-list",
+    "skills/custom/hom-plant-water",
+    "skills/custom/hom-water-use"
+  ],
+  "replaces": [
+    "skills/custom/hom-appliance-life",
+    "skills/custom/hom-budget-envelopes",
+    "skills/custom/hom-chore-roster",
+    "skills/custom/hom-cleaning-cadence",
+    "skills/custom/hom-packing-list",
+    "skills/custom/hom-plant-water",
+    "skills/custom/hom-water-use"
+  ],
+  "parts": [
+    {
+      "id": "hom-appliance-life",
+      "name": "Appliance lifespan notes"
+    },
+    {
+      "id": "hom-budget-envelopes",
+      "name": "Budget envelopes"
+    },
+    {
+      "id": "hom-chore-roster",
+      "name": "Weekly chore roster"
+    },
+    {
+      "id": "hom-cleaning-cadence",
+      "name": "Cleaning cadence"
+    },
+    {
+      "id": "hom-packing-list",
+      "name": "Trip packing list"
+    },
+    {
+      "id": "hom-plant-water",
+      "name": "Plant watering table"
+    },
+    {
+      "id": "hom-water-use",
+      "name": "Water-use sketch"
+    }
+  ],
+  "description": "Shares chores out fairly over the week, gives each room a cleaning rhythm, splits the month's money into envelopes, writes a packing list by nights and weather, says how often a plant wants water, adds up a home's water use, and tells how long an appliance usually lasts and whether a repair still pays."
+}

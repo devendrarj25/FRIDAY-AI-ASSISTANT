@@ -1,63 +1,186 @@
 {
+  "schema": 2,
   "id": "stale-document-review",
-  "name": "Stale document review",
-  "version": "1.0.0",
-  "description": "Review stale documents, stale downloads, overdue dated names, and PDF inventory without deleting.",
+  "name": "Folder register",
+  "version": "2.0.0",
+  "summary": "Counts a folder by file type, finds the newest and the oldest papers and saves the register as an Excel file.",
+  "description": "Counts a folder by file type, finds the newest and the oldest papers and saves the register as an Excel file.",
   "category": "files",
-  "risk": "safe",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "monthly",
   "author": "FRIDAY library",
+  "keywords": ["folder register", "file list", "old documents"],
+  "phrases": [
+    "make a register of the files in this folder",
+    "list what is in my documents folder by type",
+    "which old documents can go to the archive",
+    "folder ki files ka register banao",
+    "documents folder me kya kya hai list do",
+    "purane document kaun se hain batao",
+    "फोल्डर की फाइलों का रजिस्टर बनाओ",
+    "डॉक्यूमेंट्स फोल्डर में क्या क्या है सूची दो",
+    "पुराने दस्तावेज़ कौन से हैं बताओ"
+  ],
+  "aliases": [
+    "workflows/saved/spreadsheet-inventory-pass",
+    "workflows/saved/sqlite-inventory-pass"
+  ],
+  "example": "documents: 212 PDF, 40 Excel, 18 not touched for 2 years.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "The folder",
+      "type": "folder",
+      "default": "documents",
+      "required": true
+    },
+    {
+      "name": "days",
+      "label": "Old means not changed for (days)",
+      "type": "number",
+      "default": 730,
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 15th at 11am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Find stale documents",
-      "kind": "agent",
-      "ref": "agents/core/stale-document-scanner",
+      "id": "types",
+      "label": "Count by type",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "by_type",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Is it empty?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.types.types}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "empty",
+          "label": "Empty folder",
+          "kind": "stop",
+          "message": "There is no file in {{input.folder}}.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
     },
     {
-      "id": "s2",
-      "label": "Find stale downloads",
-      "kind": "agent",
-      "ref": "agents/core/stale-download-scanner",
-      "risk": "safe"
+      "id": "old",
+      "label": "Old ones",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "old_files",
+      "args": {
+        "path": "{{input.folder}}",
+        "days": "{{input.days}}",
+        "top": 50
+      },
+      "risk": "safe",
+      "onError": "stop"
     },
     {
-      "id": "s3",
-      "label": "Flag overdue dated filenames",
-      "kind": "agent",
-      "ref": "agents/core/overdue-dated-filename-scanner",
-      "risk": "safe"
+      "id": "big",
+      "label": "Biggest ones",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "largest_files",
+      "args": {
+        "path": "{{input.folder}}",
+        "top": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
     },
     {
-      "id": "s4",
-      "label": "Inventory PDFs",
-      "kind": "agent",
-      "ref": "agents/core/pdf-inventory-agent",
-      "risk": "safe"
+      "id": "sheet",
+      "label": "Save the register",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "exports/Folder register {{now.date}}.xlsx",
+        "overwrite": true,
+        "spec": {
+          "sheets": [
+            {
+              "name": "Register",
+              "rows": [
+                ["Folder", "{{input.folder}}"],
+                ["Date", "{{now.date}}"],
+                ["Kinds", "{{steps.types.kinds}}"],
+                [
+                  "Most common",
+                  "{{steps.types.types.0.type}}",
+                  "{{steps.types.types.0.files}}",
+                  "{{steps.types.types.0.size}}"
+                ],
+                ["Old files ({{input.days}} days)", "{{steps.old.matched}}", "{{steps.old.total}}"]
+              ]
+            },
+            {
+              "name": "Types",
+              "rows": [["By type"], ["{{steps.types.types}}"]]
+            },
+            {
+              "name": "Old",
+              "rows": [["Old files"], ["{{steps.old.files || \"none\"}}"]]
+            },
+            {
+              "name": "Biggest",
+              "rows": [["Biggest files"], ["{{steps.big.files}}"]]
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
     },
     {
-      "id": "s5",
-      "label": "Inventory spreadsheets",
-      "kind": "agent",
-      "ref": "agents/core/spreadsheet-inventory",
+      "id": "tell",
+      "label": "Say it is ready",
+      "kind": "notify",
+      "title": "Register of {{input.folder}}",
+      "text": "{{steps.types.kinds}} kinds of files. Most: {{steps.types.types.0.type}} ({{steps.types.types.0.files}}). Not changed for {{input.days}} days: {{steps.old.matched}}. Saved in exports.",
+      "ref": "notify",
       "risk": "safe"
-    },
+    }
+  ],
+  "onFail": [
     {
-      "id": "s6",
-      "label": "Draft what still matters",
-      "kind": "skill",
-      "ref": "skills/custom/com-status-update",
-      "risk": "safe"
-    },
-    {
-      "id": "s7",
-      "label": "Keep the review local",
-      "kind": "note",
-      "ref": "stale-docs",
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Folder register did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

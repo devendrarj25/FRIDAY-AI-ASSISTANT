@@ -355,6 +355,8 @@ export async function run(input = {}) {
   if (!items.length)
     return {
       ok: false,
+      // A number that is there but fits no type is said so; only a missing one is asked for.
+      ...(/\d{3}/.test(String(input?.prompt ?? "")) ? {} : { needsInput: ["value"] }),
       error:
         "Could not tell what kind of number this is. Say the type: PAN, GSTIN, IFSC, PIN, UPI, mobile or Aadhaar.",
     };

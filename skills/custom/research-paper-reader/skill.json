@@ -1,0 +1,94 @@
+{
+  "id": "research-paper-reader",
+  "kind": "instructions",
+  "name": "Research paper reader",
+  "summary": "Reads a paper in three passes: what it claims, what backs it, what to doubt",
+  "description": "Reads one research paper in three passes and gives the question, the method, a table of claims with their evidence and page, the limits and how to cite it. Recomputes effect sizes from the paper's own numbers. Use when the owner gives a paper, a PDF, a DOI or an abstract to understand.",
+  "category": "research",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "events", "means"],
+  "compute": "scripts/effect.mjs",
+  "allowedTools": [
+    "tools/knowledge/papers#by_doi",
+    "tools/documents/pdf-studio#page_text",
+    "tools/knowledge/papers#cite"
+  ],
+  "triggers": [
+    "research paper reader",
+    "read this paper",
+    "critique this paper",
+    "journal article samjhao",
+    "summarise the paper",
+    "summarize the paper",
+    "paper with doi"
+  ],
+  "phrases": [
+    "explain this research paper",
+    "read this paper and tell me the claims",
+    "summarise the paper with doi {doi}",
+    "ye research paper samjhao",
+    "is paper ke claims aur limits batao",
+    "research paper ka nichod do",
+    "यह रिसर्च पेपर समझाओ",
+    "इस पेपर के क्लेम और लिमिट बताओ",
+    "रिसर्च पेपर का निचोड़ दो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want to know about the paper, with its numbers if you like."
+      },
+      "events": {
+        "type": "object",
+        "description": "{a:{events,total}, b:{events,total}}: how often it happened in each group."
+      },
+      "means": {
+        "type": "object",
+        "description": "{a:{mean,sd,n}, b:{mean,sd,n}}: the average of each group."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "15 of 100 patients against 30 of 100"
+      },
+      "expect": {
+        "difference": -0.15,
+        "ratio": 0.5,
+        "oneInHowMany": 7,
+        "p": 0.0111
+      }
+    },
+    {
+      "input": {
+        "means": {
+          "a": {
+            "mean": 52,
+            "sd": 10,
+            "n": 40
+          },
+          "b": {
+            "mean": 47,
+            "sd": 11,
+            "n": 38
+          }
+        }
+      },
+      "expect": {
+        "t": 2.097,
+        "cohenD": 0.476,
+        "size": "small"
+      }
+    }
+  ]
+}

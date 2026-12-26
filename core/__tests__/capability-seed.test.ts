@@ -28,9 +28,16 @@ describe("preinstalled capability pack", () => {
 
   it("covers every capability tree with unique ids", () => {
     const trees = new Set(essentialPacks().map((p) => p.tree));
-    for (const tree of ["skills", "agents", "modules"]) {
+    for (const tree of ["agents", "modules"]) {
       expect(trees.has(tree as never)).toBe(true);
     }
+    // What the eighteen seeded skills did is in the shipped skills and toolkits; each is still found in the marketplace.
+    expect(ESSENTIAL_SLUGS.skills).toEqual([]);
+    for (const slug of ["text.summarise", "csv.parse", "web.rss", "files.tree", "memory.digest"])
+      expect(
+        MARKET_PACKS.find((p) => p.tree === "skills" && p.slug === slug)?.builtin,
+        slug,
+      ).toBeTruthy();
     // The everyday plugins ship built in, and each catalogue entry either is one of the toolkits or brings real code.
     expect(ESSENTIAL_SLUGS.plugins).toEqual([]);
     for (const pack of MARKET_PACKS.filter((p) => p.tree === "plugins"))

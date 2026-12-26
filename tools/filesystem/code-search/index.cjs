@@ -5,6 +5,7 @@
 // keeps a backup copy of every file it changes. Folder rules, binary detection and process runs come from
 // electron/toolkit-runtime.cjs; tests pass a stand-in runtime as the third argument.
 
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const engine = require("./lib/engine.cjs");
@@ -14,6 +15,7 @@ const { walk, NOISE_DIRS } = require("../disk-analyzer/lib/walk.cjs");
 const TITLE = "Code & File Search";
 const ELECTRON = path.join(__dirname, "..", "..", "..", "electron");
 const { encodeText } = require(path.join(ELECTRON, "workspace-file.cjs"));
+const agentFiles = require(path.join(ELECTRON, "agent-files.cjs"));
 const runtime = () => require(path.join(ELECTRON, "toolkit-runtime.cjs"));
 
 /** What the runtime's folder rules read: the workspace and the granted folders main passes. */
@@ -242,19 +244,23 @@ async function replace(rt, c, params) {
   const backup = path.join(params.root, "backup", "toolkits", "code-search", stamp());
   const safeWrite = require(path.join(ELECTRON, "safe-write.cjs"));
   const written = [];
+  const contents = [];
   for (const f of plan.files) {
     const copy = path.join(backup, path.relative(plan.dir, f.abs) || path.basename(f.abs));
     await fs.promises.mkdir(path.dirname(copy), { recursive: true });
     await fs.promises.copyFile(f.abs, copy);
     await safeWrite.writeFileSafeAsync(f.abs, f.bytes, { keepBackup: false });
     written.push({ file: f.file, changes: f.changes.length });
+    contents.push({ file: f.abs, copy, hash: createHash("sha256").update(f.bytes).digest("hex") });
   }
+  const undo = agentFiles.writeUndo([], { workspaceRoot: params.root }, contents);
   return {
     ok: true,
     files: written.length,
     changes,
     written,
     backup: path.relative(params.root, backup).replace(/\\/g, "/"),
+    ...(undo ? { undo } : {}),
     restore: `Copies of the original files are in ${path.relative(params.root, backup).replace(/\\/g, "/")}.`,
   };
 }

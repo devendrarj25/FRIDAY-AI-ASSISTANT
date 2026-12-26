@@ -1,49 +1,198 @@
 {
+  "schema": 2,
   "id": "meal-week-plan",
-  "name": "Meal-week plan",
-  "version": "1.0.0",
-  "description": "Meal week, grocery merge, leftover ideas — local kitchen notes.",
+  "name": "Weekly meal plan",
+  "version": "2.0.0",
+  "summary": "Seven days of meals for your family and the grocery list, as a note and a shopping task.",
+  "description": "Seven days of meals for your family and the grocery list, as a note and a shopping task.",
   "category": "home",
-  "risk": "safe",
   "enabled": false,
-  "permissions": [],
-  "inputs": [],
-  "schedule": "weekly Sunday 11:00",
   "author": "FRIDAY library",
+  "keywords": ["meal plan", "grocery list"],
+  "phrases": [
+    "plan our meals for the week",
+    "make a weekly meal plan with groceries",
+    "what should we cook this week",
+    "hafte ka khana plan karo",
+    "is hafte kya banaye aur kya lana hai",
+    "khane ka plan aur kirane ki list do",
+    "हफ्ते का खाना प्लान करो",
+    "इस हफ्ते क्या बनाएं और क्या लाना है",
+    "खाने का प्लान और किराने की लिस्ट दो"
+  ],
+  "example": "4 people, vegetarian: 7 dinners, 18 things to buy.",
+  "inputs": [
+    {
+      "name": "people",
+      "label": "How many people",
+      "type": "number",
+      "default": 4,
+      "required": true
+    },
+    {
+      "name": "food",
+      "label": "What you eat",
+      "type": "choice",
+      "options": ["Vegetarian", "With eggs", "Non-vegetarian", "Jain", "Vegan"],
+      "default": "Vegetarian",
+      "required": true
+    },
+    {
+      "name": "avoid",
+      "label": "Leave out (allergies, dislikes)",
+      "type": "text"
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every sunday 11am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
   "steps": [
     {
-      "id": "s1",
-      "label": "Meal-week skill",
-      "kind": "skill",
-      "ref": "skills/custom/ckn-meal-week",
+      "id": "plan",
+      "label": "Plan the week",
+      "kind": "brain",
+      "prompt": "Plan home cooked Indian meals for seven days for {{input.people}} people, {{input.food}}, without: {{input.avoid || \"nothing to leave out\"}}. One line a day with lunch and dinner. Then the groceries with amounts.",
+      "data": "People: {{input.people}}. Food: {{input.food}}. Leave out: {{input.avoid || \"nothing\"}}.",
+      "output": {
+        "plan": "text",
+        "groceries": "list"
+      },
+      "retry": {
+        "times": 1,
+        "waitSeconds": 2
+      },
+      "ref": "brain",
       "risk": "safe"
     },
     {
-      "id": "s2",
-      "label": "Grocery merge skill",
-      "kind": "skill",
-      "ref": "skills/custom/ckn-grocery-merge",
+      "id": "blind",
+      "label": "Did no model answer?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.plan.fallback}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "none",
+          "label": "No plan",
+          "kind": "stop",
+          "message": "No model answered, so there is no plan. Start a model on the Models page and run this again.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
       "risk": "safe"
     },
     {
-      "id": "s3",
-      "label": "Leftover ideas skill",
-      "kind": "skill",
-      "ref": "skills/custom/ckn-leftover-ideas",
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Meals of the week",
+      "text": "{{steps.plan.plan}}\n\nTo buy:\n{{steps.plan.groceries}}",
+      "ref": "notify",
       "risk": "safe"
     },
     {
-      "id": "s4",
-      "label": "Cook-time skill",
-      "kind": "skill",
-      "ref": "skills/custom/ckn-cook-time",
+      "id": "ok",
+      "label": "Keep it",
+      "kind": "ask",
+      "question": "Keep the plan as a file and add the shopping as a task?",
+      "ref": "ask",
       "risk": "safe"
     },
     {
-      "id": "s5",
-      "label": "Keep the meal plan local",
-      "kind": "note",
-      "ref": "meal-week",
+      "id": "yes",
+      "label": "Did you say yes?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.answer}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "file",
+          "label": "Save the plan",
+          "kind": "tool",
+          "ref": "tools/documents/documents",
+          "action": "make",
+          "args": {
+            "path": "Home/Meals {{now.date}}.docx",
+            "overwrite": true,
+            "spec": {
+              "title": "Meals from {{now.date}}",
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "text": "{{steps.plan.plan}}"
+                },
+                {
+                  "type": "heading",
+                  "level": 1,
+                  "text": "To buy"
+                },
+                {
+                  "type": "paragraph",
+                  "text": "{{steps.plan.groceries}}"
+                }
+              ]
+            }
+          },
+          "risk": "write",
+          "undo": "Delete the file.",
+          "undoStep": {
+            "ref": "tools/filesystem/files",
+            "action": "delete",
+            "args": {
+              "path": "{{result.path}}"
+            }
+          },
+          "onError": "stop"
+        },
+        {
+          "id": "task",
+          "label": "Add the shopping",
+          "kind": "tool",
+          "ref": "tools/productivity/task-planner",
+          "action": "add_task",
+          "args": {
+            "text": "Buy the groceries of the meal plan",
+            "dueAt": "{{now.tomorrow}} 18:00",
+            "list": "Home",
+            "note": "{{steps.plan.groceries}}"
+          },
+          "risk": "write",
+          "undo": "Remove the task.",
+          "undoStep": {
+            "ref": "tools/productivity/task-planner",
+            "action": "remove",
+            "args": {
+              "task": "{{result.task.id}}"
+            }
+          },
+          "onError": "stop"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Weekly meal plan did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
       "risk": "safe"
     }
   ]

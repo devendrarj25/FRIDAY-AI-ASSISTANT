@@ -840,6 +840,36 @@ describe("stopping", () => {
     expect(desk1.calls).toHaveLength(1);
   });
 
+  it("two workflows at once keep their values apart, and one that is rewritten while it waits goes on as it began", async () => {
+    const { run, host, packs, calls } = desk({
+      find: (input: { name: string }) => ({ files: [`${input.name}.pdf`], count: 1 }),
+    });
+    const flow = (name: string) => [
+      tool("s1", "find", { name }),
+      tool("s2", "read", { path: "{{steps.s1.files.0}}" }),
+    ];
+    const results = await Promise.all(
+      ["a", "b", "c"].map((name) =>
+        run(flow(name), {}, { id: `workflows/saved/${name}`, name: name.toUpperCase() }),
+      ),
+    );
+    expect(results.map((result) => result.steps[1]!.state)).toEqual(["done", "done", "done"]);
+    const read = calls.filter((call) => call.action === "read").map((call) => call.input["path"]);
+    expect(read.sort()).toEqual(["a.pdf", "b.pdf", "c.pdf"]);
+
+    calls.length = 0;
+    const parked = await run([
+      { id: "q", kind: "ask", label: "Go on?", question: "Go on?" },
+      tool("s2", "read", { path: "mine" }),
+    ]);
+    expect(parked.state).toBe("waiting");
+    packs.splice(0, packs.length);
+    await run([tool("s2", "drop", { path: "theirs" })], { dryRun: true });
+    const done = await answerWorkflowRun(parked.runId, { answer: true }, { host });
+    expect(done).toMatchObject({ ok: true, state: "done" });
+    expect(calls.map((call) => call.input)).toEqual([{ path: "mine" }]);
+  });
+
   it("the owner stops one run; the same workflow does not run twice at once", async () => {
     let release: (value: unknown) => void = () => undefined;
     const { run } = desk(

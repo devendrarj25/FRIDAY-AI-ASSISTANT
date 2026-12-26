@@ -1,12 +1,30 @@
 {
-  "name": "Downloads cleanup agent",
-  "version": "1.0.0",
-  "description": "Scans your Downloads folder for stale, duplicate and oversized files and proposes a cleanup. Always previews the exact file list first (dry run) and only deletes after you approve.",
+  "name": "Downloads cleanup",
+  "version": "1.2.0",
+  "summary": "Lists old and double files in Downloads and moves the ones you agree to into the Recycle Bin",
+  "description": "Looks through the Downloads folder (or one you name) for files nobody touched for a while, old installers and archives, and exact copies. It shows the list first and moves only the files you agree to into the Recycle Bin.",
   "category": "maintenance",
+  "tags": ["downloads", "clean"],
   "entry": "index.cjs",
   "inputs": ["folder", "olderThanDays", "dryRun"],
   "permissions": ["fs.read", "fs.write"],
   "risk": "write",
   "enabled": false,
-  "approvalPrompt": "FRIDAY wants to move {count} file(s) ({size}) from “{folder}” that are older than {olderThanDays} days or duplicated to the Recycle Bin. Review the previewed list before allowing."
+  "approvalPrompt": "FRIDAY wants to clean {folder}: {count} file(s) ({reclaim}) would move to the Recycle Bin. Review the list before allowing.",
+  "phrases": [
+    "clean up old files in my downloads folder",
+    "downloads folder se purani files hatao",
+    "डाउनलोड फोल्डर से पुरानी फाइलें हटाओ",
+    "remove the old installers from my downloads",
+    "get rid of downloads i no longer need",
+    "downloads ke purane installer hata do",
+    "downloads me jo purana pada hai saaf karo",
+    "डाउनलोड के पुराने इंस्टॉलर हटा दो",
+    "डाउनलोड में पड़ी पुरानी फाइलें साफ करो"
+  ],
+  "aliases": [
+    "agents/core/installer-leftover-cleaner",
+    "agents/core/old-archive-cleaner",
+    "agents/core/stale-download-scanner"
+  ]
 }

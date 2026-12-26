@@ -1,0 +1,197 @@
+{
+  "schema": 2,
+  "id": "monthly-bills",
+  "name": "Monthly bills",
+  "version": "2.0.0",
+  "summary": "Electricity, water, gas or internet: last month beside this month, a UPI code to scan, and the entry in your books after you paid.",
+  "description": "Electricity, water, gas or internet: last month beside this month, a UPI code to scan, and the entry in your books after you paid.",
+  "category": "money",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["electricity bill", "bijli bill", "utility bill"],
+  "phrases": [
+    "help me pay the electricity bill",
+    "monthly bill time",
+    "pay and note my internet bill",
+    "bijli ka bill bharna hai",
+    "is mahine ke bill nipta do",
+    "paani ka bill bharne me madad karo",
+    "बिजली का बिल भरना है",
+    "इस महीने के बिल निपटा दो",
+    "पानी का बिल भरने में मदद करो"
+  ],
+  "example": "Electricity 1,840 rupees, last month 1,610. You scan, you pay, it is noted.",
+  "inputs": [
+    {
+      "name": "bill",
+      "label": "Which bill",
+      "type": "choice",
+      "options": ["Electricity", "Water", "Gas", "Internet", "Phone", "Rent"],
+      "default": "Electricity",
+      "required": true
+    },
+    {
+      "name": "upi",
+      "label": "UPI ID of the company, for a code to scan",
+      "type": "text",
+      "help": "It stands on the bill. Leave it empty and no code is made."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 5th at 10am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "last",
+      "label": "Last month",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "search_entries",
+      "args": {
+        "query": "{{input.bill}}",
+        "side": "expense",
+        "period": "last-month",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "before",
+      "label": "Show last month",
+      "kind": "notify",
+      "title": "{{input.bill}} last month",
+      "text": "{{steps.last.answer}}",
+      "if": {
+        "value": "{{steps.last.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "due",
+      "label": "What is on the bill",
+      "kind": "ask",
+      "question": "How much is the {{input.bill}} bill of this month?",
+      "fields": [
+        {
+          "name": "amount",
+          "label": "Amount in rupees",
+          "type": "number",
+          "required": true
+        }
+      ],
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "code",
+      "label": "Make a code to scan",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "upi_request_qr",
+      "args": {
+        "amount": "{{steps.due.amount}}",
+        "vpa": "{{input.upi}}",
+        "payeeName": "{{input.bill}} bill"
+      },
+      "risk": "write",
+      "if": {
+        "value": "{{input.upi}}",
+        "op": "not-empty"
+      },
+      "undo": "Delete the picture in exports.",
+      "onError": "stop"
+    },
+    {
+      "id": "paid",
+      "label": "Is it paid",
+      "kind": "ask",
+      "question": "FRIDAY pays nothing. Pay the bill in your bank or UPI app. Is it paid?",
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "noted",
+      "label": "Paid?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.paid.answer}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "entry",
+          "label": "Note it in the books",
+          "kind": "tool",
+          "ref": "tools/productivity/money-desk",
+          "action": "add_expense",
+          "args": {
+            "text": "{{steps.due.amount}} {{input.bill}} bill",
+            "category": "bills",
+            "day": "{{now.date}}",
+            "side": "expense"
+          },
+          "risk": "write",
+          "expect": {
+            "value": "{{result.row.amount}}",
+            "op": "equals",
+            "than": "{{steps.due.amount}}"
+          },
+          "undo": "Take the entry out of the books.",
+          "undoStep": {
+            "ref": "tools/productivity/money-desk",
+            "action": "fix_entry",
+            "args": {
+              "entry": "{{result.row.id}}",
+              "remove": true
+            }
+          },
+          "onError": "stop"
+        },
+        {
+          "id": "tell",
+          "label": "Say it is noted",
+          "kind": "notify",
+          "title": "{{input.bill}} bill noted",
+          "text": "It is in your books of {{now.month}}.",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "open",
+          "label": "It stays open",
+          "kind": "notify",
+          "title": "{{input.bill}} bill is still open",
+          "text": "Nothing was noted. Run this again after you paid.",
+          "level": "action",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Monthly bills did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}
