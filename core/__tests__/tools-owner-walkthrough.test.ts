@@ -248,7 +248,8 @@ describe("everyday work, in English, Hinglish and Hindi, with no model to be rea
       expect(got.text).not.toMatch(/\d{4}-\d\d-\d\dT\d\d:|undefined|\[object/);
       if (more.owner) {
         expect(got.owner).toMatch(more.owner);
-        expect(got.owner).not.toMatch(/^\s*\{/);
+        // Never the raw answer of a tool, also when it was cut; a made password may begin with a brace.
+        expect(got.owner).not.toMatch(/^\s*\{\s*(?:"[^"]*"\s*:|\}\s*$)/);
         expect(got.text).not.toContain(got.owner);
       } else expect(got.owner).toBe("");
       if (more.asks) expect(got.asked.join("\n")).toMatch(more.asks);
