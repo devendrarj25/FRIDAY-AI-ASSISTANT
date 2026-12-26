@@ -146,7 +146,7 @@ function Finder({ onLife }: { onLife: (mode: "restart" | "shutdown") => void }) 
       act: go("/settings", { section: entry.section }),
     }));
     const listed: Row[] = items
-      .filter((item) => item.tree in TREE)
+      .filter((item) => item.tree in TREE && !item.hidden)
       .map((item: CapabilityItem) => {
         const extra = item as unknown as Record<string, unknown>;
         const { to, search } = capabilityLink(item.id);

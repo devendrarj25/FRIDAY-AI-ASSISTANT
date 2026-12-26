@@ -3,6 +3,7 @@
   "name": "document-desk",
   "title": "Document Desk",
   "version": "2.0.0",
+  "recommended": true,
   "author": "Devendra Singh Meena",
   "category": "files",
   "icon": "file-text",

@@ -386,7 +386,7 @@ describe("what a toolkit may do with it", () => {
   };
 
   it("offers exactly the calls the page answers", () => {
-    for (const name of ["tasks", "ledger"] as const)
+    for (const name of ["tasks", "ledger", "setup"] as const)
       expect([...tools.DESK_READS[name], ...tools.DESK_WRITES[name]].sort()).toEqual(
         [...desk.ops[name]!].sort(),
       );

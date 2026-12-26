@@ -1,5 +1,5 @@
 /** One open module: its forms and records as main reads them, the last answer, and every step of the owner in it. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import { desktopApi, safeCall } from "@/lib/friday/desktop";
@@ -20,7 +20,8 @@ export type AppResult = {
   next?: { act: ModuleAct; args: Record<string, unknown> };
 };
 
-export function useModuleApp(id: string, runsVersion: number, onRan: () => void) {
+/** `opensOn` is true where the app is opened to be used and is switched on: it then starts with its own report. */
+export function useModuleApp(id: string, runsVersion: number, onRan: () => void, opensOn = false) {
   const [app, setApp] = useState<ModuleApp | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
@@ -43,6 +44,7 @@ export function useModuleApp(id: string, runsVersion: number, onRan: () => void)
     act: ModuleAct,
     args: Record<string, unknown>,
     next?: AppResult["next"],
+    quiet = false,
   ) => {
     if (running) return;
     setRunning(act.name);
@@ -53,13 +55,14 @@ export function useModuleApp(id: string, runsVersion: number, onRan: () => void)
         { trigger: "page" },
       )) ?? { ok: false, error: "The module gave no answer." }) as ModuleAnswer;
       setResult({ answer, act, at: Date.now(), ...(answer.ok && next ? { next } : {}) });
+      if (quiet) return;
       if (answer.ok) toast.success(`${act.title}: ready.`);
       else toast.error(answer.error || `${act.title} did not work.`);
       if (answer.saved) await load();
     } catch (failure) {
       const reason = failure instanceof Error ? failure.message : "The module broke off.";
       setResult({ answer: { ok: false, error: reason }, act, at: Date.now() });
-      toast.error(reason);
+      if (!quiet) toast.error(reason);
     } finally {
       setRunning(null);
       onRan();
@@ -69,6 +72,17 @@ export function useModuleApp(id: string, runsVersion: number, onRan: () => void)
   /** The form's own button: the look first where there is one, else the action itself. */
   const submit = ({ act, preview }: AppForm, args: Record<string, unknown>) =>
     preview ? invoke(preview, argsFor(preview, args), { act, args }) : invoke(act, args);
+
+  const opened = useRef("");
+  const start =
+    opensOn && app?.home?.action
+      ? app.actions?.find((act) => act.name === app.home?.action && act.risk === "safe")
+      : undefined;
+  useEffect(() => {
+    if (!start || opened.current === id) return;
+    opened.current = id;
+    return deferEffect(() => void invoke(start, {}, undefined, true));
+  });
 
   const change = async (what: ModuleDataChange, said: string) => {
     setChanging(true);

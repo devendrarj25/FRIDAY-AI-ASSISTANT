@@ -2,6 +2,7 @@
   "id": "pc-health-guardian",
   "name": "PC Health Guardian",
   "version": "1.0.0",
+  "recommended": true,
   "api": 2,
   "entry": "index.cjs",
   "enabled": true,

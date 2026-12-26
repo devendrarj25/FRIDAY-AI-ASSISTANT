@@ -170,8 +170,17 @@ describe("memory controls panel content", () => {
 describe("memory controls wiring", () => {
   const source = read("src/components/friday/MemoryControls.tsx");
 
-  it("is mounted below the existing panels on the Memory page and in Memory settings", () => {
-    expect(read("src/components/friday/MemoryConsole.tsx")).toContain("<MemoryControls />");
+  it("stands whole in Memory settings, and in two parts on the Memory page that miss nothing", () => {
+    const page = read("src/components/friday/memory/MemoryPage.tsx");
+    expect(page).toContain('<MemoryControls part="privacy" />');
+    expect(page).toContain('<MemoryControls part="files" />');
+    const titles = (part: "all" | "privacy" | "files") =>
+      [...html({ part }).matchAll(/<h2[^>]*title="([^"]+)"/g)].map((hit) => hit[1]);
+    expect([...titles("privacy"), ...titles("files")].sort()).toEqual(titles("all").sort());
+    expect(titles("all").length).toBeGreaterThanOrEqual(6);
+    // The switches of the Privacy tab are there before the kernel has answered, and when it does not.
+    for (const phase of ["loading", "error"] as const)
+      expect(html({ part: "privacy", phase, error: "x" })).toContain("Pause remembering chats");
     expect(read("src/components/friday/settings/MemorySettings.tsx")).toContain(
       "<MemoryControls />",
     );

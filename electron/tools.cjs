@@ -1062,6 +1062,7 @@ function firewallArgs(method, args) {
  */
 /** The desk calls that only read; every other one needs an action that asks first. */
 const DESK_READS = Object.freeze({
+  setup: [],
   tasks: ["list", "get"],
   ledger: [
     "list",
@@ -1073,7 +1074,9 @@ const DESK_READS = Object.freeze({
   ],
 });
 const DESK_WRITES = Object.freeze({
-  tasks: ["add", "edit", "complete", "reopen", "remove"],
+  // FRIDAY's own part of a work setup (quiet, model), and back to how it was before.
+  setup: ["apply", "restore"],
+  tasks: ["add", "edit", "complete", "reopen", "remove", "step"],
   ledger: [
     "add",
     "addMany",
@@ -1133,7 +1136,11 @@ function buildServices(raw, resolution, depth = 0) {
     if (typeof raw.desk !== "function")
       return refuse("Your desk is not reachable.", { needsWindow: true });
     if (!DESK_READS[service].includes(op) && rankOf(tier) < rankOf("write"))
-      return refuse("Changing your tasks or books needs an action that asks first.");
+      return refuse(
+        service === "setup"
+          ? "Changing how FRIDAY works needs an action that asks first."
+          : "Changing your tasks or books needs an action that asks first.",
+      );
     if (service === "ledger") resolution.usedLedger = true;
     return raw.desk(service, op, args);
   };
@@ -1142,6 +1149,7 @@ function buildServices(raw, resolution, depth = 0) {
     depth,
     tasks: deskService("tasks", desk),
     ledger: deskService("ledger", desk),
+    setup: deskService("setup", desk),
     async kernelMethod(name, args = {}) {
       const method = String(name || "");
       if (!Object.prototype.hasOwnProperty.call(KERNEL_METHODS, method))

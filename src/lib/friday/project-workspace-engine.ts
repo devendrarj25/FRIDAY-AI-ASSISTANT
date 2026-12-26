@@ -8,6 +8,7 @@
  */
 
 import { library } from "./library-engine";
+import { notifications } from "./notifications";
 import { memory } from "./self/memory-engine";
 import { actionMode } from "./brain/action-risk";
 import {
@@ -76,7 +77,7 @@ type ProjectBridge = {
     id: string;
     archived: boolean;
   }) => Promise<{ ok: boolean; item?: ProjectWorkspace; error?: string }>;
-  projectDelete?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  projectDelete?: (id: string) => Promise<{ ok: boolean; binned?: boolean; error?: string }>;
   projectReveal?: (id: string) => Promise<boolean>;
   projectWriteFile?: (payload: {
     id: string;
@@ -168,7 +169,7 @@ class ProjectWorkspaceEngine {
     const idx = this.items.findIndex((item) => item.id === record.id);
     if (idx >= 0) this.items[idx] = record;
     else this.items.unshift(record);
-    if (!this.selectedId) this.selectedId = record.id;
+    if (!this.selectedId && idx < 0) this.selectedId = record.id;
     this.emit();
   }
 
@@ -178,7 +179,8 @@ class ProjectWorkspaceEngine {
     const listed = await api.projectList();
     if (listed?.ok && Array.isArray(listed.items)) {
       this.items = listed.items;
-      this.selectedId = listed.activeId ?? this.selectedId;
+      // Null is an answer too: no project is in use.
+      if (listed.activeId !== undefined) this.selectedId = listed.activeId;
       if (listed.dir) this.dir = listed.dir;
       this.loaded = true;
       this.emit();
@@ -203,6 +205,44 @@ class ProjectWorkspaceEngine {
         if (remote?.ok && remote.item) this.upsert(remote.item);
       });
     return record;
+  }
+
+  /** The same as `create`, but it waits for the disk: a folder that is refused leaves no project behind. */
+  async add(input: {
+    name: string;
+    kind?: ProjectKind;
+    rootPath?: string;
+  }): Promise<{ ok: boolean; item?: ProjectWorkspace; error?: string }> {
+    const api = bridge();
+    if (!api?.projectSave) return { ok: true, item: this.create(input) };
+    const record = blankProject({
+      id: nextId(),
+      name: input.name,
+      kind: input.kind && isProjectKind(input.kind) ? input.kind : "mixed",
+      ...(input.rootPath ? { rootPath: input.rootPath } : {}),
+    });
+    const remote = await api.projectSave(record);
+    if (!remote?.ok || !remote.item)
+      return { ok: false, error: remote?.error || "The project was not saved." };
+    this.upsert(remote.item);
+    this.setActive(remote.item.id);
+    return { ok: true, item: remote.item };
+  }
+
+  /** Deletes a project and says whether it is gone; its folder under projects/ goes to the Recycle Bin. */
+  async discard(id: string): Promise<{ ok: boolean; binned?: boolean; error?: string }> {
+    const api = bridge();
+    if (!api?.projectDelete) return { ok: this.remove(id) };
+    const remote = await api.projectDelete(id);
+    if (!remote?.ok) return { ok: false, error: remote?.error || "The project was not deleted." };
+    this.items = this.items.filter((row) => row.id !== id);
+    if (this.selectedId === id) this.setActive(this.items.find((row) => !row.archived)?.id ?? null);
+    this.emit();
+    return { ok: true, ...(remote.binned ? { binned: true } : {}) };
+  }
+
+  async reveal(id: string): Promise<boolean> {
+    return (await bridge()?.projectReveal?.(id)) ?? false;
   }
 
   save(
@@ -277,7 +317,11 @@ class ProjectWorkspaceEngine {
     this.upsert(copy);
     this.selectedId = copy.id;
     const api = bridge();
-    if (api?.projectSave) void api.projectSave(copy);
+    // The desktop gives the copy a folder of its own.
+    if (api?.projectSave)
+      void api.projectSave(copy).then((remote) => {
+        if (remote?.ok && remote.item) this.upsert(remote.item);
+      });
     return copy;
   }
 
@@ -530,7 +574,20 @@ export function handleProjectWorkspaceChat(prompt: string): { text: string } | n
       mode: "manual",
     });
     if (skip.block) return { text: skip.note };
-    void projectWorkspaces.writeFile(active.id, fileName, body, { actor: "owner" });
+    void projectWorkspaces
+      .writeFile(active.id, fileName, body, { actor: "owner" })
+      .catch((error: unknown) => ({ ok: false, error: String((error as Error)?.message ?? error) }))
+      .then((done) => {
+        if (!done.ok)
+          notifications.push({
+            id: `project-write:${active.id}:${fileName}`,
+            level: "error",
+            title: `${fileName} was not written`,
+            detail: done.error || "The project folder did not take it.",
+            source: "Projects",
+            route: `/projects?item=${active.id}`,
+          });
+      });
     return {
       text: `Wrote ${fileName} inside project "${active.name}". Open the Files tab here — I did not send it to an external IDE.`,
     };

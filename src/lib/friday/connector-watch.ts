@@ -13,6 +13,14 @@ import { quarantine } from "./brain/quarantined-reader";
 import { runConnectorAction, type Connector } from "./connectors";
 import { prefOn } from "./settings-runtime";
 
+/** Nobody watches this read, so the owner's rule for the service holds: closed to runs without him, it is left out. */
+export const DIGEST_CALLER = {
+  kind: "friday",
+  id: "friday/digest",
+  name: "Morning and evening digest",
+  unattended: true,
+} as const;
+
 export type WatchKind = "calendar" | "mail";
 export type WatchStep = {
   connector: string;
@@ -147,7 +155,7 @@ export async function refreshWatch(
     const connector = connectors.find((item) => item.id === step.connector);
     const action = connector?.actions.find((item) => item.id === step.action);
     if (!connector || !action) continue;
-    const out = await runConnectorAction(connector, action, step.params);
+    const out = await runConnectorAction(connector, action, step.params, DIGEST_CALLER);
     if (!out.ok) continue;
     read += 1;
     (step.kind === "calendar" ? next.calendar : next.mail).push(out.lines ?? []);

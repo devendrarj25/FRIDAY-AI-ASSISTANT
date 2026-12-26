@@ -19,7 +19,8 @@ const dayKey = (at: number) => {
 
 const SECRETISH = /password|passwd|secret|token|api[_-]?key|credential|\.env\b|id_rsa/i;
 const clip = (text: string, n = 110) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
-const shown = (text: string) =>
+/** A title as it may be shown: cut, and without the name of anything that looks like a credential. */
+export const shownTitle = (text: string) =>
   SECRETISH.test(text) ? "(a run that involved a credential — details hidden)" : clip(text);
 
 export function dayLabel(key: string, now: number): string {
@@ -52,13 +53,13 @@ export function timeline(
     entries.push({
       at,
       kind: "run",
-      text: `${shown(run.title)}${tools}`,
+      text: `${shownTitle(run.title)}${tools}`,
       ...(failed ? { failed: true } : {}),
     });
   }
   for (const todo of input.todos) {
     if (todo.doneAt && todo.doneAt >= since && todo.doneAt <= now) {
-      entries.push({ at: todo.doneAt, kind: "todo", text: `Finished: ${shown(todo.title)}` });
+      entries.push({ at: todo.doneAt, kind: "todo", text: `Finished: ${shownTitle(todo.title)}` });
     }
   }
   const groups = new Map<string, DayEntry[]>();

@@ -75,7 +75,7 @@ describe("restore snapshot flow", () => {
   it("the panels use the single-read restore and the disk-aware date", () => {
     const dir = resolve(__dirname, "../../src/components/friday");
     for (const [file, engine] of [
-      ["MemoryConsole.tsx", "memoryEngine"],
+      ["memory/BackupPanels.tsx", "memoryEngine"],
       ["settings/MemorySettings.tsx", "memory"],
     ] as const) {
       const source = readFileSync(resolve(dir, file), "utf8");

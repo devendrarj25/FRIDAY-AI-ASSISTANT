@@ -205,8 +205,6 @@ describe("questions to the owner", () => {
     // own change; the list only gets shorter.
     const waiting = new Set([
       "src/components/friday/FinetunePanel.tsx",
-      "src/components/friday/MemoryConsole.tsx",
-      "src/components/friday/MemoryControls.tsx",
       "src/components/friday/SelfAutonomyPanels.tsx",
       "src/components/friday/settings/AdvancedSettings.tsx",
       "src/components/friday/settings/MemorySettings.tsx",
@@ -217,12 +215,9 @@ describe("questions to the owner", () => {
       "src/components/friday/settings/updates/useUpdatesController.ts",
       "src/lib/friday/use-chat-history.ts",
       "src/routes/doctor.tsx",
-      "src/routes/library.tsx",
       "src/routes/logs.tsx",
-      "src/routes/projects.tsx",
       "src/routes/sandbox.tsx",
       "src/routes/self-management.tsx",
-      "src/routes/tasks.tsx",
     ]);
     const found = sources("src").filter((file) => /window\.(?:prompt|confirm)\(/.test(read(file)));
     expect(found.filter((file) => !waiting.has(file))).toEqual([]);

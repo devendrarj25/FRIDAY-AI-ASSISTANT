@@ -252,6 +252,8 @@ export type WorkflowRunHost = {
     approved?: boolean,
   ) => Promise<CallAnswer & { data?: unknown; lines?: string[] }>;
   think?: (request: { prompt: string; localOnly: boolean; signal: AbortSignal }) => Promise<string>;
+  /** What the collections given to a workflow say about a question. Data, and nothing private. */
+  given?: (workflow: string, question: string) => Promise<{ title: string; text: string }[]>;
   /** Puts the listed changes to the owner. Absent: each call asks for itself. */
   approve?: (plan: {
     runId: string;
@@ -461,6 +463,11 @@ function fullHost(given_: WorkflowRunHost): FullHost {
         ? runConnectorAction(connector, tool.action, params)
         : { ok: false, error: `${tool.connectorName} is not connected.` };
     },
+    given: async (workflow, question) =>
+      (await import("./collection-evidence")).givenRows(
+        { kind: "workflow", id: workflow },
+        question,
+      ),
     think: async ({ prompt, localOnly, signal }) => {
       const { askFriday, canAsk } = await import("../ask");
       if (!canAsk()) throw new Error("no model");
@@ -1511,7 +1518,7 @@ class Walk {
         args,
         this.hooks.approved?.get(key) === JSON.stringify(args),
       );
-      return { ...result, value: result.value ?? result.data ?? result.lines };
+      return { ...result, value: result.value ?? serviceValue(result) };
     };
     const result = await (risk === "safe"
       ? this.call(step, run)
@@ -1543,11 +1550,22 @@ class Walk {
         : (fillTemplate(step.data, context) ?? null);
     const fields = outputFields(step.output);
     const localOnly = usesPrivate || looksSensitive(textOf(data).slice(0, 20_000));
+    const question = fillText(step.prompt ?? step.label, context);
+    const given =
+      (await this.host
+        .given?.(this.record.id, `${this.record.prompt} ${question}`)
+        .catch(() => [])) ?? [];
     const ask = [
-      fillText(step.prompt ?? step.label, context),
+      question,
       data === null || data === undefined
         ? ""
         : fenceToolOutput(step.label, textOf(data).slice(0, 24_000)),
+      given.length
+        ? fenceToolOutput(
+            "collections",
+            given.map((row) => `${row.title}\n${row.text}`).join("\n\n"),
+          )
+        : "",
       fields.length
         ? `Answer with one JSON object and nothing else: {${fields
             .map(
@@ -1814,6 +1832,13 @@ class Walk {
 let counter = 0;
 const newRunId = (now: number) => `wf-${now.toString(36)}-${(counter += 1).toString(36)}`;
 
+/** What a service answered: its data, with the lines the connector wrote from it as the text a person or a model reads. */
+function serviceValue({ data, lines }: { data?: unknown; lines?: string[] }): unknown {
+  if (!lines?.length || data === undefined || data === null) return data ?? lines;
+  const record = data && typeof data === "object" && !Array.isArray(data) ? data : { items: data };
+  return { ...record, lines, answer: lines.join("\n") };
+}
+
 function countOf(results: readonly WorkflowStepResult[], state: StepState): number {
   return results.filter((item) => item.state === state && item.kind !== "note").length;
 }
@@ -2070,7 +2095,10 @@ async function startRun(
 ): Promise<WorkflowRunResult> {
   const { host, trigger } = options;
   if (!pack.enabled && !options.allowDisabled)
-    return refusal(pack, "Enable this workflow first, or use Test selected (allowDisabled).");
+    return refusal(
+      pack,
+      `${pack.name} is off, and it changes something, so it needs your switch first. Say "turn on the ${pack.name} workflow", or "preview the ${pack.name} workflow" to see what it would do.`,
+    );
   if (!pack.steps.length) return refusal(pack, "This workflow declares no steps.");
   if (host.halted())
     return refusal(pack, "Stop everything is on. Resume FRIDAY to run it.", { state: "stopped" });

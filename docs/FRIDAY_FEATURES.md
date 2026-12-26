@@ -10,7 +10,7 @@ This is the implementation map: what ships in this checkout, the file that imple
 
 Discovery: `listCapabilities()` in `src/lib/friday/capability-trees.ts`. Disk trees: `electron/friday-contract.cjs` `TREES`. Landing path: `resolveLandingPath()` in `src/lib/friday/navigation.ts`. Root folders: `ensureStructure()` in `electron/friday-paths.cjs`. Public identity: `readCanonicalIdentity()` in `scripts/release-engine.cjs`.
 
-Checkout counts (manifest files on disk, plus 9 builtins in `electron/skills.cjs`): Skills **243** `skill.json`, Tools **81** `tool.json` toolkits (schema 2) with **757** actions (440 safe and on, 238 write that ask, 79 exec and off, 18 of those sensitive), and the **178** old single-tool ids kept as aliases, Agents **122** `manifest.json`, Plugins **107** `plugin.json`, Workflows **117** `workflow.json`, Modules **76** `manifest.json`. Connectors **113** in `electron/connectors.cjs`. Kernel tools: one per entry in the `RISK` table of `kernel/tools.py` (the counted number is in the Snapshot of [FRIDAY_STATE.md](../FRIDAY_STATE.md)).
+Checkout counts (manifest files on disk, plus 9 builtins in `electron/skills.cjs`): Skills **96** `skill.json`, Tools **83** `tool.json` toolkits (schema 2) with **757** actions (440 safe and on, 238 write that ask, 79 exec and off, 18 of those sensitive), and the **178** old single-tool ids kept as aliases, Agents **30** `manifest.json`, Plugins **29** `plugin.json`, Workflows **56** `workflow.json`, Modules **17** `manifest.json`. Connectors **113** in `electron/connectors.cjs`. Kernel tools: one per entry in the `RISK` table of `kernel/tools.py` (the counted number is in the Snapshot of [FRIDAY_STATE.md](../FRIDAY_STATE.md)).
 
 **Contents**
 

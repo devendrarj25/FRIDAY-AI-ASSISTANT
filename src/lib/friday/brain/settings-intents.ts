@@ -639,6 +639,16 @@ export function readSettingsIntent(
     const named =
       text.match(/\b(?:my name is|mera naam)\s+["“']?(.+?)["”']?\s*$/i) ??
       text.match(/\bcall me\s+["“']?([^"'?.!]+?)["”']?\s*$/i);
+    // "Mera naam kya hai" asks for it: a question word is nobody's name.
+    if (named && /^(?:kya|kaun|kon|what|who|pata|yaad)\b/i.test(named[1] ?? "")) {
+      const known = userProfile.getSnapshot().preferredName;
+      return {
+        kind: "applied",
+        message: known
+          ? `Your name here is ${known}.`
+          : 'You have not told me your name yet. Say "my name is ..." and I keep it on this PC.',
+      };
+    }
     const rawName = (named?.[1] ?? "")
       .trim()
       .replace(/\s+hai\.?$/i, "")

@@ -34,6 +34,8 @@ import {
   Eraser,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PromptMenu, PromptsAsTyped } from "@/components/friday/skills/PromptCommands";
+import { slashTyped } from "@/components/friday/skills/prompt-slash";
 import { LoadingState } from "@/components/friday/ui";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -582,6 +584,14 @@ export function ChatDock() {
     });
   };
 
+  /** A picked prompt takes the place of the "/…" typed so far. */
+  const slashDraft = slashTyped(draft);
+  const replaceSlash = (command: string) => {
+    if (inputRef.current) inputRef.current.value = "";
+    insertCommand(command);
+    setDraft(command);
+  };
+
   // One switch path for the history menu and the Full chat rail. The open chat is saved first.
   const switchChat = (id: string) => {
     const idle = !brain.getSnapshot().activeRunId;
@@ -794,6 +804,7 @@ export function ChatDock() {
           <span className="ml-2 truncate text-note text-muted-foreground">{c.label}</span>
         </DropdownMenuItem>
       ))}
+      <PromptMenu onPick={insertCommand} />
     </>
   );
 
@@ -1175,6 +1186,11 @@ export function ChatDock() {
                 <p className="mt-1 text-meta-sm text-warning" role="status">
                   {visibleNotice}
                 </p>
+              ) : null}
+
+              {/* "/…" is being typed: the prompts it may become. */}
+              {slashDraft !== null && !busy ? (
+                <PromptsAsTyped typed={slashDraft} onPick={replaceSlash} />
               ) : null}
 
               {/* Related capabilities FRIDAY suggests for what is being typed. */}

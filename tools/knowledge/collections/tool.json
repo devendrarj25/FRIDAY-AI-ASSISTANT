@@ -1,0 +1,114 @@
+{
+  "schema": 2,
+  "name": "Collections",
+  "version": "1.0.0",
+  "category": "knowledge",
+  "summary": "Finds the passages of your own collections that answer a question, with the name of each file.",
+  "description": "The collections of the Library (named sets of your files, folders and web pages) for an agent, a workflow or a chat: which ones there are, what stands in one, and the passages that answer a question. A changed file is read again before it answers. Private sources and passages are left out here and only counted; ask for them in chat, where the turn stays on this PC. Changing a collection is done on its page or by saying so. Runs on this PC.",
+  "entry": "index.cjs",
+  "enabled": true,
+  "permissions": ["fs.read"],
+  "risk": "safe",
+  "keywords": [
+    "collection",
+    "collections",
+    "my documents",
+    "knowledge set",
+    "source passages",
+    "कलेक्शन",
+    "संग्रह"
+  ],
+  "inputs": ["question", "collection", "limit"],
+  "approvalPrompt": "FRIDAY wants to look in your collections. Allow this?",
+  "actions": {
+    "list": {
+      "summary": "List your collections and how many files each holds",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["list collections", "which collections"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": { "type": "object", "additionalProperties": false,
+        "required": [],
+        "properties": {} },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "list the collections of my library",
+        "library ke collections ki list do",
+        "लाइब्रेरी के कलेक्शन की सूची दो"
+      ]
+    },
+    "sources": {
+      "summary": "List the files, folders and pages in one collection",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["collection files", "collection sources"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["collection"],
+        "properties": {
+          "collection": {
+            "type": "string",
+            "description": "The name of the collection.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": { "collection": "FRIDAY guide" },
+      "approvalPrompt": null,
+      "phrases": [
+        "list the sources of the {collection} collection",
+        "{collection} collection ke sources ki list",
+        "{collection} कलेक्शन के सोर्स की सूची"
+      ]
+    },
+    "search": {
+      "summary": "Find the passages of your collections that answer a question",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["search collections", "look in my collections", "passages"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question"],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "What to look for, in plain words.",
+            "maxLength": 1000
+          },
+          "collection": {
+            "type": "string",
+            "description": "Only in this collection, by its name (all of them when left out).",
+            "maxLength": 120
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many passages, 1 to 12 (5 when left out).",
+            "minimum": 1,
+            "maximum": 12
+          }
+        }
+      },
+      "example": { "question": "how do I keep a file private", "collection": "FRIDAY guide" },
+      "approvalPrompt": null,
+      "phrases": [
+        "search my collections for {question}",
+        "look in my collections for {question}",
+        "mere collections me {question} dhundo",
+        "मेरे कलेक्शन में {question} ढूंढो",
+        "मेरे कलेक्शन में {question} खोजो",
+        "कलेक्शन में {question} ढूंढो"
+      ]
+    }
+  }
+}

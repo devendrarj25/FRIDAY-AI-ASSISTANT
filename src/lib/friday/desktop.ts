@@ -1006,7 +1006,7 @@ type DesktopApi = {
     id: string;
     archived: boolean;
   }) => Promise<{ ok: boolean; item?: unknown }>;
-  projectDelete?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  projectDelete?: (id: string) => Promise<{ ok: boolean; binned?: boolean; error?: string }>;
   projectReveal?: (id: string) => Promise<boolean>;
   projectWriteFile?: (
     payload: unknown,
@@ -2764,8 +2764,9 @@ export async function repairWorkspace(): Promise<WorkspaceScanResult | null> {
   return (await api()?.repairWorkspace?.()) ?? null;
 }
 
-export function revealWorkspaceFolder(relative?: string) {
-  void api()?.revealWorkspaceFolder?.(relative);
+/** Opens a folder of the FRIDAY folder. False when it is not there or Windows did not open it. */
+export async function revealWorkspaceFolder(relative?: string): Promise<boolean> {
+  return (await api()?.revealWorkspaceFolder?.(relative)) ?? false;
 }
 
 export async function libraryReveal(id: string) {

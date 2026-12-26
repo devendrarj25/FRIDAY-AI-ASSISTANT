@@ -23,7 +23,9 @@ import {
   slugCategory,
   type MoneyTxn,
 } from "./owner-work-logic";
-import { personalDesk, type DeskTask, type TaskPriority } from "./personal-desk";
+import { personalDesk, settleTask, type DeskTask, type TaskPriority } from "./personal-desk";
+import { parseRecurrence } from "./speech-parse";
+import { repeatWords } from "./task-words";
 
 export type DeskAnswer = { ok: boolean; error?: string; [key: string]: unknown };
 type Input = Record<string, unknown>;
@@ -106,10 +108,45 @@ function minutesOf(value: unknown): number | null {
   return Math.round(minutes);
 }
 
-type TaskFields = Pick<DeskTask, "title" | "dueAt" | "priority" | "list" | "estimateMin" | "note">;
+type TaskFields = Pick<
+  DeskTask,
+  | "title"
+  | "dueAt"
+  | "priority"
+  | "list"
+  | "estimateMin"
+  | "note"
+  | "project"
+  | "waitingOn"
+  | "day"
+  | "repeat"
+  | "steps"
+>;
+
+/** The steps of a task from plain titles; one that is there already keeps its tick. */
+function stepRows(value: unknown, before: DeskTask["steps"] = []): DeskTask["steps"] {
+  if (!Array.isArray(value)) return refuse("The steps are a list of short lines.");
+  return value
+    .map((step) => words(isObject(step) ? step["title"] : step, 200))
+    .filter(Boolean)
+    .slice(0, 50)
+    .map((title) => {
+      const known = before.find((step) => step.title.toLowerCase() === title.toLowerCase());
+      return known ?? { id: `step-${crypto.randomUUID()}`, title, done: false };
+    });
+}
+
+/** "every monday 9 am" or null to stop repeating. */
+function repeatOf(value: unknown): DeskTask["repeat"] {
+  if (value === null || value === "") return null;
+  const rule = parseRecurrence(words(value, 120));
+  return (
+    rule ?? refuse("Say the repeat like “every day”, “every monday” or “every month on the 5th”.")
+  );
+}
 
 /** The fields of a task the caller gave, checked. `null` clears a time or an estimate. */
-function taskFields(input: Input, lists: string[]): Partial<TaskFields> {
+function taskFields(input: Input, tasks: DeskTask[], before?: DeskTask): Partial<TaskFields> {
   const out: Partial<TaskFields> = {};
   if (has(input, "title"))
     out.title = words(input["title"], 200) || refuse("Say what needs doing first.");
@@ -119,16 +156,31 @@ function taskFields(input: Input, lists: string[]): Partial<TaskFields> {
   if (has(input, "note")) out.note = longText(input["note"], 2_000);
   if (has(input, "list")) {
     // "office" joins the list "Office" instead of making a second one.
-    const name = words(input["list"], 60);
-    out.list = lists.find((known) => known.toLowerCase() === name.toLowerCase()) ?? name;
+    out.list = sameName(listNames(tasks), words(input["list"], 60));
   }
+  if (has(input, "project"))
+    out.project = sameName(projectNames(tasks), words(input["project"], 80));
+  if (has(input, "waitingOn")) out.waitingOn = words(input["waitingOn"], 80);
+  if (said(input, "day")) out.day = dateOrNull(input["day"], "The day");
+  if (said(input, "repeat")) out.repeat = repeatOf(input["repeat"]);
+  if (has(input, "steps")) out.steps = stepRows(input["steps"], before?.steps);
   return out;
 }
 
 const listNames = (tasks: DeskTask[]) =>
   [...new Set(tasks.map((task) => task.list).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
-const plainTask = ({ remindedAt: _told, warnedAt: _warned, ...task }: DeskTask) => ({ ...task });
+const projectNames = (tasks: DeskTask[]) => [
+  ...new Set(tasks.map((task) => task.project).filter(Boolean)),
+];
+
+const sameName = (known: string[], name: string) =>
+  known.find((one) => one.toLowerCase() === name.toLowerCase()) ?? name;
+
+const plainTask = ({ remindedAt: _told, warnedAt: _warned, ...task }: DeskTask) => ({
+  ...task,
+  ...(task.repeat ? { repeats: repeatWords(task.repeat) } : {}),
+});
 
 const taskOrder = (a: DeskTask, b: DeskTask) =>
   Number(a.done) - Number(b.done) ||
@@ -139,14 +191,16 @@ const taskOrder = (a: DeskTask, b: DeskTask) =>
       : (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity)) ||
   b.createdAt - a.createdAt;
 
-type Desk = Pick<typeof personalDesk, "ready" | "getSnapshot" | "add" | "update">;
+type Desk = Pick<typeof personalDesk, "ready" | "getSnapshot" | "add" | "update"> &
+  Partial<Pick<typeof personalDesk, "edit" | "settle" | "remove">>;
 type Ledger = Pick<typeof hisab, "ready" | "books" | "update">;
-type Op = (...args: unknown[]) => DeskAnswer;
+type Op = (...args: unknown[]) => DeskAnswer | Promise<DeskAnswer>;
 
 function taskOps(desk: Desk, now: () => number): Record<string, Op> {
   const all = () => desk.getSnapshot().tasks;
   const find = (id: unknown) => byId(all(), id, "task");
   const change = (id: unknown, patch: Partial<DeskTask>) => {
+    if (desk.edit) return desk.edit(String(id), patch) ?? refuse("There is no task with that id.");
     const next = { ...find(id), ...patch };
     desk.update((tasks) => tasks.map((task) => (task.id === next.id ? next : task)));
     return next;
@@ -154,8 +208,16 @@ function taskOps(desk: Desk, now: () => number): Record<string, Op> {
   const finish = (id: unknown, done: boolean) => {
     const task = find(id);
     if (task.done === done) return { ok: true, task: plainTask(task), changed: false };
-    const next = change(id, { done, doneAt: done ? now() : null });
-    return { ok: true, task: plainTask(next), changed: true };
+    if (desk.settle) desk.settle(task.id, done, now());
+    else desk.update((tasks) => settleTask(tasks, task.id, done, now()));
+    const settled = find(id);
+    const next = done && settled.nextId ? all().find((row) => row.id === settled.nextId) : null;
+    return {
+      ok: true,
+      task: plainTask(settled),
+      changed: true,
+      ...(next ? { next: plainTask(next) } : {}),
+    };
   };
   return {
     list(raw) {
@@ -164,6 +226,7 @@ function taskOps(desk: Desk, now: () => number): Record<string, Op> {
       const query = lower(input["query"]);
       const list = has(input, "list") ? lower(input["list"]) : null;
       const priority = has(input, "priority") ? priorityOf(input["priority"]) : null;
+      const project = lower(input["project"]);
       const before = moment(input["dueBefore"], "The due time");
       const after = moment(input["dueAfter"], "The due time");
       const found = tasks
@@ -174,7 +237,11 @@ function taskOps(desk: Desk, now: () => number): Record<string, Op> {
               : input["includeDone"] === true || !task.done) &&
             (list === null || task.list.toLowerCase() === list) &&
             (!priority || task.priority === priority) &&
-            (!query || `${task.title}\n${task.note}`.toLowerCase().includes(query)) &&
+            (!project || task.project.toLowerCase() === project) &&
+            (!query ||
+              `${task.title}\n${task.note}\n${task.project}\n${task.waitingOn}\n${task.steps.map((step) => step.title).join("\n")}`
+                .toLowerCase()
+                .includes(query)) &&
             (before === null || (task.dueAt !== null && task.dueAt < before)) &&
             (after === null || (task.dueAt !== null && task.dueAt >= after)),
         )
@@ -185,19 +252,20 @@ function taskOps(desk: Desk, now: () => number): Record<string, Op> {
         tasks: found.slice(0, limitOf(input["limit"], 200, 2_000)).map(plainTask),
         count: found.length,
         lists: listNames(tasks),
+        projects: projectNames(tasks),
         open: tasks.length - done,
         done,
       };
     },
     get: (id) => ({ ok: true, task: plainTask(find(id)) }),
     add(raw) {
-      const { title, dueAt, ...extra } = taskFields(object(raw), listNames(all()));
+      const { title, dueAt, ...extra } = taskFields(object(raw), all());
       if (!title) return refuse("Say what needs doing first.");
       return { ok: true, task: plainTask(desk.add(title, dueAt ?? null, extra)) };
     },
     edit(id, raw) {
       const before = find(id);
-      const patch = taskFields(object(raw), listNames(all()));
+      const patch = taskFields(object(raw), all(), before);
       if (!Object.keys(patch).length) return refuse("Say what to change.");
       // A new time is told again when it comes.
       const again =
@@ -207,11 +275,30 @@ function taskOps(desk: Desk, now: () => number): Record<string, Op> {
       const task = change(id, { ...patch, ...again });
       return { ok: true, task: plainTask(task), before: plainTask(before) };
     },
+    /** Tick, untick or add one step of a task. */
+    step(id, raw) {
+      const task = find(id);
+      const input = object(raw);
+      const title = words(input["title"], 200);
+      if (!title) return refuse("Say which step.");
+      const hit =
+        task.steps.find((step) => step.title.toLowerCase() === title.toLowerCase()) ??
+        task.steps.find((step) => step.title.toLowerCase().includes(title.toLowerCase()));
+      if (!hit && input["add"] !== true)
+        return refuse(`“${task.title}” has no step like “${title}”.`);
+      const steps = hit
+        ? task.steps.map((step) =>
+            step.id === hit.id ? { ...step, done: input["done"] !== false } : step,
+          )
+        : [...task.steps, ...stepRows([title])];
+      return { ok: true, task: plainTask(change(id, { steps })) };
+    },
     complete: (id) => finish(id, true),
     reopen: (id) => finish(id, false),
     remove(id) {
       const gone = find(id);
-      desk.update((tasks) => tasks.filter((task) => task.id !== gone.id));
+      if (desk.remove) desk.remove(gone.id);
+      else desk.update((tasks) => tasks.filter((task) => task.id !== gone.id));
       return { ok: true, task: plainTask(gone) };
     },
   };
@@ -715,6 +802,14 @@ export function createDeskServices({
   const services: Record<string, { ops: Record<string, Op>; ready: () => Promise<void> }> = {
     tasks: { ops: taskOps(desk, now), ready: () => desk.ready() },
     ledger: { ops: ledgerOps(ledger, now), ready: () => ledger.ready() },
+    // Loaded with the first setup that has such a part: it reaches the models.
+    setup: {
+      ops: {
+        apply: async (raw) => (await import("./work-setup-parts")).applySetupParts(object(raw)),
+        restore: async (raw) => (await import("./work-setup-parts")).restoreSetupParts(object(raw)),
+      },
+      ready: async () => undefined,
+    },
   };
   const own = <T>(map: Record<string, T>, key: string) =>
     Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
@@ -729,7 +824,7 @@ export function createDeskServices({
       if (!owner || !run) return { ok: false, error: "The desk has no such action." };
       try {
         await owner.ready();
-        return { ...mark, ...run(...args) };
+        return { ...mark, ...(await run(...args)) };
       } catch (error) {
         const plain = error instanceof Refusal;
         return {

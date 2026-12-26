@@ -72,7 +72,7 @@ function show(value, format) {
   if (Number.isFinite(number)) {
     if (format === "bytes") return bytesText(number);
     if (format === "percent") return `${numberText(number, 1)}%`;
-    if (format === "money") return `₹${numberText(number)}`;
+    if (format === "money") return `${number < 0 ? "-" : ""}₹${numberText(Math.abs(number))}`;
     if (format === "duration") return durationText(number);
     if (format === "date" || format === "datetime") {
       const iso = new Date(number);

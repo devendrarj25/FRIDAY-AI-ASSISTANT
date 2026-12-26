@@ -424,6 +424,15 @@ function cleanViews(raw, actions, data, problems) {
  * Any module manifest as one checked shape. `options.source` is the text of a Python entry, read for the parameters of
  * a manifest that has no `actions` (`legacy: true` in the answer).
  */
+/** The start of the app, or null. Its action runs by itself, so only one that looks and asks for nothing counts. */
+function homeOf(raw, actions) {
+  if (!isPlain(raw)) return null;
+  const name = String(raw.action || "");
+  const action = Object.hasOwn(actions, name) ? actions[name] : null;
+  const quiet = action && action.risk === "safe" && !(action.params?.required || []).length;
+  return { action: quiet ? name : "", view: text(raw.view, 60) };
+}
+
 function normalizeManifest(raw, options = {}) {
   const manifest = isPlain(raw) ? raw : {};
   const problems = [];
@@ -472,6 +481,8 @@ function normalizeManifest(raw, options = {}) {
     aliases: words(manifest.aliases),
     phrases: words(manifest.phrases),
     keywords: words(manifest.keywords),
+    // What the page shows first: an action that only looks and needs nothing, and the view with its figures.
+    home: homeOf(manifest.home, actions),
     actions,
     data,
     views,

@@ -55,8 +55,19 @@ export type AgentWait = {
   lines: string[];
 };
 /** How a run that outlived its turn ended. */
-export type LaterLine = { ok: boolean; text: string; wait?: AgentWait };
-export type RunWords = { voice?: boolean; preview?: boolean };
+export type LaterLine = {
+  ok: boolean;
+  text: string;
+  wait?: AgentWait;
+  /** Shown under the line, to the owner only: a private report. */
+  ownerOnly?: { label: string; text: string }[];
+};
+export type RunWords = {
+  voice?: boolean;
+  preview?: boolean;
+  /** The action the choice between the kinds found, where the item has several. */
+  action?: string;
+};
 
 const isRow = (value: unknown): value is Row =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -249,14 +260,14 @@ async function runModule(tool: ManagedTool, words: string): Promise<ItemRun> {
   );
 }
 
-async function runPlugin(tool: ManagedTool, words: string): Promise<ItemRun> {
+async function runPlugin(tool: ManagedTool, words: string, action?: string): Promise<ItemRun> {
   const row = (tool.item ?? {}) as Row;
   const own = actionsOf(row["actions"] ?? row["toolInfo"]);
   const buttons = actionsOf(row["commands"] ?? row["commandInfo"]).map((button) => ({
     ...button,
     name: button.name || String((button as Row)["id"] ?? ""),
   }));
-  const pick = pickAction([...own, ...buttons], words);
+  const pick = own.find((row) => row.name === action) ?? pickAction([...own, ...buttons], words);
   if (!pick) {
     const hooks = strings(row["hooks"]);
     return facts(tool, {
@@ -324,7 +335,12 @@ function laterLine(run: ItemRun): LaterLine {
   if (run.private || run.sensitive)
     return {
       ok: run.ok,
-      text: `${run.name} is done. Its report is private: open it on the Agents page.`,
+      text: run.ok
+        ? `${run.name} is done. Its report is private: it is shown to you only.`
+        : `${run.name} did not finish. Its report is private: it is shown to you only.`,
+      ownerOnly: [
+        { label: run.name, text: String(run.ok ? run.value : run.detail).slice(0, 4000) },
+      ],
     };
   if (run.asks)
     return {
@@ -548,6 +564,26 @@ async function setSchedule(
     : { ok: false, error: written.error ?? "it could not be saved" };
 }
 
+/** The owner's own time for an agent, kept beside its folder choice; an empty one goes back to what its manifest says. */
+async function setAgentSchedule(
+  tool: ManagedTool,
+  when: string,
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const [{ agentMemory }, { parseRecurrence }, { agentItems }] = await Promise.all([
+    import("../self/agent-memory"),
+    import("../speech-parse"),
+    import("../agent-runtime"),
+  ]);
+  const agent = (await agentItems()).find((row) => row.id === tool.id);
+  if (!agent?.spec)
+    return { ok: false, error: "it has no work of its own to do at a time; the caretaker runs it" };
+  const off = when === "on demand";
+  if (!off && !parseRecurrence(when))
+    return { ok: false, error: `"${when}" is no time I can read` };
+  agentMemory.choose(tool.id, { schedule: when });
+  return { ok: true, id: tool.id };
+}
+
 const GIT: Record<OtherTree, (url: string) => Promise<unknown>> = {
   skills: installSkillGit,
   plugins: installPluginGit,
@@ -586,7 +622,7 @@ export function otherHost(
           case "modules":
             return await runModule(tool, words);
           case "plugins":
-            return await runPlugin(tool, words);
+            return await runPlugin(tool, words, options.action);
           case "agents":
             return await runAgent(tool, words, options);
           case "workflows":
@@ -600,6 +636,7 @@ export function otherHost(
     },
     stop: (tool) => stopRuns(tree, tool),
     ...(tree === "workflows" ? { schedule: setSchedule } : {}),
+    ...(tree === "agents" ? { schedule: setAgentSchedule } : {}),
     ...(tree === "plugins"
       ? { insights: (): Promise<PluginInsight[]> => pluginInsights().catch(() => []) }
       : {}),
@@ -626,6 +663,7 @@ export async function runChosen(
   id: string,
   words: string,
   voice: boolean,
+  action?: string,
 ): Promise<(ItemRun & { off?: boolean }) | null> {
   const item = (await listItems(tree)).find((row) => row.id === id);
   if (!item) return null;
@@ -634,6 +672,7 @@ export async function runChosen(
     return { ...facts(tool, { skipped: true, detail: "it is switched off" }), off: true };
   const run = await otherHost(tree).runItem!(tool, words, {
     ...(voice ? { voice } : {}),
+    ...(action ? { action } : {}),
     // Nobody said "run": what would change something is shown first.
     // An agent's steps have tiers of their own, so its word for itself is not asked: one that only reads just ends.
     ...(item.risk === "safe" && tree !== "agents" ? {} : { preview: true }),

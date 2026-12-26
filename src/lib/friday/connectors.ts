@@ -17,6 +17,7 @@ import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import { governance } from "./self/governance";
 import { n8nSettings } from "./n8n-settings";
 import { capabilityRegistry } from "./brain/capability-registry";
+import { bootChannels, channelStateWords, knownChannels } from "./channels";
 
 export type ConnectorRisk = "safe" | "write" | "exec";
 export type ConnectorAuthType = "oauth" | "apiKey" | "phone" | "mcp";
@@ -50,11 +51,32 @@ export interface Connector {
   connected: boolean;
   account: string;
   lastVerifiedAt: number;
+  lastUsedAt?: number;
   lastError: string;
+  /** What may use it while the owner is not there. */
+  unattended?: UnattendedRule;
+  /** The secret fields that are kept, by name; never a value. */
+  stored?: string[];
 }
+
+/**
+ * Which runs may use a service without the owner: everything that only reads (`read`), only the ticked ones
+ * (`chosen`), or none (`never`). What writes waits for his yes in every mode.
+ */
+export type UnattendedRule = { mode: "read" | "chosen" | "never"; who: string[] };
+
+/** Who asks for a call. A run nobody watches says so, and main holds it to the owner's rule for that service. */
+export type ConnectorCaller = {
+  kind: "chat" | "page" | "workflow" | "agent" | "plugin" | "friday";
+  id?: string;
+  name?: string;
+  unattended?: boolean;
+};
 
 export interface ConnectorCall {
   ok: boolean;
+  /** Refused by the owner's rule, not by the service. */
+  denied?: boolean;
   error?: string;
   label?: string;
   lines?: string[];
@@ -63,7 +85,11 @@ export interface ConnectorCall {
 }
 
 type Api = {
-  listConnectors?: () => Promise<{ ok: boolean; connectors: Connector[] }>;
+  listConnectors?: () => Promise<{
+    ok: boolean;
+    connectors: Connector[];
+    servers?: Connector[];
+  }>;
   connectConnector?: (
     id: string,
     values: Record<string, string>,
@@ -74,7 +100,25 @@ type Api = {
     id: string,
     action: string,
     params: Record<string, unknown>,
+    by?: ConnectorCaller,
   ) => Promise<ConnectorCall>;
+  setConnectorUnattended?: (
+    id: string,
+    value: UnattendedRule,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  mcpServerTools?: (
+    id: string,
+  ) => Promise<{ ok: boolean; error?: string; read?: boolean; tools?: McpToolRow[] }>;
+  setMcpTools?: (
+    id: string,
+    names: string[],
+    on: boolean,
+  ) => Promise<{ ok: boolean; error?: string; changed?: string[] }>;
+  mcpServerExtras?: (id: string) => Promise<McpExtras>;
+  readMcpExtra?: (
+    id: string,
+    wanted: { prompt?: string; uri?: string; args?: Record<string, string> },
+  ) => Promise<{ ok: boolean; error?: string; text?: string }>;
   startOAuthConnector?: (
     id: string,
     values: Record<string, string>,
@@ -136,6 +180,32 @@ export interface McpServer {
     toolCount: number;
     blocked: number;
   } | null;
+}
+
+/** One tool of a server as the owner manages it. Names and texts are the server's: data. */
+export interface McpToolRow {
+  name: string;
+  title: string;
+  description: string;
+  risk: ConnectorRisk;
+  inputs: string[];
+  required: string[];
+  on: boolean;
+  /** Its text changed or reads as an order: it does not run until the owner approved it. */
+  waits: boolean;
+}
+
+/** The prompts and resources a server offers. */
+export interface McpExtras {
+  ok: boolean;
+  error?: string;
+  prompts?: {
+    name: string;
+    title: string;
+    description: string;
+    inputs: { name: string; required: boolean }[];
+  }[];
+  resources?: { uri: string; name: string; description: string; type: string }[];
 }
 
 /** A tool of an outside server that waits for the owner. Every text comes from the server: data, never an instruction. */
@@ -215,13 +285,38 @@ capabilityRegistry.registerProvider(() =>
   })),
 );
 
+// So does every channel, so FRIDAY knows where she can be talked to and what stands in the way.
+capabilityRegistry.registerProvider(() =>
+  (knownChannels()?.channels ?? []).map((row) => ({
+    id: `tool:channel.${row.id}`,
+    type: "tool" as const,
+    name: `${row.name} channel`,
+    ref: `channel:${row.id}`,
+    capabilities: ["talk with the owner", "approvals and reminders on the phone"],
+    available: row.state === "live",
+    health: row.state === "live" ? ("ready" as const) : ("offline" as const),
+    reliability: null,
+    latencyMs: null,
+    cost: "free" as const,
+    permission: "ask" as const,
+    detail:
+      row.state === "live"
+        ? `On, ${row.people.length} paired.`
+        : row.detail || `${channelStateWords(row)}.`,
+  })),
+);
+
+/** An MCP server the owner added, listed as one more service. */
+export const isMcpService = (connector: Pick<Connector, "id">): boolean =>
+  connector.id.startsWith("mcp:");
+
 export async function listConnectors(): Promise<Connector[]> {
-  const result = await safeCall<{ connectors: Connector[] } | null>(
+  const result = await safeCall<{ connectors: Connector[]; servers?: Connector[] } | null>(
     "connectors:list",
     () => api()?.listConnectors?.() ?? null,
     { fallback: null },
   );
-  cache = result?.connectors ?? [];
+  cache = [...(result?.connectors ?? []), ...(result?.servers ?? [])];
   try {
     capabilityRegistry.refresh();
   } catch {
@@ -234,7 +329,7 @@ export async function connectConnector(id: string, values: Record<string, string
   const result = await safeCall<{ ok: boolean; error?: string; account?: string } | null>(
     `connectors:connect:${id}`,
     () => api()?.connectConnector?.(id, values) ?? null,
-    { fallback: null },
+    { fallback: null, timeoutMs: 100_000 },
   );
   await listConnectors();
   return result;
@@ -254,7 +349,7 @@ export async function verifyConnector(id: string) {
   const result = await safeCall<{ ok: boolean; error?: string; account?: string } | null>(
     `connectors:verify:${id}`,
     () => api()?.verifyConnector?.(id) ?? null,
-    { fallback: null },
+    { fallback: null, timeoutMs: 100_000 },
   );
   await listConnectors();
   return result;
@@ -290,15 +385,19 @@ export async function confirmConnectorPhoneCode(id: string, values: Record<strin
   return result;
 }
 
+// Every call is its own: two sends at once to one service never share one answer.
+let calls = 0;
+
 const invoke = async (
   connector: Connector,
   action: ConnectorAction,
   params: Record<string, unknown>,
+  by: ConnectorCaller,
 ): Promise<ConnectorCall> => {
   const result = await safeCall<ConnectorCall | null>(
-    `connectors:call:${connector.id}:${action.id}`,
-    () => api()?.callConnector?.(connector.id, action.id, params) ?? null,
-    { fallback: null },
+    `connectors:call:${connector.id}:${action.id}:${(calls += 1)}`,
+    () => api()?.callConnector?.(connector.id, action.id, params, by) ?? null,
+    { fallback: null, timeoutMs: 75_000 },
   );
   return result ?? { ok: false, error: "The desktop bridge did not answer." };
 };
@@ -313,9 +412,10 @@ export async function runConnectorAction(
   connector: Connector,
   action: ConnectorAction,
   params: Record<string, unknown> = {},
+  by: ConnectorCaller = { kind: "page" },
 ): Promise<ConnectorCall> {
   if (!connector.connected) return { ok: false, error: `${connector.name} is not connected.` };
-  if (action.risk === "safe") return invoke(connector, action, params);
+  if (action.risk === "safe") return invoke(connector, action, params, by);
 
   let outcome: ConnectorCall = { ok: false, error: "The action never ran." };
   const item = await governance.submit({
@@ -325,7 +425,7 @@ export async function runConnectorAction(
     risk: action.risk === "exec" ? "risky" : "review",
     evidence: [`connector:${connector.id}`, `action:${action.id}`],
     apply: async () => {
-      outcome = await invoke(connector, action, params);
+      outcome = await invoke(connector, action, params, by);
       return {
         ok: Boolean(outcome.ok),
         detail: outcome.ok ? (outcome.lines?.[0] ?? "done") : (outcome.error ?? "failed"),
@@ -377,13 +477,26 @@ export function connectorTools(connectors: Connector[] = knownConnectors()): Con
 export async function invokeApprovedConnectorAction(
   tool: ConnectorTool,
   params: Record<string, unknown> = {},
+  by: ConnectorCaller = { kind: "chat" },
 ): Promise<ConnectorCall> {
   if (!tool.connected) return { ok: false, error: `${tool.connectorName} is not connected.` };
   return invoke(
     { id: tool.connectorId, name: tool.connectorName } as Connector,
     tool.action,
     params,
+    by,
   );
+}
+
+/** What may use a service while the owner is not there. */
+export async function setConnectorUnattended(id: string, value: UnattendedRule) {
+  const result = await safeCall(
+    `connectors:unattended:${id}`,
+    () => api()?.setConnectorUnattended?.(id, value) ?? null,
+    { fallback: null },
+  );
+  await listConnectors();
+  return result ?? { ok: false, error: MCP_NO_ANSWER };
 }
 
 /** One-line summary the Core Brain uses when it reasons about outside data. */
@@ -471,6 +584,40 @@ export const removeMcpServer = (id: string) =>
 export const refreshMcpCatalog = (id: string) =>
   mcpChange(`connectors:mcp-refresh:${id}`, () => api()?.refreshMcpCatalog?.(id), 150_000);
 
+/** Every tool of a server, with its switch. Starts nothing. */
+export const readMcpTools = (id: string) =>
+  safeCall(
+    `connectors:mcp-tools:${id}:${(mcpReads += 1)}`,
+    () => api()?.mcpServerTools?.(id) ?? null,
+    {
+      fallback: null,
+    },
+  ).then((answer) => answer ?? { ok: false, error: MCP_NO_ANSWER });
+
+/** Switches tools of a server on or off; an off tool is neither shown to a model nor run. */
+export const setMcpTools = (id: string, names: string[], on: boolean) =>
+  mcpChange(`connectors:mcp-tools-set:${id}:${names.join(",")}:${on}`, () =>
+    api()?.setMcpTools?.(id, names, on),
+  );
+
+/** The prompts and resources of a server (starts it when it is stopped). */
+export const readMcpExtras = (id: string): Promise<McpExtras> =>
+  safeCall(`connectors:mcp-extras:${id}`, () => api()?.mcpServerExtras?.(id) ?? null, {
+    fallback: null,
+    timeoutMs: 150_000,
+  }).then((answer) => answer ?? { ok: false, error: MCP_NO_ANSWER });
+
+/** One prompt or one resource as plain text from outside. */
+export const readMcpExtra = (
+  id: string,
+  wanted: { prompt?: string; uri?: string; args?: Record<string, string> },
+) =>
+  safeCall(
+    `connectors:mcp-extra-read:${id}:${(mcpReads += 1)}`,
+    () => api()?.readMcpExtra?.(id, wanted) ?? null,
+    { fallback: null, timeoutMs: 150_000 },
+  ).then((answer) => answer ?? { ok: false, error: MCP_NO_ANSWER });
+
 /**
  * The owner approves exactly the definition of a waiting tool that he was shown. Only the button on the Connectors page
  * calls this: no brain, tool or workflow code may.
@@ -531,3 +678,6 @@ export async function mcpToolExposure(options?: McpExposureOptions) {
     { fallback: null },
   );
 }
+
+// This file is part of every start of FRIDAY's window, so the channels begin here: her window is what answers them.
+bootChannels();

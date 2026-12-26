@@ -1,6 +1,7 @@
 // FRIDAY · tools/productivity/task-planner · Tasks & Day Planner
 //
-// The owner's to-do list (the desk FRIDAY already keeps) as tools: list, add, finish, change, plan a day, review a week,n// split a goal into steps and hand the tasks to a calendar app. The rows are the To-do panel's own (`ctx.services.tasks`).
+// The owner's to-do list (the desk FRIDAY already keeps) as tools: list, add, finish, change, plan a day, review a week,
+// split a goal into steps and hand the tasks to a calendar app. The rows are the To-do panel's own (`ctx.services.tasks`).
 // tool.json declares each action (risk, default, params, phrases); the work is in ./lib, with `ctx.services` (the
 // desktop) or `ctx.deps` (tests) as its dependencies.
 const { create } = require("./lib/task-planner.cjs");

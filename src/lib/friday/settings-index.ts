@@ -66,7 +66,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
       "Languages you speak",
       "Show her reasoning steps in replies",
     ],
-    also: ["personality", "tone", "how she talks"],
+    also: ["personality", "tone", "how she talks", "custom instructions"],
   },
   {
     section: "autonomy",

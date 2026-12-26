@@ -718,6 +718,9 @@ const LAZY_MODULES = new Set([
   "voice-verify",
   "remote-access",
   "library",
+  "library-collections",
+  "prompt-library",
+  "capability-packs",
   "projects",
   "staged-assets",
   "install-inventory",
@@ -8398,7 +8401,7 @@ const pluginServices = {
         : { ok: false, needsKernel: true, error: "FRIDAY's memory is not connected." },
     runTool: (id, args, { via, background, granted }) =>
       background
-        ? unwatchedCall.run({ granted: granted ? id : "" }, () =>
+        ? unwatchedCall.run({ granted: granted ? id : "", by: via }, () =>
             invokeCatalogTool(id, args, { via }),
           )
         : invokeCatalogTool(id, args, { via }),
@@ -8728,7 +8731,7 @@ function strictestStoredChoice(keys, policy) {
   return "";
 }
 
-/** Set around a call nobody is watching: `{ granted }` names the one action the owner allowed it, or "". */
+/** Set around a call nobody is watching: `granted` is the one action the owner allowed it, or "", `by` who makes it. */
 const unwatchedCall = new (require("node:async_hooks").AsyncLocalStorage)();
 
 /** What the owner's rules, his autonomy dial and Stop everything say about one call, before any question. */
@@ -9804,12 +9807,15 @@ ipcMain.handle("workspace:scan", (_e, force) => {
   if (!force && lastScan && lastScan.root === root) return lastScan;
   return rescan(root);
 });
-ipcMain.handle("workspace:reveal", (_e, relative) => {
+ipcMain.handle("workspace:reveal", async (_e, relative) => {
   const root = getWorkspaceRoot();
   if (!root) return false;
   const target = relative ? resolveFolder(root, relative) || path.join(root, relative) : root;
-  shell.openPath(target);
-  return true;
+  const inside = path.relative(path.resolve(root), path.resolve(target));
+  if (inside.startsWith("..") || path.isAbsolute(inside)) return false;
+  // Only a folder is opened, and the answer says whether it was: openPath gives the reason as text.
+  if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return false;
+  return !(await shell.openPath(target));
 });
 
 // Detection only — the Install Manager never installs behind the user's back.
@@ -12633,6 +12639,7 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
   // And the sandbox runs going on now: an added tool in the middle of its work does not finish it.
   if (halted === true) stopSandboxRuns();
   if (halted === true) stopAgents();
+  haltChannels(halted === true);
   if (halted === true) workflowPlans.clear();
   // And a command or a file job the kernel is running for an approved call.
   if (halted === true && kernelReady)
@@ -15632,6 +15639,12 @@ ipcMain.handle("self:read-source", (_e, relative) =>
 );
 // Reminders an agent tool wrote to the workspace file, handed once to the personal desk that fires them.
 ipcMain.handle("reminders:pull", () => reminderStore.pull(getWorkspaceRoot()));
+// A reminder the owner finished or moved on the to-do list is finished or moved here too.
+ipcMain.handle("reminders:settle", (e, id, change) =>
+  fromMainWindow(e)
+    ? reminderStore.settle(getWorkspaceRoot(), id, change && typeof change === "object" ? change : {})
+    : { ok: false, error: "Only FRIDAY's own window may do that." },
+);
 ipcMain.handle("self:list-source", (_e, relative) =>
   sourceAccess.listSources(getWorkspaceRoot(), relative || ""),
 );
@@ -15689,6 +15702,74 @@ ipcMain.handle("library:pin", (_e, payload) =>
   fridayLibrary.pin(payload?.id, Boolean(payload?.pinned)),
 );
 ipcMain.handle("library:patch", (_e, payload) => fridayLibrary.patch(payload?.id, payload || {}));
+// Collections of the Library: named sets given to a chat, an agent, a skill, a workflow or a project.
+const fridayCollections = loadNamed("library-collections", () =>
+  require("./library-collections.cjs").collections({
+    root: getWorkspaceRoot,
+    halted: () => ownerAutonomyState().halted === true,
+  }),
+);
+const COLLECTION_FILES = [{ name: "FRIDAY collections", extensions: ["json"] }];
+ipcMain.handle("collections:list", () => fridayCollections.list());
+ipcMain.handle("collections:change", (_e, op, input) =>
+  fridayCollections.change(String(op || ""), input || {}),
+);
+ipcMain.handle("collections:refresh", (_e, options) => fridayCollections.refresh(options || {}));
+ipcMain.handle("collections:search", (_e, question, options) =>
+  fridayCollections.search(String(question || "").slice(0, 4000), options || {}),
+);
+ipcMain.handle("collections:suggest", (_e, options) => fridayCollections.suggest(options || {}));
+ipcMain.handle("collections:pick", async (_e, what) => {
+  const folder = what === "folder";
+  const picked = await dialog.showOpenDialog(liveWin(), {
+    title: folder ? "Choose a folder for this collection" : "Choose files for this collection",
+    properties: folder ? ["openDirectory"] : ["openFile", "multiSelections"],
+    defaultPath: app.getPath("documents"),
+  });
+  return picked.canceled ? [] : picked.filePaths;
+});
+ipcMain.handle("collections:open", async (_e, ref) => fridayCollections.open(ref, shell));
+ipcMain.handle("collections:save-file", async (e, ids) => {
+  if (!fromMainWindow(e)) return { ok: false, error: "Only the Library page can save collections." };
+  const { data } = fridayCollections.exportAll({ ids: Array.isArray(ids) ? ids : [] });
+  if (!data.items.length) return { ok: false, error: "There is no collection of yours to save." };
+  const picked = await dialog.showSaveDialog(liveWin(), {
+    title: "Save collections",
+    defaultPath: path.join(app.getPath("documents"), "friday-collections.json"),
+    filters: COLLECTION_FILES,
+  });
+  if (picked.canceled || !picked.filePath) return { ok: false, error: "cancelled" };
+  try {
+    require("./safe-write.cjs").writeFileSafe(
+      picked.filePath,
+      `${JSON.stringify(data, null, 2)}\n`,
+    );
+    return { ok: true, path: picked.filePath, count: data.items.length };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("collections:load-file", async (e) => {
+  if (!fromMainWindow(e)) return { ok: false, error: "Only the Library page can load collections." };
+  const picked = await dialog.showOpenDialog(liveWin(), {
+    title: "Load collections",
+    properties: ["openFile"],
+    filters: COLLECTION_FILES,
+  });
+  if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, error: "cancelled" };
+  try {
+    if (fs.statSync(picked.filePaths[0]).size > 8 * 1024 * 1024)
+      return { ok: false, error: "That file is too big to be a list of collections." };
+    return await fridayCollections.importAll(
+      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8")),
+    );
+  } catch {
+    return { ok: false, error: "That file could not be read as a list of collections." };
+  }
+});
+/** The sets as plain data, for the one backup file of Settings, and back from it. */
+ipcMain.handle("collections:export", () => fridayCollections.exportAll().data);
+ipcMain.handle("collections:import", (_e, data) => fridayCollections.importAll(data));
 ipcMain.handle("projects:pick-folder", async () => {
   const result = await dialog.showOpenDialog(liveWin(), {
     title: "Select a project folder (does not change Folders / FRIDAY_ROOT)",
@@ -15715,7 +15796,7 @@ ipcMain.handle("projects:duplicate", (_e, id) => fridayProjects.duplicate(id));
 ipcMain.handle("projects:archive", (_e, payload) =>
   fridayProjects.archive(payload?.id, Boolean(payload?.archived)),
 );
-ipcMain.handle("projects:delete", (_e, id) => fridayProjects.remove(id));
+ipcMain.handle("projects:delete", (_e, id) => fridayProjects.discard(id));
 ipcMain.handle("projects:reveal", (_e, id) => fridayProjects.reveal(id));
 ipcMain.handle("projects:write-file", (_e, payload) =>
   fridayProjects.writeFileInProject(payload || {}),
@@ -16019,22 +16100,134 @@ ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
     const allowed = await confirmPluginGrant(only.id);
     if (!allowed.ok) return { ...allowed, applied: [], refused: [] };
   }
+  return switchMany(list);
+});
+
+/** Many switches in one write, then what follows each of them, one notice and one kernel sync. */
+async function switchMany(list) {
   const result = capabilityIndex.setEnabledMany(capabilityRoots(), list);
   const applied = Array.isArray(result?.applied) ? result.applied : [];
+  const resets = [];
   for (const done of applied) {
     const key = String(typeof done === "string" ? done : done?.id || "");
     if (!key.startsWith("plugins/") && !key.startsWith("modules/")) continue;
-    const wanted =
+    const said =
       typeof done === "object" && done && typeof done.enabled === "boolean"
         ? done.enabled
-        : list.find((change) => change.id === key)?.enabled === true;
-    await applyCapabilityToggle(key, wanted);
+        : list.find((change) => change.id === key)?.enabled;
+    if (typeof said === "boolean") {
+      await applyCapabilityToggle(key, said);
+      continue;
+    }
+    // Back to how it ships, on or off: the plugin and module runtimes follow that, and they write a switch of their own.
+    await applyCapabilityToggle(
+      key,
+      capabilityIndex.getById(capabilityRoots(), key)?.enabled === true,
+    );
+    resets.push({ id: key, enabled: null });
   }
+  if (resets.length) capabilityIndex.setEnabledMany(capabilityRoots(), resets);
   if (applied.length > 0) {
     send("capabilities:changed", { bulk: applied.length });
     scheduleKernelToolSync();
   }
   return result;
+}
+
+// ---- Prompts and packs: the owner's prompt library, and sets of capabilities behind one switch ----
+const promptLibrary = loadNamed("prompt-library", () =>
+  require("./prompt-library.cjs").createPromptLibrary({
+    root: getWorkspaceRoot,
+    appRoot: () => capabilityRoots().appRoot,
+    clipboard: () => require("electron").clipboard,
+    changed: () => send("prompts:changed", { at: Date.now() }),
+  }),
+);
+ipcMain.handle("prompts:list", (e) =>
+  fromMainWindow(e) ? promptLibrary.list() : { ok: false, error: ONLY_TOOLS_PAGE },
+);
+ipcMain.handle("prompts:run", (e, op, input) =>
+  fromMainWindow(e)
+    ? promptLibrary.run(String(op || ""), input && typeof input === "object" ? input : {})
+    : { ok: false, error: ONLY_TOOLS_PAGE },
+);
+const capabilityPacks = loadNamed("capability-packs", () =>
+  require("./capability-packs.cjs").createPacks({
+    root: getWorkspaceRoot,
+    halted: () => ownerAutonomyState().halted === true,
+    items: () => capabilityIndex.list(capabilityRoots()).items,
+    record: () => capabilityIndex.readStateFile(getWorkspaceRoot()).value,
+    plugins: () => new Map(plugins.list(capabilityRoots()).map((plugin) => [plugin.id, plugin])),
+    switchMany,
+    prompts: {
+      library: () => promptLibrary.library().library(),
+      exportText: (input) => promptLibrary.run("exportText", input),
+      importText: (input) => promptLibrary.run("importText", input),
+    },
+    exportItem: (id, file) => toolLifecycle.exportPack(id, file, toolLifeContext()),
+    importItem: (file, tree) => installClassifiedSource(file, tree, { source: { type: "zip" } }),
+    archive: (folder, file) =>
+      require("./importer.cjs").createArchive(folder, file, { overwrite: true }),
+    extract: (file, folder) => require("./importer.cjs").extractZipDetailed(file, folder),
+  }),
+);
+const PACK_FILES = [{ name: "FRIDAY pack", extensions: ["zip"] }];
+const PACK_OPS = {
+  find: (input) => capabilityPacks.find(input.id),
+  on: (input) => capabilityPacks.turnOn(input.id),
+  off: (input) => capabilityPacks.turnOff(input.id),
+  save: (input) => capabilityPacks.save(input),
+  remove: (input) => capabilityPacks.remove(input.id),
+  bringBack: (input) => capabilityPacks.bringBack(input),
+  backup: () => capabilityPacks.backup(),
+  restore: (input) => capabilityPacks.restore(input),
+  export: async (input) => {
+    const found = capabilityPacks.find(input.id);
+    if (!found.ok) return found;
+    const name = found.pack.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "pack";
+    const picked = await dialog.showSaveDialog(liveWin(), {
+      title: "Save this pack",
+      defaultPath: path.join(app.getPath("documents"), `${name}.zip`),
+      filters: PACK_FILES,
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
+    const file = /\.zip$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.zip`;
+    return capabilityPacks.exportPack(found.pack.id, file);
+  },
+  import: async () => {
+    const picked = await dialog.showOpenDialog(liveWin(), {
+      title: "Bring in a pack",
+      properties: ["openFile"],
+      filters: PACK_FILES,
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, cancelled: true };
+    return capabilityPacks.importPack(picked.filePaths[0]);
+  },
+};
+/** Changes of a pack one after another: two at once would each write down the other's switches. */
+let packLine = Promise.resolve();
+ipcMain.handle("packs:list", (e) => {
+  if (!fromMainWindow(e)) return { ok: false, error: ONLY_TOOLS_PAGE };
+  try {
+    return capabilityPacks.list();
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("packs:run", async (e, op, input) => {
+  if (!fromMainWindow(e)) return { ok: false, error: ONLY_TOOLS_PAGE };
+  const run = Object.hasOwn(PACK_OPS, String(op)) ? PACK_OPS[op] : null;
+  if (!run) return { ok: false, error: "Unknown request." };
+  const work = packLine.then(() => run(input && typeof input === "object" ? input : {}));
+  packLine = work.catch(() => undefined);
+  try {
+    const done = await work;
+    if (done?.ok && !["find", "backup", "export"].includes(op))
+      send("packs:changed", { at: Date.now() });
+    return done;
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
 });
 ipcMain.handle("capabilities:reload", () => {
   stopCapabilityWatch?.();
@@ -16669,11 +16862,13 @@ ipcMain.handle("connectors:list", () => connectors.listConnectors(getWorkspaceRo
 ipcMain.handle("connectors:connect", async (_e, id, values) => {
   const result = await connectors.connect(getWorkspaceRoot(), String(id || ""), values || {});
   if (result.ok) send("connectors:changed", { id: String(id || ""), connected: true });
+  channelEngine?.sync();
   return result;
 });
 ipcMain.handle("connectors:disconnect", async (_e, id) => {
   const result = await connectors.disconnect(getWorkspaceRoot(), String(id || ""));
   if (result.ok) send("connectors:changed", { id: String(id || ""), connected: false });
+  channelEngine?.sync();
   return result;
 });
 ipcMain.handle("connectors:verify", async (_e, id) => {
@@ -16681,13 +16876,68 @@ ipcMain.handle("connectors:verify", async (_e, id) => {
   send("connectors:changed", { id: String(id || ""), connected: Boolean(result.ok) });
   return result;
 });
-ipcMain.handle("connectors:call", async (_e, id, action, params) =>
-  connectors.callConnector(
+connectors.onConnectorCall((row) => recordCatalogRun(row));
+ipcMain.handle("connectors:call", async (_e, id, action, params, by) => {
+  const asker = by && typeof by === "object" ? by : {};
+  return connectors.callConnector(
     getWorkspaceRoot(),
     String(id || ""),
     String(action || ""),
     params || {},
-  ),
+    undefined,
+    {
+      by: {
+        kind: String(asker.kind || "chat"),
+        id: String(asker.id || ""),
+        name: String(asker.name || ""),
+        unattended: asker.unattended === true,
+      },
+    },
+  );
+});
+ipcMain.handle(
+  "connectors:unattended",
+  toolLifeHandler((id, value) => {
+    const result = connectors.setUnattended(getWorkspaceRoot(), String(id || ""), value || {});
+    if (result.ok) send("connectors:changed", { id: String(id || "") });
+    return result;
+  }),
+);
+
+// ---- Channels: talking with FRIDAY from Telegram, Slack or Discord ---------
+// The engine (electron/channels.cjs) is built on first use and starts when FRIDAY's window says it can answer. Every
+// connection goes out from this PC; nothing listens.
+let channelEngine = null;
+function channelsNow() {
+  channelEngine ??= require("./channels.cjs").createChannels({
+    root: () => getWorkspaceRoot(),
+    connectors,
+    emit: (event) => send("connectors:channel-event", event),
+    changed: () => send("connectors:changed", { channels: true }),
+    record: (row) => recordCatalogRun(row),
+    halted: () => ownerAutonomyState().halted === true,
+  });
+  return channelEngine;
+}
+/** Stop everything ends every channel at once; Resume opens the ones that are on. Never throws. */
+function haltChannels(halted) {
+  try {
+    if (!channelEngine) return;
+    if (halted) channelEngine.stopAll();
+    else channelEngine.sync();
+  } catch (error) {
+    log(`channels: ${error?.message || error}`);
+  }
+}
+ipcMain.handle(
+  "connectors:channels",
+  toolLifeHandler((payload) => {
+    if (payload?.action === "start") {
+      channelsNow().sync();
+      return channelsNow().status();
+    }
+    return channelsNow().handle(payload || {});
+  }),
 );
 ipcMain.handle("connectors:oauth-start", async (_e, id, values) => {
   const result = await connectors.startOAuth(getWorkspaceRoot(), String(id || ""), values || {});
@@ -16755,6 +17005,26 @@ ipcMain.handle(
     if (result.ok) mcpServersChanged(id);
     return result;
   }),
+);
+ipcMain.handle(
+  "connectors:mcp-tools",
+  toolLifeHandler((id) => connectors.mcpServerTools(getWorkspaceRoot(), id)),
+);
+ipcMain.handle(
+  "connectors:mcp-tools-set",
+  toolLifeHandler((id, names, on) => {
+    const result = connectors.setMcpTools(getWorkspaceRoot(), id, names, on === true);
+    if (result.ok) mcpServersChanged(id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-extras",
+  toolLifeHandler((id) => connectors.mcpServerExtras(getWorkspaceRoot(), id)),
+);
+ipcMain.handle(
+  "connectors:mcp-extra-read",
+  toolLifeHandler((id, wanted) => connectors.readMcpExtra(getWorkspaceRoot(), id, wanted || {})),
 );
 ipcMain.handle(
   "connectors:mcp-exposure",
@@ -18353,9 +18623,19 @@ async function toolkitServices() {
       isStarted: (id) => require("electron").powerSaveBlocker.isStarted(id),
     },
     connectors: {
+      // A call nobody watches (a plugin's schedule or event) is held to what the owner allowed for this service.
       call: (id, action, params) =>
-        connectors.callConnector(getWorkspaceRoot(), id, action, params),
-      risk: (id, action) => connectors.CONNECTORS?.[id]?.actions?.[action]?.risk || null,
+        connectors.callConnector(getWorkspaceRoot(), id, action, params, undefined, {
+          by: {
+            kind: unwatchedCall.getStore() ? "plugin" : "chat",
+            id: String(unwatchedCall.getStore()?.by || ""),
+            name: String(unwatchedCall.getStore()?.by || "")
+              .split("/")
+              .pop(),
+            unattended: Boolean(unwatchedCall.getStore()),
+          },
+        }),
+      risk: (id, action) => connectors.actionRisk(getWorkspaceRoot(), id, action),
     },
     printers: async () => {
       const target = liveWin();

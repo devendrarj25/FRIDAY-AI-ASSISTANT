@@ -31,6 +31,10 @@ export function BuilderStart({
   const [picked, setPicked] = useState("");
   const pack = packs.find((row) => row.id === picked);
   const sorted = [...packs].sort((a, b) => a.name.localeCompare(b.name));
+  const groups = [
+    { label: "Recommended", rows: sorted.filter((row) => row.recommended) },
+    { label: "All others", rows: sorted.filter((row) => !row.recommended) },
+  ].filter((group) => group.rows.length);
   return (
     <HudPanel
       title="Builder"
@@ -76,10 +80,14 @@ export function BuilderStart({
                 <option value="">
                   {packs.length ? "Pick a workflow…" : "No workflow is installed"}
                 </option>
-                {sorted.map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.name}
-                  </option>
+                {groups.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.rows.map((row) => (
+                      <option key={row.id} value={row.id}>
+                        {row.name}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
               <Button

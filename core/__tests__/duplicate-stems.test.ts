@@ -40,6 +40,7 @@ const exempt = new Set([
   "main.py",
   "manifest.json",
   "skill.json",
+  "SKILL.md",
   "tool.json",
   "plugin.json",
   "workflow.json",
@@ -64,6 +65,11 @@ const ALLOWED: Record<string, string[]> = {
   ],
   "bridge.ts": ["src/lib/friday/bridge.ts", "src/lib/friday/character/bridge.ts"],
   "cli.mjs": ["builder/cli.mjs", "updater/cli.mjs"],
+  // Everyday lines for the routing of the skills and of the toolkits.
+  "everyday.json": [
+    "core/fixtures/skill-routing/everyday.json",
+    "core/fixtures/tool-routing/everyday.json",
+  ],
   "environment.ts": ["core/__tests__/helpers/environment.ts", "src/lib/friday/environment.ts"],
   "favicon.png": ["public/favicon.png", "src/renderer/favicon.png"],
   "model-registry.ts": [
@@ -75,6 +81,14 @@ const ALLOWED: Record<string, string[]> = {
   "requirements.txt": ["kernel/requirements.txt", "requirements.txt"],
   "types.ts": ["core/types.ts", "src/lib/friday/character/types.ts", "src/lib/friday/types.ts"],
 };
+
+/**
+ * A file inside one capability pack: a pack runs alone in its folder, so it brings its own copy of what it uses.
+ * Inside packs the rule is another one (below): copies of one file stay one file.
+ */
+const PACK_FILE = /^(?:skills|modules|plugins|agents|workflows)\/[^/]+\/[^/]+\/.+/;
+/** Names that several packs use for work of their own. */
+const OWN_WORK = new Set(["plan.mjs", "score.mjs"]);
 
 function walk(dir: string, acc: string[]) {
   for (const name of fs.readdirSync(dir)) {
@@ -123,7 +137,7 @@ describe("duplicate file names", () => {
     const groups = new Map<string, string[]>();
     for (const file of files) {
       const base = path.posix.basename(file);
-      if (exempt.has(base)) continue;
+      if (exempt.has(base) || PACK_FILE.test(file)) continue;
       const list = groups.get(base) || [];
       list.push(file);
       groups.set(base, list);
@@ -139,5 +153,25 @@ describe("duplicate file names", () => {
         .map(([base, list]) => [base, [...list].sort()]),
     );
     expect(actual).toEqual(expected);
+  });
+
+  it("a script or a table that several packs bring is the same file in each, so a rate is never right in one only", () => {
+    const walked: string[] = [];
+    for (const tree of ["skills", "plugins"]) walk(path.join(root, tree), walked);
+    const byName = new Map<string, Set<string>>();
+    for (const file of dropIgnored(walked)) {
+      const base = path.posix.basename(file);
+      if (
+        !PACK_FILE.test(file) ||
+        OWN_WORK.has(base) ||
+        !/\.(?:mjs|cjs|json)$/.test(base) ||
+        exempt.has(base)
+      )
+        continue;
+      const text = fs.readFileSync(path.join(root, file), "utf8").replace(/\r\n/g, "\n");
+      byName.set(base, (byName.get(base) ?? new Set()).add(text));
+    }
+    expect([...byName].filter(([, texts]) => texts.size > 1).map(([base]) => base)).toEqual([]);
+    expect(byName.get("india-tax.json")?.size).toBe(1);
   });
 });

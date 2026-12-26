@@ -40,7 +40,6 @@ import {
   createAgentPlanCache,
   desktopAgentHost,
   reviewEnabledAgents,
-  runDueAgents,
   type AgentSchedulerHost,
 } from "./agent-scheduler";
 import { dispatchPluginHook } from "../plugin-hooks";
@@ -537,7 +536,6 @@ class AutonomousCore {
   /** Plan enabled agents on this idle tick; file actionable work for approval. */
   async checkAgents(): Promise<number> {
     if (autonomy.getSnapshot().halted) return 0;
-    if (!this.agentHost) await runDueAgents().catch(() => []);
     // At most four agents are planned per pass (the rest follow on the next, in rotation), one after another.
     return reviewEnabledAgents(this.agentHost ?? desktopAgentHost(), {
       cache: this.agentPlans,

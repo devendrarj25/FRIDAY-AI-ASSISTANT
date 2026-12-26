@@ -46,14 +46,8 @@ export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]
   skills: [],
   // Tools ship built in as toolkits (tools/<category>/<toolkit>), their safe actions on: nothing to seed.
   tools: [],
-  agents: [
-    "research-agent",
-    "writer-agent",
-    "planner-agent",
-    "monitor-agent",
-    "learning-agent",
-    "data-agent",
-  ],
+  // Agents ship built in (agents/core and agents/system); a second, smaller set would stand there as the owner's own.
+  agents: [],
   // The other modules ship built in, off. The three seeded before this one were names without code.
   modules: ["usage-analytics"],
   // The everyday plugins ship built in (plugins/installed), and what the eight seeded before did is in the toolkits.

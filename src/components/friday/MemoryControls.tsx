@@ -4,6 +4,7 @@ import { Download, FolderSync, RotateCcw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, HudPanel, LoadingState, ToggleRow } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useMemory } from "@/lib/friday/self/use-self";
@@ -33,7 +34,11 @@ import {
   type SourceGroup,
 } from "@/lib/friday/self/memory-controls";
 
+/** The panels of one tab of the Memory page; Settings shows all of them. */
+export type MemoryControlsPart = "all" | "privacy" | "files";
+
 export type MemoryControlsViewProps = {
+  part?: MemoryControlsPart;
   /** loading: first answer pending · ready · error: the load failed (Retry) · offline: the kernel did not answer. */
   phase: "loading" | "ready" | "error" | "offline";
   error?: string;
@@ -97,15 +102,16 @@ function ForgetTable({ report }: { report: ForgetReport }) {
 
 /** The panels, drawn from plain props: the container below owns the state, so every page state can be rendered alone. */
 export function MemoryControlsView(props: MemoryControlsViewProps) {
-  const { phase, used, sources, report, busy } = props;
-  if (phase === "loading") {
+  const { phase, used, sources, report, busy, part = "all" } = props;
+  // The switches and the rows of the Privacy tab are read on this PC: they never wait for the kernel's answer.
+  if (phase === "loading" && part !== "privacy") {
     return (
       <HudPanel title="Memory controls">
         <LoadingState label="Loading memory controls…" />
       </HudPanel>
     );
   }
-  if (phase === "error") {
+  if (phase === "error" && part !== "privacy") {
     return (
       <HudPanel title="Memory controls">
         <ErrorState
@@ -116,7 +122,7 @@ export function MemoryControlsView(props: MemoryControlsViewProps) {
       </HudPanel>
     );
   }
-  const offline = phase === "offline";
+  const offline = phase === "offline" || phase === "error";
   const files = props.mirror?.files ?? {};
   return (
     <div className="space-y-4">
@@ -132,227 +138,238 @@ export function MemoryControlsView(props: MemoryControlsViewProps) {
         </HudPanel>
       ) : null}
 
-      <HudPanel title="Memory used in the last answer" hint={`${used.ids.length} item(s)`}>
-        {used.used.length ? (
-          <ul className="space-y-1">
-            {used.used.map((row) => (
-              <li
-                key={row.id}
-                className="flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <span className="min-w-0 truncate text-foreground">
-                  {row.title} <span className="font-mono text-muted-foreground">[{row.id}]</span>
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy !== null}
-                  onClick={() => props.onForgetId(row.id)}
-                >
-                  Forget this
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <EmptyState
-            title="Nothing was drawn from memory"
-            hint="Ask something and the rows the answer used are listed here with their ids."
-          />
-        )}
-        {used.withheld.length ? (
-          <p className="mt-2 text-note text-muted-foreground">
-            {used.withheld.length} item(s) were held back by the checks.
-          </p>
-        ) : null}
-      </HudPanel>
-
-      <HudPanel title="Off the record">
-        <ToggleRow
-          label="Off the record"
-          hint="While on, nothing said is remembered anywhere: no memory row, episode, vector or mirror line."
-          on={props.offRecord}
-          onToggle={props.onOffRecord}
-        />
-        <ToggleRow
-          label="Pause remembering chats"
-          hint="Pause stops new chat memory. It changes no stored row. Reset below is a different thing."
-          on={props.paused}
-          onToggle={props.onPause}
-        />
-      </HudPanel>
-
-      <HudPanel title="Forget everywhere">
-        <p className="text-xs text-muted-foreground">
-          Pick a row above or a source below. FRIDAY removes it from every store, then reads each
-          store back and shows the count it still finds.
-        </p>
-        {busy === "forget" ? <LoadingState label="Forgetting and checking…" rows={1} /> : null}
-        {report ? <ForgetTable report={report} /> : null}
-      </HudPanel>
-
-      <HudPanel title="By source" hint={`${sources.length} source(s)`}>
-        {sources.length ? (
-          <ul className="space-y-1">
-            {sources.map((group) => (
-              <li
-                key={group.key}
-                className="flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <span className="text-foreground">
-                  {group.label} <span className="text-muted-foreground">({group.count})</span>
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy !== null}
-                  aria-label={`Delete everything from ${group.label}`}
-                  onClick={() => props.onForgetSource(group.key)}
-                >
-                  <Trash2 className="size-4" /> Delete
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <EmptyState
-            title="No memory yet"
-            hint="Rows appear here, grouped by where they came from."
-          />
-        )}
-      </HudPanel>
-
-      <HudPanel
-        title="Mirror files and imports"
-        hint={props.mirror?.rebuiltAt ? "mirror written" : "mirror not written yet"}
-      >
-        <ToggleRow
-          label="Keep the Markdown mirror"
-          hint="OWNER.md, MEMORY.md and daily notes in the memory folder. Sensitive rows are never written."
-          on={props.mirrorOn}
-          onToggle={props.onMirror}
-        />
-        <div className="flex flex-wrap gap-2 py-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy !== null || offline}
-            onClick={props.onRebuild}
-          >
-            <FolderSync className="size-4" /> Rebuild mirror
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy !== null || offline}
-            onClick={props.onExport}
-          >
-            <Download className="size-4" /> Export Markdown
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy !== null || offline}
-            onClick={props.onScan}
-          >
-            Check imports folder
-          </Button>
-        </div>
-        <p className="text-note text-muted-foreground">
-          {Object.entries(files)
-            .map(([name, info]) => `${name}: ${info ? `${info.chars} chars` : "not written"}`)
-            .join(" · ") || "No mirror files yet."}
-        </p>
-        {props.edits.length ? (
-          <div className="mt-2 space-y-1">
-            <p className="text-xs text-foreground">Hand edits waiting for your decision</p>
-            {props.edits.map((edit) => (
-              <div
-                key={edit.id}
-                className="flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <span className="min-w-0 truncate text-muted-foreground">
-                  {edit.file} · {edit.kind}: {edit.kind === "remove" ? edit.before : edit.text}
-                </span>
-                <span className="flex gap-1">
-                  <Button size="sm" onClick={() => props.onEdit(edit, true)}>
-                    Apply
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => props.onEdit(edit, false)}>
-                    Discard
-                  </Button>
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-        {props.imports.filter((entry) => entry.status === "pending").length ? (
-          <div className="mt-2 space-y-1">
-            <p className="text-xs text-foreground">Files dropped into imports, not merged yet</p>
-            {props.imports
-              .filter((entry) => entry.status === "pending")
-              .map((entry) => (
-                <div
-                  key={entry.id}
-                  className="space-y-1 rounded-ctl border border-border/60 p-2 text-xs"
-                >
-                  <p className="text-foreground">
-                    {entry.name}{" "}
-                    <span className="text-muted-foreground">
-                      ({entry.chars} chars, quoted data)
+      {part === "files" ? null : (
+        <div className={part === "privacy" ? "grid items-start gap-4 xl:grid-cols-2" : "space-y-4"}>
+          <HudPanel title="Memory used in the last answer" hint={`${used.ids.length} item(s)`}>
+            {used.used.length ? (
+              <ul className="space-y-1">
+                {used.used.map((row) => (
+                  <li
+                    key={row.id}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="min-w-0 truncate text-foreground">
+                      {row.title}{" "}
+                      <span className="font-mono text-muted-foreground">[{row.id}]</span>
                     </span>
-                  </p>
-                  <p className="line-clamp-3 break-words text-muted-foreground">{entry.preview}</p>
-                  <span className="flex gap-1">
-                    <Button size="sm" onClick={() => props.onImport(entry, true)}>
-                      Approve and store
-                    </Button>
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => props.onImport(entry, false)}
+                      disabled={busy !== null}
+                      onClick={() => props.onForgetId(row.id)}
                     >
-                      Reject
+                      Forget this
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState
+                title="Nothing was drawn from memory"
+                hint="Ask something and the rows the answer used are listed here with their ids."
+              />
+            )}
+            {used.withheld.length ? (
+              <p className="mt-2 text-note text-muted-foreground">
+                {used.withheld.length} item(s) were held back by the checks.
+              </p>
+            ) : null}
+          </HudPanel>
+
+          <HudPanel title="Off the record">
+            <ToggleRow
+              label="Off the record"
+              hint="While on, nothing said is remembered anywhere: no memory row, episode, vector or mirror line."
+              on={props.offRecord}
+              onToggle={props.onOffRecord}
+            />
+            <ToggleRow
+              label="Pause remembering chats"
+              hint="Pause stops new chat memory. It changes no stored row. Reset below is a different thing."
+              on={props.paused}
+              onToggle={props.onPause}
+            />
+          </HudPanel>
+
+          <HudPanel title="Forget everywhere">
+            <p className="text-xs text-muted-foreground">
+              Pick a row above or a source below. FRIDAY removes it from every store, then reads
+              each store back and shows the count it still finds.
+            </p>
+            {busy === "forget" ? <LoadingState label="Forgetting and checking…" rows={1} /> : null}
+            {report ? <ForgetTable report={report} /> : null}
+          </HudPanel>
+
+          <HudPanel title="By source" hint={`${sources.length} source(s)`}>
+            {sources.length ? (
+              <ul className="space-y-1">
+                {sources.map((group) => (
+                  <li
+                    key={group.key}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="text-foreground">
+                      {group.label} <span className="text-muted-foreground">({group.count})</span>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      aria-label={`Delete everything from ${group.label}`}
+                      onClick={() => props.onForgetSource(group.key)}
+                    >
+                      <Trash2 className="size-4" /> Delete
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState
+                title="No memory yet"
+                hint="Rows appear here, grouped by where they came from."
+              />
+            )}
+          </HudPanel>
+        </div>
+      )}
+
+      {part === "privacy" ? null : (
+        <HudPanel
+          title="Mirror files and imports"
+          hint={props.mirror?.rebuiltAt ? "mirror written" : "mirror not written yet"}
+        >
+          <ToggleRow
+            label="Keep the Markdown mirror"
+            hint="OWNER.md, MEMORY.md and daily notes in the memory folder. Sensitive rows are never written."
+            on={props.mirrorOn}
+            onToggle={props.onMirror}
+          />
+          <div className="flex flex-wrap gap-2 py-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null || offline}
+              onClick={props.onRebuild}
+            >
+              <FolderSync className="size-4" /> Rebuild mirror
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null || offline}
+              onClick={props.onExport}
+            >
+              <Download className="size-4" /> Export Markdown
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null || offline}
+              onClick={props.onScan}
+            >
+              Check imports folder
+            </Button>
+          </div>
+          <p className="text-note text-muted-foreground">
+            {Object.entries(files)
+              .map(([name, info]) => `${name}: ${info ? `${info.chars} chars` : "not written"}`)
+              .join(" · ") || "No mirror files yet."}
+          </p>
+          {props.edits.length ? (
+            <div className="mt-2 space-y-1">
+              <p className="text-xs text-foreground">Hand edits waiting for your decision</p>
+              {props.edits.map((edit) => (
+                <div
+                  key={edit.id}
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="min-w-0 truncate text-muted-foreground">
+                    {edit.file} · {edit.kind}: {edit.kind === "remove" ? edit.before : edit.text}
+                  </span>
+                  <span className="flex gap-1">
+                    <Button size="sm" onClick={() => props.onEdit(edit, true)}>
+                      Apply
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => props.onEdit(edit, false)}>
+                      Discard
                     </Button>
                   </span>
                 </div>
               ))}
-          </div>
-        ) : null}
-      </HudPanel>
+            </div>
+          ) : null}
+          {props.imports.filter((entry) => entry.status === "pending").length ? (
+            <div className="mt-2 space-y-1">
+              <p className="text-xs text-foreground">Files dropped into imports, not merged yet</p>
+              {props.imports
+                .filter((entry) => entry.status === "pending")
+                .map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="space-y-1 rounded-ctl border border-border/60 p-2 text-xs"
+                  >
+                    <p className="text-foreground">
+                      {entry.name}{" "}
+                      <span className="text-muted-foreground">
+                        ({entry.chars} chars, quoted data)
+                      </span>
+                    </p>
+                    <p className="line-clamp-3 break-words text-muted-foreground">
+                      {entry.preview}
+                    </p>
+                    <span className="flex gap-1">
+                      <Button size="sm" onClick={() => props.onImport(entry, true)}>
+                        Approve and store
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => props.onImport(entry, false)}
+                      >
+                        Reject
+                      </Button>
+                    </span>
+                  </div>
+                ))}
+            </div>
+          ) : null}
+        </HudPanel>
+      )}
 
-      <HudPanel title="Reset (separate from Pause)">
-        <p className="text-xs text-muted-foreground">
-          Reset removes all memory. A snapshot is taken first, and you confirm a second time.
-        </p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {props.reset ? (
-            <>
-              <span className="self-center text-xs text-foreground" role="status">
-                Snapshot of {props.reset.rows} item(s) saved. Confirm to remove them.
-              </span>
-              <Button size="sm" variant="destructive" onClick={props.onConfirmReset}>
-                Confirm reset
+      {part === "files" ? null : (
+        <HudPanel title="Reset (separate from Pause)">
+          <p className="text-xs text-muted-foreground">
+            Reset removes all memory. A snapshot is taken first, and you confirm a second time.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {props.reset ? (
+              <>
+                <span className="self-center text-xs text-foreground" role="status">
+                  Snapshot of {props.reset.rows} item(s) saved. Confirm to remove them.
+                </span>
+                <Button size="sm" variant="destructive" onClick={props.onConfirmReset}>
+                  Confirm reset
+                </Button>
+                <Button size="sm" variant="outline" onClick={props.onCancelReset}>
+                  Cancel
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={props.onRequestReset}
+              >
+                <RotateCcw className="size-4" /> Reset memory…
               </Button>
-              <Button size="sm" variant="outline" onClick={props.onCancelReset}>
-                Cancel
-              </Button>
-            </>
-          ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy !== null}
-              onClick={props.onRequestReset}
-            >
-              <RotateCcw className="size-4" /> Reset memory…
+            )}
+            <Button size="sm" variant="outline" onClick={props.onRestoreReset}>
+              Restore last reset snapshot
             </Button>
-          )}
-          <Button size="sm" variant="outline" onClick={props.onRestoreReset}>
-            Restore last reset snapshot
-          </Button>
-        </div>
-      </HudPanel>
+          </div>
+        </HudPanel>
+      )}
     </div>
   );
 }
@@ -371,8 +388,8 @@ async function fetchAll(scan: boolean): Promise<Loaded> {
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-/** Mounted below the existing panels of the Memory page and of Memory settings. Adds to them, replaces nothing. */
-export function MemoryControls() {
+/** On the Memory page (Privacy, and Backup & files) and, as a whole, in Memory settings. */
+export function MemoryControls({ part = "all" }: { part?: MemoryControlsPart }) {
   const state = useMemory();
   const prefs = usePreferences();
   const [phase, setPhase] = useState<MemoryControlsViewProps["phase"]>("loading");
@@ -426,7 +443,13 @@ export function MemoryControls() {
 
   const forget = (target: Parameters<typeof forgetVerified>[0], label: string) =>
     run("forget", async () => {
-      if (!window.confirm(`Forget ${label} everywhere?`)) return;
+      const yes = await askConfirm({
+        title: `Forget ${label} everywhere?`,
+        lines: ["It leaves every store, the index and the saved copies. This cannot be undone."],
+        confirmLabel: "Forget",
+        destructive: true,
+      });
+      if (!yes) return;
       const out = await forgetVerified(target);
       setReport(out);
       toast[out.ok ? "success" : "error"](
@@ -437,6 +460,7 @@ export function MemoryControls() {
 
   return (
     <MemoryControlsView
+      part={part}
       phase={phase}
       {...(error ? { error } : {})}
       paused={prefs.toggles["rememberChats"] === false}
@@ -458,7 +482,12 @@ export function MemoryControls() {
       onOffRecord={() => setOffRecord(prefs.toggles["memIncognito"] !== true)}
       onMirror={() => preferences.setToggle("memMirror", prefs.toggles["memMirror"] === false)}
       onForgetId={(id) => void forget({ id }, "this item")}
-      onForgetSource={(key) => void forget({ source: key }, `everything from ${key}`)}
+      onForgetSource={(key) =>
+        void forget(
+          { source: key },
+          `everything from ${sources.find((group) => group.key === key)?.label ?? key}`,
+        )
+      }
       onRebuild={() =>
         void run("rebuild", async () => {
           const status = await syncMirror();
@@ -484,17 +513,34 @@ export function MemoryControls() {
           toast.success("Memory exported as Markdown (sensitive rows are left out)");
         })
       }
-      onScan={() => void run("scan", () => load(true))}
+      onScan={() =>
+        void run("scan", async () => {
+          const answer = await fetchAll(true);
+          apply(answer);
+          const waiting = answer.imports.filter((entry) => entry.status === "pending").length;
+          if (!answer.status) toast.error("The kernel did not answer");
+          else
+            toast[waiting ? "success" : "info"](
+              waiting
+                ? `${waiting} file(s) wait for your decision`
+                : "No new file in the imports folder",
+            );
+        })
+      }
       onEdit={(edit, approve) =>
         void run("edit", async () => {
-          await decideEdit(edit, approve);
+          if (await decideEdit(edit, approve))
+            toast.success(approve ? "The edit is applied to memory" : "The edit is discarded");
+          else toast.error("The kernel did not take that decision. The edit still waits.");
           await load();
         })
       }
       onImport={(entry, approve) =>
         void run("import", async () => {
           const stored = await decideImport(entry, approve);
-          if (approve) toast.success(`${stored} line(s) stored from ${entry.name}`);
+          toast.success(
+            approve ? `${stored} line(s) stored from ${entry.name}` : `${entry.name} is rejected`,
+          );
           await load();
         })
       }

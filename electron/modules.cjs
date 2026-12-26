@@ -666,6 +666,7 @@ function report(rootOrRoots, id) {
     title: item.title,
     summary: item.summary,
     enabled: item.enabled,
+    home: manifest.home,
     actions: item.actions,
     views: moduleViews.resolveViews(manifest, { data: saved.collections }),
     data: Object.fromEntries(

@@ -18,7 +18,9 @@
     "paani ka bill bharne me madad karo",
     "बिजली का बिल भरना है",
     "इस महीने के बिल निपटा दो",
-    "पानी का बिल भरने में मदद करो"
+    "पानी का बिल भरने में मदद करो",
+    "mahine ke bill ka kaam shuru karo",
+    "मासिक बिल का काम करो"
   ],
   "example": "Electricity 1,840 rupees, last month 1,610. You scan, you pay, it is noted.",
   "inputs": [

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readCarouselEnds } from "../../src/components/ui/carousel";
 import { LIVE_GUEST_WEBPREFERENCES } from "../../src/routes/browser";
-import { activityUpdatedAt } from "../../src/routes/projects";
+import { activityUpdatedAt } from "../../src/components/friday/projects/use-projects";
 import { deferEffect, skeletonWidth } from "../../src/lib/friday/defer-effect";
 
 describe("deferred effect work", () => {

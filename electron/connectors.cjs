@@ -80,6 +80,8 @@ const shopHost = (fields) =>
     .replace(/^https?:\/\//, "")
     .replace(/\/+$/, "");
 const wpSite = (fields) => text(fields.site).replace(/\/+$/, "");
+const flyApps = (fields) =>
+  `https://api.machines.dev/v1/apps?org_slug=${encodeURIComponent(text(fields.org).trim() || "personal")}`;
 const graphError = (body, fallback) =>
   text(body?.error?.message || body?.message || body?.error_description) || fallback;
 
@@ -428,6 +430,12 @@ const CONNECTORS = {
       { id: "token", label: "Bot user OAuth token", secret: true, optional: true },
       { id: "clientId", label: "OAuth client id", secret: false, optional: true },
       { id: "clientSecret", label: "OAuth client secret", secret: true, optional: true },
+      {
+        id: "appToken",
+        label: "App-level token (xapp-…, only for Channels)",
+        secret: true,
+        optional: true,
+      },
     ],
     oauth: {
       authorizeUrl: "https://slack.com/oauth/v2/authorize",
@@ -489,17 +497,18 @@ const CONNECTORS = {
     fields: [{ id: "token", label: "API token", secret: true }],
     auth: async (fields) => ({ Authorization: `Bearer ${text(fields.token)}` }),
     verify: {
-      url: "https://api.todoist.com/rest/v2/projects",
-      account: (body) => (Array.isArray(body) ? `${body.length} project(s)` : null),
+      url: "https://api.todoist.com/api/v1/projects",
+      account: (body) =>
+        Array.isArray(body?.results) ? `${body.results.length} project(s)` : null,
     },
     actions: {
       tasks: {
         label: "Open tasks",
         risk: "safe",
-        request: () => ({ url: "https://api.todoist.com/rest/v2/tasks" }),
+        request: () => ({ url: "https://api.todoist.com/api/v1/tasks" }),
         summary: (body) =>
           list(
-            Array.isArray(body) ? body : [],
+            body?.results ?? [],
             (t) => `${t.content}${t.due?.string ? ` · ${t.due.string}` : ""}`,
           ),
       },
@@ -508,7 +517,7 @@ const CONNECTORS = {
         risk: "write",
         inputs: ["content", "due"],
         request: (_f, params) => ({
-          url: "https://api.todoist.com/rest/v2/tasks",
+          url: "https://api.todoist.com/api/v1/tasks",
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
@@ -3140,17 +3149,20 @@ const CONNECTORS = {
     authType: "apiKey",
     description: "Apps on your Fly.io account.",
     help: "Access token from fly auth token / fly tokens create.",
-    fields: [{ id: "token", label: "Access token", secret: true }],
+    fields: [
+      { id: "token", label: "Access token", secret: true },
+      { id: "org", label: "Organisation (empty: personal)", secret: false, optional: true },
+    ],
     auth: async (fields) => ({ Authorization: `Bearer ${text(fields.token)}` }),
     verify: {
-      url: "https://api.machines.dev/v1/apps",
+      url: (fields) => flyApps(fields),
       account: (body) => body?.apps?.[0]?.name || "fly.io",
     },
     actions: {
       apps: {
         label: "List apps",
         risk: "safe",
-        request: () => ({ url: "https://api.machines.dev/v1/apps" }),
+        request: (fields) => ({ url: flyApps(fields) }),
         summary: (body) => list(body?.apps ?? [], (a) => a.name),
       },
     },
@@ -4234,7 +4246,10 @@ function writeStateFile(root, value) {
   if (!file) return false;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    // Written beside and renamed: a crash in the middle never leaves half a list of services.
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    fs.renameSync(tmp, file);
     return true;
   } catch {
     return false;
@@ -4348,7 +4363,8 @@ async function probe(id, fields, fetchImpl = fetchCompat) {
       return {
         ok: false,
         error:
-          res.status === 401 || res.status === 403
+          // Telegram says "not found" for a token it does not know.
+          res.status === 401 || res.status === 403 || (id === "telegram" && res.status === 404)
             ? `${spec.name} rejected these credentials.`
             : `${spec.name} answered ${res.status}${detail ? ` — ${text(detail).slice(0, 160)}` : ""}.`,
       };
@@ -4375,9 +4391,10 @@ function describe(root, id) {
     risk: action.risk,
     inputs: action.inputs || [],
   }));
+  const off = new Set(offTools(stored));
   for (const tool of mcpTools) {
     const slug = `mcp:${tool.name}`;
-    if (actions.some((a) => a.id === slug)) continue;
+    if (off.has(tool.name) || actions.some((a) => a.id === slug)) continue;
     actions.push({
       id: slug,
       label: tool.name,
@@ -4398,7 +4415,11 @@ function describe(root, id) {
     connected: Boolean(stored.connected),
     account: text(stored.account),
     lastVerifiedAt: Number(stored.lastVerifiedAt || 0),
+    lastUsedAt: Number(stored.lastUsedAt || 0),
     lastError: text(stored.lastError),
+    unattended: unattendedOf(stored),
+    // Which secrets are kept, by name, so the form can say so; never a value.
+    stored: spec.fields.filter((f) => f.secret && text(fields?.[f.id])).map((f) => f.id),
   };
 }
 
@@ -4408,13 +4429,80 @@ function listConnectors(root) {
     ok: true,
     root: root || null,
     connectors: Object.keys(CONNECTORS).map((id) => describe(root, id)),
+    // The MCP servers he added, in the same shape, so chat, workflows and approvals use their tools the same way.
+    servers: root ? mcpServers.list(root).map((server) => describeServer(root, server)) : [],
   };
 }
 
 function persist(root, id, patch) {
   const state = readState(root);
   state[id] = { ...(state[id] || {}), ...patch };
-  writeStateFile(root, state);
+  return writeStateFile(root, state);
+}
+
+/* ------------------------------------------------- runs without the owner */
+
+const UNATTENDED_MODES = ["read", "chosen", "never"];
+
+/**
+ * What may use a service while the owner is not there (a schedule, an event, a plugin): anything that only reads
+ * (`read`, as it always was), only the ones he ticked (`chosen`), or nothing (`never`). It can only narrow: what writes
+ * waits for his yes in every mode.
+ */
+function unattendedOf(stored) {
+  const row = stored?.unattended;
+  return {
+    mode: UNATTENDED_MODES.includes(row?.mode) ? row.mode : "read",
+    who: Array.isArray(row?.who) ? row.who.map(String).slice(0, 200) : [],
+  };
+}
+
+const serverIdOf = (id) => (String(id).startsWith("mcp:") ? String(id).slice(4) : "");
+const isKnown = (root, id) =>
+  Object.prototype.hasOwnProperty.call(CONNECTORS, id) ||
+  Boolean(serverIdOf(id) && mcpServers.get(root, serverIdOf(id)));
+
+function setUnattended(root, id, value = {}) {
+  if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
+  if (!isKnown(root, id)) return { ok: false, error: "Unknown connector." };
+  if (!UNATTENDED_MODES.includes(value.mode)) return { ok: false, error: "Unknown choice." };
+  const unattended = unattendedOf({ unattended: value });
+  if (!persist(root, id, { unattended }))
+    return { ok: false, error: "The change could not be saved." };
+  return { ok: true, unattended };
+}
+
+/** Why a run without the owner may not use this service, or "" when it may. */
+function refuseUnattended(root, id, name, by) {
+  if (!by?.unattended) return "";
+  const { mode, who } = unattendedOf(readState(root)[id]);
+  if (mode === "read") return "";
+  if (mode === "chosen" && who.includes(text(by.id))) return "";
+  return `${name} is closed to runs without you. You can allow ${text(by.name) || "this one"} on the Connectors page.`;
+}
+
+let onCall = null;
+
+/** `cb(row)` gets one row per finished call for the run log: what ran, who asked, how it went. Never what was sent. */
+function onConnectorCall(cb) {
+  onCall = typeof cb === "function" ? cb : null;
+}
+
+const TRIGGER_OF = { workflow: "workflow", agent: "agent", plugin: "event", page: "page" };
+
+/* ---------------------------------------------------------------- channels */
+
+/** What a channel keeps with its service (electron/channels.cjs): whether it is on and who is paired. */
+function readChannel(root, id) {
+  return readState(root)[id]?.channel || null;
+}
+
+const writeChannel = (root, id, channel) => Boolean(root) && persist(root, id, { channel });
+
+/** Whether a service is connected, and as whom. */
+function serviceState(root, id) {
+  const stored = readState(root)[id] || {};
+  return { connected: Boolean(stored.connected), account: text(stored.account) };
 }
 
 function mergeFields(root, id, values = {}) {
@@ -4867,6 +4955,11 @@ async function verifyConnector(root, id, fetchImpl = fetchCompat) {
 
 /* ------------------------------------------------------------ MCP servers */
 
+/** The tools of the MCP connector the owner switched off (an added server keeps its own `allow` list). */
+function offTools(stored) {
+  return Array.isArray(stored?.mcpOff) ? stored.mcpOff.map(String) : [];
+}
+
 const mcpManagers = new Map();
 let mcpHost = null;
 let mcpCatalogListener = null;
@@ -4891,7 +4984,9 @@ function legacyMcpServer(root) {
     command,
     url,
     allow: Array.isArray(stored.mcpTools)
-      ? stored.mcpTools.map((t) => (typeof t === "string" ? t : t?.name)).filter(Boolean)
+      ? stored.mcpTools
+          .map((t) => (typeof t === "string" ? t : t?.name))
+          .filter((name) => name && !offTools(stored).includes(name))
       : undefined,
     source: "connector",
   });
@@ -5008,7 +5103,225 @@ async function removeMcpServer(root, id) {
   if (String(id || "") === "mcp")
     return { ok: false, error: "Disconnect the MCP server connector to remove this one." };
   await mcpSessionsFor(root).stopServer(String(id || ""), "removed");
-  return mcpServers.remove(root, id, { credentials });
+  const removed = await mcpServers.remove(root, id, { credentials });
+  if (removed.ok) {
+    const state = readState(root);
+    if (state[`mcp:${removed.id}`]) {
+      delete state[`mcp:${removed.id}`];
+      writeStateFile(root, state);
+    }
+  }
+  return removed;
+}
+
+const toolIsOn = (server, tool) =>
+  !Array.isArray(server.allow) ||
+  server.allow.includes(tool.rawName) ||
+  server.allow.includes(tool.name);
+
+/** The words of a tool's inputs, in the server's order. */
+const inputNames = (tool) =>
+  tool.inputSchema?.properties && typeof tool.inputSchema.properties === "object"
+    ? Object.keys(tool.inputSchema.properties)
+    : [];
+
+/** An added MCP server as one more service: its tools that are on and approved are its actions. */
+function describeServer(root, server) {
+  const id = `mcp:${server.id}`;
+  const stored = readState(root)[id] || {};
+  const catalog = mcpServers.readCatalog(root, server.id);
+  const tools = (catalog?.tools || []).filter(
+    (tool) => !waitsForOwner(tool) && toolIsOn(server, tool),
+  );
+  return {
+    id,
+    name: server.name,
+    category: "mcp server",
+    authType: "mcp",
+    description: `Tools of your MCP server ${server.name}.`,
+    help: "",
+    fields: [],
+    actions: tools.map((tool) => ({
+      id: tool.rawName,
+      label: tool.title || tool.rawName,
+      risk: tool.risk,
+      inputs: inputNames(tool),
+    })),
+    configured: true,
+    connected: server.enabled !== false && Boolean(catalog),
+    account: "",
+    lastVerifiedAt: Number(catalog?.fetchedAt || 0),
+    lastUsedAt: Number(stored.lastUsedAt || 0),
+    lastError: text(stored.lastError || catalog?.lastRefreshError),
+    unattended: unattendedOf(stored),
+    stored: [],
+  };
+}
+
+/** One server with every tool as the owner sees it: what it does, its risk, whether it is on, why it waits. */
+function mcpServerTools(root, id) {
+  const serverId = text(id);
+  const server = mcpServers.get(root, serverId, { legacy: legacyMcpServer });
+  if (!server) return { ok: false, error: "That MCP server is not in the list." };
+  const catalog = mcpSessionsFor(root).catalogOf(serverId);
+  return {
+    ok: true,
+    read: Boolean(catalog),
+    tools: (catalog?.tools || []).map((tool) => ({
+      name: shownText(tool.rawName),
+      title: shownText(tool.title),
+      description: shownText(tool.description).slice(0, 2000),
+      risk: tool.risk,
+      inputs: inputNames(tool).map(shownText),
+      required: Array.isArray(tool.inputSchema?.required)
+        ? tool.inputSchema.required.map(shownText)
+        : [],
+      on: toolIsOn(server, tool),
+      waits: waitsForOwner(tool),
+    })),
+  };
+}
+
+/** Switches tools of a server on or off. An off tool is neither shown to a model nor run. */
+function setMcpTools(root, id, names, on) {
+  const serverId = text(id);
+  const server = mcpServers.get(root, serverId, { legacy: legacyMcpServer });
+  if (!server) return { ok: false, error: "That MCP server is not in the list." };
+  const known = (mcpSessionsFor(root).catalogOf(serverId)?.tools || []).map((tool) => tool.rawName);
+  const asked = (Array.isArray(names) ? names : []).map(String).filter((n) => known.includes(n));
+  if (!asked.length) return { ok: false, error: "That tool is not in this server's list." };
+  if (serverId === "mcp") {
+    const off = new Set(offTools(readState(root).mcp));
+    for (const name of asked) {
+      if (on) off.delete(name);
+      else off.add(name);
+    }
+    if (!persist(root, "mcp", { mcpOff: [...off] }))
+      return { ok: false, error: "The change could not be saved." };
+    return { ok: true, changed: asked };
+  }
+  const now = new Set(Array.isArray(server.allow) ? server.allow : known);
+  for (const name of asked) {
+    if (on) now.add(name);
+    else now.delete(name);
+  }
+  return mcpServers.setAllow(root, serverId, [...now])
+    ? { ok: true, changed: asked }
+    : { ok: false, error: "The change could not be saved." };
+}
+
+const partText = (part) =>
+  part?.type === "text" || typeof part?.text === "string"
+    ? text(part.text)
+    : `[${text(part?.type || part?.mimeType || "data")}]`;
+
+/** The prompts and resources a server offers. Their names and texts are the server's: data. */
+function mcpServerExtras(root, id) {
+  return mcpSessionsFor(root).withSession(text(id), async ({ session, server, info }) => {
+    const offers = (kind) => server.permissions?.[kind] !== false && info?.capabilities?.[kind];
+    const row = (list) => async () => (await list(session)).slice(0, 200);
+    const [prompts, resources] = await Promise.all([
+      offers("prompts") ? row(mcpClient.listPrompts)() : [],
+      offers("resources") ? row(mcpClient.listResources)() : [],
+    ]);
+    return {
+      ok: true,
+      prompts: prompts.map((prompt) => ({
+        name: shownText(prompt?.name),
+        title: shownText(prompt?.title),
+        description: shownText(prompt?.description).slice(0, 600),
+        inputs: (Array.isArray(prompt?.arguments) ? prompt.arguments : []).map((arg) => ({
+          name: shownText(arg?.name),
+          required: arg?.required === true,
+        })),
+      })),
+      resources: resources.map((resource) => ({
+        uri: shownText(resource?.uri),
+        name: shownText(resource?.title || resource?.name || resource?.uri),
+        description: shownText(resource?.description).slice(0, 600),
+        type: shownText(resource?.mimeType),
+      })),
+    };
+  });
+}
+
+/** Reads one prompt or one resource. Only the isolated, capped text comes back, marked as data from outside. */
+function readMcpExtra(root, id, { prompt = "", uri = "", args = {} } = {}) {
+  return mcpSessionsFor(root).withSession(text(id), async ({ session, server }) => {
+    const kind = prompt ? "prompts" : "resources";
+    if (server.permissions?.[kind] === false)
+      return { ok: false, error: "That is turned off for this server." };
+    const result = prompt
+      ? await mcpClient.getPrompt(session, text(prompt), args)
+      : await mcpClient.readResource(session, text(uri));
+    const parts = prompt
+      ? (result?.messages || []).map((message) => partText(message?.content))
+      : (result?.contents || []).map(partText);
+    const output = mcpClient.isolateToolOutput({
+      content: [{ type: "text", text: parts.join("\n\n") }],
+    });
+    return { ok: true, untrusted: true, text: parts.join("\n\n").slice(0, 20_000), output };
+  });
+}
+
+/** A value a form or a sentence gave as text, in the type the tool asks for. What does not fit is refused by the server. */
+function typedArgs(schema, params) {
+  const properties =
+    schema?.properties && typeof schema.properties === "object" ? schema.properties : null;
+  if (!properties) return { ...params };
+  const args = {};
+  for (const [name, value] of Object.entries(params)) {
+    const spec = Object.prototype.hasOwnProperty.call(properties, name) ? properties[name] : null;
+    // The words FRIDAY adds to every call ("text", "prompt") are not sent to a tool that does not know them.
+    if (!spec && schema.additionalProperties !== true) continue;
+    if (typeof value !== "string") {
+      args[name] = value;
+      continue;
+    }
+    if (value.trim() === "" && !(schema.required || []).includes(name)) continue;
+    const type = Array.isArray(spec?.type) ? spec.type[0] : spec?.type;
+    if (type === "number" || type === "integer") {
+      args[name] = value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : value;
+    } else if (type === "boolean") {
+      args[name] = /^(true|yes|1)$/i.test(value) || (/^(false|no|0)$/i.test(value) ? false : value);
+    } else if (type === "array" || type === "object") {
+      try {
+        args[name] = JSON.parse(value);
+      } catch {
+        args[name] = type === "array" ? value.split(",").map((v) => v.trim()) : value;
+      }
+    } else args[name] = value;
+  }
+  return args;
+}
+
+/** One tool of an added server, through the road every connector action takes. */
+async function callServerTool(root, id, toolName, params) {
+  const serverId = serverIdOf(id);
+  const server = mcpServers.get(root, serverId);
+  if (!server) return { ok: false, error: "That MCP server is not in the list." };
+  const sessions = mcpSessionsFor(root);
+  const row = sessions.catalogOf(serverId)?.tools.find((tool) => tool.rawName === toolName);
+  const started = Date.now();
+  const out = await sessions.callTool(serverId, toolName, typedArgs(row?.inputSchema, params));
+  const error = out.ok && out.isError ? out.lines.join(" ").slice(0, 200) : text(out.error);
+  const ok = Boolean(out.ok && !out.isError);
+  persist(root, id, {
+    lastError: ok ? "" : `${toolName}: ${error}`.slice(0, 200),
+    lastUsedAt: Date.now(),
+  });
+  if (!ok)
+    return { ok: false, error: error || "The MCP server refused the call.", untrusted: true };
+  return {
+    ok: true,
+    id,
+    action: toolName,
+    label: row?.title || toolName,
+    ms: Date.now() - started,
+    lines: out.lines.length ? out.lines : ["(MCP returned no text)"],
+    data: out.output,
+    untrusted: true,
+  };
 }
 
 function mcpCatalog(root, id) {
@@ -5214,8 +5527,56 @@ async function callMcpAction(root, id, actionId, params) {
   };
 }
 
-/** Run one declared action. The caller owns approval for non-safe actions. */
-async function callConnector(root, id, actionId, params = {}, fetchImpl = fetchCompat) {
+/** The tier of one action of a service or of an added MCP server; null when there is none. */
+function actionRisk(root, id, actionId) {
+  const serverId = serverIdOf(id);
+  const own = CONNECTORS[id]?.actions?.[actionId]?.risk;
+  if (own) return own;
+  const catalog = serverId ? mcpServers.readCatalog(root, serverId) : null;
+  return catalog?.tools?.find((tool) => tool.rawName === actionId)?.risk || null;
+}
+
+/**
+ * Run one declared action. The caller owns approval for non-safe actions. `by` says who asks: a run without the owner
+ * (`unattended`) is held to what he allowed for this service. `silent`: the caller writes its own line in the run log.
+ */
+async function callConnector(
+  root,
+  id,
+  actionId,
+  params = {},
+  fetchImpl = fetchCompat,
+  { by = null, silent = false } = {},
+) {
+  const started = Date.now();
+  const name = CONNECTORS[id]?.name || mcpServers.get(root, serverIdOf(id))?.name || "This service";
+  const refused = refuseUnattended(root, id, name, by);
+  const result = refused
+    ? { ok: false, error: refused, denied: true }
+    : serverIdOf(id)
+      ? await callServerTool(root, String(id), String(actionId), params || {}).catch((error) => ({
+          ok: false,
+          error: String(error?.message || error),
+        }))
+      : await callService(root, id, actionId, params, fetchImpl);
+  if (onCall && !silent && isKnown(root, id)) {
+    onCall({
+      id: `connectors/${id}`,
+      action: String(actionId),
+      risk: actionRisk(root, id, actionId) || "safe",
+      ok: Boolean(result.ok),
+      ms: Date.now() - started,
+      trigger: TRIGGER_OF[by?.kind] || "chat",
+      ...(by?.name ? { via: text(by.name).slice(0, 80) } : {}),
+      ...(result.ok
+        ? { summary: text(result.label || actionId) }
+        : { error: result.error, ...(refused ? { decision: "deny", failure: "denied" } : {}) }),
+    });
+  }
+  return result;
+}
+
+async function callService(root, id, actionId, params = {}, fetchImpl = fetchCompat) {
   const spec = CONNECTORS[id];
   if (!spec) return { ok: false, error: "Unknown connector." };
   const fields = loadFields(root, id);
@@ -5279,6 +5640,17 @@ async function callConnector(root, id, actionId, params = {}, fetchImpl = fetchC
 
 module.exports = {
   CONNECTORS,
+  fetchCompat,
+  actionRisk,
+  setUnattended,
+  onConnectorCall,
+  readChannel,
+  writeChannel,
+  serviceState,
+  mcpServerTools,
+  setMcpTools,
+  mcpServerExtras,
+  readMcpExtra,
   listMcpServers,
   saveMcpServer,
   removeMcpServer,

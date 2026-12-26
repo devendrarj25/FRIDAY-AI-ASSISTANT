@@ -73,7 +73,7 @@ const FIRST_TOOLKIT_IDS = [
   "tools/time/reminders",
 ];
 
-/** The 62 newer toolkits: Node, fixed helper scripts, FRIDAY's own modules or Install Manager programs; no kernel tool. */
+/** The 63 newer toolkits: Node, fixed helper scripts, FRIDAY's own modules or Install Manager programs; no kernel tool. */
 const NEW_TOOLKIT_IDS = [
   "tools/applications/window-layout",
   "tools/applications/work-setups",
@@ -103,6 +103,7 @@ const NEW_TOOLKIT_IDS = [
   "tools/filesystem/recycle-bin",
   "tools/knowledge/alerts",
   "tools/knowledge/books-shows",
+  "tools/knowledge/collections",
   "tools/knowledge/food-facts",
   "tools/knowledge/india-codes",
   "tools/knowledge/knowledge",
@@ -517,9 +518,9 @@ const rootFor = (toolkit: Toolkit, tmp: string, repo: string) =>
       : tmp;
 
 describe("FRIDAY tools catalogue (toolkits)", () => {
-  it("ships exactly the 82 toolkits, with v2 manifests and no leftover single-purpose packs", () => {
-    expect(TOOLKIT_IDS).toHaveLength(82);
-    expect(new Set(TOOLKIT_IDS).size).toBe(82);
+  it("ships exactly the 83 toolkits, with v2 manifests and no leftover single-purpose packs", () => {
+    expect(TOOLKIT_IDS).toHaveLength(83);
+    expect(new Set(TOOLKIT_IDS).size).toBe(83);
     expect(toolkits.map((toolkit) => toolkit.id)).toEqual(TOOLKIT_IDS);
     expect(fs.readdirSync(path.join(TOOLS, "custom")).every((name) => name === "index.ts")).toBe(
       true,
@@ -593,8 +594,8 @@ describe("FRIDAY tools catalogue (toolkits)", () => {
       if (extra.network !== undefined && typeof extra.network !== "boolean")
         problems.push(`${id}: network must be true or false`);
       if (extra.phrases !== undefined) {
-        if (!Array.isArray(extra.phrases) || !extra.phrases.length || extra.phrases.length > 8)
-          problems.push(`${id}: phrases is a list of 1 to 8`);
+        if (!Array.isArray(extra.phrases) || !extra.phrases.length || extra.phrases.length > 16)
+          problems.push(`${id}: phrases is a list of 1 to 16`);
         else
           for (const phrase of extra.phrases)
             if (typeof phrase !== "string" || !phrase.trim() || phrase.length > 160)

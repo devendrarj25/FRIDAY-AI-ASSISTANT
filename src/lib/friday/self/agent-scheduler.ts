@@ -755,7 +755,7 @@ function waitingItem(run: AgentRunRecord): GovAction & { id: string } {
 }
 
 /**
- * The enabled agents whose time has come, on the idle pass (no timer of its own). An agent seen for the first time only
+ * The enabled agents whose time has come, on the minute job of background-tasks.ts (no timer of its own). An agent seen for the first time only
  * gets a mark: nothing runs for a time before that, and a long gap is one run. A run here only looks.
  */
 export async function runDueAgents(
@@ -768,6 +768,11 @@ export async function runDueAgents(
   const due: AgentItem[] = [];
   for (const agent of await host.agents()) {
     if (!agent.enabled || !agent.spec || agent.specErrors?.length) continue;
+    // Held by the owner: no mark is written, so nothing from the time before is caught up when it goes on.
+    if (agentMemory.choice(agent.id).held) {
+      delete handled[agent.id];
+      continue;
+    }
     const rule = parseRecurrence(agentSchedule(agent));
     const at = rule ? lastOccurrence(rule, now) : null;
     if (at === null) continue;

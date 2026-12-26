@@ -14,6 +14,8 @@
  * Documents are data: a line read from a document is quoted with its file and line, never followed as an instruction.
  */
 
+import { packPicture, readPacks } from "../capability-packs";
+import { promptPicture, readPrompts } from "../prompt-library";
 import { APP_VERSION } from "../version";
 import { ALL_NAV_ITEMS, NAV_GROUPS } from "../navigation";
 import { systemMap } from "../system-map";
@@ -25,10 +27,12 @@ import { describeRecentActions, recentActions } from "../self/approvals-audit";
 import { ledger } from "../self/task-ledger";
 import { readSource, searchSource, selfIndex } from "../self/maintenance-bridge";
 import { listCapabilities, readToolUsage } from "../capability-trees";
+import { collectionPicture, collections } from "../collections";
 import { capabilityRegistry, kindPictureOf } from "./capability-registry";
 import { CAPABILITY_TREES, CAPABILITY_WORDS } from "./capability-words";
 import { lastDecision } from "./decision-trace";
 import { identity } from "./identity";
+import { scopeLabel } from "./rule-scope";
 
 export const SELF_PRIVACY_TIER = "SENSITIVE" as const;
 
@@ -41,6 +45,7 @@ export type SelfSectionId =
   | "capabilities"
   | "tools"
   | "kinds"
+  | "automations"
   | "pages"
   | "root"
   | "health"
@@ -53,6 +58,7 @@ export const SELF_SECTION_ORDER: SelfSectionId[] = [
   "capabilities",
   "tools",
   "kinds",
+  "automations",
   "pages",
   "root",
   "health",
@@ -66,6 +72,7 @@ const SECTION_TITLES: Record<SelfSectionId, string> = {
   capabilities: "What I can do",
   tools: "My tools",
   kinds: "My skills, plugins, agents, workflows and modules",
+  automations: "What I start by myself",
   pages: "My pages",
   root: "My folders",
   health: "My health",
@@ -345,6 +352,25 @@ export async function whereIs(
   return lines.slice(0, 12).map(scrubSelfText);
 }
 
+/** Her rule book in one line: how many are on, how many are the owner's, where they hold, and what waits for him. */
+function rulesLine(): string {
+  const { rules, profile } = identity.getSnapshot();
+  const on = rules.filter((rule) => rule.enabled && rule.approved);
+  const own = on.filter((rule) => rule.source !== "seed");
+  const places = [
+    ...new Set(own.flatMap((rule) => (rule.scope ? [scopeLabel(rule.scope).toLowerCase()] : []))),
+  ];
+  const waiting = rules.filter((rule) => !rule.approved).length;
+  return [
+    `rule book (Brain, tab Rules): ${on.length} rules on, ${own.length} of them yours`,
+    places.length ? `some only for ${places.slice(0, 5).join(", ")}` : "",
+    waiting ? `${waiting} I proposed wait for your yes` : "",
+    profile.customInstructions.trim() ? "your custom instructions are read with them" : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
 /* ----------------------------------------------------------- the real sources */
 
 export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSources => ({
@@ -357,6 +383,7 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
       lines: [
         `${profile.name}, your personal assistant, version ${APP_VERSION}`,
         `${map.desktop ? "installed desktop app" : "browser preview (no desktop probes)"} on ${map.platform || "an unknown platform"}`,
+        rulesLine(),
       ],
     };
   },
@@ -435,6 +462,17 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
       );
     return { source: "tool catalogue, health and run journal", readAt: deps.now(), lines };
   },
+  automations: async () => {
+    const { isDesktopApp } = await import("../desktop");
+    if (!isDesktopApp()) throw new Error("the automations are read in the desktop app only");
+    const { loadAutomations } = await import("../automations-host");
+    const { automationsPicture } = await import("../automations-awareness");
+    return {
+      source: "workflow triggers, agent times, plugins, reminders, background jobs",
+      readAt: deps.now(),
+      lines: automationsPicture(await loadAutomations(), deps.now()),
+    };
+  },
   kinds: async () => {
     const index = await listCapabilities();
     if (!index) throw new Error("the capability list has not been read yet (desktop app only)");
@@ -442,7 +480,7 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
       `${names.slice(0, max).join(", ")}${names.length > max ? ` and ${names.length - max} more` : ""}`;
     const { forgeRunsOf } = await import("./tool-forge");
     const lines = CAPABILITY_TREES.filter((tree) => tree !== "tools").flatMap((tree) => {
-      const items = index.items.filter((item) => item.tree === tree);
+      const items = index.items.filter((item) => item.tree === tree && !item.hidden);
       const { one, many } = CAPABILITY_WORDS[tree];
       if (!items.length) return [`${many}: none installed`];
       const now = kindPictureOf(items);
@@ -474,6 +512,11 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
           .join("; "),
       ];
     });
+    lines.push(collectionPicture(await collections.ready()));
+    lines.push(
+      await readPrompts().then(promptPicture, () => "prompt library: not read yet"),
+      await readPacks().then(packPicture, () => "packs: not read yet"),
+    );
     return {
       source: "capability index and run journal",
       readAt: index.scannedAt || deps.now(),
@@ -578,13 +621,20 @@ const SECTION_ASK: [SelfSectionId, RegExp][] = [
     /\b(abilit|capabilit|can you do|skills?|tools?|agents?|workflows?|modules?)\w*/i,
   ],
   ["tools", /\b(?:tools?|toolkits?)\b|टूल/i],
-  ["kinds", /\b(?:skills?|plug-?ins?|agents?|work ?flows?|modules?)\b|स्किल|प्लग|एजेंट|वर्कफ|मॉड्यूल/iu],
+  [
+    "kinds",
+    /\b(?:skills?|plug-?ins?|agents?|work ?flows?|modules?|prompts?|packs?|collections?)\b|स्किल|प्लग|एजेंट|वर्कफ|मॉड्यूल/iu,
+  ],
+  [
+    "automations",
+    /\b(?:automations?|schedul\w*|by (?:yourself|itself)|on your own|apne aap)\b|ऑटोमेशन|अपने आप/iu,
+  ],
   ["pages", /\b(pages?|sections?|screens?|tabs?|navigation|menu)\b/i],
   ["root", /\b(folders?|directory|directories|structure|layout|root|repo|owns?)\b/i],
   ["health", /\b(health|healthy|problems?|errors?|status|doctor|broken|wrong)\b/i],
   ["recent", /\b(last|recent|just now|did you do|done|history|actions?)\b/i],
   ["docs", /\b(docs?|documents?|documentation|unverified|verified|gaps?|written)\b/i],
-  ["identity", /\b(who|version|build|about)\b/i],
+  ["identity", /\b(who|version|build|about|rules?)\b|नियम/i],
 ];
 
 /** Which sections a question is about. A general question gets every section except the documents. */

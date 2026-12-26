@@ -2,6 +2,7 @@
   "schema": 2,
   "name": "PC Mechanic",
   "version": "1.0.0",
+  "recommended": true,
   "summary": "Measures a slow or troubled PC, names the likely cause, and frees space after your yes with the figures before and after",
   "description": "Reads the health of the PC, its drives, the busiest programs, recent errors and whether Windows waits for a restart. On request it looks at start programs, crashes, updates, the internet or a pasted log. It clears old temporary files after your yes and measures the drive again.",
   "category": "ops",

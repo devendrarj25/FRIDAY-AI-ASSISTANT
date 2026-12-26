@@ -2,6 +2,7 @@
   "schema": 2,
   "name": "File Librarian",
   "version": "1.0.0",
+  "recommended": true,
   "summary": "Finds, sorts and tidies the files of a folder; shows the plan first and moves nothing without your yes",
   "description": "Looks after one folder (Downloads when you name none): what is in it, the biggest and oldest files, exact copies, empty folders, tenders, bills, drawings and contracts by name. It sorts files into folders by kind and cleans untidy names after one yes to the whole list, then looks again.",
   "category": "filesystem",
@@ -324,7 +325,10 @@
     "{folder} फोल्डर को सही से जमाओ",
     "list the tenders and bills in {folder}",
     "bikhre hue folder ko vyavasthit karo",
-    "मेरे बिखरे फोल्डर को व्यवस्थित करो"
+    "मेरे बिखरे फोल्डर को व्यवस्थित करो",
+    "mera {folder} folder saaf karo",
+    "clean up my {folder} folder",
+    "मेरा {folder} फोल्डर साफ करो"
   ],
   "triggers": [],
   "aliases": [],

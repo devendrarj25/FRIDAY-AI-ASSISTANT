@@ -52,6 +52,10 @@ export type CompanionStatus = {
 export type DevicesState = {
   supported: boolean;
   busy: boolean;
+  /** What is being looked for now, so only that button waits. */
+  working: "" | "refresh" | "bluetooth" | "network";
+  /** Whether the network was searched since FRIDAY started: "nothing found" is said only after that. */
+  networkRead: boolean;
   error: string | null;
   android: AndroidDevice[];
   androidNote: string | null;
@@ -66,6 +70,8 @@ export type DevicesState = {
 const EMPTY: DevicesState = {
   supported: false,
   busy: false,
+  working: "",
+  networkRead: false,
   error: null,
   android: [],
   androidNote: null,
@@ -76,6 +82,12 @@ const EMPTY: DevicesState = {
   companion: null,
   pairing: null,
 };
+
+/** Why a call failed, without the words the desktop bridge puts in front. */
+const reasonOf = (error: unknown): string =>
+  String((error as Error)?.message ?? error)
+    .replace(/^Error invoking remote method '[^']*':\s*/, "")
+    .replace(/^(?:Error:\s*)+/, "");
 
 type Kernel = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -123,9 +135,9 @@ class DevicesStore {
       this.set({ supported: false, error: null });
       return;
     }
-    this.set({ busy: true, error: null });
+    this.set({ busy: true, working: "refresh", error: null });
     await Promise.all([this.refreshAndroid(), this.refreshBluetooth(), this.refreshCompanion()]);
-    this.set({ busy: false });
+    this.set({ busy: false, working: "" });
   }
 
   async refreshAndroid(): Promise<void> {
@@ -133,7 +145,7 @@ class DevicesStore {
       const res = await runTool<{ devices: AndroidDevice[] }>("android.list");
       this.set({ android: res.devices || [], androidNote: null });
     } catch (error) {
-      this.set({ android: [], androidNote: (error as Error).message });
+      this.set({ android: [], androidNote: reasonOf(error) });
     }
   }
 
@@ -142,13 +154,13 @@ class DevicesStore {
       const res = await runTool<{ devices: BluetoothDevice[] }>("bluetooth.list");
       this.set({ bluetooth: res.devices || [], bluetoothNote: null });
     } catch (error) {
-      this.set({ bluetooth: [], bluetoothNote: (error as Error).message });
+      this.set({ bluetooth: [], bluetoothNote: reasonOf(error) });
     }
   }
 
   /** WiFi discovery is explicit — it takes seconds and touches the network. */
   async discoverNetwork(): Promise<void> {
-    this.set({ busy: true });
+    this.set({ busy: true, working: "network", networkNote: null });
     try {
       const res = await runTool<{
         mdns: NetworkDevice[];
@@ -159,25 +171,26 @@ class DevicesStore {
       this.set({
         network: [...(res.mdns || []), ...(res.dlna || [])],
         networkNote: res.mdnsError || res.dlnaError || null,
+        networkRead: true,
       });
     } catch (error) {
-      this.set({ network: [], networkNote: (error as Error).message });
+      this.set({ network: [], networkNote: reasonOf(error) });
     } finally {
-      this.set({ busy: false });
+      this.set({ busy: false, working: "" });
     }
   }
 
   async scanBluetooth(): Promise<void> {
-    this.set({ busy: true });
+    this.set({ busy: true, working: "bluetooth" });
     try {
       const res = await runTool<{ devices: BluetoothDevice[] }>("bluetooth.scan", { seconds: 6 });
       const seen = new Set(this.state.bluetooth.map((d) => d.address));
       const extra = (res.devices || []).filter((d) => !seen.has(d.address));
       this.set({ bluetooth: [...this.state.bluetooth, ...extra], bluetoothNote: null });
     } catch (error) {
-      this.set({ bluetoothNote: (error as Error).message });
+      this.set({ bluetoothNote: reasonOf(error) });
     } finally {
-      this.set({ busy: false });
+      this.set({ busy: false, working: "" });
     }
   }
 
@@ -203,22 +216,24 @@ class DevicesStore {
     if (!call) return;
     try {
       const status = (await call("companion.status")) as CompanionStatus;
-      this.set({ companion: status });
+      // A phone that used the code is on the list now, so the code is done.
+      const used = (status?.phones?.length ?? 0) > (this.state.companion?.phones?.length ?? 0);
+      this.set({ companion: status, ...(used ? { pairing: null } : {}) });
     } catch (error) {
-      this.set({ error: (error as Error).message });
+      this.set({ error: reasonOf(error) });
     }
   }
 
   async pair(): Promise<void> {
     const call = kernel();
-    if (!call) return;
+    if (!call) throw new Error("Device control is only available in the FRIDAY desktop app.");
     const pairing = (await call("companion.pair")) as { code: string; expiresAt: number };
     this.set({ pairing });
   }
 
   async revoke(id: string): Promise<void> {
     const call = kernel();
-    if (!call) return;
+    if (!call) throw new Error("Device control is only available in the FRIDAY desktop app.");
     await call("companion.revoke", { id });
     await this.refreshCompanion();
   }

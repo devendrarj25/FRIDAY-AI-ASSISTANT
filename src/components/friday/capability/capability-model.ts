@@ -7,7 +7,10 @@ import type { CapabilityItem, CapabilityTree } from "@/lib/friday/capability-tre
 import { toolkitView, type ToolHealth, type ToolkitView } from "../tools/tool-model";
 
 export type CapabilityKind = Exclude<CapabilityTree, "models">;
-export type CapabilityView = ToolkitView;
+export type CapabilityView = ToolkitView & {
+  /** FRIDAY advises to turn it on first. */
+  recommended?: boolean;
+};
 
 /** Kinds that keep something for the owner in a place of their own (notes, counters, records). */
 export const KEEPS_DATA: ReadonlySet<CapabilityTree> = new Set(["plugins", "modules"]);
@@ -23,6 +26,7 @@ export function capabilityView(item: CapabilityItem): CapabilityView {
     ...view,
     summary,
     requires: view.requires.length ? view.requires : needsOf(item),
+    ...(item.recommended ? { recommended: true } : {}),
     // "Off by default" is a rule of a toolkit's actions. Here the row is the item itself: ticking it and pressing Turn
     // on is the owner's choice of exactly that item, and one that changes things still asks first.
     actions: view.single

@@ -55,7 +55,9 @@
     "is url se tracking hatao {url}",
     "यह लिंक सुरक्षित है क्या {url}",
     "यह मैसेज फ्रॉड है क्या चेक करो",
-    "इस यूआरएल से ट्रैकिंग हटाओ {url}"
+    "इस यूआरएल से ट्रैकिंग हटाओ {url}",
+    "check this message is it a scam {text}",
+    "ye message scam to nahi {text}"
   ],
   "params": {
     "type": "object",

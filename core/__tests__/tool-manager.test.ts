@@ -414,7 +414,7 @@ describe("the catalogue answer", () => {
     );
     // Without a health read the setup count is left out, never guessed.
     expect(text).not.toMatch(/need setup/);
-    expect(text).toMatch(/5 ship with FRIDAY, 1 were added/);
+    expect(text).toMatch(/5 ship with FRIDAY, 1 was added/);
     expect(describeTools(catalog(), "network")).toMatch(/Matching "network": 1 toolkit/);
     expect(describeTools(catalog(), "off")).toMatch(/Files \(write, delete\)/);
     expect(describeTools(catalog(), "zzz")).toMatch(/No tool matches "zzz"/);
@@ -690,7 +690,9 @@ describe("wired into the chat and voice turn", () => {
     const route = brain.indexOf("await routeSkills(prompt)");
     expect(manager).toBeGreaterThan(-1);
     expect(route).toBeGreaterThan(manager);
-    expect(brain).toContain("!content && TOOL_MANAGER_WORDS.test(prompt)");
+    expect(brain).toContain(
+      "!content && (TOOL_MANAGER_WORDS.test(prompt) || sectionNamed(prompt))",
+    );
     expect(brain).not.toContain("managePacks");
     // A turn the manager answered asks no router of any kind; the live-fact lane's runs are reused, never run twice.
     const wants = brain.slice(brain.indexOf("const wants = (tree"), brain.indexOf("const joinRun"));
@@ -731,7 +733,7 @@ describe("the chat turn loads the tool manager only for words that name a tool",
     );
     // Text FRIDAY composed from a page or a file ("content") manages nothing.
     expect(brain).toMatch(
-      /\(!content && TOOL_MANAGER_WORDS\.test\(prompt\)\s*\?\s*await \(\s*await import\("\.\/tool-manager"\)/,
+      /\(!content && \(TOOL_MANAGER_WORDS\.test\(prompt\) \|\| sectionNamed\(prompt\)\)\s*\?\s*await \(\s*await import\("\.\/tool-manager"\)/,
     );
     expect(brain).not.toMatch(/^import (?!type )[^;]* from "\.\/tool-manager";$/m);
   });

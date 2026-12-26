@@ -136,6 +136,7 @@ export function CapabilityTable({
               ) : null}
               <span className="text-note text-muted-foreground">{t.category}</span>
               <CapabilityBadge status={t.layer} origin={t.origin} />
+              {t.recommended ? <StatusPill label="recommended" tone="accent" /> : null}
             </span>
             <span
               className="line-clamp-2 break-words text-note text-muted-foreground"

@@ -11,6 +11,11 @@
   "enabled": false,
   "native": true,
   "permissions": ["sandbox.exec"],
+  "phrases": [
+    "run this code in the sandbox {code}",
+    "ye code sandbox me chalao {code}",
+    "यह कोड सैंडबॉक्स में चलाओ {code}"
+  ],
   "triggers": ["run code safely", "run this code in the sandbox"],
   "description": "Runs one piece of Node or Python code in a throwaway folder of the sandbox, without your keys and, unless you allow it, without the internet. It asks before each run."
 }

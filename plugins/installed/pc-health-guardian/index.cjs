@@ -84,13 +84,11 @@ const protectionFindings = (state) =>
           fix: "open_protection",
         },
       ]
-    : (state.warnings || [])
-        .slice(0, 2)
-        .map((what) => ({
-          cost: 8,
-          what,
-          fix: /definition/i.test(what) ? "update_definitions" : "",
-        }));
+    : (state.warnings || []).slice(0, 2).map((what) => ({
+        cost: 8,
+        what,
+        fix: /definition/i.test(what) ? "update_definitions" : "",
+      }));
 
 /** Looks at everything that answers here. `{ ok, score, findings, checked, notChecked }`. */
 async function examine(ctx) {

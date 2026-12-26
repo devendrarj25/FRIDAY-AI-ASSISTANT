@@ -8,7 +8,12 @@
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
 
 export type AgentMemoryRow = { at: number; goal: string; folder?: string; line: string };
-export type AgentChoice = { folder?: string; schedule?: string };
+export type AgentChoice = {
+  folder?: string;
+  schedule?: string;
+  /** Its time is held: it still runs when it is asked. */
+  held?: boolean;
+};
 type Stored = {
   spaces: Record<string, AgentMemoryRow[]>;
   choices: Record<string, AgentChoice>;
@@ -56,6 +61,9 @@ export const agentMemory = {
   },
 
   choice: (agentId: string): AgentChoice => read().choices[agentId] ?? {},
+
+  /** The owner's choices for every agent, for the backup file. */
+  choices: (): Record<string, AgentChoice> => ({ ...read().choices }),
 
   /** An empty value goes back to what the agent's own manifest says. */
   choose(agentId: string, patch: AgentChoice): AgentChoice {

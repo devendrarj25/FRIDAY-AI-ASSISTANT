@@ -24,6 +24,7 @@ export type ToolListFilter =
   | "setup"
   | "broken"
   | "pinned"
+  | "recommended"
   | string;
 
 export type ToolPageSection = "tools" | "create" | "activity" | "runtimes";
@@ -234,7 +235,12 @@ const normalize = (prompt: string): string =>
       /\b(turn|switch)\s+((?:(?!\b(?:on|off)\b)[^,;.])+?\b(?:tools?|toolkits?))\s+(on|off)\b/gi,
       "$1 $3 $2",
     )
-    .replace(/\b(?:please|friday|(?:can|could|will|would) you|kindly|zara|na|plz|pls)\b/gi, " ")
+    // Her name says nothing about what to do; the day does ("every friday", "friday ko", "friday se").
+    .replace(
+      /(?<!\b(?:every|each|on|next|this|last|by|till|until|har|agle|is)\s)\bfriday\b(?!\s+(?:ko|se|tak|evening|morning|night))/gi,
+      " ",
+    )
+    .replace(/\b(?:please|(?:can|could|will|would) you|kindly|zara|na|plz|pls)\b/gi, " ")
     .replace(/\s+/g, " ")
     .replace(/^[\s,;:.-]+/, "")
     // "turn on the tool called invoice total" is "turn on the invoice total tool".
@@ -285,7 +291,7 @@ const CREATE_HELP =
   /^how\s+(?:do|can|could|should|to)\s+(?:i\s+|we\s+)?(?:add|make|create|build|write|import|upload|install)\s+(?:(?:my|our|a|an|own|new|custom|another|tools?\s+of\s+my)\s+)+(?:tools?|toolkits?|own)(?:\s+here)?$|^(?:(?:apna|apne|naya|naye|khud\s+ka|mera)\s+)+tools?\s+(?:kaise|kese)\s+(?:bana|add|daal|dal|upload|import|jod)\w*(?:\s+\w+){0,2}$/i;
 const CAN_DO_POLITE = /^(?:can|could|will|would)\s+you\s+(.{3,200})$/i;
 const HEALTH_ASK =
-  /^(?:(?:are|is)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)\s+(?:ok|okay|fine|working|healthy|ready|alright|all right)|(?:check|test)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)(?:\s+health)?|(?:tools?|toolkits?)\s+(?:ka\s+|ki\s+)?(?:health|status|haal|halat)(?:\s+(?:check|batao|dikhao|kya hai|kaisa hai))?|(?:my|your|sab|saare|sare|mere)?\s*tools?\s+(?:theek|thik|sahi)\s+(?:hain|hai|chal rahe hain)|(?:kya\s+)?(?:sab|saare|sare|mere|tumhare)\s+tools?\s+(?:theek|thik|sahi|kaam kar rahe)\s*(?:hain|hai)?(?:\s+kya)?|(?:sab|saare|sare|sabhi|mere|apne)?\s*tools?\s+(?:ko\s+)?(?:check|test)\s+kar\s*(?:o|do|dena|na)?)$/i;
+  /^(?:is\s+(?:everything|all|anything)\s+(?:ok|okay|fine|alright|all right|working|wrong)\s+with\s+(?:my|your|the)\s+(?:tools?|toolkits?)|(?:are|is)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)\s+(?:ok|okay|fine|working|healthy|ready|alright|all right)|(?:check|test)\s+(?:all\s+)?(?:my|your|the|all)?\s*(?:tools?|toolkits?)(?:\s+health)?|(?:tools?|toolkits?)\s+(?:ka\s+|ki\s+)?(?:health|status|haal|halat)(?:\s+(?:check|batao|dikhao|kya hai|kaisa hai))?|(?:my|your|sab|saare|sare|mere)?\s*tools?\s+(?:theek|thik|sahi)\s+(?:hain|hai|chal rahe hain)|(?:kya\s+)?(?:sab|saare|sare|mere|tumhare)\s+tools?\s+(?:theek|thik|sahi|kaam kar rahe)\s*(?:hain|hai)?(?:\s+kya)?|(?:sab|saare|sare|sabhi|mere|apne)?\s*tools?\s+(?:ko\s+)?(?:check|test)\s+kar\s*(?:o|do|dena|na)?)$/i;
 const INSTALL_DEP =
   /^(?:install|set up|setup)\s+(?:the\s+)?([\w.+-]{2,40})\s+(?:for|so)\s+(?:my|your|the)\s+tools?(?:\s+can run)?$|^(?:tools?\s+ke\s+liye\s+)([\w.+-]{2,40})\s+install\s+kar\s*(?:o|do|dena)$/i;
 
@@ -333,6 +339,7 @@ const STATE_WORDS: [RegExp, ToolListFilter][] = [
   ],
   [/\b(?:setup|set up|missing|not ready|need(?:s)? (?:something|installing|a program))\b/, "setup"],
   [/\b(?:pinned|favou?rites?)\b/, "pinned"],
+  [/\b(?:recommend(?:ed)?|suggested|salah)\b/, "recommended"],
 ];
 
 function filterFrom(lower: string, only?: string): ToolListFilter {
@@ -521,7 +528,7 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
       lower,
     ) ||
     /^(?:my\s+)?new\s+tool\s+status$/.test(lower) ||
-    /^(?:kya\s+)?(?:mera\s+|mere\s+)?(?:naya\s+)?tool\s+(?:ready\s+(?:hai|hua|ho gaya)|ban\s+(?:gaya|chuka))(?:\s+(?:hai|kya|hai kya))*$/.test(
+    /^(?:kya\s+)?(?:mera\s+|mere\s+|meri\s+)?(?:naya\s+)?tool\s+(?:ready\s+(?:hai|hua|ho gaya)|ban\s+(?:gaya|chuka))(?:\s+(?:hai|kya|hai kya))*$/.test(
       lower,
     )
   )
@@ -578,7 +585,7 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
     /\b(?:kaun|kon)\S*\s+(?:(?:kaun|kon)\s+)?(?:s[aei]\s+)?tools?\s+(?:use|istemal|istemaal|chal)\w*\b/.test(
       lower,
     ) ||
-    /^(?:show\s+(?:me\s+)?)?(?:aaj\s+(?:ki\s+|ke\s+)?)?(?:the\s+|my\s+|your\s+)?tools?\s+(?:history|runs|activity|usage)(?:\s+(?:for\s+)?(?:today|aaj|dikhao|batao))*$/.test(
+    /^(?:show\s+(?:me\s+)?)?(?:aaj\s+(?:ki\s+|ke\s+)?)?(?:the\s+|my\s+|your\s+|mere\s+)?tools?\s+(?:ki\s+|ka\s+|ke\s+)?(?:history|runs|activity|usage)(?:\s+(?:for\s+)?(?:today|aaj|dikhao|batao))*$/.test(
       lower,
     ) ||
     /^(?:show\s+(?:me\s+)?|list\s+)?(?:the\s+|my\s+|your\s+)?(?:recently|recent|last|most)\s+(?:used\s+)?tools?(?:\s+used)?(?:\s+(?:today|dikhao|batao))*$/.test(
@@ -707,6 +714,12 @@ function parseReading(lower: string, asked: boolean): ToolCommand | null {
     /^(?:kya\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:se\s+)?(?:safe\s+hai|(?:kya\s+)?kya\s+(?:kar\s*(?:sakt[aei]|t[aei])\s+hai|kar\s+sakte\s+hain|ho(?:ta|\s+sakta)\s+hai|kaam\s+kart[aei]\s+hai))$/.exec(
       lower,
     ) ??
+    /^what(?:'s|\s+is)\s+the\s+(?:use|point|purpose|job|work)\s+of\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)$/.exec(
+      lower,
+    ) ??
+    /^what(?:'s|\s+is)\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)\s+(?:for|good\s+for|used\s+for)$/.exec(
+      lower,
+    ) ??
     /^(?:what does|what is|tell me about|explain|describe|details of|info on|how (?:do|can) i use|how to use)\s+(?:the\s+|your\s+|my\s+)?(.{2,60}?)\s+(?:tool|toolkit)(?:\s+do)?$/.exec(
       lower,
     ) ??
@@ -727,11 +740,19 @@ function parseList(lower: string): ToolCommand | null {
     return { kind: "list", filter: "pinned" };
   // "what tools did I add", "maine kaun se tools banaye", "my own tools dikhao"
   if (
-    /^(?:which|what|list|show)\s+(?:me\s+)?(?:the\s+|all\s+)?tools?\s+(?:that\s+)?(?:did|have|had)?\s*i\s+(?:have\s+|'ve\s+)?(?:add|added|make|made|create|created|import|imported|upload|uploaded|write|written|install)$|^(?:list|show|which are|what are)\s+(?:me\s+)?my\s+(?:own|custom|added)\s+tools$|\btools?\s+(?:maine|mene)\s+(?:banaye|add|daale|dale|upload|import)\b|\b(?:maine|mene)\b.*\btools?\s+(?:banaye|add|daale|dale|upload|import)\b/.test(
+    /^(?:which|what|list|show)\s+(?:me\s+)?(?:the\s+|all\s+)?tools?\s+(?:that\s+)?(?:did|have|had)?\s*i\s+(?:have\s+|'ve\s+)?(?:add|added|make|made|create|created|import|imported|upload|uploaded|write|written|install)$|^(?:list|show|which are|what are)\s+(?:me\s+)?my\s+(?:own|custom|added)\s+tools$|^(?:mere|apne|maine|mene)\s+(?:khud\s+(?:ke\s+)?)?(?:banaye|banayi|add\s+kiye|daale|dale)\s+(?:hue\s+|hui\s+|gaye\s+)?tools?(?:\s+(?:dikhao|batao|dikha\s+do|bata\s+do|kaun\s*s[aei]|kaunse|hai|hain))*$|\btools?\s+(?:maine|mene)\s+(?:banaye|add|daale|dale|upload|import)\b|\b(?:maine|mene)\b.*\btools?\s+(?:banaye|add|daale|dale|upload|import)\b/.test(
       lower,
     )
   )
     return { kind: "list", filter: "installed" };
+  // "which plugins are recommended", "recommended workflows kaunse hain", "which plugins do you recommend",
+  // "what plugins should i turn on"
+  if (
+    /^(?:what|which)\s+tools?\s+(?:are\s+(?:recommended|suggested)|(?:do|would)\s+you\s+(?:recommend|suggest)|should\s+i\s+(?:use|turn\s+on|enable|switch\s+on|start\s+with))(?:\s+(?:first|now|here|to\s+start(?:\s+with)?))*$|^(?:(?:list|show)\s+(?:me\s+)?)?(?:the\s+|your\s+)?recommended\s+tools?(?:\s+(?:dikhao|batao|kaun\s*s[aei]|kaunse|kaunsi|kya|hai|hain|list))*$|\bkaun\s*s[aei]\s+tools?\s+(?:chalu|on|use)\s+kar(?:u|un|na|ni|ne)?\b[\w\s]{0,20}$/.test(
+      lower,
+    )
+  )
+    return { kind: "list", filter: "recommended" };
   let m = lower.match(
     /^(?:list|show|display|give me|show me|tell me)\s+(?:me\s+)?(?:all\s+|my\s+|your\s+|the\s+|installed\s+|available\s+)*(?:([\w-]+)\s+)?(?:tools|toolkits)((?:\s+(?:that|which|jo)\s+(?:are|is|hain|need|needs)|\s+you\s+(?:have|can use)|\s+needing)?(?:\s+(?:on|off|enabled|disabled|active|installed|available|asking|ask first|list|hain|setup|set up|broken|missing|not working|pinned))*)$/,
   );
@@ -746,7 +767,7 @@ function parseList(lower: string): ToolCommand | null {
     if (/\b(?:working|ready|ok|okay)$/.test(lower)) return { kind: "health" };
   }
   m = lower.match(
-    /\b(?:what|which)\s+(?:([\w-]+)\s+)?(?:tools|toolkits)\s+(?:do you have|are (?:there|installed|on|off|enabled|disabled|available|active)|can you use|have you got|you have)\b/,
+    /\b(?:what|which)\s+(?:([\w-]+)\s+)?(?:tools|toolkits)\s+(?:do you have|are (?:there|installed|on|off|enabled|disabled|available|active)|can you use|have you got|you have|do i have|have i got|i have)\b/,
   );
   if (m) return { kind: "list", filter: filterFrom(lower.replace(/^.*?tools/, ""), m[1]) };
   m = lower.match(
@@ -1115,6 +1136,7 @@ const LIST_WORDS = new Set(
     "what which one ones these on off enabled disabled active currently right now that need needs setup set up broken " +
     "missing not working ready pinned own custom added add made created imported asking ask first got please kaun kon se " +
     "si sa kaunse kaunsi kitne kitni sab sabhi saare sare mere meri apne apni tumhare tumhari aapke aapki paas hai hain " +
+    "recommend recommended suggest suggested should turn start aur kis kaam karu karun " +
     "hoon dikhao dikha do batao bata ki ke ka kya mujhe chalu band maine mene banaye banayi ye yeh with by today " +
     "tool tools toolkit toolkits friday abhi"
   ).split(" "),
@@ -1149,7 +1171,7 @@ function nameLast(text: string): string {
       (_all, verb: string, name: string) => `${verb} the ${name} tool`,
     )
     .replace(
-      /^tool\s+(?!(?:ka|ki|ke|ko|kya|kaun|kon|jo|banao|bana|wala|ready)\b)([\w.-]+(?:\s+[\w.-]+){0,3}?)\s+((?:ko\s+)?(?:on|off|chalu|band|shuru|hatao|hata do|delete|remove|test|check|run|theek|thik|chalao|chala do|update|export|pin|reset)(?:\s+kar\s*(?:o|do|dena|na)?)?)$/i,
+      /^tool\s+(?!(?:ka|ki|ke|ko|kya|kaun|kon|jo|banao|bana|wala|ready)\b)([\w\p{L}\p{M}.-]+(?:\s+[\w\p{L}\p{M}.-]+){0,3}?)\s+((?:ko\s+)?(?:on|off|chalu|band|shuru|hatao|hata do|delete|remove|test|check|run|theek|thik|chalao|chala do|update|export|pin|reset)(?:\s+kar\s*(?:o|do|dena|na)?)?)$/iu,
       (_all, name: string, verb: string) => `${name} tool ${verb}`,
     );
 }
@@ -1241,6 +1263,12 @@ function parseSpecial(line: string, tree: CapabilityKindTree): ToolCommand | nul
       ) ?? /^(.{2,60}?)\s+tool\s+ka\s+(?:schedule|time)\s+(?:hatao|hata do|band karo)$/.exec(lower);
     if (m && cleanTarget(m[1]!))
       return { kind: "schedule", target: cleanTarget(m[1]!), when: "on demand" };
+    m =
+      /^(?:make|have|let|set)\s+(?:the\s+|my\s+)?(.{2,60}?)\s+tool\s+(?:to\s+)?(?:run|start|work|go)\s+(.{3,80})$/.exec(
+        lower,
+      );
+    if (m && cleanTarget(m[1]!) && isWhen(m[2]!))
+      return { kind: "schedule", target: cleanTarget(m[1]!), when: m[2]!.trim() };
     const WHEN =
       "(?:every|each|daily|weekly|hourly|at|on|roz|rozana|har|subah|shaam|sham|raat|dopahar|\\d)";
     m =

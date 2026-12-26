@@ -1,0 +1,21 @@
+# Backup and moving to another PC
+
+## Where your data is
+
+Everything FRIDAY keeps is in one folder, the FRIDAY folder. Folders shows where it is. Collections and Library files are in its library folder.
+
+## Take a backup
+
+Settings, Backup and Restore saves memory and preferences to a file. In Library, Collections, the button Save list writes all collections to a file: their names, sources, marks and to whom they are given. The files themselves stay where they are.
+
+## Bring it back
+
+Press Load list and choose the saved file. A collection with a name that is already there is left as it is. A file that is not at its place any more is shown as missing, so you can add it again.
+
+## Backup kaise lete hain
+
+Settings me Backup and Restore kholo aur export karo. Library ke Collections tab me Save list dabao. FRIDAY folder ki ek copy dusri drive par rakhna sabse poora backup hai.
+
+## An update or an uninstall
+
+An update keeps your FRIDAY folder. Uninstall asks whether to keep your data.

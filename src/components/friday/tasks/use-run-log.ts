@@ -1,0 +1,79 @@
+/** The one run log, every kind, with the names of its items; read again when main writes a line. */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CAPABILITY_TREES } from "@/lib/friday/brain/capability-words";
+import { toolRuns } from "@/lib/friday/brain/tool-forge";
+import { deferEffect } from "@/lib/friday/defer-effect";
+import { desktopApi, isDesktopApp } from "@/lib/friday/desktop";
+import type { RunLine } from "@/lib/friday/tasks-activity";
+
+/** The newest lines of each kind: a busy kind must not push the quiet ones out. Main answers at most 100 per read. */
+const PER_KIND = 100;
+
+type Bridge = {
+  listCapabilities?: () => Promise<{ items?: { id: string; name: string }[] }>;
+  onToolRunsChanged?: (listener: () => void) => () => void;
+};
+const bridge = () => desktopApi() as unknown as Bridge | null;
+
+export type RunLog = {
+  supported: boolean;
+  /** Newest first; null while it is read. */
+  runs: RunLine[] | null;
+  error: string | null;
+  reload: () => void;
+  nameOf: (id: string) => string;
+};
+
+/** "tools/data/pdf-desk" without its name: "pdf desk". */
+const plainName = (id: string) => (id.split("/").at(-1) ?? id).replace(/[-_]+/g, " ");
+
+export function useRunLog(active: boolean): RunLog {
+  const supported = isDesktopApp();
+  const [runs, setRuns] = useState<RunLine[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const named = useRef(false);
+
+  const load = useCallback(async () => {
+    if (!supported) return;
+    try {
+      const parts = await Promise.all(CAPABILITY_TREES.map((tree) => toolRuns(tree, PER_KIND)));
+      setRuns((parts.flat() as unknown as RunLine[]).sort((a, b) => b.at - a.at));
+      setError(null);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The run log could not be read.");
+    }
+    if (named.current) return;
+    try {
+      const listed = await bridge()?.listCapabilities?.();
+      if (!listed?.items) return;
+      named.current = true;
+      setNames(new Map(listed.items.map((item) => [item.id, item.name])));
+    } catch {
+      /* the ids are shown instead */
+    }
+  }, [supported]);
+
+  useEffect(() => (active ? deferEffect(() => void load()) : undefined), [active, load]);
+  useEffect(() => {
+    if (!active) return undefined;
+    let timer: number | null = null;
+    const off = bridge()?.onToolRunsChanged?.(() => {
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void load();
+      }, 400);
+    });
+    return () => {
+      off?.();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [active, load]);
+
+  const nameOf = useCallback((id: string) => names.get(id) ?? plainName(id), [names]);
+  return useMemo(
+    () => ({ supported, runs, error, reload: () => void load(), nameOf }),
+    [supported, runs, error, load, nameOf],
+  );
+}

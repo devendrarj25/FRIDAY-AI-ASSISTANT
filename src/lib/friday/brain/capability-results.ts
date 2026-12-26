@@ -75,6 +75,86 @@ function agentLine(value: unknown): string {
   return resultLine(run ?? value);
 }
 
+/** The steps of a method as the owner can follow them himself; what only its script or a tool does is left out. */
+function methodSteps(text: string): string[] {
+  const part =
+    /(?:^|\n)##\s+[^\n]*(?:steps|how)[^\n]*\n([\s\S]*?)(?=\n##\s|$)/i.exec(text)?.[1] ?? "";
+  return part
+    .split(/\n(?=\d+\.\s)/)
+    .map((step) => step.trim())
+    .filter((step) => /^\d+\.\s/.test(step) && !/scripts\//.test(step))
+    .map((step) =>
+      step
+        .replace(/^\d+\.\s+/, "")
+        .replace(/\*\*|`/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 260),
+    )
+    .slice(0, 6);
+}
+
+/** "answerDue" as words. */
+const spaced = (key: string) =>
+  key
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .toLowerCase();
+const plainValue = (value: unknown): value is string | number =>
+  (typeof value === "string" && value.trim() !== "") || typeof value === "number";
+const titled = (key: string) => key[0]!.toUpperCase() + spaced(key).slice(1);
+
+/** What a script worked out, as its owner reads it: the answer, a letter as it stands, then lists and dates by name. */
+function workedOut(result: unknown): string {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return ownerView(result);
+  const row = result as Record<string, unknown>;
+  const answer = typeof row["answer"] === "string" ? row["answer"].trim() : "";
+  const parts = Object.entries(row).flatMap(([key, value]): string[] => {
+    if (/^(?:answer|ok|id|rulesCheckedAt|checkedAt|source|sources)$/.test(key)) return [];
+    if (typeof value === "string" && value.length > 160)
+      return [`${titled(key)}:\n${value.trim()}`];
+    if (typeof value === "string" && value.trim()) return [`${titled(key)}: ${value.trim()}`];
+    if (Array.isArray(value) && value.length) {
+      const lines = value.slice(0, 12).map((item) =>
+        item && typeof item === "object"
+          ? `- ${Object.entries(item as Record<string, unknown>)
+              .filter(([, one]) => plainValue(one))
+              .map(([name, one], at) => (at ? `${spaced(name)} ${one}` : String(one)))
+              .join(", ")}`
+          : `- ${String(item)}`,
+      );
+      return [`${titled(key)}:\n${lines.join("\n")}`];
+    }
+    if (value && typeof value === "object") {
+      const facts = Object.entries(value as Record<string, unknown>).filter(([, one]) =>
+        plainValue(one),
+      );
+      return facts.length
+        ? [`${titled(key)}: ${facts.map(([name, one]) => `${spaced(name)} ${one}`).join(", ")}`]
+        : [];
+    }
+    return [];
+  });
+  return [answer, ...parts].filter(Boolean).join("\n\n").slice(0, 5000) || ownerView(result);
+}
+
+/** What a method gives without a model to write with it: what its script worked out, else the steps to follow. */
+function methodLine(run: CapabilityRunFacts): string {
+  const method = run.value as {
+    instructions?: string;
+    computed?: { ok?: boolean; result?: unknown; needs?: string };
+  } | null;
+  if (method?.computed?.ok)
+    return `${run.name}, worked out on this PC (no AI model is reachable to say more about it):\n${workedOut(method.computed.result)}`;
+  const steps = methodSteps(String(method?.instructions ?? ""));
+  if (!steps.length) return "";
+  return [
+    `No AI model is reachable to do this with you, so here is the method of ${run.name}:`,
+    ...steps.map((step, at) => `${at + 1}. ${step}`),
+    ...(method?.computed?.needs ? [`To calculate, tell me: ${method.computed.needs}`] : []),
+  ].join("\n");
+}
+
 export function joinCapabilityRun(kind: CapabilityRunKind, run: CapabilityRunFacts): JoinedRun {
   const none = { evidence: "", sensitive: false, untrusted: "" as const, line: run.asks ?? "" };
   const kept = `${run.name} ran. Its result is private, so it is shown to you only.`;
@@ -86,6 +166,10 @@ export function joinCapabilityRun(kind: CapabilityRunKind, run: CapabilityRunFac
       };
     return {
       ...none,
+      // A run that broke off is said, also when no model is there to say it.
+      ...(run.skipped
+        ? {}
+        : { line: `${run.name} did not work: ${run.detail.replace(/[.\s]+$/, "")}.` }),
       note: run.skipped
         ? `the "${run.name}" ${kind} was not run (${run.detail}) — ask for that only if the owner wanted this ${kind}`
         : `the "${run.name}" ${kind} failed (${run.detail}) — say so instead of pretending it ran`,
@@ -97,9 +181,11 @@ export function joinCapabilityRun(kind: CapabilityRunKind, run: CapabilityRunFac
     const done = (run.value as { computed?: { ok?: boolean; result?: unknown } } | null)?.computed;
     const sensitive =
       done?.ok === true && (run.private === true || looksSensitive(describeToolValue(done.result)));
+    const line = methodLine(run);
     return {
       evidence,
-      line: "",
+      line: sensitive ? kept : line,
+      ...(sensitive && line ? { ownerOnly: { label: run.name, text: line } } : {}),
       note: sensitive
         ? `the "${run.name}" ${kind} read private details: this turn stays on this PC`
         : "",

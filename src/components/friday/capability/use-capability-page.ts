@@ -149,7 +149,7 @@ export function useCapabilityPage(config: PageSetup) {
   }, [linkKey, navigate, address.path]);
 
   const all = useMemo<CapabilityView[]>(
-    () => (supported ? items.map(capabilityView) : []),
+    () => (supported ? items.filter((item) => !item.hidden).map(capabilityView) : []),
     [supported, items],
   );
   // The search reads thousands of example phrases once: a few items at a time, before the first letter is typed.

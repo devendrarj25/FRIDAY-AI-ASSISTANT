@@ -3,7 +3,7 @@
  * is what only plugins have: the events they hear, the notes they write, and what they ask the owner for.
  */
 import { createFileRoute } from "@tanstack/react-router";
-import { Loader2, Plug, RadioTower, RefreshCw, StickyNote } from "lucide-react";
+import { Boxes, Loader2, Plug, RadioTower, RefreshCw, StickyNote } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CapabilityPage } from "@/components/friday/capability/CapabilityPage";
 import { wordsOf, type CapabilityConfig } from "@/components/friday/capability/capability-config";
@@ -11,6 +11,7 @@ import { PackSettingsFields } from "@/components/friday/capability/PackSettingsF
 import { RunButtons } from "@/components/friday/CapabilityRunControls";
 import { EventsPanel } from "@/components/friday/plugins/EventsPanel";
 import { NotesPanel } from "@/components/friday/plugins/NotesPanel";
+import { PacksPanel } from "@/components/friday/plugins/PacksPanel";
 import { PluginHearsCell } from "@/components/friday/plugins/PluginHearsCell";
 import { PluginOverview } from "@/components/friday/plugins/PluginOverview";
 import { PluginTestBox } from "@/components/friday/plugins/PluginTestBox";
@@ -119,6 +120,7 @@ const config: CapabilityConfig<PluginsLive> = {
       ) : null,
   },
   sections: {
+    packs: { icon: Boxes, render: (page) => <PacksPanel page={page} /> },
     notes: {
       icon: StickyNote,
       badge: ({ extra }) => {

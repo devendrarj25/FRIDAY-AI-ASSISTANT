@@ -264,7 +264,7 @@ describe("in chat", () => {
       item.tree === "workflows" ? { ...item, enabled: true } : item,
     );
     const wrong = shipped.flatMap((item, at) => {
-      const line = (item.phrases as string[])[at % 8]!;
+      const line = (item.phrases as string[])[at % (item.phrases as string[]).length]!;
       const best = chooseCapability(line, list)[0];
       return best?.id === item.id ? [] : [`${line} → ${best?.id}`];
     });

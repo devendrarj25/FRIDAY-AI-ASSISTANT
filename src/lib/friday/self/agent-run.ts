@@ -95,6 +95,8 @@ export type AgentRunHost = {
     options: { system: string; signal: AbortSignal },
   ) => Promise<string | null>;
   recall: (space: string) => AgentMemoryRow[];
+  /** What the collections given to this agent say about the goal. Data, and nothing private. */
+  given?: (run: AgentRunRecord) => Promise<{ title: string; text: string }[]>;
   halted: () => boolean;
   now: () => number;
 };
@@ -356,6 +358,8 @@ async function modelPlan(
     `The owner's request:\n${run.goal || spec.goal}`,
     run.previous?.length &&
       quotedDataBlock(run.previous.map((row) => ({ label: row.agent, text: row.text, max: 1200 }))),
+    run.given?.length &&
+      quotedDataBlock(run.given.map((row) => ({ label: row.title, text: row.text, max: 900 }))),
     facts.length && `Said in the request: ${facts.join("; ")}`,
     past.length &&
       quotedDataBlock(past.map((row) => ({ label: "an earlier run", text: row.line, max: 200 }))),
@@ -390,6 +394,8 @@ export async function planPhase(context: AgentRunContext): Promise<boolean> {
   if (run.steps.length) return true; // after a restart the plan stands
   progress(run, "Making a plan");
   save();
+  const given = (await host.given?.(run).catch(() => [])) ?? [];
+  if (given.length) run.given = given;
   if (spec.folder.ask && !run.input.folder) {
     run.waiting = {
       reason: "input",
@@ -917,6 +923,8 @@ function collectEvidence(run: AgentRunRecord): void {
       text: textOf(step.value).slice(0, 4000) || step.detail,
       ...(step.private || step.sensitive ? { private: true } : {}),
     }));
+  for (const row of run.given ?? [])
+    run.evidence.push({ step: "", title: row.title, text: row.text });
 }
 
 /** The evidence for a model: quoted, cut, and without any line that reads as an order. */

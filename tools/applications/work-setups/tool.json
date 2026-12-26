@@ -1,10 +1,10 @@
 {
   "schema": 2,
   "name": "Work Setups",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "applications",
   "summary": "Save the apps, folders, files and links of a task as a named setup, then open and arrange them all with one sentence.",
-  "description": "Keeps named work setups such as \"video editing\" or \"morning\": apps with their arguments, folders, files, links, and where each window goes. Capture one from what is open now, or write it as a list. Preview says what would open and where, and changes nothing. Opening a setup starts programs and moves windows, and closing one closes them politely (an app can still ask you to save), so both stay off until you turn them on, and then ask. Programs start with your own rights, never as administrator; scripts, network paths and shells with arguments are refused. Saved in FRIDAY's folder on this PC; one JSON file can carry them to another PC.",
+  "description": "Keeps named work setups such as \"video editing\" or \"morning\": apps with their arguments, folders, files, links, where each window goes, and, when you want them, whether FRIDAY keeps quiet, how loud the speakers are and which model answers. Capture one from what is open now, or write it as a list. Preview says what would open and where, and changes nothing. Opening a setup starts programs and moves windows, and closing one closes them politely (an app can still ask you to save), so both stay off until you turn them on, and then ask. Programs start with your own rights, never as administrator; scripts, network paths and shells with arguments are refused. Saved in FRIDAY's folder on this PC; one JSON file can carry them to another PC.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["process.exec", "apps.windows", "fs.write"],
@@ -31,7 +31,11 @@
     "all",
     "to",
     "path",
-    "overwrite"
+    "overwrite",
+    "quiet",
+    "volume",
+    "model",
+    "leave"
   ],
   "approvalPrompt": "FRIDAY wants to work with your saved work setups. Allow this?",
   "actions": {
@@ -208,6 +212,30 @@
             "type": "string",
             "description": "A few words about it.",
             "maxLength": 200
+          },
+          "quiet": {
+            "type": "boolean",
+            "description": "FRIDAY keeps quiet (no sounds, speech or pop-ups) while it is in use, or not."
+          },
+          "volume": {
+            "type": "integer",
+            "description": "Set the speakers to this when it opens, 0 to 100.",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "model": {
+            "type": "string",
+            "description": "Which model answers while it is in use: auto, or the id of a model on the Models page.",
+            "maxLength": 200
+          },
+          "leave": {
+            "type": "array",
+            "description": "Parts to take out again, so opening it leaves them alone.",
+            "items": {
+              "type": "string",
+              "description": "One part.",
+              "enum": ["quiet", "volume", "model"]
+            }
           }
         }
       },

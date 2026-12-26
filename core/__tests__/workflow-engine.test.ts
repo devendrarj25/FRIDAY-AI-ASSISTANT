@@ -585,6 +585,45 @@ describe("the kinds of steps", () => {
     );
   });
 
+  it("a later step reads the lines a service wrote, and its raw fields stay in reach", async () => {
+    const asked: string[] = [];
+    const { run } = desk(
+      {},
+      {
+        listConnectors: async () => [{ id: "mail", name: "Mail", connected: true }],
+        connectorTools: () => [
+          {
+            tool: "connector.mail.search",
+            connectorId: "mail",
+            connectorName: "Mail",
+            connected: true,
+            action: { id: "search", label: "search", risk: "safe", inputs: [] },
+          },
+        ],
+        invokeConnector: async () => ({
+          ok: true,
+          data: { messages: [{ id: "m-1" }] },
+          lines: ["Bank: send the form", "School: fees due"],
+        }),
+        think: async (request) => {
+          asked.push(request.prompt);
+          return "fine";
+        },
+      },
+    );
+    const result = await run([
+      { id: "mail", kind: "connector", ref: "mail", action: "search" },
+      { id: "b", kind: "brain", prompt: "Sum it up", data: "{{steps.mail}}" },
+      { id: "c", kind: "brain", prompt: "Name it", data: "{{steps.mail.messages.0.id}}" },
+    ]);
+    expect(result.steps[0]!.value).toMatchObject({
+      messages: [{ id: "m-1" }],
+      answer: "Bank: send the form\nSchool: fees due",
+    });
+    expect(asked[0]).toContain("Bank: send the form");
+    expect(asked[1]).toContain("m-1");
+  });
+
   it("the brain gives the fields it was asked for, is asked twice, and without a model lists the data", async () => {
     const said = [
       "sorry, here you go",
@@ -918,5 +957,28 @@ describe("private answers", () => {
     expect(result.private).toBe(true);
     expect(JSON.stringify([result, [...kept.values()], notices])).not.toContain("98765");
     expect(privateStepValue(result.runId, "b")).toEqual({ text: "You spent 98765." });
+  });
+});
+
+describe("a collection given to the workflow", () => {
+  it("reaches the thinking step as fenced data, asked with the step's own words", async () => {
+    const asked: string[] = [];
+    const questions: [string, string][] = [];
+    const { run } = desk(
+      {},
+      {
+        given: async (workflow, question) => {
+          questions.push([workflow, question]);
+          return [{ title: "Rates: mason.txt", text: "A mason gets 900 a day." }];
+        },
+        think: async (request) => {
+          asked.push(request.prompt);
+          return "900";
+        },
+      },
+    );
+    await run([{ id: "b1", kind: "brain", label: "Rate", prompt: "What does a mason get?" }]);
+    expect(questions[0]![1]).toContain("What does a mason get?");
+    expect(asked[0]).toMatch(/TOOL_DATA[\s\S]*A mason gets 900 a day/);
   });
 });

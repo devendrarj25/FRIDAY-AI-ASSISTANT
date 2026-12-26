@@ -20,7 +20,20 @@ const units = (text) =>
     .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
     .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
     .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
-const heard = units;
+/** "25 thousand" and "2 lakh 50 thousand" as the number they are: the sums below read digits. */
+const BIG = { thousand: 1e3, k: 1e3, lakh: 1e5, lac: 1e5, crore: 1e7, cr: 1e7 };
+const ONE_BIG = "(\\d[\\d,]*(?:\\.\\d+)?)\\s*(thousand|k|lakh|lac|crore|cr)s?(?![a-z])";
+const heard = (text) =>
+  units(text).replace(new RegExp(`${ONE_BIG}(?:\\s+${ONE_BIG})*`, "gi"), (amount) =>
+    String(
+      Math.round(
+        [...amount.matchAll(new RegExp(ONE_BIG, "gi"))].reduce(
+          (sum, [, count, unit]) => sum + Number(count.replace(/,/g, "")) * BIG[unit.toLowerCase()],
+          0,
+        ) * 100,
+      ) / 100,
+    ),
+  );
 
 const PARTS = [
   {
@@ -142,7 +155,8 @@ const PARTS = [
   },
   {
     id: "in-invoice-total",
-    lead: /(?:total|jod|add up).*invoice|invoice.*(?:total|jod|जोड़|टोटल)/,
+    lead: /(?:total|jod|add up).*invoice|invoice.*(?:total|jod|जोड़|टोटल)|\d\s*(?:x|×|\*|@)\s*(?:rs\.?|₹)?\s*\d/,
+    first: true,
     gate: null,
     run: (() => {
       // FRIDAY · skill: in-invoice-total
@@ -488,11 +502,20 @@ const SPOKEN = [
   [/इनवॉइस|इनवॉयस|बिल/gi, "invoice"],
   [/(\d[\d,.]*)\s+(?:पर|par)\s+(\d+(?:\.\d+)?)\s*%\s*gst/gi, "add $2% gst to $1"],
 ];
+/**
+ * "10 cement bag 380 rate", "5 chairs at 1200 each", "10 bori 380 ke rate se": a count, what it is, and the price of one,
+ * as the invoice line reads it ("cement bag 10 x 380"). Two plain numbers without such a word are left as they are.
+ */
+const EACH =
+  /(\d+(?:\.\d+)?)\s+(\p{L}[\p{L}\p{M}]*(?:\s+(?!(?:at|ka|ki|ke|x|per|rate|for)\b)\p{L}[\p{L}\p{M}]*){0,3})\s+(?:(?:at|ka|ki|ke|for|का|के)\s+)?(?:rs\.?\s*|₹\s*)?(\d[\d,]*(?:\.\d+)?)\s*(?:rs\b|rupa?ye?e?\b|₹|रुपये)?\s*(?:(?:ka|ke|का|के)\s+)?(?:rate|each|per\s+\p{L}+|prati\s+\p{L}+|wala|wale|रेट|भाव)(?![\p{L}\p{M}])/iu;
+const withEach = (text) =>
+  text.replace(EACH, (_all, count, what, price) => `${what} ${count} x ${price.replace(/,/g, "")}`);
+
 /** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
 function inOneTongue(text) {
   const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
   const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
-  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  const known = withEach(SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask));
   return at < 0 ? known : known + text.slice(at);
 }
 
@@ -524,7 +547,7 @@ export async function run(input = {}) {
   }
   // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
   const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
-  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const named = leads.find((p) => p.only) ?? leads.find((p) => p.first) ?? leads[0] ?? null;
   const order = named?.only
     ? [named]
     : named

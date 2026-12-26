@@ -146,3 +146,31 @@ export function sectionLink<
     route,
   };
 }
+
+/**
+ * The same address with values of its own beside the shared ones: `/skills?section=prompts&prompt=friday/reply`. They
+ * name something that lives in one section and is no item of the page's list. Pure.
+ */
+export function withOwn<A extends SectionAddress, const N extends string>(
+  address: A,
+  names: readonly N[],
+): Omit<A, "parse"> & {
+  parse: (
+    raw: Record<string, unknown>,
+  ) => ReturnType<A["parse"]> & { [K in N]?: string | undefined };
+} {
+  const own = (raw: Record<string, unknown>) =>
+    Object.fromEntries(
+      names.map((name) => {
+        const value = typeof raw[name] === "string" ? raw[name].trim() : "";
+        return [name, value && ANY_ITEM.test(value) ? value : undefined];
+      }),
+    );
+  return {
+    ...address,
+    parse: (raw) =>
+      ({ ...address.parse(raw), ...own(raw) }) as ReturnType<A["parse"]> & {
+        [K in N]?: string | undefined;
+      },
+  };
+}

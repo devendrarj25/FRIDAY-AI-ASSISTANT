@@ -10,7 +10,7 @@ const read = (rel: string) =>
   readFileSync(resolve(__dirname, "../../src/components/friday", rel), "utf8");
 
 describe.each([
-  ["MemoryConsole.tsx", "memoryEngine"],
+  ["memory/BackupPanels.tsx", "memoryEngine"],
   ["settings/MemorySettings.tsx", "memory"],
 ])("%s restore", (file, engine) => {
   const source = read(file);

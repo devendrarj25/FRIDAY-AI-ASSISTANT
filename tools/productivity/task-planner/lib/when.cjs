@@ -51,6 +51,8 @@ function dueOf(words, now, { required = false } = {}) {
 
 const TIME_WORD =
   /^(?:am|pm|a\.m\.?|p\.m\.?|baje|bajkar|subah|savere|dopahar|shaam|sham|raat|morning|afternoon|evening|night|noon|tonight|बजे|सुबह|दोपहर|शाम|रात)[,.]?$/iu;
+/** The clock that stands beside a day: "8 baje", "9:30 am". */
+const CLOCK = /^(?:\d{1,2}(?:[:.]\d{2})?|baje|बजे|am|pm|a\.m\.?|p\.m\.?|at)[,.]?$/iu;
 const MARK = "\u0001";
 /** The title without the words that said when: each shortest run of words that reads as a time goes, with its joiners. */
 function withoutWhen(text, now) {
@@ -69,6 +71,12 @@ function withoutWhen(text, now) {
     if (!cut) return String(text).trim();
     // "at 5" reads as a time by itself; the "pm" or "shaam" beside it belongs to it.
     while (TIME_WORD.test(words[cut[0] + cut[1]] || "")) cut[1] += 1;
+    // "har somvar subah 8 baje": the clock belongs to the day before it.
+    if (
+      /^\d/.test(words[cut[0] + cut[1]] || "") &&
+      /^(?:baje|बजे|am|pm)/iu.test(words[cut[0] + cut[1] + 1] || "")
+    )
+      while (CLOCK.test(words[cut[0] + cut[1]] || "")) cut[1] += 1;
     while (cut[0] > 0 && TIME_WORD.test(words[cut[0] - 1])) cut = [cut[0] - 1, cut[1] + 1];
     words = [...words.slice(0, cut[0]), MARK, ...words.slice(cut[0] + cut[1])];
   }
@@ -83,7 +91,7 @@ function withoutWhen(text, now) {
     )
     .replace(
       new RegExp(
-        `${MARK}\\s(?:(?:tak|ko|ke liye|ka|ki|ke|se pehle|pe|par|तक|को|के लिए|का|की|के|से पहले|पर)(?=\\s))?`,
+        `${MARK}\\s(?:(?:of (?:the |every )?month|tak|ko|ke liye|ka|ki|ke|se pehle|pe|par|तक|को|के लिए|का|की|के|से पहले|पर)(?=\\s))?`,
         "giu",
       ),
       `${MARK} `,
@@ -94,7 +102,7 @@ function withoutWhen(text, now) {
   return tidy || String(text).trim();
 }
 
-/** What a sentence says besides the task: "urgent", "#home", "takes 30 min". The words it used leave the title. */
+/** What a sentence says besides the task: "urgent", "#home", "+Project", "@Ravi", "takes 30 min". The words it used leave the title. */
 function hintsOf(text) {
   let rest = ` ${String(text)} `;
   const out = {};
@@ -110,6 +118,11 @@ function hintsOf(text) {
   );
   if (!out.priority) take(/\s(?:!low|low priority)(?=[\s,.!])/iu, () => (out.priority = "low"));
   take(/\s#([\p{L}\p{M}\p{N}_-]{1,40})(?=\s)/u, (m) => (out.list = m[1]));
+  take(
+    /\s\+(?:"([^"]{1,60})"|([\p{L}][\p{L}\p{M}\p{N}_-]{0,59}))(?=\s)/u,
+    (m) => (out.project = m[1] || m[2]),
+  );
+  take(/\s@([\p{L}][\p{L}\p{M}_-]{0,39})(?=\s)/u, (m) => (out.waitingOn = m[1]));
   take(
     /\s(?:takes?|about|lagega|~)\s*(\d{1,3})\s*(min(?:ute)?s?|h(?:ou)?rs?|h)(?=[\s,.])/iu,
     (m) => (out.estimateMin = Number(m[1]) * (/^h/i.test(m[2]) ? 60 : 1)),

@@ -56,8 +56,11 @@ import {
   CAPABILITY_TREES,
   CAPABILITY_WORDS,
   capabilityRoute,
+  DAY_ASK,
   escaped,
+  helpSubject,
   NAMED_ORDER,
+  OPENS_PAGE,
   reword,
   treeOf,
   type CapabilityKindTree,
@@ -108,6 +111,7 @@ import {
 } from "./tool-router";
 
 import { ownerView } from "./tool-turn";
+import { manageSection } from "./section-managers";
 
 export {
   parseCapabilityCommand,
@@ -333,8 +337,9 @@ const SAID_NAMES: Record<string, string> = {
 export function resolveTool(target: string, tools: ManagedTool[], strict = false): ToolMatch {
   const said = norm(target);
   if (!said) return { none: true };
-  const want = SAID_NAMES[said] ?? said;
   const names = (t: ManagedTool) => [norm(t.id), norm(tailOf(t.id)), norm(t.name)];
+  // The module Hisab is "hisab"; the everyday word stands for a toolkit only where nothing has that name.
+  const want = tools.some((t) => names(t).includes(said)) ? said : (SAID_NAMES[said] ?? said);
   const exact = tools.filter((t) => names(t).includes(want));
   if (exact.length === 1) return { tool: exact[0]! };
   if (exact.length > 1) return { candidates: exact };
@@ -375,7 +380,7 @@ const DEVANAGARI_SOUND: Record<string, string> = Object.fromEntries(
   [
     ["कखक़ख़", "k"],
     ["गघग़", "g"],
-    ["चछ", "c"],
+    ["चछ", "C"],
     ["जझज़ॹ", "j"],
     ["टठतथ", "t"],
     ["डढदधड़ढ़", "d"],
@@ -401,7 +406,7 @@ export function soundOf(name: string): string {
     .replace(/tion/g, "sn")
     .replace(/ph|f/g, "p")
     .replace(/sh/g, "s")
-    .replace(/ch/g, "c")
+    .replace(/t?ch/g, "C")
     .replace(/th/g, "t")
     .replace(/g(?=[eiy])/g, "j")
     .replace(/ck|q/g, "k")
@@ -409,6 +414,7 @@ export function soundOf(name: string): string {
     .replace(/c(?![h])/g, (letter, at: number, all: string) =>
       /[a-z]/.test(all[at + 1] ?? "") || at === all.length - 1 ? "k" : letter,
     )
+    .replace(/C/g, "c")
     .replace(/x/g, "ks")
     .replace(/z/g, "j");
   // "reminder" and "reminders" sound the same here.
@@ -466,6 +472,12 @@ export function resolveAction(tool: ManagedTool, name: string): ManagedAction | 
   );
   return partial.length === 1 ? partial[0]! : null;
 }
+
+/** "1 was added" */
+const addedOf = (tools: ManagedTool[]): string => {
+  const count = tools.filter((t) => !t.shipped).length;
+  return `${count} ${count === 1 ? "was" : "were"} added`;
+};
 
 const stateOf = (tool: ManagedTool) => {
   const on = tool.actions.filter((a) => a.enabled);
@@ -621,7 +633,7 @@ export function describeTools(
   const setup = needSetup(tools, health);
   const categories = new Set(tools.map((t) => t.category || "other"));
   const lines = [
-    `${tools.length} toolkit(s) in ${categories.size} categories with ${actions.length} action(s): ${on.filter((a) => a.risk === "safe").length} on, ${on.filter((a) => a.risk !== "safe").length} on but ask each time, ${actions.length - on.length} off${health ? `; ${setup.length} need setup` : ""}. ${tools.filter((t) => t.shipped).length} ship with FRIDAY, ${tools.filter((t) => !t.shipped).length} were added.`,
+    `${tools.length} toolkit(s) in ${categories.size} categories with ${actions.length} action(s): ${on.filter((a) => a.risk === "safe").length} on, ${on.filter((a) => a.risk !== "safe").length} on but ask each time, ${actions.length - on.length} off${health ? `; ${setup.length} need setup` : ""}. ${tools.filter((t) => t.shipped).length} ship with FRIDAY, ${addedOf(tools)}.`,
   ];
   const actionFilter = ["on", "off", "asks", "safe", "write", "exec"].includes(filter);
   let pool = tools;
@@ -958,6 +970,11 @@ async function carryOut(
     if (command.filter === "setup" || command.filter === "broken")
       return problemList(command.filter, tools, host, result);
     if (command.filter === "pinned") return pinnedList(tools, host, result);
+    if (command.filter === "recommended")
+      return result(
+        true,
+        'The safe tools are on already, and the others ask before they change something, so there is nothing you need to turn on first. Ask me "which plugins do you recommend" or the same about workflows, modules and agents.',
+      );
     return result(true, describeTools(tools, command.filter, await readHealth(host)));
   }
 
@@ -1441,16 +1458,23 @@ const DOING =
 /** The items whose name, category, words or summary hold the subject of a question, the closest first. */
 function aboutSubject(ask: string, items: ManagedTool[]): ManagedTool[] {
   const stem = (word: string) => word.replace(/(?:ies|es|s)$/, "");
-  const subjects = (ask.toLowerCase().match(/[a-z0-9+#]{3,}/g) ?? [])
+  const subjects = (
+    ask
+      .toLowerCase()
+      .match(/[\p{L}\p{M}\p{N}+#]{3,}/gu)
+      ?.map((word) => SUBJECT_WORDS[word] ?? word) ?? []
+  )
     .filter((word) => !DOING.test(word) && !FILLER.test(word))
     .map(stem);
   if (!subjects.length) return [];
   const words = (text: string) =>
-    new Set((text.toLowerCase().match(/[a-z0-9+#]+/g) ?? []).map(stem));
+    new Set((text.toLowerCase().match(/[\p{L}\p{M}\p{N}+#]+/gu) ?? []).map(stem));
+  const phrasesOf = (item: ManagedTool) =>
+    ((item.item ?? item.source) as { phrases?: string[] } | undefined)?.phrases?.join(" ") ?? "";
   return items
     .map((item) => {
       const name = words(`${item.name} ${item.category}`);
-      const rest = words(`${item.keywords.join(" ")} ${item.summary}`);
+      const rest = words(`${item.keywords.join(" ")} ${item.summary} ${phrasesOf(item)}`);
       const points = subjects.map((word) => (name.has(word) ? 2 : rest.has(word) ? 1 : 0));
       return {
         item,
@@ -1461,9 +1485,36 @@ function aboutSubject(ask: string, items: ManagedTool[]): ManagedTool[] {
     .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
     .map((row) => row.item);
 }
+/** Everyday names of a subject, in the word her parts are described with. */
+const SUBJECT_WORDS: Record<string, string> = {
+  padhai: "study",
+  padhaai: "study",
+  पढ़ाई: "study",
+  पढाई: "study",
+  paisa: "money",
+  paise: "money",
+  पैसे: "money",
+  पैसा: "money",
+  kharcha: "expense",
+  kharche: "expense",
+  खर्चा: "expense",
+  naukri: "job",
+  नौकरी: "job",
+  safar: "travel",
+  yatra: "travel",
+  यात्रा: "travel",
+  khana: "kitchen",
+  खाना: "kitchen",
+  sehat: "health",
+  सेहत: "health",
+  chutti: "leave",
+  dukan: "business",
+  दुकान: "business",
+};
+
 /** Words around a subject in Hinglish and English that say nothing of it. */
 const FILLER =
-  /^(?:jo|mere|mera|meri|mujhe|liye|sake|kare|karta|karti|dhoond\w*|dhund\w*|khoj\w*|nikal\w*|bata\w*|banaye|dekh\w*|gin\w*|bhej\w*|padh\w*|the|for|and|any|all|can|how|what|which|you|are|is|have|help|helps|does|work|works|related|about)$/;
+  /^(?:kaam|काम|jo|mere|mera|meri|mujhe|liye|sake|kare|karta|karti|dhoond\w*|dhund\w*|khoj\w*|nikal\w*|bata\w*|banaye|dekh\w*|gin\w*|bhej\w*|padh\w*|the|for|and|any|all|can|how|what|which|you|are|is|have|help|helps|does|work|works|related|about)$/;
 
 /** Does the toolkit know the subject of the request (its nouns), beyond the verb? */
 function knowsSubject(ask: string, tool: ManagedTool, action: ManagedAction): number {
@@ -1474,6 +1525,45 @@ function knowsSubject(ask: string, tool: ManagedTool, action: ManagedAction): nu
   const said =
     ` ${tool.name} ${tool.keywords.join(" ")} ${tool.summary} ${action.name} ${action.summary} `.toLowerCase();
   return subjects.some((word) => said.includes(word)) ? 0.2 : -0.2;
+}
+
+/** The toolkits with actions on a subject of one or two words, a line each; none when it is no subject they share. */
+function toolsAbout(
+  ask: string,
+  tools: ManagedTool[],
+  health: Record<string, ToolkitHealth> | null,
+): string[] {
+  const words = ask.trim().toLowerCase().split(/\s+/);
+  if (words.length > 2 || words.some((word) => DOING.test(word))) return [];
+  const says = new RegExp(
+    words
+      .map(
+        (word) =>
+          `(?=[\\s\\S]*(?<![\\p{L}\\p{M}\\p{N}])${escaped(word)}s?(?![\\p{L}\\p{M}\\p{N}]))`,
+      )
+      .join(""),
+    "iu",
+  );
+  const found = tools.flatMap((tool) => {
+    const own = tool.actions.filter(
+      (action) => !action.sensitive && says.test(`${spokenName(action.name)} ${action.summary}`),
+    );
+    return own.length ? [{ tool, own }] : [];
+  });
+  if (found.reduce((sum, row) => sum + row.own.length, 0) < 3) return [];
+  return found
+    .sort((a, b) => b.own.length - a.own.length || a.tool.name.localeCompare(b.tool.name))
+    .slice(0, 6)
+    .map(({ tool, own }) => {
+      const need = own.flatMap((action) => actionNeeds(tool, action, health).missing)[0];
+      const state = own.some((action) => action.enabled) ? "" : " (off)";
+      return `${tool.name}${state}: ${own
+        .slice(0, 8)
+        .map((action) => spokenName(action.name))
+        .join(
+          ", ",
+        )}${own.length > 8 ? ` and ${own.length - 8} more` : ""}${need ? `. Some of it needs ${need.name || need.catalogId || need.bin}` : ""}`;
+    });
 }
 
 /** "can you …", "do you have a tool for …": the top three actions for it, in a dry run (nothing runs). */
@@ -1505,6 +1595,15 @@ export function canDo(
           b.score - a.score || Number(a.action.sensitive ?? false) - Number(b.action.sensitive),
       )
       .slice(0, 3);
+  // "What tools do you have for pdf" names a subject, not a deed: everything that knows it, not the nearest three.
+  const known = explicit ? toolsAbout(ask, tools, health) : [];
+  if (known.length)
+    return result(
+      true,
+      [`For ${ask.trim()} I have:`, ...known, "Say what you need in one line and I do it."].join(
+        "\n",
+      ),
+    );
   let hits = find(ask);
   if (!hits.length)
     hits =
@@ -2061,8 +2160,12 @@ async function toolState(
   const blocked = problems.some((p) => ["changed", "draft", "failed-check"].includes(p.kind));
   if (off.length && !blocked) {
     const sensitive = off.filter((a) => a.sensitive);
-    const byDefault = off.filter((a) => !a.sensitive && a.default === "off");
-    const switched = off.filter((a) => !a.sensitive && a.default !== "off");
+    // Workflows and modules ship switched off, each until the owner wants it.
+    const waits = (a: ManagedAction) =>
+      a.default === "off" ||
+      (tool.shipped && (tool.tree === "workflows" || tool.tree === "modules"));
+    const byDefault = off.filter((a) => !a.sensitive && waits(a));
+    const switched = off.filter((a) => !a.sensitive && !waits(a));
     const named = (list: ManagedAction[]) =>
       `${list
         .slice(0, 6)
@@ -2080,7 +2183,7 @@ async function toolState(
       lines.push(
         `${named(sensitive)} ${sensitive.length === 1 ? "is" : "are"} sensitive: only you switch ${sensitive.length === 1 ? "it" : "them"} on, on the Tools page.`,
       );
-    if (!on.length && switched.length)
+    if (!on.length && (switched.length || (tool.tree && byDefault.length)))
       chips.push({ label: `Turn on ${tool.name}`, prompt: switchPrompt(tool.name) });
   }
   for (const problem of problems) {
@@ -3249,17 +3352,32 @@ export async function capabilityHost(tree: CapabilityKindTree): Promise<ToolMana
 /** The list of one kind: how many, how many are on, and the names by category. */
 export function describeItems(
   tree: OtherKind,
-  items: ManagedTool[],
+  all: ManagedTool[],
   filter: ToolListFilter,
 ): string | null {
+  // One that only works for other items (the Checker) is no entry of a list; by its own name it still answers.
+  const items = all.filter((t) => !t.item?.hidden);
   const { one, many } = CAPABILITY_WORDS[tree];
   const on = items.filter((t) => t.actions[0]!.enabled);
   const asks = on.filter((t) => t.actions[0]!.risk !== "safe");
   const lines = [
-    `${items.length} ${items.length === 1 ? one : many}: ${on.length} on${asks.length ? ` (${asks.length} ask before they change something)` : ""}, ${items.length - on.length} off. ${items.filter((t) => t.shipped).length} ship with FRIDAY, ${items.filter((t) => !t.shipped).length} were added.`,
+    `${items.length} ${items.length === 1 ? one : many}: ${on.length} on${asks.length ? ` (${asks.length} ask before they change something)` : ""}, ${items.length - on.length} off. ${items.filter((t) => t.shipped).length} ship with FRIDAY, ${addedOf(items)}.`,
   ];
   const state = ["on", "off", "asks", "safe", "write", "exec"].includes(filter);
   const needle = norm(filter);
+  if (filter === "recommended") {
+    const best = items.filter((t) => t.item?.recommended);
+    if (!best.length) return `I recommend no ${one} before the others: ask me what you need done.`;
+    const off = best.find((t) => !t.actions[0]!.enabled);
+    return [
+      `I would start with ${best.length === 1 ? "this one" : `these ${best.length}`}:`,
+      ...best.map(
+        (t) =>
+          `${t.name} (${t.actions[0]!.enabled ? "on" : "off"}): ${oneLine(t.summary, 120).replace(/[.\s]+$/, "")}.`,
+      ),
+      ...(off ? [`Say "turn on the ${off.name} ${one}" to use one.`] : []),
+    ].join("\n");
+  }
   const pool =
     filter === "installed"
       ? items.filter((t) => !t.shipped)
@@ -3509,6 +3627,13 @@ async function manageOther(
         found = { tool: start };
       }
     }
+    if ("none" in found && command.kind !== "describe") {
+      // "मासिक बिल वर्कफ़्लो चलाओ": not its name, but the words it is asked for with.
+      const { chooseCapability } = await import("./capability-choice");
+      const meant = chooseCapability(target, all.map(choosable))[0];
+      const tool = meant && meant.score >= 0.8 ? all.find((t) => t.id === meant.id) : undefined;
+      if (tool) found = { tool };
+    }
     // "Run the login module", "tell me about the travel agent": not one of FRIDAY's, so it is conversation.
     if ("none" in found) return null;
     if ("candidates" in found)
@@ -3708,7 +3833,7 @@ async function scheduleItem(
   say: Answer,
   settle: DoneFn,
 ): Promise<ToolManagementResult> {
-  if (tree !== "workflows")
+  if (!host.schedule)
     return say(
       false,
       `${tool.name} runs when you ask for it. To run it at a time, put it in a workflow: say "create a workflow that runs the ${tool.name} agent ${when}".`,
@@ -3722,26 +3847,28 @@ async function scheduleItem(
         ...linkTo(tool),
       },
     );
-  if (!host.schedule) return say(false, "A schedule needs the FRIDAY desktop app.");
   const { describeSchedule } = await import("../self/workflow-schedule");
+  const { one } = CAPABILITY_WORDS[tree];
   const off = /^on demand$/i.test(when);
-  const rule = off ? null : describeSchedule(plainTime(when));
+  // The plain form for the scheduler ("daily 8:00"), his own words where only they can be read.
+  const plain = plainTime(when);
+  const time = off ? "on demand" : describeSchedule(plain).ok ? plain : when.trim();
+  const rule = off ? null : describeSchedule(time);
   if (rule && !rule.ok)
     return say(
       false,
       `I could not read "${when}" as a time. Say it like "every day at 8 am", "every monday" or "every 2 hours".`,
     );
-  const time = off ? "on demand" : plainTime(when);
   const out = await host.gate(
-    `${off ? "Stop the schedule of" : "Schedule"} workflow - ${tool.name}`,
-    `${off ? "It runs only when you ask for it." : `When it is on, it runs ${rule!.meaning}.`}${tool.shipped ? " It ships with FRIDAY, so this is saved in your own copy." : " The version before this is kept."}`,
+    `${off ? "Stop the schedule of" : "Schedule"} ${one} - ${tool.name}`,
+    `${off ? "It runs only when you ask for it." : `When it is on, it runs ${rule!.meaning}.`}${tree === "agents" ? " A run at its time only looks: what it would change waits for your yes." : tool.shipped ? " It ships with FRIDAY, so this is saved in your own copy." : " The version before this is kept."}`,
     "review",
     [`capability:${tool.id}`, `schedule:${time}`],
     async () => {
       const saved = await host.schedule!(tool, time);
       if (!saved.ok) return { ok: false, detail: saved.error ?? "it could not be saved" };
       if (!off) {
-        // The schedule is what he asked for, so the workflow is switched on with it.
+        // The schedule is what he asked for, so the item is switched on with it.
         const on = await host.setEnabled([
           { id: saved.id ?? tool.id, enabled: true, explicit: true },
         ]);
@@ -3764,7 +3891,16 @@ export function plainTime(when: string): string {
     .replace(/\bhar\s+(?:hafte|week)\b/g, "weekly")
     .replace(/\bhar\s+(?:ghante|ghanta)\b/g, "every hour")
     .replace(/\bhar\s+(\d+)\s+(?:minute|min)\w*/g, "every $1 minutes")
-    .replace(/\bhar\b/g, "every");
+    .replace(/\bhar\b/g, "every")
+    // "every morning at 7", "each evening 6"
+    .replace(
+      /\b(?:every|each)\s+(morning|evening|night|afternoon)(?:\s+(?:at\s+)?(\d{1,2})(:\d{2})?(?!\s*(?:am|pm|:|\d)))?/g,
+      (_all, part: string, hour?: string, minute = ":00") => {
+        const usual = { morning: 8, afternoon: 14, evening: 18, night: 21 }[part]!;
+        const at = hour ? Number(hour) : usual;
+        return `daily ${part !== "morning" && at < 12 ? at + 12 : at}${hour ? minute : ":00"}`;
+      },
+    );
   const days: [RegExp, string][] = [
     [/\b(?:somvar|somwar)\b/g, "monday"],
     [/\b(?:mangalvar|mangalwar)\b/g, "tuesday"],
@@ -3810,6 +3946,7 @@ function tellLater(
         route: pageOf(tool.id),
         ...(turn.runId ? { runId: turn.runId } : {}),
         ...(out.wait ? { wait: out.wait } : {}),
+        ...(out.ownerOnly ? { ownerOnly: out.ownerOnly } : {}),
       });
     })
     .catch(() => undefined);
@@ -3845,7 +3982,12 @@ const NAMED_KINDS = new Set<ToolCommand["kind"]>([
   "versions",
   "rollback",
   "remove",
+  "schedule",
+  "open",
 ]);
+
+const OPENS_ONE =
+  /^\s*(?:(?:please|friday)[\s,]+)*open\s+(?:the\s+|my\s+|mera\s+)?\S+[\s.!]*$|^\s*(?:mera\s+)?\S+\s+(?:kholo|khol\s+do|खोलो)[\s.!।]*$/iu;
 
 /**
  * "Disable Folder look" with the word it lacks: "disable Folder look workflow". Only for the full name of an item (more
@@ -3858,9 +4000,15 @@ export async function withKindWord(
 ): Promise<string | null> {
   if (!NAMED_ORDER.test(line) || CAPABILITY_NAME_WORDS.test(line)) return null;
   const items = (await list())?.items ?? [];
+  // "open hisab": an app of hers with a name of one word is opened, and only that; "chrome kholo" stays a program.
+  const opens = OPENS_ONE.test(line);
   const found: { item: CapabilityItem; from: number; to: number }[] = [];
   const known = items
-    .filter((item) => /\S[\s-]+\S/.test(item.name) && CAPABILITY_TREES.includes(treeOf(item.id)))
+    .filter(
+      (item) =>
+        (/\S[\s-]+\S/.test(item.name) || (opens && item.tree === "modules")) &&
+        CAPABILITY_TREES.includes(treeOf(item.id)),
+    )
     .sort((a, b) => b.name.length - a.name.length);
   for (const item of known) {
     const at = new RegExp(
@@ -3896,12 +4044,155 @@ export async function withKindWord(
   return said;
 }
 
+/** A section (section-managers.ts) changed something: the owner's "undo" on his next line takes it back. */
+export const noteUndo = (undo: () => Promise<{ ok: boolean; text: string }>): void =>
+  noteChange(undo);
+
+const answered = (
+  text: string,
+  extra: Partial<ToolManagementResult> = {},
+): ToolManagementResult => ({
+  handled: true,
+  kind: "list",
+  ok: true,
+  text,
+  ...extra,
+});
+
+const TREE_ORDER: readonly CapabilityKindTree[] = [
+  "skills",
+  "tools",
+  "agents",
+  "modules",
+  "workflows",
+  "plugins",
+];
+
+/** "What can you do for my gst work": the parts of every kind that know the subject. Null when none does. */
+export async function whatHelps(
+  subject: string,
+  hostOf: (tree: CapabilityKindTree) => ToolManagerHost | Promise<ToolManagerHost> = capabilityHost,
+): Promise<ToolManagementResult | null> {
+  const found = await Promise.all(
+    TREE_ORDER.map(async (tree) => {
+      const host = await hostOf(tree);
+      const items = await host.list().catch(() => [] as ManagedTool[]);
+      return {
+        tree,
+        near: aboutSubject(
+          subject,
+          items.filter((t) => !t.item?.hidden),
+        ).slice(0, 3),
+      };
+    }),
+  );
+  const rows = found.filter((row) => row.near.length);
+  if (!rows.length) return null;
+  const title = (word: string) => word[0]!.toUpperCase() + word.slice(1);
+  const lines = rows.map(({ tree, near }) => {
+    const { one, many } = CAPABILITY_WORDS[tree];
+    return `${title(near.length === 1 ? one : many)}: ${near
+      .map(
+        (item) =>
+          `${item.name}${item.actions.some((a) => a.enabled) ? "" : " (off)"} (${oneLine(item.summary, 90).replace(/[.\s]+$/, "")})`,
+      )
+      .join("; ")}`;
+  });
+  // One sentence that works as it stands, from a part that is on; one that says the subject before any other.
+  const ready = rows
+    .flatMap((row) => row.near)
+    .filter((item) => item.actions.some((a) => a.enabled))
+    .flatMap((item) => (item.item as { phrases?: string[] } | undefined)?.phrases ?? [])
+    .filter((phrase) => !/[{}]/.test(phrase));
+  const topic = subject.toLowerCase().split(/\s+/)[0]!;
+  const said = ready.find((phrase) => phrase.toLowerCase().includes(topic)) ?? ready[0];
+  return answered(
+    [
+      `For ${subject} I have:`,
+      ...lines,
+      `Say what you need in one line${said ? `, for example "${said}"` : ""}.`,
+    ].join("\n"),
+    {
+      links: rows.slice(0, 3).map(({ tree }) => ({
+        label: `Open ${CAPABILITY_WORDS[tree].page}`,
+        route: CAPABILITY_WORDS[tree].route,
+      })),
+    },
+  );
+}
+
+/** "What did you do today": what really ran today, of every kind, from the one run log. */
+export async function dayReport(
+  runs: () => Promise<ToolRunRecord[]> = () => toolRuns("", 500),
+  names: () => Promise<{ items: CapabilityItem[] } | null> = listCapabilities,
+): Promise<ToolManagementResult> {
+  const from = midnight();
+  const rows = (await runs().catch(() => [])).filter((row) => row.at >= from);
+  const nameOf = new Map(((await names())?.items ?? []).map((item) => [item.id, item.name]));
+  const { personalDesk } = await import("../personal-desk");
+  const desk = personalDesk.summarise("day").trim();
+  const by = new Map<string, { count: number; failed: number; tree: CapabilityKindTree }>();
+  // What plugins note on every turn is not work done for him.
+  for (const row of rows.filter((one) => treeOf(one.id) !== "plugins")) {
+    const seen = by.get(row.id) ?? { count: 0, failed: 0, tree: treeOf(row.id) };
+    seen.count += 1;
+    if (!row.ok) seen.failed += 1;
+    by.set(row.id, seen);
+  }
+  const list = [...by].sort((a, b) => b[1].count - a[1].count);
+  const lines = list
+    .slice(0, 10)
+    .map(
+      ([id, row]) =>
+        `${nameOf.get(id) ?? tailOf(id)} (${CAPABILITY_WORDS[row.tree].one}): ${row.count} time${row.count === 1 ? "" : "s"}${row.failed ? `, ${row.failed} did not work` : ""}`,
+    );
+  return answered(
+    [
+      list.length
+        ? `Today I used ${list.length} of my parts:`
+        : "I have run nothing of my own today.",
+      ...lines,
+      ...(list.length > 10 ? [`and ${list.length - 10} more`] : []),
+      ...(desk ? [desk] : []),
+    ].join("\n"),
+    {
+      spoken: list.length
+        ? `Today I used ${list
+            .slice(0, 4)
+            .map(([id]) => nameOf.get(id) ?? tailOf(id))
+            .join(", ")}.`
+        : "I have run nothing of my own today.",
+      links: [{ label: "Open Tasks", route: "/tasks" }],
+    },
+  );
+}
+
 /** The chat and voice turn's entry: a handled command answers from `text`; anything else goes to the routers. */
 export async function manageCapabilitiesFromPrompt(
   prompt: string,
   options: ManageOptions = {},
 ): Promise<ToolManagementResult | null> {
   try {
+    const section = await manageSection([prompt], options);
+    if (section?.undo) noteChange(section.undo);
+    // A section that wants the turn to go on with a request of its own is for the turn itself, not for an answer here.
+    if (section && !section.turn) return section;
+    if (OPENS_PAGE.test(prompt)) {
+      const page = (await import("./page-order")).pageOrder(prompt);
+      if (page)
+        return await openPage(
+          await capabilityHost("tools"),
+          page.route,
+          (ok, text) => ({ ...answered(text), kind: "open", ok }),
+          {
+            shown: `${page.label} is open.${page.route === "/settings" ? ' For the settings of this PC say "open Windows settings".' : ""}`,
+            hidden: `Open ${page.label} in the sidebar.`,
+          },
+        );
+    }
+    if (DAY_ASK.test(prompt)) return await dayReport();
+    const subject = helpSubject(prompt);
+    if (subject) return await whatHelps(subject);
     return await manageCapabilities(prompt, options);
   } catch (error) {
     return {

@@ -87,6 +87,65 @@ function pick(input) {
   return found.ok ? { ...found, setups: store.setups } : found;
 }
 
+/** The parts of a setup besides what it opens, as a request gives them. `{ parts }` or a refusal in plain words. */
+function partsOf(input, old = {}) {
+  const parts = { ...old };
+  for (const key of Array.isArray(input.leave) ? input.leave : []) delete parts[key];
+  if (typeof input.quiet === "boolean") parts.quiet = input.quiet;
+  if (input.volume != null) parts.volume = input.volume;
+  if (input.model != null && String(input.model).trim()) parts.model = String(input.model).trim();
+  return { parts: s.tidyParts(parts) };
+}
+const hasParts = (input) =>
+  typeof input.quiet === "boolean" ||
+  input.volume != null ||
+  Boolean(String(input.model || "").trim()) ||
+  (Array.isArray(input.leave) && input.leave.length > 0);
+const withParts = (parts) => (Object.keys(parts).length ? { with: parts } : {});
+
+/**
+ * The parts of a setup FRIDAY sets herself: the sound through the Windows Settings toolkit (its own question), quiet
+ * and the model in her own window. One that did not work is said; what was opened stays open.
+ */
+async function applyParts(ctx, name, parts) {
+  const services = (ctx && ctx.services) || {};
+  const done = [];
+  const failed = [];
+  const note = (label, answer) =>
+    answer && answer.ok
+      ? done.push(label)
+      : failed.push(`${label}: ${String((answer && answer.error) || "no answer").slice(0, 160)}`);
+  if (parts.volume != null) {
+    const label = `sound ${parts.volume}%`;
+    note(
+      label,
+      services.invoke
+        ? await services.invoke("tools/system/windows-settings#set_volume", { level: parts.volume })
+        : null,
+    );
+  }
+  if (parts.quiet != null || parts.model) {
+    const answer = services.setup
+      ? await services.setup.apply({
+          name,
+          ...(parts.quiet != null ? { quiet: parts.quiet } : {}),
+          ...(parts.model ? { model: parts.model } : {}),
+        })
+      : null;
+    if (parts.quiet != null)
+      note(
+        parts.quiet ? "quiet on" : "quiet off",
+        answer && { ...answer, ok: answer.quiet === true },
+      );
+    if (parts.model)
+      note(
+        parts.model === "auto" ? "model automatic" : `model ${parts.model}`,
+        answer && { ok: answer.model === true, error: answer.modelError || answer.error },
+      );
+  }
+  return { set: done, notSet: failed };
+}
+
 const stamp = (ctx) => new Date(nowOf(ctx)).toISOString();
 
 /* ------------------------------------------------------------ what is there */
@@ -380,7 +439,15 @@ async function launch(input, ctx) {
   if (platformOf(ctx) !== "win32") return WINDOWS_ONLY;
   const problems = (await check(ctx, items)).map((row) => row.why);
   if (input.probe)
-    return { ok: true, probe: true, would: "open", name, items: items.map(s.show), problems };
+    return {
+      ok: true,
+      probe: true,
+      would: "open",
+      name,
+      items: items.map(s.show),
+      problems,
+      ...withParts(s.tidyParts(setup.with)),
+    };
   const opener = openerOf(ctx);
   if (!opener) return fail("Opening a setup needs the FRIDAY desktop app.");
   return asJob(ctx, `Opening the setup ${name}`, async (stopped) => {
@@ -406,6 +473,9 @@ async function launch(input, ctx) {
     const waitMs = Math.min(60, Math.max(3, Number(input.wait) || WAIT_DEFAULT_S)) * 1000;
     const windows =
       input.arrange === false || stopped() ? null : await arrange(ctx, usable, waitMs, stopped);
+    const more = stopped()
+      ? { set: [], notSet: [] }
+      : await applyParts(ctx, name, s.tidyParts(setup.with));
     const count = (status) => results.filter((row) => row.status === status).length;
     const failed = results.filter((row) => row.status === "failed");
     const late = windows ? windows.wanted - windows.placed : 0;
@@ -417,6 +487,8 @@ async function launch(input, ctx) {
       failed: failed.length,
       items: results,
       ...(windows ? { windowsPlaced: windows.placed } : {}),
+      ...(more.set.length ? { set: more.set } : {}),
+      ...(more.notSet.length ? { notSet: more.notSet } : {}),
       ...(late > 0
         ? {
             note: `${late} window(s) did not show up in time or could not be moved, so they are where Windows put them.`,
@@ -441,8 +513,18 @@ async function close(input, ctx) {
   if (!found.ok) return found;
   if (platformOf(ctx) !== "win32") return WINDOWS_ONLY;
   const items = found.setup.items || [];
+  const parts = s.tidyParts(found.setup.with);
   const now = await openWindows(ctx, needsOf(items));
   if (!now.ok) return now;
+  // Quiet and the model go back to what they were before this setup was opened.
+  const back = async () => {
+    const setup = ctx && ctx.services && ctx.services.setup;
+    if (input.probe || !setup || (parts.quiet == null && !parts.model)) return {};
+    const answer = await setup.restore({ name: found.name });
+    return answer && answer.ok && answer.restored && answer.restored.length
+      ? { restored: answer.restored }
+      : {};
+  };
   const pairs = s.pairItems(items, now.windows);
   const targets = pairs.flatMap((pair) => [
     ...pair.slots.map((slot) => slot.window).filter(Boolean),
@@ -463,6 +545,7 @@ async function close(input, ctx) {
       name: found.name,
       closed: 0,
       ...extra,
+      ...(await back()),
       say: "None of its windows are open.",
     };
   const brief = (w) => ({ title: w.title, process: w.process });
@@ -484,6 +567,7 @@ async function close(input, ctx) {
     name: found.name,
     closed: targets.length - left.length,
     ...extra,
+    ...(await back()),
     ...(left.length
       ? {
           stillOpen: left.map(brief),
@@ -518,6 +602,7 @@ function exportSetups(input, ctx) {
       name,
       {
         ...(setup.note ? { note: setup.note } : {}),
+        ...withParts(s.tidyParts(setup.with)),
         items: (setup.items || []).map((item) => ({
           ...item,
           windows: (item.windows || []).map(({ title: _title, ...place }) => place),
@@ -586,6 +671,7 @@ async function importSetups(input, ctx) {
       .map((item) => item.label);
     setups[name] = {
       ...(typeof setup.note === "string" ? { note: setup.note.slice(0, 200) } : {}),
+      ...withParts(s.tidyParts(setup.with)),
       savedAt: stamp(ctx),
       items,
     };
@@ -618,6 +704,7 @@ const ACTIONS = {
       items: (setup.items || []).length,
       opens: (setup.items || []).map((item) => item.label),
       ...(setup.note ? { note: setup.note } : {}),
+      ...withParts(s.tidyParts(setup.with)),
       savedAt: setup.savedAt || null,
     }));
     return {
@@ -635,6 +722,7 @@ const ACTIONS = {
       ok: true,
       name,
       ...(setup.note ? { note: setup.note } : {}),
+      ...withParts(s.tidyParts(setup.with)),
       savedAt: setup.savedAt || null,
       count: (setup.items || []).length,
       items: (setup.items || []).map(s.show),
@@ -663,9 +751,11 @@ const ACTIONS = {
     // Links the owner added by hand are not windows: a new capture keeps them.
     const links = old ? (store.setups[old].items || []).filter((item) => item.kind === "link") : [];
     const note = input.note || (old && store.setups[old].note);
+    const parts = s.tidyParts(old && store.setups[old].with);
     if (old) delete store.setups[old];
     store.setups[name] = {
       ...(note ? { note: String(note).slice(0, 200) } : {}),
+      ...withParts(parts),
       savedAt: stamp(ctx),
       items: s.mergeItems(items, links),
     };
@@ -688,7 +778,7 @@ const ACTIONS = {
     const old = Object.keys(store.setups).find((key) => key.toLowerCase() === name.toLowerCase());
     const remove = (Array.isArray(input.remove) ? input.remove : []).map(String).filter(Boolean);
     const adds = (input.open || []).length + (input.apps || []).length;
-    if (!adds && !remove.length && input.note == null)
+    if (!adds && !remove.length && input.note == null && !(old && hasParts(input)))
       return fail("Say what it opens: apps, folders, files or links (open).");
     if (!old && !adds)
       return fail(`No setup is named "${input.name}" yet. Say what it opens (open).`);
@@ -714,8 +804,10 @@ const ACTIONS = {
     if (input.probe)
       return { ok: true, probe: true, would: "save", name, items: items.map(s.show) };
     const note = input.note != null ? input.note : old && store.setups[old].note;
+    const { parts } = partsOf(input, old && mode !== "replace" ? store.setups[old].with : {});
     store.setups[old || name] = {
       ...(note ? { note: String(note).slice(0, 200) } : {}),
+      ...withParts(parts),
       savedAt: stamp(ctx),
       items,
     };
@@ -726,6 +818,7 @@ const ACTIONS = {
       created: !old,
       count: items.length,
       items: items.map(s.show),
+      ...withParts(parts),
     };
   },
   preview: async (input, ctx) => {
@@ -775,6 +868,7 @@ const ACTIONS = {
       alreadyOpen: rows.filter((row) => row.status === "already open").length,
       cannotOpen: bad,
       items: rows,
+      ...withParts(s.tidyParts(found.setup.with)),
       note: "Nothing was opened.",
     };
   },

@@ -3,6 +3,7 @@
   "name": "hisab",
   "title": "Hisab",
   "version": "2.0.0",
+  "recommended": true,
   "author": "Devendra Singh Meena",
   "category": "money",
   "icon": "wallet",

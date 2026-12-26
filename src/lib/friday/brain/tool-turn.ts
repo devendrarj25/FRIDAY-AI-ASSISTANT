@@ -11,6 +11,7 @@
  * still hears what was found and what was changed on his PC, never "I can't answer" over work that was done.
  */
 import { resultLine } from "./tool-proposals";
+import { listCapabilities } from "../capability-trees";
 import { listToolPacks } from "./tool-forge";
 
 export { toolRoute } from "../tool-sections";
@@ -39,6 +40,24 @@ export async function toolkitTakes(line: string, off = false): Promise<boolean> 
   if (order) return order.off ? off : order.missing.length === 0;
   const picks = chooseActions(line, tools);
   return picks.length > 0 && picks.every((pick) => pick.ready === true && pick.score >= SURE);
+}
+
+/**
+ * One of her skills, agents, workflows or modules is made for exactly this line ("write an RTI application …"), or a
+ * toolkit does it: then it answers, and the line is no job for the background queue. Runs nothing.
+ */
+export async function capabilityTakes(line: string): Promise<boolean> {
+  try {
+    const [index, tools, { chooseCapability }] = await Promise.all([
+      listCapabilities(),
+      listToolPacks(),
+      import("./capability-choice"),
+    ]);
+    const best = chooseCapability(line, index?.items ?? [], tools)[0];
+    return Boolean(best && (best.named || best.score >= SURE));
+  } catch {
+    return false;
+  }
 }
 
 /** The sentence that switches on just the action that was wanted, not everything its toolkit can do. */

@@ -87,7 +87,7 @@ const BASE_ROWS = [
 ];
 
 describe("Brain page wiring stays honest", () => {
-  const page = read("src/routes/brain.tsx");
+  const page = read("src/components/friday/brain/ImproveSection.tsx");
   const engine = read("src/lib/friday/brain-engine.ts");
 
   it("puts Updates actions on HudPanel instead of as a child string", () => {

@@ -11,6 +11,11 @@
   "enabled": true,
   "native": true,
   "permissions": ["fs.write"],
+  "phrases": [
+    "organise the loose files of {folder} by type",
+    "{folder} ki files type ke hisab se alag karo",
+    "{folder} की फाइलें टाइप के हिसाब से अलग करो"
+  ],
   "triggers": ["organise a folder", "organize a folder"],
   "description": "Groups the loose files of one folder into images, documents, archives, code, models, media and other. It shows the plan first, never writes over a file that is there, and says which files it left where they were."
 }

@@ -1,0 +1,18 @@
+# Talking to FRIDAY about your collections
+
+English, Hinglish and Hindi all work, in chat and in Auto mode.
+
+- What collections do I have? / Mere collections dikhao / मेरे कलेक्शन दिखाओ
+- Create a collection called Recipes / Recipes naam ka collection banao / Recipes नाम का कलेक्शन बनाओ
+- Add D:\Bills to the Home papers collection / D:\Bills ko Home papers collection me daalo
+- Add https://example.com/guide to the Reading collection
+- What is in the Home papers collection? / Home papers collection me kya hai?
+- Ask the Home papers collection how much the last bill was / Home papers collection se batao last bill kitna tha
+- Give the GST collection to the Research agent / GST collection chat ko do
+- Take the GST collection back from chat / GST collection chat se hatao
+- Make the Insurance collection private / Insurance collection ko private karo
+- Read the Home papers collection again / Home papers collection refresh karo
+- Rename the Recipes collection to Kitchen
+- Delete the Recipes collection / Recipes collection hatao, then: Bring the Recipes collection back
+
+A removal asks for your yes first. The rest is done at once. Say undo on the next line to take it back.

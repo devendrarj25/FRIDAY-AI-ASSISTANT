@@ -66,6 +66,8 @@ export type ModuleReportAnswer = {
   title?: string;
   summary?: string;
   enabled?: boolean;
+  /** What the app opens on: an action that only looks, and the view with its figures. */
+  home?: { action: string; view: string } | null;
   views?: ModuleView[];
   data?: Record<string, ModuleCollection>;
   changed?: number;

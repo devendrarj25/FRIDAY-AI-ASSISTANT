@@ -21,6 +21,46 @@ const ROOT = process.cwd();
 
 /** Reviewed renames: old label → new label with the same meaning. */
 export const RENAMES: Record<string, string> = {
+  // Brain and Memory became pages with one job per tab (2026-12): one rule book, one list of memories out of the two
+  // stores, and what another page owns is a link to it. Sentence case, and no arrow in a link.
+  "Active — pause": "Pause",
+  "Paused — activate": "Activate",
+  "Add a standing rule for FRIDAY…": "New rule",
+  "Identity & rule book": "Rule book",
+  "Remove rule": "Remove this rule",
+  "Agent system": "Brain roles",
+  "Agents on this run": "Roles on this request",
+  "Auto-sync memory to the durable index": "Auto-sync",
+  "Avg run": "Brain core",
+  "Brain knowledge": "What FRIDAY has learned",
+  Entries: "Learned",
+  Consent: "Awaiting your consent",
+  Unfinished: "Unfinished work",
+  "Memory overview": "Memory tiers",
+  "Vector index": "Index",
+  Synced: "Index",
+  "Memory records": "Memories",
+  "Six-tier store": "Kept in",
+  "Edit in Teach": "Edit",
+  "Edit memory": "Update memory",
+  "Forget shown": "Select all shown",
+  "Promote to a longer-lived tier": "Promote",
+  Rebuild: "Rebuild index",
+  forget: "Forget",
+  pin: "Pin",
+  unpin: "Unpin",
+  "FRIDAY workspace": "Open Folders",
+  Workspace: "Open Folders",
+  "Open Agents →": "Open Agents",
+  "Open Folders →": "Open Folders",
+  "Open Self-Management →": "Open Self-Management",
+  "Open Updates settings →": "Open Updates settings",
+  // The skills of the forge panel (their switch, "native", run, roll back, remove) are on the Skills page.
+  Enabled: "Open Skills",
+  native: "Open Skills",
+  // The second chat box of Brain is the shared Ask FRIDAY panel; the chat itself is cleared where it lives.
+  "Clear session": "New chat",
+  enabled: "Task scheduler",
   // The import run chips were a bare "· v ·" text artefact of the
   // "{name} · v{version} · {status}" label; they are now FilterTabs whose
   // label is built from the same three fields, above the Pipeline panel.
@@ -140,6 +180,40 @@ export const RENAMES: Record<string, string> = {
   "http://localhost:5678/webhook/friday": "Data for this run (JSON)",
   "n8n_api_…": "Set it up in Connectors",
   "Exposed to agents": "FRIDAY may use it",
+  // The Tasks page: sentence case for the filter chips, "Pump" said nothing to the owner, one Approve for every question,
+  // plain words for the queue, and the background jobs with their switches on the Automations page.
+  Pump: "Run next",
+  "Approve step": "Approve",
+  "Filter the live graph and ledger": "Search the queue",
+  "Queue a multi-step job on the live graph":
+    "Queue a multi-step job for FRIDAY: check the backup, then list the large files",
+  "Task status · interrupt · resume task · pause all":
+    "Task status · kal ke kaam dikhao · pause all",
+  "Background jobs": "FRIDAY's own upkeep",
+  all: "All",
+  Enable: "Turn on",
+  Disable: "Turn off",
+  // Connectors & MCP and the Browser were arranged into tabs, one toolbar and a More menu (owner's request, 2026-12). The
+  // tile "Available" is the count of the Services tab, Go is Enter in the address field, and the star names what it does.
+  "All connectors": "All services",
+  Available: "All services",
+  Connectors: "Connectors & MCP",
+  "Connectors — FRIDAY Console": "Connectors & MCP — FRIDAY Console",
+  "Search name, category, or summary…": "Search services",
+  Bookmark: "Bookmark this page",
+  Go: "Search or enter address",
+  // Library, Folders and Projects became one list with a details sheet (owner's request, 2026-12): the side column and the
+  // scan box are gone, what they said stands in the tiles, the list and How it works.
+  "· archived": "archived",
+  "} {item.handsOffAuto || item.preferences.handsOffAuto ?": "hands-off",
+  "Ask about these files": "What is in my Library right now?",
+  "Disk path": "Disk path or web address",
+  URL: "Disk path or web address",
+  Items: "All files",
+  "Primary folder": "Folders",
+  "Primary Folder — FRIDAY": "Folders — FRIDAY",
+  "Scan status": "How detection works",
+  "Scoped knowledge": "Fact for this project",
 };
 
 /**
@@ -149,6 +223,25 @@ export const RENAMES: Record<string, string> = {
  */
 const KIT = "src/components/friday/capability";
 const FROM_WORDS: Record<string, { file: string; writes: string }> = {
+  "Create missing": {
+    file: "src/components/friday/folders/FoldersPage.tsx",
+    writes: "`Create ${missing.length} missing`",
+  },
+  "Search name, source, id": {
+    file: "src/components/friday/library/FilesPanel.tsx",
+    writes: 'placeholder: "Search name, source, id"',
+  },
+  newest: { file: "src/components/friday/library/library-view.ts", writes: 'label: "Newest"' },
+  name: { file: "src/components/friday/library/library-view.ts", writes: 'label: "Name"' },
+  size: { file: "src/components/friday/library/library-view.ts", writes: 'label: "Size"' },
+  "Show archived": { file: "src/lib/friday/project-sections.ts", writes: 'label: "Archived"' },
+  "Hiding archived off": { file: "src/lib/friday/project-sections.ts", writes: 'label: "Projects"' },
+  "Select a project": {
+    file: "src/components/friday/projects/ProjectsPage.tsx",
+    writes: "aria-label={`Open ${row.name}`}",
+  },
+  Preferences: { file: "src/lib/friday/project-sections.ts", writes: 'preferences: "Preferences"' },
+  Chat: { file: "src/lib/friday/project-sections.ts", writes: 'chat: "Chat"' },
   "All Plugins": { file: "src/routes/plugins.tsx", writes: 'listTitle: "All Plugins"' },
   "All Skills": { file: "src/routes/skills.tsx", writes: 'listTitle: "All Skills"' },
   "Describe a new plugin FRIDAY should write…": {
@@ -217,6 +310,17 @@ const FROM_WORDS: Record<string, { file: string; writes: string }> = {
     file: `${KIT}/CreatePanel.tsx`,
     writes: "`Describe a new ${words.one} FRIDAY should write…`",
   },
+  Knowledge: { file: "src/lib/friday/brain-sections.ts", writes: 'label: "Knowledge"' },
+  Personality: { file: "src/lib/friday/brain-sections.ts", writes: 'label: "Personality"' },
+  "Search files, chats, tasks, lessons and saved facts": {
+    file: "src/components/friday/memory/MemoriesSection.tsx",
+    writes: 'placeholder: "Search files, chats, tasks, lessons and saved facts"',
+  },
+  "Search and read the web…": {
+    file: "src/components/friday/brain/WebResearchPanel.tsx",
+    writes: '"Search and read the web…"',
+  },
+  all: { file: "src/components/friday/memory/MemoriesSection.tsx", writes: 'all: "All"' },
   "Search tools": { file: `${KIT}/CapabilityPage.tsx`, writes: "`Search ${words.many}`" },
   "Tool permissions": { file: "src/routes/tools.tsx", writes: 'listTitle: "Tool permissions"' },
   "https://github.com/owner/tools-repo": {

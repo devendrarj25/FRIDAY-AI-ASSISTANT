@@ -698,10 +698,56 @@ export function parseRecurrence(text: string): Recurrence | null {
   if (/\b(weekly|every\s+week|har\s+hafta|har\s+hafte)\b/.test(raw)) {
     return { every: "week", weekdays: [1], ...at };
   }
-  if (/\b(daily|every\s*day|everyday|har\s+roz|har\s+din|roz|rozana|nightly)\b/.test(raw)) {
+  if (
+    /\b(daily|every\s*day|everyday|har\s+roz|har\s+din|roz|rozana|nightly)\b|\b(?:every|each|har)\s+(?:morning|evening|night|afternoon|subah|shaam|sham|raat|dopahar)\b/.test(
+      raw,
+    )
+  ) {
     return { every: "day", ...at };
   }
   return null;
+}
+
+const DAY_WORDS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const MONTH_WORDS = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+
+const nth = (day: number): string =>
+  `${day}${day % 100 >= 11 && day % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][day % 10] ?? "th")}`;
+
+/** One rule as the plain English text every schedule field reads back to the same rule ("every monday 08:00"). */
+export function scheduleTextOf(rule: Recurrence): string {
+  const clock = `${String(rule.hour).padStart(2, "0")}:${String(rule.minute).padStart(2, "0")}`;
+  const step = rule.step ?? 1;
+  if (rule.every === "interval") return `every ${rule.minutes ?? 60} minutes`;
+  if (rule.every === "hour") return "every 60 minutes";
+  if (rule.every === "day") return step > 1 ? `every ${step} days ${clock}` : `daily ${clock}`;
+  if (rule.every === "week") {
+    if (step > 1) return `every ${step} weeks ${clock}`;
+    const days = rule.weekdays ?? [1];
+    return days.join() === "1,2,3,4,5"
+      ? `weekdays ${clock}`
+      : `every ${days.map((day) => DAY_WORDS[day]).join(" and ")} ${clock}`;
+  }
+  if (rule.months?.length === 1)
+    return `yearly on ${rule.dayOfMonth ?? 1} ${MONTH_WORDS[rule.months[0]!]} ${clock}`;
+  if (rule.months?.length)
+    return `quarterly${rule.dayOfMonth === 31 ? " on the last day" : ""} ${clock}`;
+  if (rule.lastWorkingDay) return `last working day of the month ${clock}`;
+  if (rule.dayOfMonth === 31) return `last day of the month ${clock}`;
+  return `monthly on the ${nth(rule.dayOfMonth ?? 1)} ${clock}`;
 }
 
 function matchesDay(rule: Recurrence, day: Date): boolean {

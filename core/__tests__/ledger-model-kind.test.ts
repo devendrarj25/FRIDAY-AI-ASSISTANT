@@ -274,6 +274,9 @@ describe("the live wiring", () => {
     expect(read("src/routes/tasks.tsx")).toMatch(
       /taskGraph\.submit\([\s\S]{0,400}promptOrigin: "typed"/,
     );
-    expect(read("src/routes/brain.tsx")).toContain('brain.send(input, { promptOrigin: "typed" })');
+    expect(read("src/components/friday/brain/BrainPage.tsx")).toContain("<AskFridayPanel");
+    expect(read("src/components/friday/AskFridayPanel.tsx")).toMatch(
+      /brain\.send\(shape\(question\), \{[\s\S]{0,120}promptOrigin: "typed"/,
+    );
   });
 });

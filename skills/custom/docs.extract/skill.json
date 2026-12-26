@@ -10,6 +10,7 @@
   "author": "friday-core",
   "enabled": true,
   "permissions": ["fs.read"],
+  "phrases": ["extract the text of {file}", "{file} ka text nikalo", "{file} का टेक्स्ट निकालो"],
   "triggers": [
     "extract document text",
     "extract text from document",

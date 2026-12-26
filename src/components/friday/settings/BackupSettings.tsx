@@ -11,6 +11,12 @@ import { memory, memoryTiers } from "@/lib/friday/self/memory-engine";
 import { useMemory } from "@/lib/friday/self/use-self";
 import { useWorkspaceRootState } from "@/lib/friday/desktop";
 import { useAppVersion } from "@/lib/friday/version";
+import {
+  restoreDeskParts,
+  restoreOwnerParts,
+  saveDeskParts,
+  saveOwnerParts,
+} from "@/lib/friday/owner-backup";
 import { formatOwnerDate, SETTINGS_BACKUP_KIND } from "@/lib/friday/settings-runtime";
 
 export function BackupSettings() {
@@ -123,12 +129,13 @@ export function BackupSettings() {
         <Button
           size="sm"
           variant="outline"
-          onClick={() => {
+          onClick={async () => {
             const payload = {
               kind: SETTINGS_BACKUP_KIND,
               savedAt: Date.now(),
               preferences: JSON.parse(preferences.exportJson()) as unknown,
               memory: JSON.parse(exportMemoryBackup()) as unknown,
+              own: { ...saveOwnerParts(), ...(await saveDeskParts()) },
             };
             const blob = new Blob([JSON.stringify(payload, null, 2)], {
               type: "application/json",
@@ -194,12 +201,13 @@ export function BackupSettings() {
             const file = event.target.files?.[0];
             event.target.value = "";
             if (!file) return;
-            void file.text().then((text) => {
+            void file.text().then(async (text) => {
               try {
                 const parsed = JSON.parse(text) as {
                   kind?: string;
                   preferences?: unknown;
                   memory?: unknown;
+                  own?: unknown;
                 };
                 if (parsed.kind !== SETTINGS_BACKUP_KIND) {
                   toast.error("That file is not a FRIDAY combined backup");
@@ -212,8 +220,15 @@ export function BackupSettings() {
                 if (parsed.memory) {
                   added = importMemoryBackup(JSON.stringify(parsed.memory));
                 }
+                const came = [
+                  ...(added ? [`${added} memory record(s)`] : []),
+                  ...[
+                    ...restoreOwnerParts(parsed.own),
+                    ...(await restoreDeskParts(parsed.own)),
+                  ].map((part) => `${part.count} ${part.one}(s)`),
+                ];
                 toast.success(
-                  added ? `Imported settings and ${added} memory record(s)` : "Imported settings",
+                  came.length ? `Imported settings and ${came.join(", ")}` : "Imported settings",
                 );
               } catch (error) {
                 toast.error(String((error as Error).message ?? error));

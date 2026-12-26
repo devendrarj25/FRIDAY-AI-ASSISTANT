@@ -603,3 +603,32 @@ describe("the manifest", () => {
     expect(spec.budget).toEqual({ steps: 24, minutes: 1, modelCalls: 0 });
   });
 });
+
+describe("a collection given to the agent", () => {
+  it("is asked once with the goal, and its passages reach the plan and the evidence as quoted data", async () => {
+    const prompts: string[] = [];
+    let asked = 0;
+    const context = make(specOf({ instructions: "Answer from the papers." }), {
+      goal: "what is the notice period",
+      trigger: "page",
+      host: {
+        given: async (run) => {
+          asked += 1;
+          expect(run.goal).toBe("what is the notice period");
+          return [{ title: "Contracts: lease.txt", text: "The notice period is two months." }];
+        },
+        model: async (prompt) => {
+          prompts.push(prompt);
+          return prompts.length === 1
+            ? `{"steps":[{"id":"a","use":"${TEXT}","args":{},"after":[]}]}`
+            : '{"ok":true,"missing":[]}';
+        },
+      },
+    });
+    const run = await runAll(context);
+    expect(asked).toBe(1);
+    expect(prompts[0]).toContain("The notice period is two months.");
+    expect(prompts[0]).toContain("Contracts: lease.txt");
+    expect(run.evidence.map((row) => row.title)).toContain("Contracts: lease.txt");
+  });
+});

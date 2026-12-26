@@ -38,7 +38,10 @@
     "{exam} ki taiyari ka plan banao",
     "{exam} परीक्षा का टाइमटेबल बनाओ",
     "सिलेबस का स्टडी प्लान बनाओ",
-    "{exam} की तैयारी का प्लान बनाओ"
+    "{exam} की तैयारी का प्लान बनाओ",
+    "exam {days} din me hai study plan banao",
+    "my exam is in {days} days, make a study plan",
+    "परीक्षा {days} दिन में है पढ़ाई का प्लान बनाओ"
   ],
   "aliases": ["skills/custom/rsn-study-plan", "skills/custom/std-exam-checklist"],
   "replaces": ["skills/custom/rsn-study-plan", "skills/custom/std-exam-checklist"],

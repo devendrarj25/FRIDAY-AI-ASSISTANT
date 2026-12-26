@@ -2,6 +2,7 @@
   "id": "bill-radar",
   "name": "Bill and Renewal Radar",
   "version": "2.0.0",
+  "recommended": true,
   "entry": "index.cjs",
   "api": 2,
   "enabled": true,
@@ -120,7 +121,10 @@
         "what renewals are coming up",
         "is mahine kaun se bill dene hain",
         "कौन से बिल आने वाले हैं",
-        "इस महीने कौन से बिल देने हैं"
+        "इस महीने कौन से बिल देने हैं",
+        "show my bills",
+        "mere bills dikhao",
+        "मेरे बिल दिखाओ"
       ],
       "keywords": ["due bills", "upcoming renewals"]
     },

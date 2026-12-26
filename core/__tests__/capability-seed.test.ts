@@ -28,9 +28,11 @@ describe("preinstalled capability pack", () => {
 
   it("covers every capability tree with unique ids", () => {
     const trees = new Set(essentialPacks().map((p) => p.tree));
-    for (const tree of ["agents", "modules"]) {
-      expect(trees.has(tree as never)).toBe(true);
-    }
+    expect([...trees]).toEqual(["modules"]);
+    // Agents ship built in: a new PC lists none as added by the owner, and the two that were seeded stay on offer.
+    expect(ESSENTIAL_SLUGS.agents).toEqual([]);
+    for (const slug of ["monitor-agent", "learning-agent"])
+      expect(MARKET_PACKS.some((p) => p.tree === "agents" && p.slug === slug)).toBe(true);
     // What the eighteen seeded skills did is in the shipped skills and toolkits; each is still found in the marketplace.
     expect(ESSENTIAL_SLUGS.skills).toEqual([]);
     for (const slug of ["text.summarise", "csv.parse", "web.rss", "files.tree", "memory.digest"])

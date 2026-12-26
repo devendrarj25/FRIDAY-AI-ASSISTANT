@@ -197,7 +197,11 @@
         "{text} kharch hue",
         "खर्चा लिखो {text}",
         "{text} खर्च हुए",
-        "maine {text} kharch kiye"
+        "maine {text} kharch kiye",
+        "{text} ka kharcha likho",
+        "{text} ka kharcha note karo",
+        "{text} का खर्चा लिखो",
+        "मैंने {text} खर्च किए"
       ],
       "private": true
     },
@@ -257,7 +261,11 @@
         "aaj kitna kharch hua",
         "is {period} ka hisab dikhao",
         "इस महीने कितना खर्चा हुआ",
-        "मेरे खर्चे का हिसाब दिखाओ"
+        "मेरे खर्चे का हिसाब दिखाओ",
+        "{period} ka hisab",
+        "mera hisab dikhao",
+        "{period} ka kharcha dikhao",
+        "{period} का हिसाब दिखाओ"
       ],
       "private": true
     },

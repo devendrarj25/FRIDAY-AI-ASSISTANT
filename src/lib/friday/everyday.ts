@@ -157,13 +157,5 @@ export function everydayPlan(text: string, now: number = Date.now()): EverydayPl
       undo: true,
     };
   }
-  if (/\bwhat did you do today|aaj kya kiya\b/i.test(value)) {
-    return {
-      kind: "digest",
-      text: "Today's record is the Tasks digest: done, waiting, undone, and tomorrow.",
-      needsApproval: false,
-      undo: false,
-    };
-  }
   return null;
 }

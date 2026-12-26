@@ -3,6 +3,7 @@
   "name": "pc-health",
   "title": "PC Health",
   "version": "2.0.0",
+  "recommended": true,
   "author": "Devendra Singh Meena",
   "category": "computer",
   "icon": "cpu",

@@ -11,6 +11,7 @@
   "enabled": true,
   "native": true,
   "permissions": ["web.access", "fs.write"],
+  "phrases": ["download the file {url}", "{url} file download karo", "यह फाइल डाउनलोड करो {url}"],
   "triggers": ["download a file", "file download karo"],
   "description": "Fetches one file from an https address you give and saves it in the downloads folder of your FRIDAY workspace. It asks first, never opens what it saved, and never replaces a file that is there."
 }

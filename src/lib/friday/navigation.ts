@@ -17,6 +17,7 @@ import {
   Boxes,
   Brain,
   Briefcase,
+  CalendarClock,
   Cpu,
   Database,
   FlaskConical,
@@ -55,6 +56,7 @@ export const NAV_GROUPS: { group: string; items: NavItem[] }[] = [
       { to: "/brain", label: "Brain", icon: Brain },
       { to: "/memory", label: "Memory", icon: Database },
       { to: "/library", label: "Library", icon: Library },
+      { to: "/models", label: "Models", icon: Boxes },
       { to: "/self-management", label: "Self-Management", icon: ShieldCheck },
       { to: "/status", label: "FRIDAY Status", icon: Gauge },
       { to: "/system", label: "Hardware", icon: Cpu },
@@ -63,20 +65,20 @@ export const NAV_GROUPS: { group: string; items: NavItem[] }[] = [
   {
     group: "Capabilities",
     items: [
+      { to: "/agents", label: "Agents", icon: Users },
       { to: "/skills", label: "Skills", icon: Sparkles },
+      { to: "/tools", label: "Tools", icon: Wrench },
       { to: "/plugins", label: "Plugins", icon: Plug },
       { to: "/modules", label: "Modules", icon: Blocks },
-      { to: "/agents", label: "Agents", icon: Users },
       { to: "/workflows", label: "Workflows", icon: Workflow },
-      { to: "/models", label: "Models", icon: Boxes },
-      { to: "/tools", label: "Tools", icon: Wrench },
+      { to: "/automations", label: "Automations", icon: CalendarClock },
+      { to: "/connectors", label: "Connectors & MCP", icon: Link2 },
     ],
   },
   {
     group: "Connectivity",
     items: [
       { to: "/browser", label: "FRIDAY Browser", icon: Globe },
-      { to: "/connectors", label: "Connectors", icon: Link2 },
       { to: "/devices", label: "Devices", icon: Smartphone },
       { to: "/n8n", label: "n8n Automation", icon: Zap },
     ],
@@ -113,6 +115,9 @@ export function navLabel(to: string): string {
   return ALL_NAV_ITEMS.find((item) => item.to === to)?.label ?? to;
 }
 
+/** Names a page had before: a landing page stored by its old name still opens. */
+const OLD_LABELS: Record<string, LandingPath> = { Connectors: "/connectors" };
+
 export function resolveLandingPath(value: string | undefined | null): LandingPath {
   const raw = (value ?? "").trim();
   if (!raw) return "/";
@@ -121,7 +126,7 @@ export function resolveLandingPath(value: string | undefined | null): LandingPat
   if (byPath) return byPath.to;
   const byLabel = ALL_NAV_ITEMS.find((item) => item.label === raw);
   if (byLabel) return byLabel.to;
-  return "/";
+  return OLD_LABELS[raw] ?? "/";
 }
 
 export function landingDestinations(): { to: LandingPath; label: string }[] {

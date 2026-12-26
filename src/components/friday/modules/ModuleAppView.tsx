@@ -164,11 +164,11 @@ function Result({ open, title, page }: { open: OpenModule; title: string; page: 
 }
 
 export function ModuleAppView({ row, page }: { row: CapabilityView; page: ModulesPage }) {
-  const open = useModuleApp(row.id, page.runsVersion, page.runsChanged);
+  const on = row.actions.some((action) => action.enabled);
+  const open = useModuleApp(row.id, page.runsVersion, page.runsChanged, on);
   const [chosen, setChosen] = useState("");
   const listed = page.extra.listing.get(row.id);
   const title = open.app?.title || page.extra.nameOf(row.id);
-  const on = row.actions.some((action) => action.enabled);
   const busy = page.switches.busyIds.has(row.id);
   const head = useRef<HTMLHeadingElement | null>(null);
   useEffect(() => head.current?.focus({ preventScroll: true }), []);

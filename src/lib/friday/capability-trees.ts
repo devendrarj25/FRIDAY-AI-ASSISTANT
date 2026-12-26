@@ -83,6 +83,12 @@ export interface CapabilityItem {
   identicalCopy?: { origin: "workspace"; path: string };
   /** Who put a workspace item there; missing reads as `user`. */
   provenance?: CapabilityProvenance | null;
+  /** Works for other items and stands on no list; asked for by its id it still answers. */
+  hidden?: boolean;
+  /** Plugins only: how the owner asks for its tools. */
+  toolPhrases?: string[];
+  /** Shipped items only: what FRIDAY advises to turn on first. */
+  recommended?: boolean;
   /** Tools only: the actions of a toolkit (manifest v2; a v1 pack lists one action `run`). */
   actions?: ToolActionInfo[];
   /** Tools only: legacy ids that resolve to one action of this toolkit. */
@@ -363,7 +369,7 @@ export function normalizeToolAction(raw: unknown, key = "", toolkitEnabled = tru
     requires: normalizeToolRequires(item["requires"]),
     private: item["private"] === true,
     network: item["network"] === true,
-    phrases: asStrings(item["phrases"]).slice(0, 8),
+    phrases: asStrings(item["phrases"]).slice(0, 16),
     limits: normalizeToolLimits(item["limits"]),
     secretParams: asStrings(item["secretParams"]).slice(0, 8),
   };

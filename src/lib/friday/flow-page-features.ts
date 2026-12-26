@@ -17,6 +17,7 @@ export const FLOW_PAGE_FEATURES: Record<string, string> = {
   "/plugins": "plugins",
   "/connectors": "connectors",
   "/workflows": "workflows",
+  "/automations": "workflows",
   "/workflow-visual": "workflows",
   "/n8n": "n8n",
   "/brain": "brain",

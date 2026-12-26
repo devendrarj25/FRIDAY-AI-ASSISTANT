@@ -3,7 +3,7 @@
  * the kind of a skill, its method, how well it does, and what FRIDAY learned by herself.
  */
 import { createFileRoute } from "@tanstack/react-router";
-import { GraduationCap, Puzzle } from "lucide-react";
+import { GraduationCap, MessageSquareQuote, Puzzle } from "lucide-react";
 import { CapabilityPage } from "@/components/friday/capability/CapabilityPage";
 import { wordsOf, type CapabilityConfig } from "@/components/friday/capability/capability-config";
 import { StatusPill } from "@/components/friday/ui";
@@ -12,6 +12,7 @@ import { HabitsPanel } from "@/components/friday/skills/HabitsPanel";
 import { LearnedSkills } from "@/components/friday/skills/LearnedSkills";
 import { MasteryPanel } from "@/components/friday/skills/MasteryPanel";
 import { PasteSkill } from "@/components/friday/skills/PasteSkill";
+import { PromptsPanel } from "@/components/friday/skills/PromptsPanel";
 import { SkillMethod } from "@/components/friday/skills/SkillMethod";
 import { SkillOverview } from "@/components/friday/skills/SkillOverview";
 import { SkillTestBox } from "@/components/friday/skills/SkillTestBox";
@@ -123,6 +124,10 @@ const config: CapabilityConfig<SkillsLive> = {
     ],
   },
   sections: {
+    prompts: {
+      icon: MessageSquareQuote,
+      render: (page) => <PromptsPanel page={page} />,
+    },
     learning: {
       icon: GraduationCap,
       badge: ({ extra }) => {

@@ -41,6 +41,10 @@ const PARTS: [from: string, to: string][] = [
     'ipcMain.handle("capabilities:install-agent-zip"',
   ],
   ["const pluginServices = {", "// ---- Tool permission gate ---"],
+  // The Library and its collections.
+  ['ipcMain.handle("library:list"', "const COLLECTION_FILES = "],
+  ['ipcMain.handle("collections:list"', 'ipcMain.handle("collections:pick"'],
+  ['ipcMain.handle("collections:export"', 'ipcMain.handle("projects:pick-folder"'],
   // Skills, tools and the life cycle of every kind, workflows, agents and modules: one stretch of main.cjs.
   ['ipcMain.handle("skills:list"', "// ---- Sandbox ---"],
 ];
@@ -74,6 +78,8 @@ export type OwnerDesktop = {
   answer: (dialog: Dialog) => number | Promise<number>;
   /** What the open and save dialogs return. */
   pick: string | null;
+  /** What the owner copied last. */
+  copied: string;
   /** The internet: a body for an address, or nothing when this PC cannot reach it. */
   web: (url: string) => unknown;
   webCalls: string[];
@@ -121,6 +127,7 @@ export function openDesktop(workspace: string): OwnerDesktop {
     dialogs: [],
     answer: () => 1,
     pick: null,
+    copied: "",
     web: () => undefined,
     webCalls: [],
     asked: [],
@@ -235,6 +242,11 @@ export function openDesktop(workspace: string): OwnerDesktop {
 
   const electron = {
     net: { isOnline: () => true },
+    clipboard: {
+      // As in Electron: both answer with a promise.
+      readText: async () => desk.copied,
+      writeText: async (text: string) => void (desk.copied = text),
+    },
     powerSaveBlocker: { start: () => 1, stop: () => undefined, isStarted: () => false },
     Notification: { isSupported: () => false },
   };
@@ -322,6 +334,8 @@ export function openDesktop(workspace: string): OwnerDesktop {
     toolCatalogRefreshTimer: null,
     toolCatalogHealthSource: null,
     toolSync: {},
+    fridayLibrary: require_("./library.cjs"),
+    loadNamed: (_name: string, load: () => unknown) => load(),
     stopCapabilityWatch: null,
     startupTasks: { register: () => undefined },
     readinessTrace: { backgroundWorkAllowed: () => false },

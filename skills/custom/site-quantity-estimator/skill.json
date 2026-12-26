@@ -258,7 +258,11 @@
     "tiles needed for {area}",
     "{area} me kitni tiles lagegi",
     "{height} की सीढ़ी में कितने स्टेप होंगे",
-    "how many steps for a staircase of {height}"
+    "how many steps for a staircase of {height}",
+    "steel weight of {size} bars",
+    "{size} sariya ka weight kitna",
+    "{size} सरिया का वजन कितना",
+    "how much cement for {area} plaster"
   ],
   "triggers": [
     "concrete volume",

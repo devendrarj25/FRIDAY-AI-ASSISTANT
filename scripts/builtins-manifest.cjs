@@ -103,6 +103,8 @@ const USER_STATE_ITEMS = {
 
 /** Items an older starter kit seeded that the current one no longer does: still the owner's, still never shipped. */
 const RETIRED_SEED_ITEMS = {
+  agents: USER_STATE_ITEMS.agents,
+  skills: USER_STATE_ITEMS.skills,
   tools: USER_STATE_ITEMS.tools,
   plugins: USER_STATE_ITEMS.plugins.filter((item) => item !== "data"),
   modules: ["ai/prompt-library", "ai/rag-index", "ai/speech-notes"],

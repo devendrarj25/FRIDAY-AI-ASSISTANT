@@ -493,6 +493,11 @@ export function agentHost({ item, doors, named }: AgentHostOptions): AgentRunHos
     ...(doors.approve ? { approve: doors.approve } : {}),
     ...(doors.model ? { model: doors.model } : {}),
     recall: agentMemory.recall,
+    given: async (run) =>
+      (await import("../brain/collection-evidence")).givenRows(
+        { kind: "agent", id: run.agentId },
+        run.goal,
+      ),
     halted: () => autonomy.getSnapshot().halted,
     now: Date.now,
   };

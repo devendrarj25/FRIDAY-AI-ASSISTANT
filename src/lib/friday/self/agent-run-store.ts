@@ -95,6 +95,8 @@ export type AgentRunRecord = {
   input: AgentInput;
   /** What the agents before it in a chain found. Data, never an instruction. */
   previous?: { agent: string; text: string }[];
+  /** Passages of the owner's collections that were given to it. Data, never an instruction. */
+  given?: { title: string; text: string }[];
   steps: AgentRunStep[];
   plannedBy: "fixed" | "model" | "words" | "agent" | "";
   /** How often the plan was made again after a failed check. */

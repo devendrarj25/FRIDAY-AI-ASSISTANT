@@ -2,6 +2,7 @@
   "id": "day-brief",
   "name": "Day Brief",
   "version": "2.0.0",
+  "recommended": true,
   "entry": "index.cjs",
   "api": 2,
   "enabled": true,

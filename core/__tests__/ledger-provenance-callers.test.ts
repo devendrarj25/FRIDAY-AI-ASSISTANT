@@ -324,8 +324,11 @@ describe("the live wiring", () => {
   });
 
   it("the Brain page and the Tasks queue mark owner-typed text; app-composed senders stay unmarked", () => {
-    expect(read("src/routes/brain.tsx")).toContain('brain.send(input, { promptOrigin: "typed" })');
-    expect(read("src/routes/tasks.tsx")).toMatch(
+    expect(read("src/components/friday/brain/BrainPage.tsx")).toContain("<AskFridayPanel");
+    expect(read("src/components/friday/AskFridayPanel.tsx")).toMatch(
+      /brain\.send\(shape\(question\), \{[\s\S]{0,120}promptOrigin: "typed"/,
+    );
+    expect(read("src/components/friday/tasks/QueueSection.tsx")).toMatch(
       /taskGraph\.submit\([\s\S]{0,400}promptOrigin: "typed"/,
     );
     expect(read("src/lib/friday/character/link.ts")).not.toContain("promptOrigin");

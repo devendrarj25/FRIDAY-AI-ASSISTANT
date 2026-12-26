@@ -194,7 +194,7 @@ describe("one manager, five more kinds", () => {
   it("lists every kind in its own words, on and off", async () => {
     const skills = (await ask("what skills do you have"))!;
     expect(skills.tree).toBe("skills");
-    expect(skills.text).toContain("4 skills: 2 on, 2 off. 3 ship with FRIDAY, 1 were added.");
+    expect(skills.text).toContain("4 skills: 2 on, 2 off. 3 ship with FRIDAY, 1 was added.");
     expect(skills.text).toContain("Web research (off)");
     expect((await ask("aapke agents kya hain"))!.text).toContain("Downloads cleanup (off)");
     expect((await ask("सभी मॉड्यूल दिखाओ"))!.text).toContain("Disk usage");
@@ -318,9 +318,12 @@ describe("one manager, five more kinds", () => {
     expect((await ask("stop all agents"))!.text).toBe(
       "No agent is running, so there was nothing to stop.",
     );
-    expect((await ask("schedule the math desk agent every monday"))!.chips?.[0]?.prompt).toBe(
-      "create a workflow that runs the Math desk agent every monday",
+    // An agent has a time of its own too, after the same yes.
+    expect((await ask("schedule the math desk agent every monday"))!.ok).toBe(true);
+    expect(calls.filter((call) => call.what === "schedule").at(-1)!.with).toBe(
+      "agents/system/math-desk|every monday",
     );
+    expect(gates.at(-1)!.title).toBe("Schedule agent - Math desk");
   });
 
   it("why did it fail, history and failures come from the one run log, for one kind only", async () => {

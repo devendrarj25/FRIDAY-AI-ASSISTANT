@@ -356,6 +356,41 @@ describe("Modules: the apps", () => {
     await view.unmount();
   });
 
+  it("starts with its own report when it has one, once and without a message, and not while it is off", async () => {
+    const act = { ...manifest.actions["look"], params: { type: "object", properties: {} } };
+    const withHome = {
+      moduleReport: vi.fn(async () => ({
+        ok: true,
+        id: ID,
+        title: manifest.title,
+        enabled,
+        home: { action: "look", view: "t" },
+        actions: [act],
+        views: [],
+        data: {},
+      })),
+    };
+    const view = await open({ section: "apps", item: ID }, withHome);
+    await until(() => calls["invokeModulePack"]!.mock.calls.length === 1);
+    expect(calls["invokeModulePack"]).toHaveBeenCalledWith(
+      ID,
+      { action: "look", args: {} },
+      { trigger: "page" },
+    );
+    await until(() => !(panel().textContent ?? "").includes("The report shows here"));
+    await settle(10);
+    expect(calls["invokeModulePack"]).toHaveBeenCalledTimes(1);
+    expect(body()).not.toContain("Show bills: ready.");
+    await view.unmount();
+
+    enabled = false;
+    const off = await open({ section: "apps", item: ID }, withHome);
+    await until(() => Boolean(button("Turn on", panel())));
+    await settle(10);
+    expect(calls["invokeModulePack"]).not.toHaveBeenCalled();
+    await off.unmount();
+  });
+
   it("looks first, then does it with exactly the values that were looked at", async () => {
     const view = await openApp();
     const submit = () => panel().querySelector<HTMLButtonElement>('form button[type="submit"]')!;

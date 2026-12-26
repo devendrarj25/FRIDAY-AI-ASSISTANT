@@ -16,6 +16,12 @@ export const FLOW_REGISTRY = {
       exempt: false,
     },
     {
+      path: "/automations",
+      feature: "workflows",
+      file: "src/routes/automations.tsx",
+      exempt: false,
+    },
+    {
       path: "/brain",
       feature: "brain",
       file: "src/routes/brain.tsx",
@@ -889,6 +895,50 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "collections:change",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:export",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:import",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:load-file",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:open",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:pick",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:refresh",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:save-file",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:search",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "collections:suggest",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "comfyui:run",
       file: "electron/main.cjs",
     },
@@ -945,6 +995,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "connectors:channels",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "connectors:connect",
       file: "electron/main.cjs",
     },
@@ -962,6 +1016,14 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "connectors:mcp-exposure",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-extra-read",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-extras",
       file: "electron/main.cjs",
     },
     {
@@ -985,6 +1047,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "connectors:mcp-tools",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:mcp-tools-set",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "connectors:oauth-start",
       file: "electron/main.cjs",
     },
@@ -994,6 +1064,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "connectors:phone-send",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "connectors:unattended",
       file: "electron/main.cjs",
     },
     {
@@ -1877,6 +1951,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "packs:list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "packs:run",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "permissions:clear-not-now",
       file: "electron/main.cjs",
     },
@@ -2029,6 +2111,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "prompts:list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "prompts:run",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "providers:access",
       file: "electron/main.cjs",
     },
@@ -2070,6 +2160,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "reminders:pull",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "reminders:settle",
       file: "electron/main.cjs",
     },
     {
@@ -6526,6 +6620,12 @@ export const FLOW_REGISTRY = {
       file: "tools/knowledge/books-shows/tool.json",
     },
     {
+      id: "tools/knowledge/collections/tool",
+      kind: "tool",
+      name: "Collections",
+      file: "tools/knowledge/collections/tool.json",
+    },
+    {
       id: "tools/knowledge/food-facts/tool",
       kind: "tool",
       name: "Food Facts",
@@ -6686,6 +6786,12 @@ export const FLOW_REGISTRY = {
       kind: "tool",
       name: "Snippets & Quick Links",
       file: "tools/productivity/snippets/tool.json",
+    },
+    {
+      id: "tools/productivity/task-planner/lib/ready-lists",
+      kind: "tool",
+      name: "ready-lists",
+      file: "tools/productivity/task-planner/lib/ready-lists.json",
     },
     {
       id: "tools/productivity/task-planner/tool",
@@ -7298,20 +7404,20 @@ export const FLOW_REGISTRY = {
   ],
   counts: {
     routes: {
-      mapped: 31,
-      total: 31,
+      mapped: 32,
+      total: 32,
     },
     options: {
       mapped: 205,
       total: 205,
     },
     capabilities: {
-      mapped: 611,
-      total: 611,
+      mapped: 613,
+      total: 613,
     },
     ipc: {
-      mapped: 649,
-      total: 649,
+      mapped: 671,
+      total: 671,
     },
     kernel: {
       mapped: 14,

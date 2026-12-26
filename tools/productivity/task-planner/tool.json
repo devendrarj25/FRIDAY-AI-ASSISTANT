@@ -1,10 +1,10 @@
 {
   "schema": 2,
   "name": "Tasks & Day Planner",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "productivity",
-  "summary": "Your to-do list: add, finish, change, plan the day, review the week, split a goal, export to a calendar.",
-  "description": "The to-do list FRIDAY already keeps (the To-do panel), as tools. Add a task in plain words with a time, priority, list and length; finish, reopen, change or remove one by its words; get a time-blocked proposal for a day around your events; review what was done, what slipped and what is coming; split a goal into draft steps with FRIDAY's own brain; and save tasks as an .ics file. Changes ask first; plans and reviews change nothing.",
+  "summary": "Your to-do list: add, repeat, finish, move, change, tick steps, ready lists, plan the day, review the week, split a goal, export to a calendar.",
+  "description": "The to-do list FRIDAY already keeps (the To-do tab of the Tasks page), as tools. Add a task in plain words with a time, a repeat, a priority, a list, a project and a length; finish, reopen, change or remove one by its words; move everything overdue at once; tick its steps; start a ready list (GST and tax, home bills, tender, salary, travel, renewals); get a time-blocked proposal for a day around your events; review what was done, what slipped and what is coming; split a goal into draft steps with FRIDAY's own brain; and save tasks as an .ics file. Changes ask first; plans and reviews change nothing.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["fs.write"],
@@ -49,16 +49,34 @@
     "out",
     "kind",
     "includeDone",
-    "overwrite"
+    "overwrite",
+    "project",
+    "waitingOn",
+    "repeat",
+    "noRepeat",
+    "overdue",
+    "to",
+    "step",
+    "done",
+    "add",
+    "name"
   ],
   "approvalPrompt": "FRIDAY wants to use the Tasks & Day Planner toolkit. Allow this?",
   "actions": {
     "list_tasks": {
-      "summary": "List tasks: open, for today, overdue, this week, finished or all",
+      "summary": "List tasks: open, for today, overdue, this week, waiting for somebody, without a date, finished or all",
       "risk": "safe",
       "default": "on",
       "sensitive": false,
-      "keywords": ["my tasks", "to-do list", "overdue tasks", "kaam ki list", "pending tasks"],
+      "keywords": [
+        "my tasks",
+        "to-do list",
+        "overdue tasks",
+        "kaam ki list",
+        "pending tasks",
+        "waiting for others",
+        "tasks without a date"
+      ],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -68,7 +86,7 @@
         "properties": {
           "filter": {
             "type": "string",
-            "enum": ["open", "today", "overdue", "week", "done", "all"],
+            "enum": ["open", "today", "overdue", "week", "waiting", "undated", "done", "all"],
             "description": "Which tasks."
           },
           "list": {
@@ -91,6 +109,11 @@
             "description": "Most rows.",
             "minimum": 1,
             "maximum": 200
+          },
+          "project": {
+            "type": "string",
+            "description": "Only tasks of this project.",
+            "maxLength": 80
           }
         }
       },
@@ -110,7 +133,7 @@
       ]
     },
     "add_task": {
-      "summary": "Add a task to the to-do list, with its time, priority and list",
+      "summary": "Add a task to the to-do list, with its time, repeat, priority, list and project",
       "risk": "write",
       "default": "ask",
       "sensitive": false,
@@ -124,7 +147,7 @@
         "properties": {
           "text": {
             "type": "string",
-            "description": "The task in plain words; a time, “urgent”, “#home” or “takes 30 min” inside it are read.",
+            "description": "The task in plain words; a time, “every monday”, “urgent”, “#home”, “+Project”, “@Ravi” or “takes 30 min” inside it are read.",
             "maxLength": 400
           },
           "dueAt": {
@@ -160,6 +183,21 @@
               "type": "string",
               "maxLength": 200
             }
+          },
+          "project": {
+            "type": "string",
+            "description": "The project it belongs to.",
+            "maxLength": 80
+          },
+          "waitingOn": {
+            "type": "string",
+            "description": "Who it waits for, when it is not the owner's own turn.",
+            "maxLength": 80
+          },
+          "repeat": {
+            "type": "string",
+            "description": "How it comes back: every day, every monday 9 am, every month on the 5th, every year on 1 april.",
+            "maxLength": 120
           }
         }
       },
@@ -244,7 +282,7 @@
       ]
     },
     "edit": {
-      "summary": "Change a task's title, due time, priority, list, length or note",
+      "summary": "Change a task's title, due time, repeat, priority, list, project, length, note or who it waits for",
       "risk": "write",
       "default": "ask",
       "sensitive": false,
@@ -295,6 +333,25 @@
             "type": "string",
             "description": "A note kept with the task.",
             "maxLength": 1000
+          },
+          "project": {
+            "type": "string",
+            "description": "The project it belongs to.",
+            "maxLength": 80
+          },
+          "waitingOn": {
+            "type": "string",
+            "description": "Who it waits for, when it is not the owner's own turn.",
+            "maxLength": 80
+          },
+          "repeat": {
+            "type": "string",
+            "description": "How it comes back: every day, every monday 9 am, every month on the 5th, every year on 1 april.",
+            "maxLength": 120
+          },
+          "noRepeat": {
+            "type": "boolean",
+            "description": "Stop it from coming back."
           }
         }
       },
@@ -310,6 +367,152 @@
         "{task} task ko {dueAt} par karo",
         "{task} task ki priority {priority} karo",
         "टास्क {task} को {dueAt} पर करो"
+      ]
+    },
+    "postpone": {
+      "summary": "Move a task, or everything overdue, to another time",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["postpone task", "snooze task", "move overdue", "kaam aage karo"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task: words of its title, or its id from list_tasks.",
+            "maxLength": 200
+          },
+          "overdue": {
+            "type": "boolean",
+            "description": "Move everything that is overdue."
+          },
+          "to": {
+            "type": "string",
+            "description": "When: tomorrow, monday 11 am, kal 5 baje. Tomorrow when it is left out.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "task": "send the invoice",
+        "to": "tomorrow 11 am"
+      },
+      "approvalPrompt": "FRIDAY wants to MOVE “{task}” to {to}. Allow this?",
+      "phrases": [
+        "postpone the task {task} to {to}",
+        "move the task {task} to {to}",
+        "{task} task {to} pe daal do",
+        "{task} wala task aage badhao",
+        "move all overdue tasks to tomorrow",
+        "saare overdue task kal pe daal do",
+        "टास्क {task} को {to} पर डालो"
+      ]
+    },
+    "step": {
+      "summary": "Tick or add one step inside a task",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["task step", "subtask", "checklist step"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task", "step"],
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "The task: words of its title, or its id from list_tasks.",
+            "maxLength": 200
+          },
+          "step": {
+            "type": "string",
+            "description": "The step: words of its title.",
+            "maxLength": 200
+          },
+          "done": {
+            "type": "boolean",
+            "description": "False unticks it."
+          },
+          "add": {
+            "type": "boolean",
+            "description": "Add the step when the task has none like it."
+          }
+        }
+      },
+      "example": {
+        "task": "send the invoice",
+        "step": "check the amount"
+      },
+      "approvalPrompt": "FRIDAY wants to change the step “{step}” of “{task}”. Allow this?",
+      "phrases": [
+        "tick the step {step} of the task {task}",
+        "add the step {step} to the task {task}",
+        "{task} task me step {step} jodo",
+        "{task} task ka step {step} ho gaya",
+        "टास्क {task} में स्टेप {step} जोड़ो"
+      ]
+    },
+    "ready_lists": {
+      "summary": "Show the ready lists: GST and tax, home bills, tender, salary, travel, renewals and more",
+      "risk": "safe",
+      "default": "on",
+      "sensitive": false,
+      "keywords": ["task templates", "ready list", "checklist", "taiyar list"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": null,
+      "phrases": [
+        "show the ready task lists",
+        "what task templates do you have",
+        "taiyar task list dikhao",
+        "task templates dikhao",
+        "तैयार टास्क लिस्ट दिखाओ"
+      ]
+    },
+    "start_list": {
+      "summary": "Put a ready list on the to-do list, with its dates and repeats",
+      "risk": "write",
+      "default": "ask",
+      "sensitive": false,
+      "keywords": ["use task template", "start checklist", "ready list lagao"],
+      "kernelTool": null,
+      "mirrors": [],
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The ready list, by its name or subject: gst, home bills, tender, salary, travel.",
+            "maxLength": 100
+          }
+        }
+      },
+      "example": {
+        "name": "home-bills"
+      },
+      "approvalPrompt": "FRIDAY wants to ADD the ready list “{name}” to your to-do list. Allow this?",
+      "phrases": [
+        "add the ready list {name} to my tasks",
+        "start the {name} task template",
+        "use the {name} checklist for my tasks",
+        "{name} wali taiyar list task me daalo",
+        "{name} की तैयार लिस्ट टास्क में डालो"
       ]
     },
     "remove": {

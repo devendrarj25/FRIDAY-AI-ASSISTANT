@@ -46,7 +46,9 @@
     "{amount} rupaye shabdon me likho",
     "{amount} पर {rate}% जीएसटी लगाओ",
     "इस इनवॉइस का जीएसटी के साथ टोटल निकालो",
-    "{amount} रुपये शब्दों में लिखो"
+    "{amount} रुपये शब्दों में लिखो",
+    "convert {amount} to words",
+    "{amount} ko shabdon me likho"
   ],
   "params": {
     "type": "object",

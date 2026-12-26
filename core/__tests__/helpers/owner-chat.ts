@@ -54,12 +54,16 @@ export async function openChat(name: string) {
   const governance = (await import("../../../src/lib/friday/self/governance"))
     .governance as unknown as Governance;
   brain.subscribe(() => undefined);
+  // The window answers the toolkits that ask for his tasks and books, as src/routes/__root.tsx does.
+  const { attachDeskServices } = await import("../../../src/lib/friday/desk-bridge");
+  const detach = attachDeskServices(desk.friday);
   await vi.waitFor(() => expect(brain.state.messages.length).toBeGreaterThan(0), WAIT);
 
   const last = () => brain.state.messages[brain.state.messages.length - 1]!;
   const items = async () =>
     (await desk.friday.listCapabilities()).items as {
       id: string;
+      tree: string;
       name: string;
       enabled: boolean;
       origin: string;
@@ -107,6 +111,7 @@ export async function openChat(name: string) {
     until: (check: () => void | Promise<void>) => vi.waitFor(check, WAIT),
     close() {
       brain.stop("all");
+      detach();
       desk.close();
       vi.restoreAllMocks();
       removeTemp(workspace);

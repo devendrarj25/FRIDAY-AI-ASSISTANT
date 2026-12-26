@@ -385,9 +385,8 @@ function mergeRequires(toolkit, action) {
   return { ...(toolkit || {}), ...(action || {}) };
 }
 
-/** Up to 8 example phrasings of an action (English, Hinglish, Devanagari), for the router and "Ask FRIDAY". */
-/** Example sentences, each once. An action needs a few; an item with one door carries those of three languages. */
-function normalizePhrases(raw, max = 8) {
+/** Example sentences for the router and "Ask FRIDAY", each once. An action needs a few; an item with one door carries those of three languages. */
+function normalizePhrases(raw, max = 16) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   for (const entry of raw) {
@@ -714,7 +713,7 @@ function normalize(
   // A module is an app with a title of its own; its `name` is often only the folder's.
   const name =
     tree === "modules" && m.title && /^[a-z0-9._-]+$/.test(plainName) ? String(m.title) : plainName;
-  const said = saidByManifest(tree, m, state.missingDependencies);
+  const said = saidByManifest(tree, m, state.missingDependencies, origin);
   // What came from outside may have other names of its own, never the id of something else.
   if (
     origin === "workspace" &&
@@ -849,11 +848,15 @@ function programHere(name) {
   return here;
 }
 
+/** The tools of a plugin manifest, whether it lists them or names them. */
+const partsOf = (value) =>
+  (Array.isArray(value) ? value : isPlain(value) ? Object.values(value) : []).filter(isPlain);
+
 /**
  * The words every kind of item is found by, as its manifest says them: other names (`aliases`; a tool keeps its own map),
  * example phrases, trigger words, and what it needs that is not here (`needs`).
  */
-function saidByManifest(tree, m, missing) {
+function saidByManifest(tree, m, missing, origin) {
   const programs = [
     ...words(m.requiresTools),
     ...(isPlain(m.requires)
@@ -869,10 +872,23 @@ function saidByManifest(tree, m, missing) {
           aliases: words(isPlain(m.aliases) ? Object.keys(m.aliases) : m.aliases, 200),
           ...(m.replaces ? { replaces: words(m.replaces, 200) } : {}),
         }),
-    phrases: normalizePhrases(m.phrases, tree === "tools" ? 8 : 60),
+    phrases: normalizePhrases(m.phrases, tree === "tools" ? 16 : 60),
+    // A plugin is asked for by the sentences of its tools. Those run as tools while it is on; while it is off it is found
+    // by them, and offered.
+    ...(tree === "plugins"
+      ? {
+          toolPhrases: normalizePhrases(
+            partsOf(m.tools).flatMap((part) => part.phrases || []),
+            120,
+          ),
+        }
+      : {}),
     // Works for other items and is no entry of its own on a page.
     ...(m.hidden === true ? { hidden: true } : {}),
-    triggers: words(m.triggers, 80),
+    // FRIDAY's own advice of what to turn on first; a pack somebody else made cannot recommend itself.
+    ...(m.recommended === true && origin === "app" ? { recommended: true } : {}),
+    // Trigger words of the other kinds; what starts a workflow (a time, an event) is read by workflow-model.cjs above.
+    ...(tree === "workflows" ? {} : { triggers: words(m.triggers, 80) }),
     needs: [...missing, ...programs.filter((name) => BIN_NAME.test(name) && !programHere(name))],
   };
 }
@@ -1578,7 +1594,9 @@ function* refreshSteps(final, workspaceRoot) {
     };
   }
   const counts = {};
+  // One that only works for the others is on no page, so it is in no count.
   for (const item of items) {
+    if (item.hidden) continue;
     counts[item.tree] = counts[item.tree] || { total: 0, enabled: 0 };
     counts[item.tree].total += 1;
     if (item.enabled) counts[item.tree].enabled += 1;

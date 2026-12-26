@@ -98,6 +98,60 @@ afterAll(() => {
   for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+describe("what the to-do list gained", () => {
+  const PLAN = "productivity/task-planner";
+  const task = (title: string) =>
+    personalDesk.getSnapshot().tasks.find((one) => one.title === title)!;
+
+  it("a line keeps its repeat, project and person, and finishing opens the next one", async () => {
+    const made = await call(PLAN, "add_task", {
+      text: "har somvar subah 8 baje report bhejna +Office @Ravi",
+    });
+    expect(made).toMatchObject({ ok: true });
+    expect(made["answer"]).toMatch(/every Monday/);
+    expect(task("report bhejna")).toMatchObject({
+      project: "Office",
+      waitingOn: "Ravi",
+      repeat: { every: "week", weekdays: [1], hour: 8 },
+    });
+    expect(await call(PLAN, "list_tasks", { filter: "waiting" })).toMatchObject({ count: 1 });
+    expect(await call(PLAN, "list_tasks", { project: "office" })).toMatchObject({ count: 1 });
+    await call(PLAN, "complete", { task: "report" });
+    expect(personalDesk.list()).toHaveLength(1);
+    await call(PLAN, "edit", { task: "report", noRepeat: true });
+    expect(personalDesk.list()[0]!.repeat).toBeNull();
+    expect(await call(PLAN, "edit", { task: "report", repeat: "now and then" })).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/every monday/),
+    });
+  });
+
+  it("moves one or everything overdue, and ticks or adds a step", async () => {
+    personalDesk.add("a", NOW - 1000);
+    personalDesk.add("b", NOW - 2000);
+    personalDesk.add("c", NOW + 1000);
+    expect(await call(PLAN, "postpone", { overdue: true, to: "2031-01-05 11:00" })).toMatchObject({
+      ok: true,
+      moved: [{ title: expect.any(String) }, { title: expect.any(String) }],
+    });
+    expect(task("c").dueAt).toBe(NOW + 1000);
+    expect(task("a").dueAt).toBe(new Date(2031, 0, 5, 11, 0).getTime());
+    expect(await call(PLAN, "postpone", {})).toMatchObject({ ok: false });
+    expect(await call(PLAN, "step", { task: "c", step: "call" })).toMatchObject({ ok: false });
+    await call(PLAN, "step", { task: "c", step: "call", add: true });
+    expect((await call(PLAN, "step", { task: "c", step: "call" }))["answer"]).toMatch(/1 of 1/);
+  });
+
+  it("a ready list lands once, by a word for it in any language; an unclear name asks", async () => {
+    expect((await call(PLAN, "ready_lists"))["lists"].length).toBeGreaterThanOrEqual(12);
+    const first = await call(PLAN, "start_list", { name: "घर के बिल" });
+    expect(first).toMatchObject({ ok: true, added: 6 });
+    expect(personalDesk.list().every((one) => one.repeat && one.dueAt! > NOW)).toBe(true);
+    expect(await call(PLAN, "start_list", { name: "home-bills" })).toMatchObject({ added: 0 });
+    expect(await call(PLAN, "start_list", { name: "zebra" })).toMatchObject({ ok: false });
+  });
+});
+
 describe("the five manifests", () => {
   it("dispatch exactly what they declare, and answer the example of every action", async () => {
     for (const id of IDS) {

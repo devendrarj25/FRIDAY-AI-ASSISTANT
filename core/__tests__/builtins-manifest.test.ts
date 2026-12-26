@@ -253,12 +253,15 @@ describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
     const retired = Object.entries(builtins.RETIRED_SEED_ITEMS).flatMap(([tree, items]) =>
       items.map((item) => `${tree}/${item}`),
     );
-    // The tools, the eight small plugins, the three empty modules and the four empty workflows of the past.
-    expect(retired).toHaveLength(20);
+    // The six agents, the eighteen skills, the five tools, the eight small plugins, the three empty modules and the four
+    // empty workflows of the past.
+    expect(retired).toHaveLength(44);
     for (const dir of retired) expect(seeded, dir).not.toContain(dir);
     // What ships built in is never seeded a second time.
     expect(
-      essentialPacks().filter((pack) => ["tools", "plugins", "workflows"].includes(pack.tree)),
+      essentialPacks().filter((pack) =>
+        ["agents", "skills", "tools", "plugins", "workflows"].includes(pack.tree),
+      ),
     ).toEqual([]);
     expect(
       [...listed].filter((dir) => !dir.endsWith("/data") && !retired.includes(dir)).sort(),

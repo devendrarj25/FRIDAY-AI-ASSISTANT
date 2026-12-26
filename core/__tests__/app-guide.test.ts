@@ -9,6 +9,7 @@ import {
   findFeature,
   looksLikeFeatureQuestion,
   looksLikeSelfStatusQuestion,
+  pageFileOf,
   parseRouteSource,
   routeFileFor,
 } from "../../src/lib/friday/brain/app-guide";
@@ -31,6 +32,17 @@ describe("FRIDAY explains her own interface", () => {
     expect(parsed.headline).toBe("Sandbox");
     expect(parsed.subtitle).toMatch(/isolated development/i);
     expect(parsed.panels.map((p) => p.title)).toContain("Isolation engines");
+  });
+
+  it.each([
+    ["/library", "Library", /collections of files/],
+    ["/projects", "Projects & Workspaces", /own instructions/],
+  ])("follows a thin route to the file that draws the page: %s", (route, title, says) => {
+    const page = pageFileOf(readFileSync(routeFileFor(route), "utf8"));
+    const parsed = parseRouteSource(readFileSync(page!, "utf8"));
+    expect(parsed.headline).toBe(title);
+    expect(parsed.subtitle).toMatch(says);
+    expect(pageFileOf(readFileSync(routeFileFor("/sandbox"), "utf8"))).toBeNull();
   });
 
   it("lists sections from the navigation registry so it can never go stale", () => {

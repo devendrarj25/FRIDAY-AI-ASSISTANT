@@ -258,3 +258,33 @@ export function chooseCapability(
     });
   return found.sort((a, b) => b.rank - a.rank).map(({ rank: _rank, ...choice }) => choice);
 }
+
+/** What an item that is off must score before it is offered: its own sentence, not a word of its subject. */
+const OFFER_SCORE = 0.8;
+const offPools = new WeakMap<object, ChoosableItem[]>();
+
+/**
+ * The item that is switched off and made for this line, or null. Asked only when nothing that is on took it: a module or a
+ * plugin nobody switched on could otherwise never be found by what it does.
+ */
+export function chooseOff(
+  prompt: string,
+  items: readonly ChoosableItem[],
+): CapabilityChoice | null {
+  let off = offPools.get(items);
+  if (!off) {
+    off = items
+      .filter((item) => !item.enabled && item.tree !== "tools")
+      .map((item) => ({
+        ...item,
+        enabled: true,
+        phrases: [...strings(item.phrases), ...strings(item.toolPhrases)],
+      }))
+      .filter(usable);
+    offPools.set(items, off);
+  }
+  const best = chooseCapability(prompt, off)[0];
+  return best && best.tree !== "workflows" && (best.named || best.score >= OFFER_SCORE)
+    ? best
+    : null;
+}

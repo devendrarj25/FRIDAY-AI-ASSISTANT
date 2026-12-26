@@ -98,6 +98,10 @@ export function selectRelevantTurns(
   return picked.map((row) => `${row.turn.role}: ${row.turn.text.trim().slice(0, 180)}`);
 }
 
+/** "this message: <words>", "ye link: <url>": the pointing word, a colon, and the thing itself. */
+const MATTER_INSIDE =
+  /(?:\b(?:this|these|it|ye|yeh|is)\b|यह|ये|इस)[^:\n]{0,60}(?:(?<!https?):\s*|\n\s*)\S+(?:\s+\S+){2,}/iu;
+
 /** Expand a short/referential prompt using session + ranked history, not last-line guesswork. */
 export function resolveContext(
   text: string,
@@ -136,7 +140,10 @@ export function resolveContext(
   let confidence = 0.7;
   let ambiguous = false;
 
-  const sessionRef = resolveSessionReferences(original, history);
+  // "Check this message: your KYC expired …": what "this" means stands in the line itself, so nothing older is meant.
+  const sessionRef = MATTER_INSIDE.test(original)
+    ? { kind: "none" as const, resolved: original, confidence: 0.8, ambiguous: false }
+    : resolveSessionReferences(original, history);
   if (sessionRef.kind === "option") {
     references.push("option");
     if (ORDINAL.test(original)) references.push("ordinal");
@@ -206,6 +213,7 @@ export function resolveContext(
   } else if (
     original &&
     REF.test(referringWords(original)) &&
+    !MATTER_INSIDE.test(original) &&
     topic &&
     sessionRef.kind === "none"
   ) {

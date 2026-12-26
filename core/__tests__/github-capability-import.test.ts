@@ -107,7 +107,7 @@ describe("skill forge destination choice", () => {
   });
 
   it("gives the owner the choice in the Skill forge panel", () => {
-    expect(read("src/components/friday/SelfCore.tsx")).toContain("Also push to GitHub");
+    expect(read("src/components/friday/brain/SkillForgePanel.tsx")).toContain("Also push to GitHub");
   });
 });
 

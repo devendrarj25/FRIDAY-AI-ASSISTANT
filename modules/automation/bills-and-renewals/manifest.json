@@ -3,6 +3,7 @@
   "name": "bills-and-renewals",
   "title": "Bills and Renewals",
   "version": "2.0.0",
+  "recommended": true,
   "author": "Devendra Singh Meena",
   "category": "money",
   "icon": "calendar",

@@ -96,12 +96,12 @@ Counted from the files named in the last column. `docs:sync` rewrites the six di
 
 | Kind               | Count                                                                              | How counted                            |
 | ------------------ | ---------------------------------------------------------------------------------- | -------------------------------------- |
-| Skills             | 243 `skill.json` + 9 builtins                                                      | disk + `electron/skills.cjs` `BUILTIN` |
-| Tools              | 81 `tool.json` toolkits, 757 actions, 178 old ids kept as aliases                  | disk                                   |
-| Agents             | 122 `manifest.json`                                                                | `agents/`                              |
-| Plugins            | 107 `plugin.json`                                                                  | disk                                   |
-| Workflows          | 117 `workflow.json`                                                                | disk                                   |
-| Modules            | 76 `manifest.json`                                                                 | disk                                   |
+| Skills             | 96 `skill.json` + 9 builtins                                                      | disk + `electron/skills.cjs` `BUILTIN` |
+| Tools              | 83 `tool.json` toolkits, 757 actions, 178 old ids kept as aliases                  | disk                                   |
+| Agents             | 30 `manifest.json`                                                                | `agents/`                              |
+| Plugins            | 29 `plugin.json`                                                                  | disk                                   |
+| Workflows          | 56 `workflow.json`                                                                | disk                                   |
+| Modules            | 17 `manifest.json`                                                                 | disk                                   |
 | Connectors         | 113                                                                                | `electron/connectors.cjs` `CONNECTORS` |
 | Kernel tools       | 80                                                                                 | `kernel/tools.py` `RISK`               |
 | Cloud providers    | 20                                                                                 | `electron/models.cjs` `CLOUD`          |

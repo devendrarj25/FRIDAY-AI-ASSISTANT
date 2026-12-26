@@ -8,6 +8,8 @@
  */
 
 import { graphProgress, taskGraph, type GraphState, type TaskGraph } from "./self/task-graph";
+import { personalDesk } from "./personal-desk";
+import { countTasks } from "./task-view";
 import { ledger, type PendingApproval, type TaskRecord } from "./self/task-ledger";
 
 export type TasksFilter =
@@ -187,6 +189,12 @@ export function summarizeTaskErrors(
   return lines.slice(-maxLines).join("\n");
 }
 
+/** How the owner's own list stands, in numbers: its words are read through the task-planner toolkit, behind its gate. */
+function todoFacts(): string {
+  const count = countTasks(personalDesk.getSnapshot().tasks, Date.now());
+  return `owner's to-dos: ${count.open} open, ${count.today} for today, ${count.overdue} overdue, ${count.waiting} waiting for somebody, ${count.doneToday} done today`;
+}
+
 export function formatTasksExtra(maxChars = 4000): string {
   const snap = readLiveTasks();
   const live = snap.graphs.filter((graph) => graphIsLive(graph.state));
@@ -216,6 +224,7 @@ export function formatTasksExtra(maxChars = 4000): string {
   const waiting = snap.approvals.map((row) => row.question).filter(Boolean);
   return [
     "TASKS SESSION (live FRIDAY task graph + ledger — not invented)",
+    todoFacts(),
     `graphs: ${snap.graphs.length}`,
     `queue: ${snap.queue.length}`,
     `running: ${running ? running.request.slice(0, 120) : "none"}`,

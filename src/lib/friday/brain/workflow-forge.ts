@@ -95,6 +95,8 @@ export type WorkflowPackManifest = {
   risk: "safe" | "write" | "exec";
   enabled: boolean;
   origin?: "app" | "workspace";
+  /** FRIDAY advises to turn it on first. */
+  recommended?: boolean;
 } & WorkflowExtras;
 
 export type WorkflowSaveHost = {
@@ -172,7 +174,8 @@ function slugId(value: string): string {
     value
       .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || slug(value)
+      // A name that ends with a full stop is no folder name on Windows.
+      .replace(/^[-.]+|[-.]+$/g, "") || slug(value)
   );
 }
 
@@ -333,6 +336,7 @@ export async function listWorkflowPacks(): Promise<WorkflowPackManifest[]> {
       risk: item.risk,
       enabled: item.enabled,
       origin: item.origin,
+      ...(item.recommended ? { recommended: true } : {}),
       ...workflowExtras(item as unknown as Record<string, unknown>),
     }));
 }

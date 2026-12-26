@@ -2,6 +2,7 @@
   "schema": 2,
   "name": "Money Keeper",
   "version": "1.0.0",
+  "recommended": true,
   "summary": "Shows where your money went, compares with last month and your limits, and notes a new expense after your yes",
   "description": "Reads your own books on this PC: this month against the last, the biggest entries, your monthly limits, udhaar and mutual funds. It notes an expense you name after your yes and reads it back. Nothing leaves this PC and nothing is paid.",
   "category": "finance",

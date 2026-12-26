@@ -11,6 +11,11 @@
   "enabled": true,
   "native": true,
   "permissions": ["fs.read"],
+  "phrases": [
+    "what is in my friday workspace",
+    "mere friday folder me kya kya hai",
+    "मेरे फ्राइडे फोल्डर में क्या क्या है"
+  ],
   "triggers": ["summarise the workspace", "summarize the workspace"],
   "description": "Lists the top folders of your FRIDAY workspace with how many entries each one holds. It reads names and counts only, never the content of a file."
 }

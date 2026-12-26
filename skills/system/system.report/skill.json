@@ -11,6 +11,11 @@
   "enabled": true,
   "native": true,
   "permissions": ["system.read"],
+  "phrases": [
+    "give me a report of this pc's processor and memory",
+    "is pc ka processor aur ram batao",
+    "इस पीसी का प्रोसेसर और रैम बताओ"
+  ],
   "triggers": ["system report", "system ki report"],
   "description": "Reads the platform, the processor and its cores, total and free memory and how long this PC has been on. Nothing is changed and nothing leaves this PC."
 }

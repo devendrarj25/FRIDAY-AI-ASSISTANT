@@ -21,6 +21,7 @@ type Answer = {
   error?: string;
   needsInput?: string[];
   denied?: boolean;
+  home?: { action: string; view: string } | null;
   changed?: boolean;
   invalid?: boolean;
   private?: boolean;
@@ -258,6 +259,22 @@ describe("a module as a small app", () => {
       ],
     });
     expect(app.views?.[2]).toMatchObject({ tiles: [{ label: "Noted", value: 2, text: "2" }] });
+
+    // A refund is money the other way, not a strange sign.
+    modules.dataChange(roots, id, {
+      op: "put",
+      collection: "spends",
+      record: { what: "Refund", amount: -150 },
+    });
+    const table = modules.report(roots, id).views?.[1] as { cells: string[][]; keys: string[] };
+    const refund = table.cells.findIndex((row) => row[1] === "-₹150");
+    expect(refund).toBeGreaterThanOrEqual(0);
+    modules.dataChange(roots, id, {
+      op: "remove",
+      collection: "spends",
+      key: table.keys[refund],
+    });
+    expect(app.home).toBeNull();
 
     const key = String(app.data?.["spends"]?.rows[0]?.["id"]);
     const left = modules.dataChange(roots, id, { op: "remove", collection: "spends", key });

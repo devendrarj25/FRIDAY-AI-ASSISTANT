@@ -1,0 +1,23 @@
+# Collections
+
+A collection is a named set of files, folders, web pages and Library files. Open Library, then the tab Collections. Press New collection, give it a name, and add files, a folder, a web page or files that are already in the Library. Ready-made collections (GST papers, warranties, study notes and more) give you a name, a description and a button that finds fitting files by their names.
+
+## Ask a collection
+
+Open a collection and type a question, or say in chat: "ask my GST papers collection which invoices are from last month". In Hinglish: "GST papers collection se batao kaun se invoice pichhle mahine ke hain". The answer names the file and the part of it. FRIDAY reads only the collection you name.
+
+## Give a collection
+
+Press Give to and choose chat, a project, an agent, a skill or a workflow. When it is given to chat, FRIDAY looks in it on every question in chat and voice, and uses it only when it fits. When it is given to an agent, a skill or a workflow, that one can use it when it runs. When it is given to a project, it is used while that project is the active one. Take back stops it at once.
+
+## When a file changes
+
+FRIDAY looks at the file again before she answers. A changed file is read again, a new file in the folder is added, a deleted file is no longer used. A web page is read again after a week, or when you press Read again.
+
+## Undo
+
+A collection you remove can be brought back from Removed collections. Your own files are never deleted, moved or changed by a collection.
+
+## Kitne files
+
+Ek folder se 1500 tak files padhi jaati hain, aur ek file 40 MB tak. PDF, Word, Excel, PowerPoint, text, CSV, HTML, EPUB aur email files padhi ja sakti hain. Scan ki hui PDF ko OCR se padha jaata hai.

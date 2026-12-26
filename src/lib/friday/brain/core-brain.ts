@@ -83,6 +83,9 @@ import {
   CAPABILITY_WORDS,
   type CapabilityKindTree,
 } from "./capability-words";
+import { sectionNamed } from "./section-managers";
+import { identity } from "./identity";
+import { ruleMoment } from "./rule-moment";
 import { turnDone, turnMark, withDeadline } from "./turn-timing";
 import type { StageReporter } from "./turn-trace";
 import { understandTurn, toUnderstandingTrace, type TurnUnderstanding } from "./intent-engine";
@@ -196,7 +199,16 @@ export function needsDeepFabric(
 }
 
 export type BrainToolUse = {
-  tool: "web-search" | "skill" | "tool" | "agent" | "module" | "plugin" | "connector" | "workflow";
+  tool:
+    | "web-search"
+    | "skill"
+    | "tool"
+    | "agent"
+    | "module"
+    | "plugin"
+    | "connector"
+    | "workflow"
+    | "collection";
   query: string;
   ok: boolean;
   detail: string;
@@ -354,6 +366,14 @@ let loadedRouter: typeof import("./tool-router") | null = null;
 const toolRouter = async () => (loadedRouter = await import("./tool-router"));
 const routeToolsRaw = (prompt: string, origin?: RequestOrigin): Promise<ToolRun[]> =>
   toolRouter().then((router) => router.routeTools(prompt, origin ? { origin } : {}));
+
+/** The collections of the Library load with the first turn that may read one. */
+const givenCollections = (
+  prompt: string,
+  ran: Parameters<(typeof import("./collection-evidence"))["givenEvidence"]>[1],
+) => import("./collection-evidence").then((own) => own.givenEvidence(prompt, ran));
+/** A spoken turn waits this long for the collections and then goes on without them. */
+const VOICE_COLLECTION_DEADLINE_MS = 600;
 
 /** Learning from a text is best-effort and never waited for; its reader loads when there is something to learn. */
 const ingestKnowledge = (
@@ -562,6 +582,20 @@ async function chooseKind(prompt: string): Promise<CapabilityChoice | null> {
     if (!index) return null;
     const best = chooseCapability(prompt, index.items, await router.routablePacks())[0];
     return best && (best.named || best.score >= SURE_CHOICE) ? best : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An item that is switched off and whose own sentence this is; a workflow needs no switch to be run by hand. */
+async function offFor(prompt: string): Promise<CapabilityChoice | null> {
+  if (prompt.trim().split(/\s+/).length < 3) return null;
+  try {
+    const [{ chooseOff }, index] = await Promise.all([
+      import("./capability-choice"),
+      listCapabilities(),
+    ]);
+    return index ? chooseOff(prompt, index.items) : null;
   } catch {
     return null;
   }
@@ -1530,7 +1564,7 @@ class CoreBrain {
       stage?.("agents.skills", "checking for a management request");
       const managedTool =
         options.managedTool ??
-        (!content && TOOL_MANAGER_WORDS.test(prompt)
+        (!content && (TOOL_MANAGER_WORDS.test(prompt) || sectionNamed(prompt))
           ? await (
               await import("./tool-manager")
             ).manageCapabilitiesFromPrompt(prompt, {
@@ -1547,7 +1581,7 @@ class CoreBrain {
           // may be a request ("tell me a story") as much as a question about her tools.
           direct:
             !managedTool.toolOutput &&
-            TOOL_NAME_WORDS.test(prompt) &&
+            ("about" in managedTool || TOOL_NAME_WORDS.test(prompt)) &&
             !/^\s*(?:friday[,\s]+)?(?:can|could|will|would)\b/i.test(prompt),
         };
       }
@@ -1588,6 +1622,8 @@ class CoreBrain {
       if (pick) notes.push(`meant for ${pick.tree}: ${pick.name}`);
       let answered = false;
       let chosenRan = false;
+      // Looked up beside the routers, so a spoken turn does not wait for it at the end.
+      const offered = !managed && !pick && !content ? offFor(prompt) : Promise.resolve(null);
       /** A kind is asked when it is the one that was meant, or when none was clearly meant and nothing answered yet. */
       const wants = (tree: CapabilityKindTree): boolean =>
         !managed &&
@@ -1891,7 +1927,9 @@ class CoreBrain {
       ) {
         turnMark(markId, "chosen-run");
         const { runChosen } = await import("./capability-hosts");
-        const run = await runChosen(pick.tree, pick.id, prompt, spoken).catch(() => null);
+        const run = await runChosen(pick.tree, pick.id, prompt, spoken, pick.action).catch(
+          () => null,
+        );
         turnDone(markId, "chosen-run", run ? `${run.name} ${run.ok ? "ok" : "failed"}` : "none");
         if (run) {
           const word = kindOf(pick.tree);
@@ -1910,6 +1948,64 @@ class CoreBrain {
             if (run.later) laterRuns.push({ id: run.id, name: run.name, work: run.later });
           }
           chosenRan = true;
+        }
+      }
+      // Nothing took the line, but one of her parts that is switched off is made for it: say so, with the switch.
+      if (!managed && !pick && !answered && !toolText && !content) {
+        const off = spoken
+          ? await withDeadline(offered, LATE_NAME_DEADLINE_MS, null, {
+              runId: markId,
+              stage: "off-offer",
+            })
+          : await offered;
+        if (off) {
+          const word = kindOf(off.tree);
+          const order = `turn on the ${off.name} ${word}`;
+          chips.push({ label: `Turn on ${off.name}`, prompt: order });
+          toolText = `The ${off.name} ${word} is made for this, but it is switched off. Say "${order}" to switch it on.`;
+          notes.push(
+            `the "${off.name}" ${word} is made for this and is switched off — say that he can turn it on`,
+          );
+        }
+      }
+
+      // The owner's collections given to this chat, to the active project and to what just ran; read only when one is.
+      if (!content && !managed) {
+        const ran = [
+          ...skillRuns.map((run) => ({ kind: "skill" as const, id: run.id })),
+          ...agentRuns.map((run) => ({ kind: "agent" as const, id: run.id })),
+          ...workflowRuns.map((run) => ({ kind: "workflow" as const, id: run.id })),
+          ...(chosenRan && pick && (pick.tree === "skills" || pick.tree === "agents")
+            ? [{ kind: kindOf(pick.tree) as "skill" | "agent", id: pick.id }]
+            : []),
+        ];
+        const reading = givenCollections(prompt, ran).catch(() => null);
+        const own = spoken
+          ? await withDeadline(reading, VOICE_COLLECTION_DEADLINE_MS, null, {
+              runId: markId,
+              stage: "collections",
+            })
+          : await reading;
+        if (own?.evidence) {
+          evidence = [evidence, own.evidence].filter(Boolean).join("\n\n");
+          tools.push({
+            tool: "collection",
+            query: own.passages[0]!.collection.name,
+            ok: true,
+            detail: `${own.passages.length} passage(s) of the owner's files`,
+          });
+          untrustedKinds.add("file");
+          links.push(...own.links);
+          // The answer when no model can phrase it. A private passage is never spoken.
+          if (!toolText)
+            toolText =
+              spoken && own.sensitive
+                ? `It is in your collection ${own.passages[0]!.collection.name}, and it is private. Ask me in chat to see it.`
+                : own.line;
+          if (own.sensitive) {
+            toolPrivate = true;
+            notes.push("a private collection was read: this turn stays on this PC");
+          }
         }
       }
 
@@ -1969,6 +2065,7 @@ class CoreBrain {
       const noticed = await pluginWarnings().catch(() => "");
       if (noticed) untrustedKinds.add("plugin");
       const facts = [
+        "Answer from these live registries only. Do not claim a capability is proven unless the line says measured. Do not invent models that are not listed.",
         describeLiveSelf(prompt),
         direct && "text" in direct ? direct.text : "",
         noticed,
@@ -2134,6 +2231,7 @@ class CoreBrain {
 
     turnMark(markId, "prepareTurn");
     stage?.("thinking.prepare", "context + routing");
+    await identity.rulesReady();
     const prepared = prepareTurn(prompt, {
       mode,
       ...(options.surface ? { surface: options.surface } : {}),
@@ -2146,6 +2244,7 @@ class CoreBrain {
       ...(stage ? { onStage: stage } : {}),
       ...(vectorHits.length ? { vectorHits } : {}),
     });
+    identity.noteTurn(ruleMoment(prompt, spoken));
     const dispatch = await refineTurnWithDispatchRole(prompt, prepared, {
       ...(stage ? { onStage: stage } : {}),
     });

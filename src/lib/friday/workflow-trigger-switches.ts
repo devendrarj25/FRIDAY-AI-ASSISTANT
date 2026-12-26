@@ -74,6 +74,23 @@ export function withTriggerSwitches<T extends { id: string; tree: string }>(item
   });
 }
 
+/** Every switch the owner set, for the backup file. */
+export const triggerSwitches = (): Switches => read();
+
+/** Takes the switches of a backup file over the ones here. Answers for how many workflows. */
+export function restoreTriggerSwitches(value: unknown): number {
+  const rows = Object.entries(isRow(value) ? value : {}).flatMap(([id, raw]) => {
+    const own = Object.entries(isRow(raw) ? raw : {}).filter(
+      (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
+    );
+    return id.startsWith("workflows/") && own.length
+      ? [[id, Object.fromEntries(own)] as const]
+      : [];
+  });
+  if (rows.length) writeState(KEY, { ...read(), ...Object.fromEntries(rows) });
+  return rows.length;
+}
+
 export function setTriggerSwitch(id: string, trigger: object, on: boolean): void {
   const switches = read();
   writeState(KEY, { ...switches, [id]: { ...switches[id], [triggerKey(trigger)]: on } });

@@ -78,7 +78,41 @@ export const CAPABILITY_NAME_WORDS = bounded(Object.values(SAID).join("|"), "iu"
  * hua". Only a first look: the names decide (tool-manager.ts `withKindWord`), so talk about anything else goes on.
  */
 export const NAMED_ORDER =
-  /^\s*(?:(?:please|friday|can you|could you)[\s,]+)*(?:turn (?:on|off)|switch (?:on|off)|enable|disable|activate|deactivate|run|test|delete|remove|uninstall|roll ?back|why (?:did|is|does|has)|what(?:'s| is| does)|when did)\s|\s(?:(?:ko|ka|ki|ke|wala)\s+)?(?:on|off|band|chalu|shuru|test|delete|remove|hata|hatao|chalao|chala|fail|kab\s+chal[ai]|kya\s+kart[ai]|history|versions?|purane\s+version)(?:\s+(?:\S+\s*){0,4})?[?.!।\s]*$|(?:बंद|चालू|चलाओ|हटाओ|टेस्ट|फेल|क्या\s+करत[ाी]|इतिहास)/iu;
+  /^\s*(?:(?:please|friday|can you|could you)[\s,]+)*(?:turn (?:on|off)|switch (?:on|off)|enable|disable|activate|deactivate|run|open|schedule|test|delete|remove|uninstall|roll ?back|why (?:did|is|does|has)|what(?:'s| is| does)|when did)\s|\s(?:(?:ko|ka|ki|ke|wala)\s+)?(?:on|off|band|chalu|shuru|test|delete|remove|hata|hatao|chalao|chala|kholo|khol\s+do|fail|kab\s+chal[ai]|kya\s+kart[ai]|history|versions?|purane\s+version)(?:\s+(?:\S+\s*){0,4})?[?.!।\s]*$|(?:बंद|चालू|चलाओ|खोलो|हटाओ|टेस्ट|फेल|क्या\s+करत[ाी]|इतिहास)/iu;
+
+/** "मासिक बिल वर्कफ़्लो चलाओ", "weather tool chalu karo": one of FRIDAY's own parts is started, never a program. */
+export const OWN_PART_START = new RegExp(
+  `^\\s*(?:${Object.values(SAID).join("|")})\\s+\\S+|(?<![\\p{L}\\p{M}\\p{N}_])(?:${Object.values(SAID).join("|")})\\s+(?:ko\\s+|को\\s+)?(?:chalu(?!\\S)|shuru(?!\\S)|chalao|chala\\s+do|चालू|शुरू|चलाओ|चला\\s+दो)`,
+  "iu",
+);
+
+/** "What can you do for my gst work", "gst ke liye kya kya kar sakti ho", "जीएसटी में क्या मदद कर सकती हो". */
+const HELP_WITH = [
+  /^\s*(?:friday[,\s]+)?(?:what|which\s+things)\s+(?:all\s+)?can\s+you\s+do\s+(?:for|about|with|in)\s+(.{2,80}?)[\s?.!]*$/iu,
+  /^\s*(?:friday[,\s]+)?(?:how|what)\s+can\s+you\s+help\s+(?:me\s+)?(?:with|in|about)\s+(.{2,80}?)[\s?.!]*$/iu,
+  /^\s*(?:friday[,\s]+)?(.{2,60}?)\s+(?:ke\s+liye|me(?:in)?|ke\s+(?:kaam|baare)\s+me(?:in)?)\s+(?:tum\s+|aap\s+|meri\s+)?kya(?:\s+kya)?\s+(?:madad\s+)?kar\s+(?:sakt[aei]|sakte)\s+ho[\s?.!]*$/iu,
+  /^\s*(?:friday[,\s]+)?(.{2,60}?)\s+(?:के\s+लिए|में|के\s+काम\s+में)\s+(?:तुम\s+|आप\s+|मेरी\s+)?क्या(?:\s+क्या)?\s+(?:मदद\s+)?कर\s+सक(?:ती|ते|ता)\s+हो[\s?.!।]*$/iu,
+];
+/** "What did you do today", "aaj kya kya kiya", "आज तुमने क्या किया": what FRIDAY did, from her own records. */
+export const DAY_ASK =
+  /^\s*(?:friday[,\s]+)?(?:what\s+(?:all\s+)?(?:did|have)\s+you\s+(?:do|done)\s+(?:for\s+me\s+)?today|(?:tumne\s+|aapne\s+|tune\s+)?aaj\s+(?:tumne\s+|aapne\s+)?kya(?:\s+kya)?\s+(?:kaam\s+)?kiya(?:\s+hai)?|(?:तुमने\s+|आपने\s+)?आज\s+(?:तुमने\s+|आपने\s+)?क्या(?:\s+क्या)?\s+(?:काम\s+)?किया(?:\s+है)?)[\s?.!।]*$/iu;
+
+/** A line that may order one of her own pages open (page-order.ts reads which). */
+export const OPENS_PAGE =
+  /^\s*(?:(?:please|friday|zara)[\s,]+)*(?:open|show|go\s+to|take\s+me\s+to|switch\s+to|jump\s+to)\s|(?:\s(?:kholo|khol\s*do|open\s+kar\s*(?:o|do)|(?:dikhao|dikha\s*do|par\s+(?:jao|chalo|le\s*chalo)))|\s(?:खोलो|खोल\s*दो|दिखाओ|दिखा\s*दो|पर\s+(?:जाओ|चलो)))[\s.!।]*$/iu;
+
+const NOBODY = /^(?:me|us|you|it|this|that|yourself|mere|mujhe|hamare|मेरे|हमारे)$/iu;
+/** The subject the owner asks help with, or "" when the line is another one. */
+export function helpSubject(line: string): string {
+  for (const pattern of HELP_WITH) {
+    const subject = pattern
+      .exec(line)?.[1]
+      ?.replace(/^(?:my|our|the|mere|meri|mera|apne|मेरे|मेरी|मेरा)\s+/iu, "")
+      .trim();
+    if (subject) return NOBODY.test(subject) ? "" : subject;
+  }
+  return "";
+}
 
 const EACH = CAPABILITY_TREES.map((tree) => ({ tree, said: bounded(SAID[tree], "giu") }));
 

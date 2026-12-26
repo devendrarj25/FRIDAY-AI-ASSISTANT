@@ -17,6 +17,8 @@
 
 import { stageOff } from "./brain/stage-switches";
 import { identity } from "./brain/identity";
+import { ruleMoment } from "./brain/rule-moment";
+import { noteWindow } from "./brain/rule-scope";
 import { manualChatGuide } from "./chat-turn";
 import { looksLikeCorrection } from "./brain/intent-engine";
 import { CODE_RE, REASON_RE, VISION_RE, taskOfPrompt } from "./brain/task-routing";
@@ -123,6 +125,8 @@ export type TurnOutcome = {
   modelIds: string[];
   error?: string;
   correction?: string;
+  /** The answer was made from private details: its words are not copied into memory, which a later turn may recall. */
+  private?: boolean;
 };
 
 const CODE = CODE_RE;
@@ -456,7 +460,10 @@ export function prepareTurn(
     /* tracing must never break a turn */
   }
   return {
-    system: identity.compile(parts.join("\n"), spoken ? { lean: true } : {}),
+    system: identity.compile(parts.join("\n"), {
+      ...(spoken ? { lean: true } : {}),
+      moment: ruleMoment(prompt, spoken),
+    }),
     modelIds: ids,
     routing: note,
     pipeline,
@@ -502,7 +509,11 @@ export function completeTurn(outcome: TurnOutcome): void {
     // A finished answer is verified; a stream that broke is not.
     verified: outcome.ok && outcome.answer.trim().length > 0,
     ms: outcome.ms,
-    detail: outcome.ok ? outcome.answer.slice(0, 400) : (outcome.error ?? "no answer"),
+    detail: outcome.ok
+      ? outcome.private
+        ? "answered on this PC from private details"
+        : outcome.answer.slice(0, 400)
+      : (outcome.error ?? "no answer"),
     models: outcome.modelIds,
     ...(correction ? { correction } : {}),
   });
@@ -679,6 +690,8 @@ function bindSenseOffers(): void {
         state,
       });
       state = next.state;
+      if (raw.sense === "foreground" && switchesFromToggles(prefs.toggles).foreground)
+        noteWindow(raw.text ?? "", at || Date.now());
       const heard = next.events[next.events.length - 1];
       if (heard) noteSense(heard.at);
     } catch {

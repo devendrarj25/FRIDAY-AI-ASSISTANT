@@ -2,6 +2,7 @@
   "id": "scam-shield",
   "name": "Scam Shield",
   "version": "1.0.0",
+  "recommended": true,
   "api": 2,
   "entry": "index.cjs",
   "enabled": false,

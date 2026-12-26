@@ -235,7 +235,7 @@ describe("everyday work, in English, Hinglish and Hindi, with no model to be rea
     ["merge a.pdf and b.pdf", /a\.pdf was not found/, { asks: /join these PDFs/ }],
     ["can you merge a.pdf and b.pdf", /a\.pdf was not found/, { asks: /join these PDFs/ }],
     ["can you download a video", /Audio & Video Studio › download.*install yt-dlp/],
-    ["find duplicate files in the data folder", /scanned 1, duplicateGroups 0/],
+    ["find duplicate files in the data folder", /No duplicates: 1 file compared/],
     ["kya tum pdf merge kar sakti ho", /PDF Studio › merge \(asks first\)/],
   ];
   it.each(jobs)(

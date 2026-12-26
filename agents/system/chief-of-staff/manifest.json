@@ -2,6 +2,7 @@
   "schema": 2,
   "name": "Chief of Staff",
   "version": "1.0.0",
+  "recommended": true,
   "summary": "Plans your day from your own tasks, reminders and what is late, and reviews your week",
   "description": "Looks at your open tasks, what is overdue and your reminders and proposes a day with times. It also reviews the week, breaks a goal into steps, adds a task after your yes, and tells coming birthdays and holidays. It works offline.",
   "category": "office",

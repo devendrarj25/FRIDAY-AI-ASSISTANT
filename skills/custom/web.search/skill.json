@@ -10,6 +10,7 @@
   "author": "friday-core",
   "enabled": true,
   "permissions": ["web.access"],
+  "phrases": ["search the web for {topic}", "internet par {topic} dhundo", "इंटरनेट पर {topic} खोजो"],
   "triggers": [
     "web search",
     "search the web",

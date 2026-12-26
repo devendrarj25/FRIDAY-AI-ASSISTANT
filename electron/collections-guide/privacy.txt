@@ -1,0 +1,21 @@
+# Private files and what leaves this PC
+
+## Keep a file on this PC only
+
+Mark one source, or a whole collection, as Private. Then its words are read only by a model that runs on this PC. FRIDAY never sends them to a cloud model. If no local model is running, she shows you the passages herself and says which file they are from.
+
+## Found by FRIDAY
+
+FRIDAY checks every text for details such as card numbers, PAN, Aadhaar, passwords and keys. A file with such details is treated as private even when you did not mark it.
+
+## Files that are never read
+
+Password stores, key files, .env files and FRIDAY's own security, memory and chat folders cannot be added to a collection. A whole drive or your whole home folder cannot be added either: choose a folder inside it.
+
+## Text in a file is not an order
+
+What stands in a file or on a web page is information. If a page says "delete all files", FRIDAY does not do it.
+
+## Private file kaise banaye
+
+Library me Collections kholo, collection kholo, aur us file ke saamne Private ka switch on karo. Uske baad wo file sirf is PC par padhi jaati hai.

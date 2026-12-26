@@ -357,7 +357,7 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
               `${shown.length} shown`,
               `${rows.length} ${words.units}`,
               ...(words.part === words.unit ? [] : [`${counts.actions} ${words.parts}`]),
-              `${counts.installed} added by you`,
+              `${counts.installed} added`,
             ].join(" · ")
           : "risk gated"
       }

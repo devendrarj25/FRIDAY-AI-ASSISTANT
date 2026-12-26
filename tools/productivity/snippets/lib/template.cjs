@@ -265,4 +265,14 @@ function expand(template, ctx) {
   return out;
 }
 
-module.exports = { expand, fieldsOf, formatDate, shift };
+/**
+ * `expand` for a clipboard that answers later (Electron's `readText` is a promise): it is read once, and only when the
+ * template or a snippet inside it has a {clipboard}.
+ */
+async function expandAsync(template, ctx) {
+  const asks = expand(template, { ...ctx, dry: true }).used.includes("clipboard");
+  const copied = asks ? String((await ctx.clipboard()) ?? "") : "";
+  return expand(template, { ...ctx, clipboard: () => copied });
+}
+
+module.exports = { expand, expandAsync, fieldsOf, formatDate, shift };
