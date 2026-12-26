@@ -10,7 +10,8 @@
  */
 import { APP_VERSION } from "./version";
 import { readLocalState, restoreFromDisk, writeState } from "./persist";
-import { governance } from "./self/governance";
+import type { GovItem } from "./self/governance";
+import { submitGate } from "./self/submit-gate";
 import { fetchTimeout } from "./safe-fetch";
 
 export type ImportSource = "upload" | "folder" | "github" | "url" | "clipboard";
@@ -50,6 +51,8 @@ export type ImportItem = {
     ok: boolean;
     packs: { id: string; kind: string; ok: boolean; skipped?: boolean; detail: string }[];
   };
+  /** The approval its install waits for (the id in the approval list). */
+  approval?: string | undefined;
   /** Recognised areas from the last scan (for chat + selective install). */
   areas?: { area: string; files: number; reason?: string }[];
   /** Per-file classify preview (path → dest) so chat answers stay grounded. */
@@ -127,8 +130,19 @@ export type BuildRootInfo = {
   error?: string;
 };
 
+/** Something this page put into FRIDAY, with the backup that takes it out again. */
+export type InstalledImport = {
+  id: string;
+  name: string;
+  at: number;
+  detail: string;
+  backup?: string;
+  rolledBackAt?: number;
+};
+
 export type ImportState = {
   items: ImportItem[];
+  installed: InstalledImport[];
   builds: BuildJob[];
   activity: ImportActivity[];
   busy: boolean;
@@ -212,6 +226,7 @@ type DesktopBridge = {
     restartRequired?: boolean;
     error?: string;
     placed?: { dir: string; files: number }[];
+    verification?: { id?: string; ok?: boolean; error?: string }[];
   }>;
   rollbackImport?: (backup: string) => Promise<{ ok: boolean; error?: string }>;
   revealImport?: (target: string) => Promise<boolean>;
@@ -309,10 +324,22 @@ export function parseRepoUrl(
   return { owner: m[1] ?? "", repo: m[2] ?? "", branch: m[3] };
 }
 
+/** An approval lives in the window that asked for it, and an import that was being read is not read any more. Pure. */
+function afterRestart(item: ImportItem): ImportItem {
+  const { approval, ...rest } = item;
+  if (approval)
+    return { ...rest, message: "FRIDAY was closed before you answered. Press Install again." };
+  return item.status === "importing"
+    ? { ...rest, status: "error", message: "FRIDAY was closed while it was read. Import it again." }
+    : item.verified === "pending"
+      ? { ...rest, verified: undefined, verifyMessage: undefined }
+      : item;
+}
+
 type Listener = () => void;
 
 class ImportEngine {
-  private state: ImportState = { items: [], builds: [], activity: [], busy: false };
+  private state: ImportState = { items: [], installed: [], builds: [], activity: [], busy: false };
   private listeners = new Set<Listener>();
   private loaded = false;
   /** UI job id → real desktop build id, so Cancel reaches the child process. */
@@ -342,7 +369,8 @@ class ImportEngine {
       const parsed = readLocalState<Partial<ImportState>>(KEY);
       if (parsed) {
         this.state = {
-          items: parsed.items ?? [],
+          items: (parsed.items ?? []).map(afterRestart),
+          installed: parsed.installed ?? [],
           builds: (parsed.builds ?? []).map((b) => ({
             ...b,
             status: b.status === "running" || b.status === "queued" ? "error" : b.status,
@@ -357,7 +385,8 @@ class ImportEngine {
     // FRIDAY_ROOT on disk is authoritative; the cache above is only for paint.
     restoreFromDisk<Partial<ImportState>>(KEY, (parsed) => {
       this.state = {
-        items: parsed.items ?? this.state.items,
+        items: parsed.items?.map(afterRestart) ?? this.state.items,
+        installed: parsed.installed ?? this.state.installed,
         builds: (parsed.builds ?? this.state.builds).map((b) => ({
           ...b,
           status: b.status === "running" || b.status === "queued" ? "error" : b.status,
@@ -375,6 +404,7 @@ class ImportEngine {
       try {
         writeState(KEY, {
           items: this.state.items.map((i) => ({ ...i, files: i.files.slice(0, 400) })),
+          installed: this.state.installed.slice(0, 40),
           builds: this.state.builds.slice(0, 20),
           activity: this.state.activity.slice(0, 40),
         });
@@ -394,6 +424,40 @@ class ImportEngine {
   note(actor: "owner" | "friday", text: string) {
     const line: ImportActivity = { at: Date.now(), actor, text };
     this.emit({ activity: [line, ...this.state.activity].slice(0, 40) });
+  }
+
+  /** An import is in FRIDAY now: it leaves the list of sources and stands under what can be rolled back. */
+  applied(id: string, done: { name: string; detail: string; backup?: string }) {
+    this.emit({
+      items: this.state.items.filter((i) => i.id !== id),
+      installed: [{ id: uid(), at: Date.now(), ...done }, ...this.state.installed].slice(0, 40),
+    });
+    this.note("owner", `Installed ${done.name}: ${done.detail}.`);
+  }
+
+  /** Its files were put back, from here or from a run. */
+  rolledBack(backup: string) {
+    this.emit({
+      installed: this.state.installed.map((row) =>
+        row.backup === backup ? { ...row, rolledBackAt: Date.now() } : row,
+      ),
+    });
+  }
+
+  /** Takes an installed import out again and puts back what it replaced. */
+  async undoInstall(id: string): Promise<{ ok: boolean; error?: string }> {
+    const row = this.state.installed.find((r) => r.id === id);
+    const api = bridge();
+    if (!row?.backup) return { ok: false, error: "No backup of it was kept." };
+    if (!api?.rollbackImport) return { ok: false, error: "This needs the FRIDAY desktop app." };
+    const done = await api.rollbackImport(row.backup).catch((failure: unknown) => ({
+      ok: false,
+      error: failure instanceof Error ? failure.message : "It did not work.",
+    }));
+    if (!done.ok) return { ok: false, error: done.error || "The old files could not be put back." };
+    this.rolledBack(row.backup);
+    this.note("owner", `Rolled back ${row.name}.`);
+    return { ok: true };
   }
 
   /** Merge a desktop scan result into an item so the UI shows real placement. */
@@ -836,9 +900,14 @@ class ImportEngine {
         });
         this.emit({ busy: false });
         this.note(actor, `Sandbox verify failed for ${latest.name} — nothing installed.`);
-        return { ok: false, error: latest.verifyMessage || "verify failed" };
+        return {
+          ok: false,
+          error:
+            this.state.items.find((i) => i.id === id)?.verifyMessage ||
+            "A pack failed its test, so nothing was installed.",
+        };
       }
-      const gate = await governance.submit({
+      const gate = await submitGate({
         kind: "install",
         title: `Install import “${latest.name}”`,
         rationale: `Place ${latest.fileCount} recognised file(s) into their real FRIDAY homes${
@@ -859,50 +928,66 @@ class ImportEngine {
             ...(options.areas?.length ? { areas: options.areas } : {}),
           });
           if (!result.ok) return { ok: false, detail: result.error || "Install failed" };
+          const off = (result.verification ?? []).filter((check) => !check.ok);
+          this.applied(id, {
+            name: latest.name,
+            detail: `${result.applied ?? 0} files placed${
+              off.length ? `, ${off.map((c) => c.id).join(", ")} did not pass and stays off` : ""
+            }`,
+            ...(result.backup ? { backup: result.backup } : {}),
+          });
           return {
             ok: true,
             detail: `${result.applied ?? 0} files placed`,
             ...(result.backup ? { checkpoint: result.backup } : {}),
           };
         },
-        ...(latest.backup
-          ? {
-              rollback: async () => {
-                const undone = await api.rollbackImport?.(latest.backup || "");
-                return {
-                  ok: Boolean(undone?.ok),
-                  detail: undone?.ok ? "rolled back" : undone?.error || "rollback failed",
-                };
-              },
-            }
-          : {}),
+        rollback: async (checkpoint) => {
+          if (!checkpoint) return { ok: false, detail: "no backup was made" };
+          const undone = await api.rollbackImport?.(checkpoint);
+          return {
+            ok: Boolean(undone?.ok),
+            detail: undone?.ok ? "rolled back" : undone?.error || "rollback failed",
+          };
+        },
       });
 
-      if (gate.stage === "waiting-approval") {
+      /** What the item says when the gate said no or the copy failed; a success already took it off the list. */
+      const settle = (now: GovItem) => {
+        if (now.stage === "completed") {
+          this.remove(id);
+          return { ok: true };
+        }
+        const error =
+          now.error || (now.stage === "rejected" ? "You said no to it." : `Install ${now.stage}`);
+        // Nothing of it was installed, so it can be tried again.
+        const still = this.state.items.find((i) => i.id === id);
+        if (still) this.upsert({ ...still, status: "ready", message: `Not installed: ${error}` });
+        return { ok: false, error };
+      };
+      if (gate.waiting) {
         this.upsert({
           ...latest,
           packVerify,
           status: "ready",
           message: "Waiting for approval in Self-management — nothing copied yet.",
+          approval: gate.item.id,
         });
         this.emit({ busy: false });
         this.note(actor, `Install of ${latest.name} waiting for Self-management approval.`);
+        void gate.settled.then(
+          (now) => {
+            const waited = this.state.items.find((i) => i.id === id);
+            if (waited) this.upsert({ ...waited, approval: undefined });
+            settle(now);
+          },
+          () => undefined,
+        );
         return { ok: true, pending: true };
       }
-      if (gate.stage !== "completed") {
-        this.upsert({
-          ...latest,
-          packVerify,
-          status: "error",
-          message: gate.error || `Install ${gate.stage}`,
-        });
-        this.emit({ busy: false });
-        return { ok: false, error: gate.error || gate.stage };
-      }
-      this.remove(id);
+      const done = settle(gate.item);
       this.emit({ busy: false });
-      this.note(actor, `Installed ${latest.name} into its real section — it left this page.`);
-      return { ok: true };
+      return done;
     } catch (err) {
       this.upsert({
         ...item,
@@ -1001,10 +1086,10 @@ class ImportEngine {
   }
 
   /** Open an installed destination (or artifact) in the file manager. */
-  reveal(target: string) {
+  async reveal(target: string): Promise<boolean> {
     const api = bridge();
-    if (api?.revealImport) void api.revealImport(target);
-    else if (api?.revealArtifact) void api.revealArtifact(target);
+    const show = api?.revealImport ?? api?.revealArtifact;
+    return (await show?.(target).catch(() => false)) === true;
   }
 
   /** Artifacts already present in release/ and releases/installers. */
@@ -1053,7 +1138,7 @@ class ImportEngine {
     this.buildStops.clear();
     this.buildIds.clear();
     this.cancelledBuilds.clear();
-    this.emit({ items: [], builds: [], activity: [], busy: false });
+    this.emit({ items: [], installed: [], builds: [], activity: [], busy: false });
   }
 
   /** Download the source archive for a GitHub import. */
@@ -1266,7 +1351,11 @@ class ImportEngine {
       };
     }
     this.note(actor, `Asked to install ${file.split(/[\\/]/).pop()}`);
-    const gate = await governance.submit({
+    const {
+      waiting,
+      item: gate,
+      settled,
+    } = await submitGate({
       kind: "install",
       title: `Install built EXE “${file.split(/[\\/]/).pop() ?? "app"}”`,
       rationale:
@@ -1279,8 +1368,18 @@ class ImportEngine {
         return { ok: true, detail: result.file || file };
       },
     });
-    if (gate.stage === "waiting-approval") {
+    if (waiting) {
       this.note(actor, "Installer waiting for approval in Self-management.");
+      void settled.then(
+        (now) =>
+          this.note(
+            actor,
+            now.stage === "completed"
+              ? "Installer launched."
+              : `Installer not started: ${now.error || (now.stage === "rejected" ? "you said no" : now.stage)}.`,
+          ),
+        () => undefined,
+      );
       return { ok: true as const, pending: true };
     }
     if (gate.stage !== "completed") {

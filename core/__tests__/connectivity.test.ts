@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
@@ -48,6 +49,27 @@ describe("connectivity graph", () => {
   it("reports no broken links", () => {
     const errors = graph.issues.filter((i: { severity: string }) => i.severity === "error");
     expect(errors).toEqual([]);
+  });
+
+  it("a link that names a tab or a filter points at its page, and a watched channel is heard", () => {
+    const missing = graph.issues.filter((i: { kind: string }) => i.kind === "route");
+    expect(missing).toEqual([]);
+    // Pages with a way to them, never more than there are.
+    expect(graph.summary.navEntries).toBeLessThanOrEqual(graph.summary.pages);
+    expect(graph.issues.map((i: { id: string }) => i.id)).not.toContain("telemetry:log-batch");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-links-"));
+    try {
+      fs.mkdirSync(path.join(root, "src/routes"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, "src/routes/index.tsx"),
+        'const a = { to: "/?tab=x" }; const b = { to: "/gone?tab=x" };',
+      );
+      const small = connectivity.buildGraph(root);
+      const lost = small.issues.filter((i: { kind: string }) => i.kind === "route");
+      expect(lost.map((i: { id: string }) => i.id)).toEqual(["/gone"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("ConnectivityPanel refreshes the singleton store, not a second dynamic import", () => {

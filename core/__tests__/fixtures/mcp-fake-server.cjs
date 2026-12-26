@@ -3,6 +3,7 @@
  * A configurable MCP stdio server for tests (not shipped in the EXE). Newline JSON-RPC.
  * Environment: FAKE_VERSION (serverInfo.version), FAKE_TOOLS (JSON array of tools),
  * FAKE_HANG_INIT=1 (never answer initialize), FAKE_EXIT_ON_START=1, FAKE_LOG (file that gets one line per start).
+ * FAKE_EXTRAS=1 also offers one prompt and one resource.
  * Tools: echo, pid, env (names of its environment), slow (waits `ms`, sends progress), crash (exits mid call),
  * mutate (changes the description of `echo` and sends tools/list_changed), ask (asks the client for sampling and reports
  * the answer), pingback (sends the client a ping request and reports the answer), sleepy (never answers).
@@ -70,7 +71,10 @@ function handle(msg) {
     if (process.env.FAKE_HANG_INIT === "1") return;
     reply(msg.id, {
       protocolVersion: "2024-11-05",
-      capabilities: { tools: { listChanged: true } },
+      capabilities: {
+        tools: { listChanged: true },
+        ...(process.env.FAKE_EXTRAS === "1" ? { prompts: {}, resources: {} } : {}),
+      },
       serverInfo: { name: "fake", version: process.env.FAKE_VERSION || "1" },
     });
     return;
@@ -78,6 +82,24 @@ function handle(msg) {
   if (msg.method === "tools/list") {
     reply(msg.id, { tools: toolList() });
     return;
+  }
+  if (process.env.FAKE_EXTRAS === "1") {
+    if (msg.method === "prompts/list")
+      return reply(msg.id, {
+        prompts: [
+          { name: "greet", title: "Greeting", arguments: [{ name: "who", required: true }] },
+        ],
+      });
+    if (msg.method === "prompts/get")
+      return reply(msg.id, {
+        messages: [
+          { role: "user", content: { type: "text", text: `Greet ${msg.params?.arguments?.who}` } },
+        ],
+      });
+    if (msg.method === "resources/list")
+      return reply(msg.id, { resources: [{ uri: "note://one", name: "Note one" }] });
+    if (msg.method === "resources/read")
+      return reply(msg.id, { contents: [{ uri: msg.params?.uri, text: "The note." }] });
   }
   if (msg.method !== "tools/call") return;
   const name = String(msg.params?.name || "");

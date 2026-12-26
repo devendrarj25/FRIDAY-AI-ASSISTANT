@@ -9,46 +9,12 @@
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
+const { lazyModule } = require("./lazy-module.cjs");
 const packShape = require("./pack-shape.cjs");
 
-const NON_SKILL = new Set(["plugins", "tools", "agents", "modules", "workflows", "models"]);
-const TREE_ALIASES = {
-  agent: "agents",
-  "ai-agent": "agents",
-  assistant: "agents",
-  skill: "skills",
-  ability: "skills",
-  plugin: "plugins",
-  "plug-in": "plugins",
-  addon: "plugins",
-  "add-on": "plugins",
-  workflow: "workflows",
-  automation: "workflows",
-  flow: "workflows",
-  tool: "tools",
-  module: "modules",
-  model: "models",
-};
-
-const KIND_FILES = {
-  "plugin.json": "plugins",
-  "module.json": "modules",
-  "agent.json": "agents",
-  "tool.json": "tools",
-  "workflow.json": "workflows",
-  "skill.json": "skills",
-};
-
-const IGNORED = new Set([
-  "node_modules",
-  ".git",
-  ".venv",
-  "__pycache__",
-  ".cache",
-  "__MACOSX",
-  "dist",
-  "release",
-]);
+// Loaded at the first use: tool-pack.cjs reads this file for the git helper while the table reads tool-pack.cjs.
+const kinds = lazyModule(() => require("./capability-kinds.cjs"));
+const toolPack = lazyModule(() => require("./tool-pack.cjs"));
 
 const STUB_RUN = `// FRIDAY · healed skill stub
 // Written because the imported pack had no loadable run(). Replace this with
@@ -64,46 +30,14 @@ export async function run(input = {}) {
 export default run;
 `;
 
-const slugify = (value) =>
-  String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-
-function canonicalTree(value) {
-  const key = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_]+/g, "-");
-  if (!key) return null;
-  if (
-    key === "skills" ||
-    key === "plugins" ||
-    key === "tools" ||
-    key === "agents" ||
-    key === "modules" ||
-    key === "workflows" ||
-    key === "models"
-  )
-    return key;
-  return TREE_ALIASES[key] || null;
-}
-
-function declaredTree(pack) {
-  const p = pack || {};
-  return (
-    canonicalTree(p.tree) ||
-    canonicalTree(p.kind) ||
-    canonicalTree(p.type) ||
-    canonicalTree(p.manifestName) ||
-    null
-  );
-}
+const slugify = (value) => toolPack.slugify(value, "skill");
+const { declaredTree } = packShape;
 
 function hasRun(code) {
   const src = String(code || "");
-  return /function\s+run\s*\(|const\s+run\s*=|exports\.run\s*=|export\s+\{[^}]*\brun\b/.test(src);
+  return /function\s+run\s*\(|(?:const|let|var)\s+run\s*=|exports\.run\s*=|export\s+\{[^}]*\brun\b|module\.exports\s*=\s*\{[^}]*\brun\b|\bdef\s+run\s*\(/.test(
+    src,
+  );
 }
 
 function looksLikeSkill(pack) {
@@ -121,16 +55,26 @@ function looksLikeSkill(pack) {
 }
 
 function wrapRun(code) {
-  let src = String(code || "").trim();
+  const src = String(code || "");
   if (!hasRun(src)) return { code: STUB_RUN, healed: true, reason: "missing run()" };
-  if (!/export\s+(async\s+)?function\s+run|export\s+default|export\s+\{[^}]*\brun\b/.test(src)) {
-    src = `${src}\nexport { run };\nexport default run;\n`;
-    return { code: src, healed: true, reason: "added ESM export for run()" };
-  }
+  if (
+    !/export\s+(async\s+)?function\s+run|export\s+(?:const|let|var)\s+run\b|export\s+default|export\s+\{[^}]*\brun\b|exports\.run\s*=|module\.exports|\bdef\s+run\s*\(/.test(
+      src,
+    )
+  )
+    return {
+      code: `${src.trim()}\nexport { run };\nexport default run;\n`,
+      healed: true,
+      reason: "added ESM export for run()",
+    };
   return { code: src, healed: false, reason: null };
 }
 
-/** Fill the custom-skill runtime fields. Never enables the pack. */
+/**
+ * Fills the fields of a skill and keeps every one it brought (version, phrases, triggers, examples, its own files). A
+ * method in the open SKILL.md form needs no code. A skill with neither code nor instructions becomes a draft. Never
+ * enables the pack.
+ */
 function healSkillPack(pack) {
   if (!looksLikeSkill(pack)) {
     const tree = declaredTree(pack);
@@ -142,17 +86,26 @@ function healSkillPack(pack) {
   }
   const slug = slugify(pack.id || pack.slug || pack.name);
   if (!slug) return { ok: false, error: "The pack needs an id." };
-  const wrapped = wrapRun(pack.code);
+  const bad = kinds.entryProblem(pack.entry);
+  if (bad) return { ok: false, refused: "entry", error: bad };
+  const files = Array.isArray(pack.files) ? [...pack.files] : [];
+  if (pack.skillMd && !files.some((file) => kinds.isSkillText(file?.path)))
+    files.unshift({ path: "SKILL.md", content: String(pack.skillMd) });
+  const method =
+    !String(pack.code || "").trim() && files.some((file) => kinds.isSkillText(file?.path));
+  const missingEntry = !method && !String(pack.code || "").trim() && pack.entry;
+  const wrapped =
+    method || missingEntry ? { code: "", healed: false, reason: null } : wrapRun(pack.code);
   const summary = String(pack.summary || pack.description || pack.name || slug).trim();
-  const description = String(pack.description || pack.summary || pack.name || slug).trim();
   const healed = {
+    ...kinds.carry(pack),
     tree: "skills",
-    segment: "custom",
+    segment: SKILL_SEGMENTS.has(pack.segment) ? pack.segment : "custom",
     slug,
     id: slug,
     name: String(pack.name || slug),
     summary,
-    description,
+    description: String(pack.description || pack.summary || pack.name || slug).trim(),
     category: String(pack.category || "custom"),
     capabilities: Array.isArray(pack.capabilities)
       ? pack.capabilities
@@ -164,14 +117,20 @@ function healSkillPack(pack) {
     inputs: Array.isArray(pack.inputs) ? pack.inputs : [],
     author: String(pack.author || "imported"),
     enabled: false,
-    code: wrapped.code,
-    selfTest: pack.selfTest || { input: {} },
-    files: Array.isArray(pack.files) ? pack.files : [],
+    ...(method ? { kind: "instructions" } : {}),
+    ...(wrapped.code ? { code: wrapped.code } : {}),
+    ...(wrapped.reason === "missing run()" || wrapped.code.trim() === STUB_RUN.trim()
+      ? { draft: true }
+      : {}),
+    files,
     healed: Boolean(wrapped.healed || !pack.summary || !pack.description),
     healedReason: wrapped.reason,
   };
   return { ok: true, pack: healed };
 }
+
+/** Where an added skill may be put; the shipped folders are not one of them. */
+const SKILL_SEGMENTS = new Set(["custom", "installed", "experimental"]);
 
 function flattenPayload(payload) {
   if (Array.isArray(payload)) return payload.filter((item) => item && typeof item === "object");
@@ -186,195 +145,22 @@ function flattenPayload(payload) {
  * payload is entirely another tree.
  */
 function prepareSkillsOnly(payload, extra = {}) {
-  const items = flattenPayload(payload);
-  const nonSkillKinds = new Set(extra.nonSkillKinds || []);
-  const packs = [];
-  let skipped = 0;
-  for (const item of items) {
-    const mismatch = packShape.crossSectionMismatch(item, "skills");
-    if (mismatch) {
-      skipped += 1;
-      nonSkillKinds.add(mismatch.tree);
-      continue;
-    }
-    if (!looksLikeSkill(item)) {
-      skipped += 1;
-      const tree = declaredTree(item) || packShape.detectPackShape(item).tree;
-      if (tree) nonSkillKinds.add(tree);
-      continue;
-    }
-    const healed = healSkillPack(item);
-    if (!healed.ok) {
-      skipped += 1;
-      continue;
-    }
-    packs.push(healed.pack);
-  }
-  if (!packs.length) {
-    const mismatch = packShape.kindListMismatch(nonSkillKinds, "skills");
-    if (mismatch) {
-      return { ok: false, error: packShape.refuseError("skills", mismatch), skipped };
-    }
-    const named = [...nonSkillKinds].filter((k) => k !== "skills");
-    const other = named.length ? named.join(", ") : extra.otherHint || "non-skill files";
-    return {
-      ok: false,
-      error: `Skills page only accepts skill packs (skill.json / skill.mjs, or JSON with tree "skills"). ${other} belong on their own pages.`,
-      skipped,
-    };
-  }
-  return { ok: true, packs, skipped, healed: packs.filter((p) => p.healed).length };
-}
-
-function walkFiles(dir, base = dir, out = []) {
-  let entries = [];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const entry of entries) {
-    if (IGNORED.has(entry.name)) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, base, out);
-    else if (entry.isFile())
-      out.push({
-        name: entry.name,
-        full,
-        rel: path.relative(base, full).replace(/\\/g, "/"),
-      });
-  }
-  return out;
-}
-
-function readText(file, limit = 262_144) {
-  try {
-    if (!file || !fs.existsSync(file) || fs.statSync(file).size > limit) return "";
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
-}
-
-function readJson(file) {
-  try {
-    const data = JSON.parse(fs.readFileSync(file, "utf8"));
-    return data && typeof data === "object" ? data : null;
-  } catch {
-    return null;
-  }
-}
-
-function siblingCode(dir) {
-  for (const name of ["skill.mjs", "skill.js", "index.mjs", "index.js"]) {
-    const file = path.join(dir, name);
-    if (fs.existsSync(file) && fs.statSync(file).isFile()) return readText(file);
-  }
-  return "";
-}
-
-function extraFiles(dir, skipNames) {
-  const skip = new Set(skipNames);
-  const files = [];
-  for (const entry of walkFiles(dir)) {
-    if (skip.has(entry.name)) continue;
-    if (!/\.(md|txt|json|mjs|js|cjs|py)$/i.test(entry.name)) continue;
-    const content = readText(entry.full);
-    if (!content) continue;
-    files.push({ path: entry.rel || entry.name, content });
-  }
-  return files;
+  return kinds.preparePacks("skills", payload, {
+    heal: healSkillPack,
+    looksLike: looksLikeSkill,
+    needs: 'SKILL.md, skill.json / skill.mjs, or JSON with tree "skills"',
+    otherKinds: extra.nonSkillKinds || extra.otherKinds,
+    otherHint: extra.otherHint,
+  });
 }
 
 /** Walk a folder (or extracted zip) and return skill packs plus other kinds seen. */
-function collectSkillPacksFromDir(dir) {
-  const packs = [];
-  const nonSkillKinds = new Set();
-  const seen = new Set();
-  if (!dir || !fs.existsSync(dir)) return { packs, nonSkillKinds: [] };
-
-  const files = walkFiles(dir);
-  for (const file of files) {
-    const kind = KIND_FILES[file.name.toLowerCase()];
-    if (kind && kind !== "skills") nonSkillKinds.add(kind);
-    if (file.name.toLowerCase() === "manifest.json") {
-      const data = readJson(file.full) || {};
-      const folder = path.dirname(file.full);
-      const shape = packShape.detectPackShape({
-        ...data,
-        filename: file.name,
-        code: data.code || siblingCode(folder) || readText(path.join(folder, "index.cjs")),
-      });
-      const tree = declaredTree(data) || shape.tree;
-      if (tree && tree !== "skills") nonSkillKinds.add(tree);
-    }
-  }
-
-  for (const file of files) {
-    if (file.name.toLowerCase() !== "skill.json") continue;
-    const data = readJson(file.full) || {};
-    const folder = path.dirname(file.full);
-    const code = siblingCode(folder);
-    const pack = {
-      ...data,
-      filename: file.name,
-      code: data.code || code,
-      files: extraFiles(folder, new Set(["skill.json", "skill.mjs", "skill.js"])),
-    };
-    const shape = packShape.detectPackShape(pack);
-    if (shape.tree && shape.tree !== "skills") {
-      nonSkillKinds.add(shape.tree);
-      continue;
-    }
-    const slug = slugify(pack.id || pack.slug || pack.name || path.basename(folder));
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-    packs.push({ ...pack, tree: data.tree || "skills", manifestName: "skill" });
-  }
-
-  // Folders that only have skill.mjs (no manifest yet).
-  for (const file of files) {
-    if (!/^skill\.(mjs|js)$/i.test(file.name)) continue;
-    const folder = path.dirname(file.full);
-    if (fs.existsSync(path.join(folder, "skill.json"))) continue;
-    const slug = slugify(path.basename(folder));
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-    packs.push({
-      tree: "skills",
-      id: slug,
-      name: slug,
-      code: readText(file.full),
-      category: "custom",
-    });
-  }
-
-  // Loose skill-shaped JSON at the root (marketplace pack format).
-  for (const file of files) {
-    if (!/\.json$/i.test(file.name)) continue;
-    if (KIND_FILES[file.name.toLowerCase()] && file.name.toLowerCase() !== "skill.json") continue;
-    if (file.name.toLowerCase() === "skill.json") continue;
-    const data = readJson(file.full);
-    if (!data) continue;
-    const folder = path.dirname(file.full);
-    const pack = {
-      ...data,
-      filename: file.name,
-      code: data.code || siblingCode(folder),
-    };
-    const shape = packShape.detectPackShape(pack);
-    if (shape.tree && shape.tree !== "skills") {
-      nonSkillKinds.add(shape.tree);
-      continue;
-    }
-    if (!looksLikeSkill(pack)) continue;
-    const slug = slugify(data.id || data.slug || data.name || file.name.replace(/\.json$/i, ""));
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-    packs.push({ ...pack, tree: data.tree || "skills" });
-  }
-
-  return { packs, nonSkillKinds: [...nonSkillKinds] };
+function collectSkillPacksFromDir(dir, options = {}) {
+  const { otherKinds, ...found } = kinds.collectPacks("skills", dir, {
+    ...options,
+    looksLike: looksLikeSkill,
+  });
+  return { ...found, nonSkillKinds: otherKinds };
 }
 
 function run(cmd, args, cwd) {

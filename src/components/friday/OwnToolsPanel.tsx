@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { installer, type ExtensionsInfo, type OwnToolEntry } from "@/lib/friday/installer-engine";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { useInstaller } from "@/lib/friday/use-installer";
 
 type Method = "winget" | "npm" | "pip";
@@ -70,6 +71,15 @@ export function OwnToolsPanel({ title }: { title: string }) {
   };
 
   const remove = async (id: string) => {
+    const yes = await askConfirm({
+      title: `Take ${id} off your list?`,
+      lines: [
+        "FRIDAY no longer finds, updates or repairs it. What is installed on this PC stays installed.",
+      ],
+      confirmLabel: "Remove",
+      destructive: true,
+    });
+    if (!yes) return;
     const result = await installer.removeOwnTool(id);
     if (!result.ok) toast.error(result.error || "Could not remove the tool");
     else toast(`${id} removed from your tools`);
@@ -118,7 +128,7 @@ export function OwnToolsPanel({ title }: { title: string }) {
             <div className="flex gap-2">
               <select
                 aria-label="Install with"
-                className="h-9 rounded-md border border-border bg-background px-2 text-sm"
+                className="h-9 rounded-ctl border border-border bg-surface px-2 text-sm text-foreground outline-none focus:border-primary/50"
                 value={method}
                 onChange={(e) => setMethod(e.target.value as Method)}
               >
@@ -141,7 +151,16 @@ export function OwnToolsPanel({ title }: { title: string }) {
             />
           </div>
           <div className="flex items-center gap-2">
-            <Button size="sm" onClick={() => add()} disabled={busy || !ready}>
+            <Button
+              size="sm"
+              onClick={() => add()}
+              disabled={busy || !ready}
+              title={
+                ready
+                  ? "Add it and look for it on this PC"
+                  : "Give a name, a package id and an https:// page first"
+              }
+            >
               <Plus className="size-4" /> {busy ? "Adding…" : "Add tool"}
             </Button>
             {!command.trim() && method !== "pip" ? (

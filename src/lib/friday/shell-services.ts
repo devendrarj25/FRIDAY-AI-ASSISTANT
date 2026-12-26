@@ -15,6 +15,7 @@ import { buildCompanionLive } from "@/lib/friday/companion-live";
 import { brain } from "@/lib/friday/brain-engine";
 import { observeBrain } from "@/lib/friday/brain/observe";
 import { memory } from "@/lib/friday/self/memory-engine";
+import { backgroundTasks } from "@/lib/friday/self/background-tasks";
 import { prefOn } from "@/lib/friday/settings-runtime";
 import { taskGraph } from "@/lib/friday/self/task-graph";
 import { library } from "@/lib/friday/library-engine";
@@ -239,6 +240,9 @@ function publishCompanion(): Stop {
 
 /** Starts every shell service; the returned function stops them all. */
 export function startShellServices(): Stop {
+  // Reminders, workflow and agent times and her upkeep share one timer that starts with the app, on whatever page opens
+  // first. It is not stopped with the shell: a second shell must never leave the owner without his reminders.
+  backgroundTasks.begin();
   const stops = [
     reportBusy(),
     // The start-up update check belongs to the main process alone (scheduleGithubChecks, electron/main.cjs): it honours

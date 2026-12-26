@@ -412,6 +412,30 @@ describe("auditTree and dependency changes", () => {
 });
 
 describe("pruneUpdates", () => {
+  it("never removes a backup that holds the only copy of something of his", () => {
+    const put = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    };
+    const files = (rel: string, existed = true) => JSON.stringify({ files: [{ rel, existed }] });
+    put("backups/import-1/import-manifest.json", files("library/letter.txt"));
+    put("backups/import-2/import-manifest.json", files("src/app.txt"));
+    put("backups/import-3/import-manifest.json", files("library/new.txt", false));
+    put("backups/import-4/import-manifest.json", files("src/app.txt"));
+    put("backups/import-4/undone/src/app.txt", "his work");
+    put("backups/import-5/import-manifest.json", files("src/app.txt"));
+    for (let i = 1; i <= 5; i += 1) {
+      const at = new Date(Date.now() - (9 - i) * 1000);
+      fs.utimesSync(path.join(root, `backups/import-${i}`), at, at);
+    }
+    su.pruneUpdates({ root, keep: 1 });
+    expect(fs.readdirSync(path.join(root, "backups")).sort()).toEqual([
+      "import-1",
+      "import-4",
+      "import-5",
+    ]);
+  });
+
   it("keeps the newest two of each kind and the rollback backup, and touches nothing else", () => {
     const mk = (rel: string, age: number, isDir = true) => {
       const full = path.join(root, rel);

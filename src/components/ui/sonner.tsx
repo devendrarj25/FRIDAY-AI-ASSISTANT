@@ -39,8 +39,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }
       toastOptions={{
         classNames: {
+          // An open dialog switches the pointer off for the page behind it; Undo and Retry in a notice must still work.
           toast:
-            "group toast group-[.toaster]:bg-background group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg",
+            "group toast pointer-events-auto group-[.toaster]:bg-background group-[.toaster]:text-foreground group-[.toaster]:border-border group-[.toaster]:shadow-lg",
           title: "group-[.toast]:text-foreground group-[.toast]:font-semibold",
           // The second line is the reason, so it reads like body text; its colour is set in src/styles.css (:root-prefixed).
           description: "group-[.toast]:text-foreground",

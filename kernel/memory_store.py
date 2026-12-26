@@ -4,8 +4,9 @@ The desktop memory engine keeps the synchronous hot cache and, until the owner f
 truth. This module is the second copy it dual-writes to: one row per memory with every column the recall needs, the
 full row body kept verbatim for a lossless round trip, and an FTS5 index (Devanagari, Roman and mixed text) that is
 kept in step by triggers. Opening, damage and backup follow the policy of `kernel/db.py`: WAL, `busy_timeout`,
-`quick_check`, a damaged file is set aside (never deleted) and a fresh one starts, and a forgotten row is purged from
-the database, its index and every rolling backup file.
+`quick_check`, a damaged file is set aside (never deleted) and the newest sound copy of `backup/memory` takes its place
+(a fresh one starts when there is none), and a forgotten row is purged from the database, its index and every rolling
+backup file.
 """
 
 # ruff: noqa: S608 - the SQL built here joins fixed column names and expressions; every value is a bound parameter
@@ -23,10 +24,19 @@ from pathlib import Path
 from typing import Any
 
 from db import Storage
+from failure_guard import (
+    KEEP_COPIES,
+    close_damaged,
+    daily_database_copy,
+    database_copies,
+    database_was_lost,
+    restore_database,
+    set_database_aside,
+)
 
 SCHEMA_VERSION = 2
 BUSY_TIMEOUT_MS = 5000
-KEEP_BACKUPS = 7
+KEEP_BACKUPS = KEEP_COPIES
 BATCH_LIMIT = 2000
 MIN_BYTE_SCAN = 4  # an id shorter than this is not searched for in raw file bytes (too many false hits)
 SEARCH_LIMIT = 200
@@ -34,7 +44,6 @@ PREFIX_MIN = 3
 NEAR_WINDOW = 10
 QUICK_CHECK_MAX_BYTES = 64 * 1024 * 1024
 BACKUP_PREFIX = "memory-"
-BACKUP_SUFFIX = ".sqlite3"
 
 # unicode61 treats a Devanagari vowel sign (a combining mark) as a separator, which would cut a word into pieces.
 # Listing the marks as token characters keeps a Hindi word whole in both the index and the query.
@@ -265,41 +274,36 @@ class MemoryStore:
         return Storage._passes_quick_check(conn)
 
     def _set_aside(self) -> Path | None:
-        """Rename the damaged file (and its journal files) to `<name>.corrupt-<stamp>`; the bytes are kept."""
-        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(self._clock()))
-        aside = Path(f"{self.path}.corrupt-{stamp}")
-        count = 1
-        while aside.exists():
-            count += 1
-            aside = Path(f"{self.path}.corrupt-{stamp}-{count}")
-        try:
-            self.path.replace(aside)
-        except OSError:
-            return None
-        for suffix in ("-wal", "-shm"):
-            leftover = Path(str(self.path) + suffix)
-            try:
-                if leftover.exists():
-                    leftover.replace(Path(str(aside) + suffix))
-            except OSError:  # noqa: S112 - a journal file still in use is harmless once the main file moved
-                continue
-        return aside
+        """The damaged file under another name, or None when it cannot be moved: then nothing changed."""
+        return set_database_aside(self.path, time.strftime("%Y%m%d-%H%M%S", time.gmtime(self._clock())))
+
+    def _serve_from_memory(self, aside: Path | None) -> None:
+        """Run on a throw-away database until the next start; Doctor says so."""
+        self._memory_only = True
+        self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._health = {"state": "unavailable", "corruptPath": str(aside) if aside and aside.exists() else None}
 
     def _open(self) -> None:
+        copies = self._backup_files()[::-1]  # the newest first
+        lost = database_was_lost(self.path, copies)
         conn = self._connect()
-        if not self._boot_check(conn):
-            conn.close()
+        if lost or not self._boot_check(conn):
+            close_damaged(conn)
             aside = self._set_aside()
             if aside is None:
-                # The file cannot be moved: leave it untouched and serve a throw-away in-memory database.
-                self._memory_only = True
-                conn = sqlite3.connect(":memory:", check_same_thread=False)
-                conn.row_factory = sqlite3.Row
-                self._health = {"state": "unavailable", "corruptPath": None}
-                self._conn = conn
+                self._serve_from_memory(None)  # the file cannot be moved: leave it untouched
+                return
+            # Forgotten rows were purged from every copy (`purge_ids_from_backups`), so none of them comes back.
+            try:
+                restored = restore_database(self.path, copies)
+            except OSError as error:
+                print(f"[data] the memory could not be put back from its copy yet: {error}", flush=True)
+                self._serve_from_memory(aside)  # nothing stands in its place, so the next start tries again
                 return
             conn = self._connect()
-            self._health = {"state": "recreated", "corruptPath": str(aside)}
+            state = "restored" if restored else "recreated"
+            self._health = {"state": state, "corruptPath": str(aside) if aside.exists() else None}
         self._conn = conn
         try:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -755,10 +759,7 @@ class MemoryStore:
 
     # backups ------------------------------------------------------------
     def _backup_files(self) -> list[Path]:
-        try:
-            return sorted(self.backup_dir.glob(f"{BACKUP_PREFIX}*{BACKUP_SUFFIX}"))
-        except OSError:
-            return []
+        return database_copies(self.backup_dir, BACKUP_PREFIX)
 
     def backup(self) -> dict[str, Any]:
         """A copy through the SQLite online backup into `backup/memory/`: one file per UTC day, newest 7 kept."""
@@ -766,19 +767,9 @@ class MemoryStore:
             if self._memory_only:
                 return {"ok": False, "error": "the memory file is not available"}
             day = time.strftime("%Y-%m-%d", time.gmtime(self._clock()))
-            self.backup_dir.mkdir(parents=True, exist_ok=True)
-            target = self.backup_dir / f"{BACKUP_PREFIX}{day}{BACKUP_SUFFIX}"
-            partial = self.backup_dir / f"{target.name}.partial"
-            partial.unlink(missing_ok=True)
-            dest = sqlite3.connect(partial)
-            try:
-                self.conn.backup(dest)
-            finally:
-                dest.close()
-            partial.replace(target)
-            files = self._backup_files()
-            for stale in files[: max(0, len(files) - KEEP_BACKUPS)]:
-                stale.unlink(missing_ok=True)
+            target = daily_database_copy(self.conn, self.backup_dir, BACKUP_PREFIX, day)
+            if target is None:
+                return {"ok": False, "error": "the copy did not read back whole; the earlier copies stay"}
             return {"ok": True, "file": target.name, "kept": [path.name for path in self._backup_files()]}
 
     @staticmethod

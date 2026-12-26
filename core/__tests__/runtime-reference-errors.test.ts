@@ -1,7 +1,7 @@
 /**
  * Names that were never defined are ReferenceErrors that only show up when the feature runs. The CommonJS main
  * process, scripts and tools used to be formatted but not checked, so these two went unseen:
- *  - the plugin import path called `pluginPack`, which main.cjs never loaded (every plugin import threw);
+ *  - the plugin import path called a pack reader main.cjs never loaded (every plugin import threw);
  *  - the Algolia connector read `fields` inside a callback that did not receive it (verifying a key on an
  *    account with no indexes failed with "fields is not defined").
  */
@@ -15,14 +15,18 @@ const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 
 describe("references that must exist at run time", () => {
-  it("main.cjs loads the plugin pack it uses, and the pack has what is called on it", () => {
+  it("main.cjs loads the table of kinds it uses, and every kind has its readers", () => {
     const main = read("electron/main.cjs");
     expect(main).toMatch(
-      /const pluginPack = loadNamed\("plugin-pack", \(\) => require\("\.\/plugin-pack\.cjs"\)\);/,
+      /const capabilityKinds = loadNamed\("capability-kinds", \(\) =>\s*require\("\.\/capability-kinds\.cjs"\),?\s*\);/,
     );
-    const pack = require(path.join(root, "electron", "plugin-pack.cjs"));
-    for (const name of main.matchAll(/\bpluginPack\.(\w+)/g)) {
-      expect(typeof pack[name[1]!], `pluginPack.${name[1]}`).toBe("function");
+    const kinds = require(path.join(root, "electron", "capability-kinds.cjs"));
+    for (const name of main.matchAll(/\bcapabilityKinds\.(\w+)/g))
+      expect(kinds[name[1]!], `capabilityKinds.${name[1]}`).toBeTruthy();
+    for (const tree of ["tools", "skills", "plugins", "agents", "workflows", "modules"]) {
+      const readers = kinds.readersOf(tree);
+      expect(typeof readers.collect, tree).toBe("function");
+      expect(typeof readers.prepare, tree).toBe("function");
     }
   });
 

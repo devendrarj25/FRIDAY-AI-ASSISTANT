@@ -33,7 +33,9 @@ describe("terminal:exec gate", () => {
     expect(handler).not.toMatch(/runCommand\([^)]*origin/);
     const ops = read("../../src/lib/friday/ops-engine.ts");
     expect(ops).toContain('{ ...options, origin: "agent" }');
-    expect(ops).toMatch(/executeReal[\s\S]{0,400}this\.spawn\(command, \{ origin: "owner" \}\)/);
+    expect(ops).toMatch(
+      /executeReal[\s\S]{0,400}this\.spawn\(command, \{ origin: "owner"[^{}]*(?:\{ shell \}[^{}]*\{\}[^{}]*)?\}\)/,
+    );
     expect(ops.match(/origin: "owner"/g)).toHaveLength(1);
   });
 

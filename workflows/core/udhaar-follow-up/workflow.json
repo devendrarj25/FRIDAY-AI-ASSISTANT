@@ -1,0 +1,213 @@
+{
+  "schema": 2,
+  "id": "udhaar-follow-up",
+  "name": "Udhaar follow-up",
+  "version": "2.0.0",
+  "summary": "Who owes you what, and a polite WhatsApp message for each, opened for you to send.",
+  "description": "Who owes you what, and a polite WhatsApp message for each, opened for you to send.",
+  "category": "money",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["udhaar", "owes me", "lent money"],
+  "phrases": [
+    "remind people who owe me money",
+    "who owes me money, draft a message to them",
+    "follow up on my udhaar",
+    "jinse udhaar lena hai unko message banao",
+    "udhaar ka taqaza kar do",
+    "udhaar wapas mangne ka message likho",
+    "जिनसे उधार लेना है उनको मैसेज बनाओ",
+    "उधार वालों को रिमाइंडर मैसेज बनाओ",
+    "उधार वापस मांगने का मैसेज लिखो"
+  ],
+  "example": "Ravi owes 500: the chat opens with the text, you press Send.",
+  "inputs": [
+    {
+      "name": "language",
+      "label": "Language of the message",
+      "type": "choice",
+      "options": ["Hinglish", "Hindi", "English"],
+      "default": "Hinglish",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every saturday 11am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "who",
+      "label": "Who owes what",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "udhaar_balance",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Does anybody owe you?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.who.owedToMe}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "quiet",
+          "label": "Nobody owes you",
+          "kind": "stop",
+          "message": "Nobody owes you anything in your udhaar book.",
+          "silent": true,
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show the list",
+      "kind": "notify",
+      "title": "Open udhaar",
+      "text": "{{steps.who.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "each",
+      "label": "Each person",
+      "kind": "for-each",
+      "items": "{{steps.who.people}}",
+      "steps": [
+        {
+          "id": "owes",
+          "label": "Does this one owe you?",
+          "kind": "branch",
+          "if": {
+            "value": "{{item.balance}}",
+            "op": "greater",
+            "than": 0
+          },
+          "then": [
+            {
+              "id": "person",
+              "label": "Find the number",
+              "kind": "tool",
+              "ref": "tools/productivity/contacts",
+              "action": "find",
+              "args": {
+                "name": "{{item.person}}",
+                "limit": 1
+              },
+              "risk": "safe"
+            },
+            {
+              "id": "known",
+              "label": "Is the number known?",
+              "kind": "branch",
+              "if": {
+                "value": "{{steps.person.contacts.0.phones}}",
+                "op": "not-empty"
+              },
+              "then": [
+                {
+                  "id": "hing",
+                  "label": "Open the chat (Hinglish)",
+                  "kind": "tool",
+                  "ref": "tools/productivity/contacts",
+                  "action": "draft_whatsapp",
+                  "args": {
+                    "name": "{{item.person}}",
+                    "message": "Namaste {{item.person}} ji, ek chhota sa reminder: ₹{{item.balance}} baaki hain. Jab ho sake bhej dijiye. Dhanyavaad."
+                  },
+                  "risk": "write",
+                  "if": {
+                    "value": "{{input.language}}",
+                    "op": "equals",
+                    "than": "Hinglish"
+                  },
+                  "undo": "Close the chat without sending."
+                },
+                {
+                  "id": "hindi",
+                  "label": "Open the chat (Hindi)",
+                  "kind": "tool",
+                  "ref": "tools/productivity/contacts",
+                  "action": "draft_whatsapp",
+                  "args": {
+                    "name": "{{item.person}}",
+                    "message": "नमस्ते {{item.person}} जी, एक छोटा सा स्मरण: ₹{{item.balance}} बाकी हैं। जब हो सके भेज दीजिए। धन्यवाद।"
+                  },
+                  "risk": "write",
+                  "if": {
+                    "value": "{{input.language}}",
+                    "op": "equals",
+                    "than": "Hindi"
+                  },
+                  "undo": "Close the chat without sending."
+                },
+                {
+                  "id": "english",
+                  "label": "Open the chat (English)",
+                  "kind": "tool",
+                  "ref": "tools/productivity/contacts",
+                  "action": "draft_whatsapp",
+                  "args": {
+                    "name": "{{item.person}}",
+                    "message": "Hello {{item.person}}, a small reminder: ₹{{item.balance}} is still open between us. Please send it when you can. Thank you."
+                  },
+                  "risk": "write",
+                  "if": {
+                    "value": "{{input.language}}",
+                    "op": "equals",
+                    "than": "English"
+                  },
+                  "undo": "Close the chat without sending."
+                }
+              ],
+              "else": [
+                {
+                  "id": "unknown",
+                  "label": "No number",
+                  "kind": "notify",
+                  "title": "No number for one person",
+                  "text": "Add {{item.person}} to Contacts to send a message.",
+                  "ref": "notify",
+                  "risk": "safe"
+                }
+              ],
+              "ref": "branch",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "limit": 5,
+      "ref": "for-each",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Udhaar follow-up did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

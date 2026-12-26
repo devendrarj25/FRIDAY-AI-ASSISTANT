@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "text", "ops", "instruction", "prompt", "to", "maxLevel"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -30,7 +30,9 @@
     "naming case converter",
     "markdown contents list",
     "contents list",
-    "markdown contents"
+    "markdown contents",
+    "safe filename",
+    "checklist from text"
   ],
   "parts": [
     {
@@ -48,7 +50,88 @@
     {
       "id": "doc-markdown-toc",
       "name": "Markdown contents list"
+    },
+    {
+      "id": "off-checklist-from-text",
+      "name": "Checklist from text"
+    },
+    {
+      "id": "off-filename-slug",
+      "name": "Safe file name"
     }
   ],
-  "description": "Everyday text jobs in one skill. It holds 4 tools and picks the right one from what you ask. Text cleaner: Cleans pasted text and lists exactly, which a model does unreliably on long input: trim, collapse spaces, remove blank or duplicate lines (case-insensitive, first kept), sort A-Z or Z-A, strip bullets and numbering, straighten curly quotes and dashes, number the lines, change case, reverse the order or join lines. Say what to do on the first line and paste the text below it. Word count and reading time: Counts the words, characters, sentences and paragraphs of a text, estimates reading and speaking time, and lists the most common meaningful words. Handles Hindi in Devanagari and Hinglish text as well as English. Naming case converter: Changes the naming style of a phrase or identifier between snake_case, camelCase, PascalCase, kebab-case, CONSTANT_CASE, Title Case, Sentence case, dotted names and URL slugs, splitting camelCase and accented words correctly. Markdown contents list: Builds a table of contents from the headings of a Markdown document with GitHub-style anchors, ignoring headings inside code fences, numbering repeated titles the way GitHub does, and warning when a heading level is skipped."
+  "description": "Everyday text jobs in one skill. It holds 6 tools and picks the right one from what you ask. Text cleaner: Cleans pasted text and lists exactly, which a model does unreliably on long input: trim, collapse spaces, remove blank or duplicate lines (case-insensitive, first kept), sort A-Z or Z-A, strip bullets and numbering, straighten curly quotes and dashes, number the lines, change case, reverse the order or join lines. Say what to do on the first line and paste the text below it. Word count and reading time: Counts the words, characters, sentences and paragraphs of a text, estimates reading and speaking time, and lists the most common meaningful words. Handles Hindi in Devanagari and Hinglish text as well as English. Naming case converter: Changes the naming style of a phrase or identifier between snake_case, camelCase, PascalCase, kebab-case, CONSTANT_CASE, Title Case, Sentence case, dotted names and URL slugs, splitting camelCase and accented words correctly. Markdown contents list: Builds a table of contents from the headings of a Markdown document with GitHub-style anchors, ignoring headings inside code fences, numbering repeated titles the way GitHub does, and warning when a heading level is skipped. It also does: checklist from text, safe file name.",
+  "aliases": ["skills/custom/off-checklist-from-text", "skills/custom/off-filename-slug"],
+  "replaces": ["skills/custom/off-checklist-from-text", "skills/custom/off-filename-slug"],
+  "phrases": [
+    "count the words and reading time of this text",
+    "remove duplicate lines from this text",
+    "make a checklist from this text",
+    "is text me kitne words hain",
+    "is text se duplicate lines hatao",
+    "is text se checklist banao",
+    "इस टेक्स्ट में कितने शब्द हैं",
+    "इस टेक्स्ट से डुप्लीकेट लाइनें हटाओ",
+    "इस टेक्स्ट से चेकलिस्ट बनाओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": [
+          "doc-text-clean",
+          "doc-word-stats",
+          "doc-case-convert",
+          "doc-markdown-toc",
+          "off-checklist-from-text",
+          "off-filename-slug"
+        ]
+      },
+      "text": {
+        "description": "The text itself."
+      },
+      "ops": {
+        "description": "What to do: trim, dedupe, sort, bullets."
+      },
+      "instruction": {
+        "type": "string",
+        "description": "What to do with the text."
+      },
+      "to": {
+        "description": "What it should become."
+      },
+      "maxLevel": {
+        "type": "number",
+        "description": "The deepest heading to list."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "milk, eggs",
+        "part": "off-checklist-from-text"
+      },
+      "expect": {
+        "count": 2
+      }
+    },
+    {
+      "input": {
+        "part": "off-filename-slug",
+        "text": "Report 2026/27?",
+        "ext": "pdf"
+      },
+      "expect": {
+        "filename": "report-2026-27.pdf"
+      }
+    }
+  ]
 }

@@ -428,6 +428,7 @@ describe("the folder is published before the registry is read", () => {
     own: string;
     registry: () => Promise<string | null>;
     recorded?: string;
+    follow?: (root: string) => string;
   }) {
     const logs: string[] = [];
     const writes: Array<{ settings: string | undefined } | { registry: string }> = [];
@@ -452,6 +453,7 @@ describe("the folder is published before the registry is read", () => {
         sameFolder: (a: string, b: string | null) =>
           Boolean(a && b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()),
       },
+      rootMove: { follow: options.follow ?? ((root: string) => root) },
       readRegistryWorkspace: options.registry,
       readSettings: () => settings,
       writeSettings: (next: { workspaceRoot?: string }) => {
@@ -479,6 +481,52 @@ describe("the folder is published before the registry is read", () => {
   afterAll(() => {
     fs.rmSync(own, { recursive: true, force: true });
     fs.rmSync(other, { recursive: true, force: true });
+  });
+
+  it("installed again beside a kept folder, the settings in it stay; a folder without any gets what is known", () => {
+    const run = (files: Record<string, Record<string, unknown>>, next: Record<string, unknown>) => {
+      let written: unknown;
+      const write = build<(value: unknown) => void>("writeSettings", {
+        paths: appPaths,
+        readJsonFile: (file: string) => files[file] ?? {},
+        bootstrapSettingsFile: () => "pointer",
+        seededSettingsFile: (root: string) => `${root}/settings`,
+        settingsStore: { writeSync: (value: unknown) => (written = value) },
+      });
+      write(next);
+      return written;
+    };
+    const his = { companionEnabled: true, windowState: { x: 1 } };
+    // A new Windows account or a new install: nothing names the folder yet.
+    expect(run({ "/his/settings": his }, { workspaceRoot: "/his" })).toEqual({
+      ...his,
+      workspaceRoot: "/his",
+    });
+    expect(run({}, { workspaceRoot: "/new", theme: "x" })).toEqual({
+      workspaceRoot: "/new",
+      theme: "x",
+    });
+    // The folder in use: what is saved is what counts.
+    expect(
+      run(
+        { pointer: { workspaceRoot: "/his" }, "/his/settings": his },
+        { workspaceRoot: "/his", companionEnabled: false },
+      ),
+    ).toEqual({ workspaceRoot: "/his", companionEnabled: false });
+  });
+
+  it("goes on in the folder he chose in Settings, and asks when that one cannot be reached", async () => {
+    const chosen = harness({ own, registry: async () => other, follow: () => other });
+    await expect(chosen.resolve()).resolves.toBe(path.resolve(other));
+    expect(chosen.writes).toEqual([{ settings: path.resolve(other) }]);
+    const gone = harness({
+      own,
+      registry: async () => own,
+      follow: () => path.join(other, "not connected"),
+    });
+    await expect(gone.resolve()).resolves.toBeNull();
+    expect(gone.published()).toBeNull();
+    expect(gone.writes).toEqual([]);
   });
 
   it("answers with the program's own folder while the registry has not answered at all", async () => {

@@ -20,11 +20,18 @@ import importlib
 import importlib.util
 import json
 import math
-import os
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+# Setup may run this file with an embeddable Python, whose ._pth leaves the script folder out of sys.path.
+_KERNEL_DIR = str(Path(__file__).resolve().parent)
+if _KERNEL_DIR not in sys.path:
+    sys.path.insert(0, _KERNEL_DIR)
+
+import paths  # noqa: E402
 
 # Smallest first after the planned size: a tiny model proves the CUDA libraries and the card as well as a large one.
 FALLBACK_SIZES = ("small", "base", "tiny")
@@ -34,8 +41,7 @@ SAMPLE_RATE = 16000
 
 def size_dir(size: str, root: str | None = None) -> Path | None:
     """The folder of a speech size whose weights are on disk (``cache/stt/<size>``), or None. Nothing is created."""
-    base_root = root if root is not None else os.environ.get("FRIDAY_ROOT")
-    base = Path(base_root) / "cache" / "stt" if base_root else Path.home() / ".friday" / "cache" / "stt"
+    base = paths.place("cache", "stt", base=root)
     folder = base / size
     try:
         if (folder / "config.json").is_file() and (folder / "model.bin").is_file():

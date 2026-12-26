@@ -27,8 +27,6 @@ const PORT = 8083;
 const ENDPOINT = `http://127.0.0.1:${PORT}`;
 /** Seconds an idle model stays in memory before the server unloads it. */
 const MODEL_TIMEOUT_S = 600;
-/** The CUDA wheel index used on a PC with an NVIDIA GPU. Newer indexes exist; this one is pinned. */
-const CUDA_INDEX = "https://download.pytorch.org/whl/cu128";
 const WIN = process.platform === "win32";
 
 const safeDir = () => TOOL_ID.replace(/[^\w.-]+/g, "_");
@@ -36,7 +34,6 @@ const runnerDir = (root) => path.join(root, "runtime", safeDir());
 const venvDir = (root) => path.join(runnerDir(root), ".venv");
 const binDir = (root) => path.join(venvDir(root), WIN ? "Scripts" : "bin");
 const venvPython = (root) => path.join(binDir(root), WIN ? "python.exe" : "python");
-const serveBin = (root) => path.join(binDir(root), WIN ? "transformers.exe" : "transformers");
 const markerFile = (root) => path.join(runnerDir(root), ".friday-install.json");
 /** HF_HOME for everything this runner downloads or serves. */
 const cacheHome = (root) => path.join(root, "models", "huggingface");
@@ -50,12 +47,39 @@ function readMarker(root) {
   }
 }
 
-/** The state of the runner on disk, from the folder and the marker its installer wrote. */
+/** Whether the environment holds the `transformers` distribution (its folder in site-packages; nothing is started). */
+function holdsTransformers(root) {
+  const lib = path.join(venvDir(root), WIN ? "Lib" : "lib");
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir).map(String);
+    } catch {
+      return [];
+    }
+  };
+  const sites = [
+    path.join(lib, "site-packages"),
+    ...list(lib).map((name) => path.join(lib, name, "site-packages")),
+  ];
+  return sites.some((dir) => list(dir).some((name) => /^transformers-.+\.dist-info$/i.test(name)));
+}
+
+/**
+ * The state of the runner on disk, from its environment and the marker its installer wrote. An environment whose base Python is
+ * gone still has its files, but it cannot start: it needs a repair and is never "Ready".
+ */
 function detect(root) {
   if (!root) return { installed: false, status: "Missing" };
-  const exe = serveBin(root);
-  if (!fs.existsSync(exe) || !fs.existsSync(venvPython(root))) {
+  const exe = venvPython(root);
+  if (!fs.existsSync(exe) || !holdsTransformers(root)) {
     return { installed: false, status: "Missing" };
+  }
+  if (!require("./python-places.cjs").environmentStands(venvDir(root))) {
+    return {
+      installed: false,
+      status: "Missing",
+      note: "its Python is no longer there; Install builds the environment again",
+    };
   }
   const marker = readMarker(root);
   return {
@@ -94,33 +118,71 @@ function serveArgs({ port = PORT, timeoutS = MODEL_TIMEOUT_S } = {}) {
 }
 
 /**
+ * Starts the `transformers` command of the runner's own environment without its starter file: `transformers.exe` carries the
+ * folder it was installed in, so after a move of the FRIDAY folder it cannot start, while the environment itself can. The
+ * command is read from the package's own entry points, so it follows a release that moves the module.
+ */
+const LAUNCH = [
+  "import sys",
+  "from importlib.metadata import distribution",
+  "run = next(e for e in distribution('transformers').entry_points if e.name == 'transformers')",
+  "sys.argv[0] = 'transformers'",
+  "sys.exit(run.load()())",
+].join("\n");
+
+/** The whole command that starts the server: `[exe, args]`. */
+function serveCommand(root, options = {}) {
+  return [venvPython(root), ["-c", LAUNCH, ...serveArgs(options)]];
+}
+
+/**
  * The Python run by the Install Manager: create the virtual environment, put
- * PyTorch in it (the CUDA build when asked and available, else the default
- * wheel), then Transformers with its serving extra, and write the marker.
- * argv: <runner folder> <cuda 1|0>
+ * PyTorch in it (from the CUDA wheel index of this PC when one is named and
+ * holds a build, else the default wheel), then Transformers with its serving
+ * extra, and write the marker. An environment that starts is brought up to date
+ * in place; any other one is built beside it and takes its place only when it
+ * is complete. `cuda` in the marker is what a real tensor on the card said.
+ * argv: <runner folder> <CUDA wheel index, or "">
  */
 const INSTALL_SCRIPT = [
-  "import json, os, subprocess, sys, venv",
-  "d, cuda = sys.argv[1], sys.argv[2] == '1'",
-  "env = os.path.join(d, '.venv')",
+  "import json, os, shutil, subprocess, sys, venv",
+  "d, index = sys.argv[1], sys.argv[2]",
+  "live, fresh, old = (os.path.join(d, n) for n in ('.venv', '.venv.new', '.venv.old'))",
+  "python_in = lambda env: os.path.join(env, *(('Scripts', 'python.exe') if os.name == 'nt' else ('bin', 'python')))",
+  "starts = lambda env: os.path.exists(python_in(env)) and subprocess.call([python_in(env), '-c', 'import pip']) == 0",
   "os.makedirs(d, exist_ok=True)",
-  "venv.EnvBuilder(with_pip=True).create(env)",
-  "py = os.path.join(env, 'Scripts' if os.name == 'nt' else 'bin', 'python.exe' if os.name == 'nt' else 'python')",
+  "beside = not starts(live)",
+  "env = fresh if beside else live",
+  "if beside:",
+  "    shutil.rmtree(fresh, ignore_errors=True)",
+  "    venv.EnvBuilder(with_pip=True).create(fresh)",
+  "py = python_in(env)",
   "pip = lambda *a: subprocess.check_call([py, '-m', 'pip', *a])",
   "pip('install', '--upgrade', 'pip')",
   "got_cuda = False",
-  "if cuda:",
-  `    try:\n        pip('install', '--upgrade', 'torch', '--index-url', '${CUDA_INDEX}')\n        got_cuda = True\n    except subprocess.CalledProcessError:\n        print('CUDA build of PyTorch was not available; using the default build', flush=True)`,
+  "if index:",
+  "    try:\n        pip('install', '--upgrade', 'torch', '--index-url', index)\n        got_cuda = True\n    except subprocess.CalledProcessError:\n        print('CUDA build of PyTorch was not available; using the default build', flush=True)",
   "if not got_cuda:",
   "    pip('install', '--upgrade', 'torch')",
   "pip('install', '--upgrade', 'transformers[serving]', 'huggingface_hub')",
+  "if got_cuda and subprocess.call([py, '-c', 'import torch; torch.ones(2).cuda().sum().item()']) != 0:",
+  "    got_cuda = False",
+  "    print('PyTorch is installed, but it could not use the graphics card; models run on the processor', flush=True)",
   "ver = lambda n: subprocess.check_output([py, '-c', f'import importlib.metadata as m; print(m.version(\"{n}\"))'], text=True).strip()",
-  "json.dump({'id': 'Hugging Face runner', 'transformers': ver('transformers'), 'torch': ver('torch'), 'cuda': got_cuda}, open(os.path.join(d, '.friday-install.json'), 'w'))",
+  "facts = {'id': 'Hugging Face runner', 'transformers': ver('transformers'), 'torch': ver('torch'), 'cuda': got_cuda}",
+  "if beside:",
+  "    shutil.rmtree(old, ignore_errors=True)",
+  "    if os.path.exists(live):",
+  "        os.rename(live, old)",
+  "    os.rename(fresh, live)",
+  "    shutil.rmtree(old, ignore_errors=True)",
+  "json.dump(facts, open(os.path.join(d, '.friday-install.json'), 'w'))",
   "print('Hugging Face runner ready', flush=True)",
 ].join("\n");
 
-function installArgs(root, cuda) {
-  return ["-c", INSTALL_SCRIPT, runnerDir(root), cuda ? "1" : "0"];
+/** `cudaIndex`: the PyTorch wheel index this PC's driver and card can use (electron/cuda-tags.cjs), "" without a card. */
+function installArgs(root, cudaIndex = "") {
+  return ["-c", INSTALL_SCRIPT, runnerDir(root), String(cudaIndex || "")];
 }
 
 // ---------------------------------------------------------------- HF cache
@@ -206,19 +268,19 @@ function unregister(root, repoId) {
 const importedRepoId = (slug) => `friday/${String(slug).replace(/[^\w.-]+/g, "-")}`;
 
 module.exports = {
+  LAUNCH,
   TOOL_ID,
   PORT,
   ENDPOINT,
   MODEL_TIMEOUT_S,
-  CUDA_INDEX,
   runnerDir,
   venvPython,
-  serveBin,
   cacheHome,
   hubDir,
   detect,
   serveEnv,
   serveArgs,
+  serveCommand,
   installArgs,
   INSTALL_SCRIPT,
   cacheFolderFor,

@@ -390,9 +390,9 @@ function parseNvidiaSmi(text) {
     }));
 }
 
-/** The highest CUDA version the installed driver supports, from the header of plain `nvidia-smi`. */
+/** The highest CUDA version the installed driver supports, from the header of plain `nvidia-smi` (one parser, both labels). */
 function parseCudaDriverVersion(text) {
-  return /CUDA Version:\s*(\d+(?:\.\d+)?)/i.exec(String(text || ""))?.[1] ?? null;
+  return require("./cuda-tags.cjs").parseDriverCuda(text) || null;
 }
 
 const SMI_FIELDS = "name,memory.total,memory.used,driver_version,utilization.gpu,temperature.gpu";

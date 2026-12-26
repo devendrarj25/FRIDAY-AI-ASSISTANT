@@ -128,6 +128,14 @@ describe("failure injection", () => {
     expect(off.find((row) => row.id === "browser:page")?.detail).toContain(
       "captcha stay a handoff",
     );
+    // A switch only the plugins hear is a sense too.
+    for (const toggle of ["senseDownloads", "senseMeeting"])
+      expect(
+        waveCapabilityChecks({ toggles: { [toggle]: true } }).find(
+          (c) => c.id === "sense:watching",
+        ),
+        toggle,
+      ).toMatchObject({ status: "Warning", fixable: true });
     const on = waveCapabilityChecks({
       toggles: { senseForeground: true },
       consent: true,

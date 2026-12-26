@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { HudPanel, StatusPill, ToggleRow } from "@/components/friday/ui";
 import { useGovernance } from "@/lib/friday/self/use-self";
+import { allowGateItem } from "@/lib/friday/self/gate-allow";
 import { governance } from "@/lib/friday/self/governance";
 import {
   probeWiring,
@@ -115,7 +116,7 @@ export function WiringVisualizerHost() {
                   ) : null}
                   {item.stage === "waiting-approval" ? (
                     <div className="mt-2 flex gap-2">
-                      <Button size="sm" onClick={() => governance.approve(item.id)}>
+                      <Button size="sm" onClick={() => allowGateItem(item.id)}>
                         Allow
                       </Button>
                       <Button

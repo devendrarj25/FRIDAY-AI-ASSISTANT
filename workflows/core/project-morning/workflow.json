@@ -1,0 +1,124 @@
+{
+  "schema": 2,
+  "id": "project-morning",
+  "name": "Project morning",
+  "version": "2.0.0",
+  "summary": "Branch, changed files, last commits, open notes in the code and pull requests of your project, with the next step.",
+  "description": "Branch, changed files, last commits, open notes in the code and pull requests of your project, with the next step.",
+  "category": "code",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["project morning", "project state"],
+  "phrases": [
+    "where did i leave my project",
+    "give me the project morning brief",
+    "what is the state of my code project",
+    "mera project kahan tak pahuncha",
+    "project ka haal batao aaj",
+    "code project me aage kya karna hai",
+    "मेरा प्रोजेक्ट कहां तक पहुंचा",
+    "प्रोजेक्ट का हाल बताओ",
+    "कोड प्रोजेक्ट में आगे क्या करना है"
+  ],
+  "aliases": ["workflows/saved/git-dirty-readme-lockfile"],
+  "example": "Branch upgrade/x, 3 changed files, 2 open pull requests.",
+  "inputs": [
+    {
+      "name": "repo",
+      "label": "GitHub repository, owner/name",
+      "type": "text",
+      "help": "Leave it empty when the project is not on GitHub."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "app",
+      "matching": "Visual Studio Code",
+      "oncePerDay": true
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "status",
+      "label": "Branch and changed files",
+      "kind": "tool",
+      "ref": "tools/developer/git-code",
+      "action": "status",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "log",
+      "label": "Last commits",
+      "kind": "tool",
+      "ref": "tools/developer/git-code",
+      "action": "log",
+      "args": {
+        "limit": 5
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "todo",
+      "label": "Open notes in the code",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "todo_scan",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "prs",
+      "label": "Open pull requests",
+      "kind": "tool",
+      "ref": "tools/developer/github",
+      "action": "prs",
+      "args": {
+        "repo": "{{input.repo}}",
+        "state": "open"
+      },
+      "risk": "safe",
+      "if": {
+        "value": "{{input.repo}}",
+        "op": "not-empty"
+      },
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "card",
+      "label": "Say where it stands",
+      "kind": "brain",
+      "prompt": "Say in at most six short lines where this project stands and the next step. Use only what is in the data. Leave out a part that has nothing.",
+      "data": "Branch: {{steps.status.branchLine}}\nChanged files: {{steps.status.dirty || \"none\"}}\nCommits: {{steps.log.commits}}\nNotes in the code: {{steps.todo.total || \"0\"}}\nPull requests: {{steps.prs.answer || steps.prs || \"not asked\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Your project",
+      "text": "{{steps.card.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Project morning did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

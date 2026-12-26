@@ -1,0 +1,108 @@
+{
+  "id": "business-papers",
+  "kind": "instructions",
+  "name": "Business papers",
+  "summary": "Drafts the small papers a solo or small business in India needs.",
+  "category": "law",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "examples": [],
+  "phrases": [
+    "draft payment terms for my invoices",
+    "invoice ki payment terms likho",
+    "इनवॉइस की पेमेंट शर्तें लिखो",
+    "write a privacy notice for my website",
+    "website ke liye privacy policy likho",
+    "वेबसाइट के लिए प्राइवेसी पॉलिसी लिखो",
+    "make a contractor kickoff checklist",
+    "{papers} ke records kitne saal rakhne hain",
+    "{papers} के रिकॉर्ड कितने साल रखने हैं",
+    "how long should i keep {papers} records"
+  ],
+  "triggers": [
+    "payment terms",
+    "invoice terms",
+    "privacy notice",
+    "privacy policy likho",
+    "write a privacy policy",
+    "contractor checklist",
+    "recording consent",
+    "records retention",
+    "record retention",
+    "records kitne saal",
+    "how long to keep records",
+    "rfp questions",
+    "tender questions",
+    "ip inventory",
+    "प्राइवेसी पॉलिसी"
+  ],
+  "aliases": [
+    "skills/custom/law-contractor-list",
+    "skills/custom/law-invoice-terms",
+    "skills/custom/law-ip-inventory",
+    "skills/custom/law-meeting-consent",
+    "skills/custom/law-privacy-outline",
+    "skills/custom/law-retention",
+    "skills/custom/law-rfp-questions"
+  ],
+  "replaces": [
+    "skills/custom/law-contractor-list",
+    "skills/custom/law-invoice-terms",
+    "skills/custom/law-ip-inventory",
+    "skills/custom/law-meeting-consent",
+    "skills/custom/law-privacy-outline",
+    "skills/custom/law-retention",
+    "skills/custom/law-rfp-questions"
+  ],
+  "parts": [
+    {
+      "id": "law-contractor-list",
+      "name": "Contractor kickoff checklist"
+    },
+    {
+      "id": "law-invoice-terms",
+      "name": "Invoice terms bullets"
+    },
+    {
+      "id": "law-ip-inventory",
+      "name": "IP inventory template"
+    },
+    {
+      "id": "law-meeting-consent",
+      "name": "Recording-consent note"
+    },
+    {
+      "id": "law-privacy-outline",
+      "name": "Privacy-notice headings"
+    },
+    {
+      "id": "law-retention",
+      "name": "Records retention table"
+    },
+    {
+      "id": "law-rfp-questions",
+      "name": "RFP clarifying questions"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "payment terms, 15 days",
+      "expect": ["Udyam line", "late interest"]
+    },
+    {
+      "ask": "how long to keep GST invoices",
+      "expect": ["72 months from the due day of the annual return"]
+    },
+    {
+      "ask": "privacy policy likho",
+      "expect": ["asks what data is collected"]
+    }
+  ],
+  "description": "Drafts the small papers a solo or small business in India needs. Invoice terms, contractor kickoff list, list of own work and rights, recording consent, privacy notice, how long to keep records, and the questions to ask before answering a tender or RFP. Use for payment terms, privacy policy draft, hire a contractor, consent to record, record retention, RFP questions.",
+  "allowedTools": ["tools/documents/documents#make"]
+}

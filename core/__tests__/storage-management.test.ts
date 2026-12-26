@@ -78,6 +78,14 @@ describe("temporary cleanup never touches user data", () => {
     expect(result.removed.length).toBeGreaterThan(0);
   });
 
+  it("takes a half-written copy of FRIDAY's own at the top of the folder, never a file of his that ends like one", () => {
+    const hers = write("root.json.4120.7.tmp", "half");
+    const his = ["film.part", "invoice.tmp", "setup.exe.download"].map((name) => write(name, name));
+    storage.cleanTemporary(root);
+    expect(fs.existsSync(hers)).toBe(false);
+    for (const file of his) expect(fs.existsSync(file), file).toBe(true);
+  });
+
   it("in a source checkout keeps every tracked placeholder and removes only the untracked leftovers", () => {
     const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "friday-checkout-"));
     try {

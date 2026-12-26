@@ -93,6 +93,13 @@ function recordedSpecs(root) {
 function ollamaServeEnv({ root, env = process.env, recorded } = {}) {
   const planned = safeEnv({ ...overheadFromPlan(root), ...(recorded ?? recordedEnv(root)) });
   const out = { ...env };
+  // Its models lie in one place: the owner's OLLAMA_MODELS, the store this PC already has, else the FRIDAY folder.
+  if (root && String(env.OLLAMA_MODELS ?? "").trim() === "") {
+    const store = require("./tool-places.cjs")
+      .toolPlaces({ root, env })
+      .find((row) => row.id === "ollama-models");
+    if (store?.where === "root") planned.OLLAMA_MODELS = store.dir;
+  }
   // One request at a time per model: the load manager orders the work, and the context window is not multiplied.
   planned.OLLAMA_NUM_PARALLEL = "1";
   for (const [name, value] of Object.entries(planned)) {

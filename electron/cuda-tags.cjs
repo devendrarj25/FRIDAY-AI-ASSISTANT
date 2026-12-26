@@ -3,7 +3,7 @@
  * (https://download.pytorch.org/whl/cuNNN) and the llama-cpp-python wheel indexes name their builds the same way, and the
  * rule is the same too: the newest tag the driver's CUDA covers (the `CUDA Version` nvidia-smi prints, else a driver
  * table), at least the policy's floor, and one the card has kernels for (a Blackwell card needs cu128 or newer, a card
- * below compute capability 7.5 stops at cu128). Nothing is pinned: the tags come from the index listing of the run, and
+ * below compute capability 7.5 stops at cu126). Nothing is pinned: the tags come from the index listing of the run, and
  * the policy's `fallbackTags` are only the answer when that listing cannot be read.
  *
  * Used by scripts/setup-training.cjs (the training kit's CUDA torch overlay) and electron/toolchain.cjs (the on-demand
@@ -12,19 +12,32 @@
 "use strict";
 
 const MIN_COMPUTE_CAP = 7.5;
-/** The lowest driver any CUDA 12 build runs on: `unusableBelow` of config/gpu-driver-floors.json, the one floor source. */
-const MIN_DRIVER = (() => {
+/** The NVIDIA part of config/gpu-driver-floors.json, the one floor source ({} when it cannot be read). */
+const FLOORS = (() => {
   try {
     const file = require("./resource-paths.cjs").resolveResourceFile(
       "config/gpu-driver-floors.json",
     );
-    const v = String(
-      JSON.parse(require("node:fs").readFileSync(String(file), "utf8")).nvidia?.unusableBelow ?? "",
-    );
-    return /^\d+(\.\d+)*$/.test(v) ? v : "527.41";
+    return JSON.parse(require("node:fs").readFileSync(String(file), "utf8")).nvidia ?? {};
   } catch {
-    return "527.41";
+    return {};
   }
+})();
+const isNumber = (v) => /^\d+(\.\d+)*$/.test(String(v ?? ""));
+/** The lowest driver any CUDA 12 build runs on: `unusableBelow` of that file. */
+const MIN_DRIVER = isNumber(FLOORS.unusableBelow) ? String(FLOORS.unusableBelow) : "527.41";
+/** `[driver, CUDA]` rows of that file: the newest CUDA each driver number offers, when nvidia-smi's own header does not say. */
+const DRIVER_CUDA = (() => {
+  const rows = (Array.isArray(FLOORS.cuda) ? FLOORS.cuda : [])
+    .filter((r) => isNumber(r?.minDriver) && isNumber(r?.cuda))
+    .map((r) => [String(r.minDriver), String(r.cuda)]);
+  return rows.length
+    ? rows
+    : [
+        ["580", "13.0"],
+        ["570.65", "12.8"],
+        ["560.76", "12.6"],
+      ];
 })();
 // The CUDA 12.6 torch build has no kernels for Blackwell (compute capability 10 or newer).
 const CU126_MAX_CAP = 10;
@@ -35,14 +48,15 @@ const GPU_TORCH_DEFAULTS = {
   fallbackTags: ["cu134", "cu132", "cu130", "cu129", "cu128", "cu126"],
   minTag: 126,
   blackwellMinTag: 128,
-  preVoltaMaxTag: 128,
+  // PyTorch's builds from CUDA 12.8 on leave out the kernels of cards before Turing; cu126 still has them and is current.
+  preVoltaMaxTag: 126,
   maxProbes: 4,
   packages: ["torch", "torchvision", "torchaudio"],
-  driverCuda: [
-    ["580.65", "13.0"],
-    ["570.65", "12.8"],
-    ["560.76", "12.6"],
-  ],
+  driverCuda: DRIVER_CUDA,
+  // Any CUDA 13 build starts on a driver of 580 or newer (NVIDIA: minor-version compatibility), so a driver that says 13.0
+  // is not held to the cu130 index, which ended at torch 2.14.1. cu132 is the tag uv too gives a 580 driver
+  // (crates/uv-torch/src/backend.rs, read 2026-12-26); a newer minor is taken only when the driver itself names it.
+  minorCompatible: { 13: 132 },
 };
 
 /** `525.60` against `581.15`: dotted numbers compared part by part. */
@@ -77,9 +91,12 @@ function cudaFromDriver(driver, table = GPU_TORCH_DEFAULTS.driverCuda) {
   return "";
 }
 
-/** `13.2` out of the header nvidia-smi prints (`CUDA Version: 13.2`): the newest CUDA the installed driver supports. */
+/**
+ * `13.2` out of the header nvidia-smi prints: the newest CUDA the installed driver supports. Drivers up to 595 print
+ * `CUDA Version: 13.2`; from 610 on the label is `CUDA UMD Version: 13.3` (seen in published outputs of 610.47 and 621.47).
+ */
 function parseDriverCuda(text) {
-  const m = /CUDA Version:\s*(\d+\.\d+)/i.exec(String(text ?? ""));
+  const m = /CUDA(?:\s+[A-Z]+)?\s+Version:\s*(\d+(?:\.\d+)?)/i.exec(String(text ?? ""));
   return m ? m[1] : "";
 }
 
@@ -88,8 +105,9 @@ function parseDriverCuda(text) {
  * fallback list) that the driver's CUDA covers, are at least `minTag`, and fit the card. At most `maxProbes`.
  */
 function gpuTagCandidates({ cuda, cap, available, policy = GPU_TORCH_DEFAULTS }) {
-  const top = cudaNumber(cuda);
-  if (!top) return [];
+  const says = cudaNumber(cuda);
+  if (!says) return [];
+  const top = Math.max(says, Number(policy.minorCompatible?.[Math.floor(says / 10)]) || 0);
   const floor = Math.max(
     Number(policy.minTag) || 0,
     Number(cap) >= CU126_MAX_CAP ? Number(policy.blackwellMinTag) || 0 : 0,

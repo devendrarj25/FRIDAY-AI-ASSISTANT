@@ -1,0 +1,112 @@
+{
+  "id": "contract-redflags",
+  "kind": "instructions",
+  "name": "Contract red flags",
+  "summary": "Reads a freelance, service or non-disclosure contract for the side that does the work.",
+  "category": "law",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["contract", "amount", "accepted", "agreedDays", "bankRate", "paidOn"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/redflags.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "contract": {
+        "type": "string",
+        "description": "Text of the contract"
+      },
+      "amount": {
+        "type": "number",
+        "description": "Unpaid invoice",
+        "minimum": 0
+      },
+      "accepted": {
+        "type": "string",
+        "description": "Day the work was accepted"
+      },
+      "agreedDays": {
+        "type": "number",
+        "description": "Agreed payment days",
+        "minimum": 0
+      },
+      "bankRate": {
+        "type": "number",
+        "description": "RBI bank rate in percent",
+        "minimum": 0
+      },
+      "paidOn": {
+        "type": "string",
+        "description": "Day it was paid"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "amount": 120000,
+        "accepted": "2026-09-01",
+        "agreedDays": 30,
+        "bankRate": 5.5,
+        "today": "2026-12-26"
+      },
+      "expect": {
+        "due": "2026-10-01",
+        "daysLate": 86,
+        "interest": 4724.04
+      }
+    }
+  ],
+  "phrases": [
+    "check this contract for red flags",
+    "contract dekho",
+    "यह कॉन्ट्रैक्ट देखो",
+    "review this nda",
+    "ye agreement sign karu kya",
+    "यह एग्रीमेंट साइन करूँ क्या",
+    "is this freelance contract safe to sign",
+    "client payment nahi de raha",
+    "क्लाइंट पेमेंट नहीं दे रहा",
+    "my client is not paying the invoice"
+  ],
+  "triggers": [
+    "contract dekho",
+    "review contract",
+    "check contract",
+    "contract red flags",
+    "nda",
+    "non-disclosure",
+    "client not paying",
+    "client payment nahi",
+    "कॉन्ट्रैक्ट देखो"
+  ],
+  "aliases": ["skills/custom/law-nda-outline"],
+  "replaces": ["skills/custom/law-nda-outline"],
+  "parts": [
+    {
+      "id": "law-nda-outline",
+      "name": "NDA section outline"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "contract with payment in 90 days and rights on creation",
+      "expect": ["two red flags with quotes", "counter-text"]
+    },
+    {
+      "ask": "invoice 1.2 lakh accepted 1 Sep, 30 days",
+      "expect": ["86 days late on 26 Dec", "45 day rule"]
+    },
+    {
+      "ask": "employment contract",
+      "expect": ["a lawyer reads it first"]
+    }
+  ],
+  "description": "Reads a freelance, service or non-disclosure contract for the side that does the work. Checks fourteen points such as payment day, rights, liability and termination, quotes each clause, and writes counter-text. Also counts how late an unpaid invoice is under the small enterprise rule. Use for check this contract, NDA, agreement red flags, client not paying.",
+  "allowedTools": ["tools/documents/documents#pdf_text", "tools/documents/documents#docx_text"]
+}

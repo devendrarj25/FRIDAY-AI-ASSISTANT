@@ -107,6 +107,31 @@ describe("system map", () => {
     expect(ids).toContain("governance/queue");
   });
 
+  it("an add-on that is not installed is not set up, never a fault", () => {
+    const base = input();
+    const cuda = { ...base.env.components[0]!, id: "cuda-libs", optional: true };
+    const map = buildSystemMap(
+      input({ env: { ...base.env, components: [...base.env.components, cuda] } }),
+    );
+    const at = (id: string) => map.entries.find((entry) => entry.id === id);
+    expect(at("environment/cuda-libs")).toMatchObject({ status: "idle", optional: true });
+    expect(at("environment/python")).toMatchObject({ status: "missing" });
+  });
+
+  it("counts only a question as waiting, never a finding that was noted", () => {
+    const items = [
+      { id: "a", stage: "waiting-approval" },
+      { id: "b", stage: "discovered" },
+    ] as never[];
+    const queue = (list: never[]) =>
+      buildSystemMap(input({ governance: { items: list, pending: list } as never })).entries.find(
+        (entry) => entry.id === "governance/queue",
+      );
+    expect(queue(items)).toMatchObject({ status: "degraded" });
+    expect(queue(items)!.detail).toContain("1 waiting");
+    expect(queue([items[1]!])).toMatchObject({ status: "ready" });
+  });
+
   it("reports missing components as real problems", () => {
     const map = buildSystemMap(input());
     expect(map.health.ok).toBe(false);

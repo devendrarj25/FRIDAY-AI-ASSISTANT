@@ -1,0 +1,106 @@
+{
+  "schema": 2,
+  "id": "fund-report",
+  "name": "Fund report",
+  "version": "2.0.0",
+  "summary": "What your mutual funds are worth and what they returned. Facts only, no advice.",
+  "description": "What your mutual funds are worth and what they returned. Facts only, no advice.",
+  "category": "money",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["mutual fund", "portfolio", "nav"],
+  "phrases": [
+    "how are my mutual funds doing",
+    "make my fund report",
+    "what are my funds worth now",
+    "mere mutual fund ki report do",
+    "fund report banao",
+    "mere fund kitne ke ho gaye",
+    "मेरे म्यूचुअल फंड की रिपोर्ट दो",
+    "फंड रिपोर्ट बनाओ",
+    "मेरे फंड कितने के हो गए"
+  ],
+  "example": "Worth 1,24,300 on 1 Dec, put in 1,10,000.",
+  "inputs": [
+    {
+      "name": "fund",
+      "label": "A fund to look at closer",
+      "type": "text",
+      "help": "Its name, as on the statement. Leave it empty for the whole only."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 1st at 10am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "value",
+      "label": "Value today",
+      "kind": "tool",
+      "ref": "tools/data/mutual-funds",
+      "action": "holdings_value",
+      "args": {},
+      "risk": "safe",
+      "retry": {
+        "times": 2,
+        "waitSeconds": 5
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "closer",
+      "label": "The fund you named",
+      "kind": "tool",
+      "ref": "tools/data/mutual-funds",
+      "action": "returns",
+      "args": {
+        "fund": "{{input.fund}}"
+      },
+      "risk": "safe",
+      "if": {
+        "value": "{{input.fund}}",
+        "op": "not-empty"
+      },
+      "onError": "continue"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Fund report {{now.month}}",
+      "text": "{{steps.value.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "one",
+      "label": "Show the fund",
+      "kind": "notify",
+      "title": "{{input.fund}}",
+      "text": "{{steps.closer.answer || \"Its returns could not be read.\"}}",
+      "if": {
+        "value": "{{input.fund}}",
+        "op": "not-empty"
+      },
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Fund report did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

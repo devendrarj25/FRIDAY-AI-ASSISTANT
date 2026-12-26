@@ -1,0 +1,128 @@
+{
+  "id": "message-writer",
+  "kind": "instructions",
+  "name": "Message writer",
+  "summary": "Writes short work and private messages that get an answer.",
+  "category": "communication",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "examples": [],
+  "phrases": [
+    "write a mail to {person} about {topic}",
+    "{person} ko mail likho",
+    "{person} को मेल लिखो",
+    "draft a reply to {person}",
+    "{person} ko reminder ka message likho",
+    "{person} को याद दिलाने का संदेश लिखो",
+    "write a polite reminder to {person}",
+    "{person} se maafi ka message likho",
+    "{person} से माफ़ी का संदेश लिखो",
+    "write an apology to {person}"
+  ],
+  "triggers": [
+    "write a mail",
+    "write an email",
+    "write a mail to",
+    "draft an email",
+    "draft a message",
+    "email draft",
+    "mail likho",
+    "email likho",
+    "follow-up email",
+    "apology message",
+    "apology draft",
+    "thank you mail",
+    "thank you message",
+    "meeting request",
+    "standup update",
+    "stand-up update",
+    "status update draft",
+    "polite reminder",
+    "मेल लिखो",
+    "संदेश लिखो"
+  ],
+  "aliases": [
+    "skills/custom/com-apology",
+    "skills/custom/com-ask-update",
+    "skills/custom/com-email-draft",
+    "skills/custom/com-follow-up",
+    "skills/custom/com-intro-blurb",
+    "skills/custom/com-meeting-ask",
+    "skills/custom/com-slack-update",
+    "skills/custom/com-status-update",
+    "skills/custom/com-thanks"
+  ],
+  "replaces": [
+    "skills/custom/com-apology",
+    "skills/custom/com-ask-update",
+    "skills/custom/com-email-draft",
+    "skills/custom/com-follow-up",
+    "skills/custom/com-intro-blurb",
+    "skills/custom/com-meeting-ask",
+    "skills/custom/com-slack-update",
+    "skills/custom/com-status-update",
+    "skills/custom/com-thanks"
+  ],
+  "parts": [
+    {
+      "id": "com-thanks",
+      "name": "Thank you message"
+    },
+    {
+      "id": "com-apology",
+      "name": "Apology message"
+    },
+    {
+      "id": "com-ask-update",
+      "name": "Polite chase email"
+    },
+    {
+      "id": "com-email-draft",
+      "name": "Email draft from bullets"
+    },
+    {
+      "id": "com-follow-up",
+      "name": "Follow-up email"
+    },
+    {
+      "id": "com-intro-blurb",
+      "name": "Intro blurb"
+    },
+    {
+      "id": "com-meeting-ask",
+      "name": "Meeting request draft"
+    },
+    {
+      "id": "com-slack-update",
+      "name": "Short async update"
+    },
+    {
+      "id": "com-status-update",
+      "name": "Stand-up status"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "write a mail to my landlord about a leaking tap",
+      "expect": ["names the tap, the wish and a day", "does not repeat the request as text"]
+    },
+    {
+      "ask": "boss ko chutti ka message",
+      "expect": ["asks for the dates or leaves a blank"]
+    },
+    {
+      "ask": "send it",
+      "expect": ["says he sends it himself"]
+    }
+  ],
+  "description": "Writes short work and private messages that get an answer. Email, reminder for a late reply, follow-up, meeting request, status update, introduction, thank you and apology, in English, Hinglish or Hindi, and checks the draft before it goes out. Use for write a mail, draft a message, remind them politely, standup update, apology note.",
+  "allowedTools": [
+    "tools/productivity/language-studio#email",
+    "tools/productivity/language-studio#reply"
+  ]
+}

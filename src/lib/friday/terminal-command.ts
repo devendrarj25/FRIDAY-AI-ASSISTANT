@@ -60,6 +60,12 @@ const ENGLISH_TAIL = /^(that|this|it|them|me|you|please|something|everything|all
 const ENGLISH_NEXT =
   /^(ahead|to|the|a|an|and|back|up|down|my|your|this|that|it|on|in|into|onto|over|there|here|home|left|right|now|me|please|forward|out)$/i;
 
+/** Programs whose names are everyday verbs: "make 5 flashcards about beam design" is a wish, "make install" a command. */
+const EVERYDAY_VERB =
+  /^(?:make|sort|type|copy|move|go|more|cat|tree|where|which|start|net|node|ping|comp|fc|cd)$/i;
+/** What a command line has and a sentence has not: a flag, a path, a file name, a setting, a joined command. */
+const COMMAND_MARK = /(?:^|\s)-{1,2}\w|[\\/=*|<>&$%"'`]|\w\.\w|:\S/;
+
 const REPL_SHELLS = new Set(["python", "node", "termux"]);
 const SYSTEM_SHELLS = new Set(["cmd", "powershell", "pwsh", "wsl", "git-bash", "bash", "sh"]);
 
@@ -787,6 +793,12 @@ export function looksLikeShellCommand(text: string): boolean {
   if (tokens.length >= 2 && ENGLISH_TAIL.test(tokens[1] ?? "") && tokens.length <= 3) return false;
   // "go to youtube.com", "move the window left", "go ahead and open notepad" are English, not a shell line.
   if (tokens.length >= 3 && ENGLISH_NEXT.test(tokens[1] ?? "")) return false;
+  if (
+    tokens.length >= 4 &&
+    EVERYDAY_VERB.test(tokens[0]!) &&
+    !COMMAND_MARK.test(tokens.slice(1).join(" "))
+  )
+    return false;
   return true;
 }
 

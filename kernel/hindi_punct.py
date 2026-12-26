@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 
 import friday_runtime
+import paths
 
 MODEL_DIR = "hindi-punct"
 MODEL_FILE = "punct_cap_seg_47lang.onnx"
@@ -50,8 +51,7 @@ _failed_dir = ""
 
 def model_dir() -> Path | None:
     """The folder with the three files on disk, or None. This does not download or open the model."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    folder = (Path(root) if root else Path.home() / ".friday") / "models" / MODEL_DIR
+    folder = paths.place("models", MODEL_DIR)
     try:
         for name in REQUIRED:
             if not (folder / name).is_file():

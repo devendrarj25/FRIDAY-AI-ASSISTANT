@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -46,6 +46,42 @@ describe("storage identity", () => {
     paths.setRoot(b);
     const second = paths.storageIdentity({ create: true });
     expect(second.id).not.toBe(first.id);
+    paths.setRoot(null);
+  });
+
+  it("keeps its id when only the letter case of the folder differs on Windows", () => {
+    const home = mkdtempSync(join(tmpdir(), "friday-identity-"));
+    paths.setRoot(home);
+    const first = paths.storageIdentity({ create: true });
+    const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
+    const typed = JSON.parse(readFileSync(paths.storageIdentityFile(), "utf8"));
+    writeFileSync(
+      paths.storageIdentityFile(),
+      JSON.stringify({ ...typed, root: `${typed.root.toUpperCase()}\\` }),
+    );
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      expect(paths.storageIdentity({ create: true }).id).toBe(first.id);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+    paths.setRoot(null);
+  });
+
+  it("the page is told of no store while there is no folder, so it keeps what it has", () => {
+    const main = readFileSync(join(root, "electron/main.cjs"), "utf8");
+    const start = main.indexOf("function storeIdentity()");
+    const make = new Function(
+      "paths",
+      `return (${main.slice(start, main.indexOf("\n}", start) + 2)});`,
+    );
+    const storeIdentity = make(paths);
+    paths.setRoot(null);
+    expect(storeIdentity()).toBeNull();
+    const home = mkdtempSync(join(tmpdir(), "friday-identity-"));
+    paths.setRoot(home);
+    expect(storeIdentity()).toEqual(storeIdentity());
+    expect(storeIdentity().root).toBe(resolve(home));
     paths.setRoot(null);
   });
 

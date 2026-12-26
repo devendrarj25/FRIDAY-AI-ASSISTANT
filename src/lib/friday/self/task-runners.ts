@@ -12,6 +12,7 @@
  */
 
 import kernelApi, { type KernelInFlightStep, type KernelStepResult } from "../kernel-api";
+import { watchOpenAgentRuns } from "./agent-scheduler";
 import { autonomousCore } from "./autonomous-core";
 import { autonomy } from "./autonomy";
 import { parallelParts, taskGraph, withEarlier, type RunnerResult } from "./task-graph";
@@ -401,6 +402,7 @@ const MAX_GATES = 8;
 export function registerTaskRunners(): void {
   if (wired) return;
   wired = true;
+  watchOpenAgentRuns();
 
   // A cancelled graph cancels the kernel task its waiting step belongs to, and one whose id has not arrived yet.
   taskGraph.onCancel((graph) => {
@@ -783,12 +785,13 @@ function instructionFor(step: { kind: string; target: string; payload: string })
   return `${step.kind} ${step.target}`.trim();
 }
 
-export function considerLongTask(text: string): Intake {
+/** The line would be taken as a background job. Starts nothing. */
+export function longTaskAsk(text: string): boolean {
   const message = text.trim();
-  if (message.length < 24) return null;
-  if (QUESTION.test(message)) return null;
-  if (CHAT_KEEP.test(message)) return null;
-  if (!ACTION.test(message)) return null;
+  if (message.length < 24) return false;
+  if (QUESTION.test(message)) return false;
+  if (CHAT_KEEP.test(message)) return false;
+  if (!ACTION.test(message)) return false;
 
   const steps = message.split(/\n\s*(?:\d+[.)]|[-*•])\s+/).length - 1;
   const busy = taskGraph.busy();
@@ -802,7 +805,12 @@ export function considerLongTask(text: string): Intake {
   // A running background job must not capture ordinary conversation. Only a
   // second real job (numbered / "then" / explicit background hint) or a long
   // action sentence queues while she is already busy.
-  if (!multiStep && !(busy && message.length >= 40)) return null;
+  return multiStep || (busy && message.length >= 40);
+}
+
+export function considerLongTask(text: string): Intake {
+  const message = text.trim();
+  if (!longTaskAsk(message)) return null;
 
   const deadline = extractDeadline(message);
   // A goal with a deadline ("by friday") also becomes a to-do with that due time, so the heads-up and the
@@ -944,7 +952,11 @@ export function handleQueueCommand(text: string): string | null {
     return `Interrupted and checkpointed: ${running.request.slice(0, 140)}\nThe next queued task starts now; say “resume task” to put it back.`;
   }
 
-  if (/^(pause all( the)?( tasks?)?|pause every task)\b/.test(message)) {
+  if (
+    /^(?:pause all(?: (?:the|my))?(?: tasks?)?|pause every task)(?: (?:now|please))*\W*$/.test(
+      message,
+    )
+  ) {
     const n = taskGraph.pauseAll();
     return n ? `Paused ${n} running graph(s).` : "There is nothing running to pause.";
   }
@@ -983,7 +995,11 @@ export function handleQueueCommand(text: string): string | null {
     return `Queued again: ${done.request.slice(0, 140)}`;
   }
 
-  if (/^(resume all( the)?( tasks?)?|resume every task)\b/.test(message)) {
+  if (
+    /^(?:resume all(?: (?:the|my))?(?: tasks?)?|resume every task)(?: (?:now|please))*\W*$/.test(
+      message,
+    )
+  ) {
     const n = taskGraph.resumeAllPaused();
     return n ? `Resumed ${n} held graph(s).` : "Nothing is waiting to resume.";
   }

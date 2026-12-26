@@ -1,0 +1,60 @@
+{
+  "id": "mock-interview",
+  "kind": "instructions",
+  "name": "Mock interview",
+  "summary": "Holds a live practice interview for a job, promotion, college or visa, one question at a time with follow-ups, then scores it by a fixed rubric and makes a practice plan.",
+  "category": "career",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "examples": [],
+  "phrases": [
+    "take my interview for {role}",
+    "practise an interview with me",
+    "मेरा इंटरव्यू लो",
+    "start a mock interview",
+    "mera interview lo",
+    "{role} का इंटरव्यू लो",
+    "interview questions for {role}",
+    "{role} ka interview lo",
+    "इंटरव्यू की प्रैक्टिस कराओ",
+    "interview ki practice karao"
+  ],
+  "triggers": [
+    "mock interview",
+    "interview lo",
+    "interview practice",
+    "interview questions",
+    "interview ki taiyari",
+    "interview prep",
+    "इंटरव्यू लो",
+    "इंटरव्यू की तैयारी"
+  ],
+  "aliases": ["skills/custom/car-interview-prep"],
+  "replaces": ["skills/custom/car-interview-prep"],
+  "parts": [
+    {
+      "id": "car-interview-prep",
+      "name": "Interview question list"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "mera interview lo, data analyst",
+      "expect": ["one question only, then waits"]
+    },
+    {
+      "ask": "an answer without a number",
+      "expect": ["one follow-up"]
+    },
+    {
+      "ask": "after five answers",
+      "expect": ["score from the script", "two things to practise"]
+    }
+  ],
+  "description": "Holds a live practice interview for a job, promotion, college or visa, one question at a time with follow-ups, then scores it by a fixed rubric and makes a practice plan. Use for take my interview, mock interview, interview practice, interview questions for a role, interview lo."
+}

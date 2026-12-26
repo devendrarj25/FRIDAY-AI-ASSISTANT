@@ -9,7 +9,14 @@ import fs from "node:fs";
 import path from "node:path";
 
 const root = path.resolve(__dirname, "../..");
-const page = fs.readFileSync(path.join(root, "src/routes/sandbox.tsx"), "utf8");
+const page = fs.readFileSync(
+  path.join(root, "src/components/friday/sandbox/ProjectRun.tsx"),
+  "utf8",
+);
+const session = fs.readFileSync(
+  path.join(root, "src/components/friday/sandbox/use-sandbox.ts"),
+  "utf8",
+);
 
 function askButtonSource(): string {
   const start = page.indexOf("Ask about errors");
@@ -37,6 +44,6 @@ describe("sandbox Ask about errors", () => {
       "utf8",
     );
     expect(awareness).toContain("error lines:");
-    expect(page).toMatch(/lastErrors: summarizeSandboxOutput\(output\)/);
+    expect(session).toMatch(/lastErrors: summarizeSandboxOutput\(output\)/);
   });
 });

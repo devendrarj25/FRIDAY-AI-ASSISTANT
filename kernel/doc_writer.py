@@ -299,6 +299,8 @@ def _docx_body(spec: dict, blocks: list[dict]) -> str:
                 f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="808080"/>'
                 for side in ("top", "left", "bottom", "right", "insideH", "insideV")
             )
+            columns = max((len(row) for row in block["rows"]), default=0) or 1
+            grid = f'<w:gridCol w:w="{9000 // columns}"/>' * columns
             rows = []
             for n, row in enumerate(block["rows"]):
                 bold = block["header"] and n == 0
@@ -315,6 +317,8 @@ def _docx_body(spec: dict, blocks: list[dict]) -> str:
                 rows.append(f"<w:tr>{cells}</w:tr>")
             out.append(
                 f'<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>{border}</w:tblBorders></w:tblPr>'
+                # Without a grid LibreOffice shows only the first column.
+                + f"<w:tblGrid>{grid}</w:tblGrid>"
                 + "".join(rows)
                 + "</w:tbl>"
             )

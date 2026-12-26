@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 
 const require_ = createRequire(import.meta.url);
 const importer = require_(path.resolve(process.cwd(), "electron/importer.cjs"));
+const { officialRepo } = require_(path.resolve(process.cwd(), "electron/github-sync.cjs"));
 
 const dirs: string[] = [];
 const temp = (label: string) => {
@@ -42,7 +43,14 @@ const builtins = (items: Array<ReturnType<typeof entry>>) => ({
 function setup() {
   const root = temp("root");
   const staged = temp("staged");
-  const scan = { ok: true, id: "t1", contentRoot: staged, githubRef: "v1.2.5.8", layout: "repo" };
+  const scan = {
+    ok: true,
+    id: "t1",
+    contentRoot: staged,
+    githubRef: "v1.2.5.8",
+    layout: "repo",
+    repo: officialRepo(),
+  };
   return { root, staged, scan };
 }
 const apply = (
@@ -193,6 +201,63 @@ describe("Update content never overwrites or deletes the owner's items", () => {
     expect(result.backup).toBeTruthy();
     expect(importer.rollbackImport({ root, backup: result.backup }).ok).toBe(true);
     expect(has(root, "skills/core/gamma")).toBe(false);
+  });
+});
+
+describe("what a release placed may run, and nothing that came with a file does", () => {
+  const caps = require_(path.resolve(process.cwd(), "electron/capabilities.cjs"));
+  const trust = require_(path.resolve(process.cwd(), "electron/capability-trust.cjs"));
+  const code = "export async function run() { return { ok: true }; }\n";
+  const put = (at: string, id: string, extra: Record<string, unknown> = {}) => {
+    putItem(at, id, { name: id.split("/").pop()!, version: "1.0.0", ...extra });
+    fs.writeFileSync(path.join(at, id, "skill.mjs"), code);
+  };
+  const item = (root: string, id: string) =>
+    caps.getById({ appRoot: null, workspaceRoot: root }, id);
+
+  it("waits for its check when it is another repository's, or was changed before it was placed", async () => {
+    for (const other of [
+      { repo: "somebody/FRIDAY-AI-ASSISTANT" },
+      { repo: undefined },
+      { edited: true },
+    ]) {
+      const { root, staged, scan } = setup();
+      const id = "skills/core/gamma";
+      put(staged, id);
+      const result = await apply(root, { ...scan, ...other }, builtins([]));
+      expect(trust.trustOf(root, id)).toBeFalsy();
+      expect(item(root, id)).toMatchObject({ enabled: false });
+      expect(result.capabilities).toEqual([id]);
+    }
+    const { staged, scan } = setup();
+    expect(importer.refreshScan(scan)).toMatchObject({ edited: true, contentRoot: staged });
+  });
+
+  it("is on as it was placed, off once somebody changed it, and a rollback takes the trust back", async () => {
+    const { root, staged, scan } = setup();
+    const id = "skills/core/gamma";
+    put(staged, id);
+    await apply(root, scan, builtins([]));
+    expect(trust.trustOf(root, id)).toMatchObject({ status: "release" });
+    expect(item(root, id)).toMatchObject({ enabled: true });
+    const body = fs.readFileSync(path.join(root, id, "skill.mjs"), "utf8");
+    fs.writeFileSync(path.join(root, id, "skill.mjs"), `${body}\n// swapped\n`);
+    expect(item(root, id)).toMatchObject({ enabled: false, changedOnDisk: true });
+    fs.writeFileSync(path.join(root, id, "skill.mjs"), body);
+    put(staged, id, { version: "1.1.0" });
+    const second = await apply(root, scan, builtins([]));
+    expect(item(root, id)).toMatchObject({ enabled: true, version: "1.1.0" });
+    expect(importer.rollbackImport({ root, backup: second.backup }).ok).toBe(true);
+    expect(item(root, id)).toMatchObject({ enabled: true, version: "1.0.0" });
+  });
+
+  it("names what a plain import placed, which stays off until its check", async () => {
+    const { root, staged } = setup();
+    put(staged, "skills/custom/theirs", { enabled: true, provenance: "release-content" });
+    const scan = { ok: true, id: "t3", contentRoot: staged, layout: "repo" };
+    const result = await apply(root, scan, builtins([]));
+    expect(result.capabilities).toEqual(["skills/custom/theirs"]);
+    expect(item(root, "skills/custom/theirs")).toMatchObject({ enabled: false, untested: true });
   });
 });
 

@@ -1559,7 +1559,7 @@ function installPythonOtherRoads(rootDir, deps = {}) {
     // a hard limit of 15 minutes, so a stalled download never holds step 10 for ever.
     const r = exec(`uv python ${minor}`, [uv, "python", "install", minor, "--no-config"], {
       watch: [dir],
-      env: { ...(deps.env || process.env), UV_PYTHON_INSTALL_DIR: dir },
+      env: require("./python-runtime.cjs").uvPythonEnv(dir, deps.env || process.env),
       idleMs: 0,
       hardMs: UV_PYTHON_HARD_MS,
     });
@@ -1736,6 +1736,8 @@ function uvCommands(
         uv,
         "venv",
         "--quiet",
+        // Its commands name no absolute folder, so they still start after the FRIDAY folder moved.
+        "--relocatable",
         "--no-config",
         "--python",
         // The interpreter that was found (an absolute path), else the manifest's own version request.
@@ -2194,6 +2196,7 @@ function ensureLlamaFactory(spec, root, deps = {}) {
           deps.uv,
           "venv",
           "--quiet",
+          "--relocatable",
           "--no-config",
           "--python",
           String(deps.interpreter || install.python),

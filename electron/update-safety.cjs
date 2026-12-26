@@ -19,10 +19,53 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { compareBuilds } = require("./release-engine-loader.cjs").releaseEngine();
 
-/** Files/folders that must never be lost across an update. */
-const { OWNERSHIP, NEVER_DELETED } = require("./friday-contract.cjs");
+const {
+  PATHS,
+  KINDS,
+  OWNERSHIP,
+  NEVER_DELETED,
+  classOf,
+  isHers,
+} = require("./friday-contract.cjs");
 
-const PROTECTED = [...OWNERSHIP.backedUp];
+/**
+ * Which file is copied before an update is decided by its class in the one table (friday-contract.cjs PATHS), never by its
+ * top folder alone: in a folder that is the source folder too, `config`, `skills` or `plugins` hold files of FRIDAY's beside
+ * his, and a copy of those put back later would mix two versions. `store: false` = too big or too changing to copy.
+ */
+const isCopied = (one) => KINDS[one.kind].backup === "files" && one.store !== false;
+/** The folders that hold something the backup copies. */
+const PROTECTED = NEVER_DELETED.filter((top) =>
+  PATHS.some((one) => isCopied(one) && one.path.split("/")[0].toLowerCase() === top),
+);
+const COPIED_ROWS = PATHS.filter(isCopied).map((one) => one.path.toLowerCase());
+/** May something below this folder be copied? (`skills/core` no, `skills` yes, for `skills/custom`.) */
+const holdsCopied = (rel) =>
+  isCopied(classOf(rel)) || COPIED_ROWS.some((at) => at.startsWith(`${rel.toLowerCase()}/`));
+
+/** The files of `base` the backup copies, [{ rel, size }], links left out. */
+function filesToCopy(base) {
+  const out = [];
+  const visit = (rel) => {
+    for (const entry of fs.readdirSync(path.join(base, rel), { withFileTypes: true })) {
+      const child = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (holdsCopied(child)) visit(child);
+      } else if (entry.isFile() && isCopied(classOf(child))) {
+        let size = 0;
+        try {
+          size = fs.statSync(path.join(base, child)).size;
+        } catch {
+          /* vanished: the copy skips it too */
+        }
+        out.push({ rel: child, size });
+      }
+    }
+  };
+  for (const top of PROTECTED) if (isFolder(path.join(base, top))) visit(top);
+  return out;
+}
+const isFolder = (full) => fs.statSync(full, { throwIfNoEntry: false })?.isDirectory() === true;
 
 /**
  * Everything an update/uninstall must leave in place. Large folders
@@ -251,7 +294,7 @@ function freeBytes(dir) {
 const mb = (bytes) => `${Math.ceil(bytes / 1048576)} MB`;
 
 /**
- * Copy the protected parts of the root into <root>/backup/releases/<stamp>.
+ * Copy the owner's settings, data and items (filesToCopy) into <root>/backup/releases/<stamp>.
  * The drive is checked first (a backup that cannot fit stops the update before
  * anything is touched, with a plain message), and a copy that fails halfway is
  * removed instead of being left behind.
@@ -259,7 +302,8 @@ const mb = (bytes) => `${Math.ceil(bytes / 1048576)} MB`;
 function planBackup({ root, version, freeSpace, extraBytes = 0 }) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const dir = path.join(root, "backup", "releases", `${version || "update"}-${stamp}`);
-  const need = PROTECTED.reduce((sum, name) => sum + treeBytes(path.join(root, name)), 0);
+  const files = filesToCopy(root);
+  const need = files.reduce((sum, file) => sum + file.size, 0);
   // Setup also keeps the old program aside (App.previous) and writes the new one: both live on this drive.
   const program = treeBytes(path.join(root, "App")) + Math.max(0, Number(extraBytes) || 0);
   fs.mkdirSync(path.join(root, "backup", "releases"), { recursive: true });
@@ -269,57 +313,68 @@ function planBackup({ root, version, freeSpace, extraBytes = 0 }) {
     const drive = path.parse(path.resolve(root)).root || "this drive";
     return {
       dir,
+      files,
       error: `Not enough free disk space for the safety backup and the new program on ${drive}: about ${mb(required)} are needed and ${mb(free)} are free. Free some space (or remove old folders under backup\\releases) and try again — nothing was changed.`,
     };
   }
-  return { dir, error: "" };
+  return { dir, files, error: "" };
 }
 
 /**
- * What a backup covers, so a caller never has to guess. `copied` is what was copied; `absent` is a backed-up folder that
- * did not exist (nothing to lose); `keptInPlace` is owner data that exists but is too large to copy into every backup
- * (models, voices, downloads ...): an update never touches it, and a rollback does not restore it, so it is not part of
- * the safety copy. `complete` is true when every backed-up folder that exists was copied (a copy that fails is an error,
- * never a partial result).
+ * What a backup covers, so a caller never has to guess. `copied` are the folders his files were copied from; `absent` is a
+ * backed-up folder that did not exist (nothing to lose); `keptInPlace` is owner data that exists but is too large to copy
+ * into every backup (models, voices, downloads ...): an update never touches it, and a rollback does not restore it, so it is
+ * not part of the safety copy. `complete` is true when every backed-up folder that exists was copied (a copy that fails is
+ * an error, never a partial result).
  */
-function backupScope(root, copied) {
+function backupScope(root, files) {
   const present = (name) => fs.existsSync(path.join(root, name));
+  const copied = PROTECTED.filter((name) => isFolder(path.join(root, name)));
   const done = new Set(copied);
   const absent = PROTECTED.filter((name) => !present(name));
   const keptInPlace = MUST_PRESERVE.filter(
     (name) => !PROTECTED.includes(name) && present(name),
   ).sort();
   return {
+    copied,
+    files: files.length,
     absent,
     keptInPlace,
     complete: PROTECTED.every((name) => done.has(name) || !present(name)),
   };
 }
 
+function finishBackup({ root, dir, files, version, product }) {
+  const scope = backupScope(root, files);
+  writeJson(path.join(dir, "backup.json"), {
+    at: Date.now(),
+    version: version || null,
+    product: productId(product),
+    ...scope,
+  });
+  return { ok: true, backup: dir, ...scope };
+}
+/** A temporary file that is gone since it was listed is no loss; every other failure stops the backup. */
+const vanished = (error, from) => error?.code === "ENOENT" && !fs.existsSync(from);
+
 function backupState({ root, version, freeSpace = freeBytes, product }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   let dir = "";
-  const copied = [];
   try {
     const plan = planBackup({ root, version, freeSpace });
     dir = plan.dir;
     if (plan.error) return { ok: false, error: plan.error };
     fs.mkdirSync(dir, { recursive: true });
-    for (const name of PROTECTED) {
-      const source = path.join(root, name);
-      if (!fs.existsSync(source)) continue;
-      fs.cpSync(source, path.join(dir, name), { recursive: true });
-      copied.push(name);
+    for (const { rel } of plan.files) {
+      const to = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      try {
+        fs.copyFileSync(path.join(root, rel), to);
+      } catch (error) {
+        if (!vanished(error, path.join(root, rel))) throw error;
+      }
     }
-    const scope = backupScope(root, copied);
-    writeJson(path.join(dir, "backup.json"), {
-      at: Date.now(),
-      version: version || null,
-      product: productId(product),
-      copied,
-      ...scope,
-    });
-    return { ok: true, backup: dir, copied, ...scope };
+    return finishBackup({ root, dir, files: plan.files, version, product });
   } catch (error) {
     if (dir) {
       try {
@@ -340,27 +395,30 @@ function backupState({ root, version, freeSpace = freeBytes, product }) {
 async function backupStateAsync({ root, version, freeSpace = freeBytes, product, extraBytes = 0 }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   let dir = "";
-  const copied = [];
   try {
     const plan = planBackup({ root, version, freeSpace, extraBytes });
     dir = plan.dir;
     if (plan.error) return { ok: false, error: plan.error };
     await fs.promises.mkdir(dir, { recursive: true });
-    for (const name of PROTECTED) {
-      const source = path.join(root, name);
-      if (!fs.existsSync(source)) continue;
-      await fs.promises.cp(source, path.join(dir, name), { recursive: true });
-      copied.push(name);
-    }
-    const scope = backupScope(root, copied);
-    writeJson(path.join(dir, "backup.json"), {
-      at: Date.now(),
-      version: version || null,
-      product: productId(product),
-      copied,
-      ...scope,
-    });
-    return { ok: true, backup: dir, copied, ...scope };
+    // Eight at a time: many small files are quick, and the disk is not flooded.
+    const queue = [...plan.files];
+    const copyNext = async () => {
+      for (let file = queue.pop(); file; file = queue.pop()) {
+        const to = path.join(dir, file.rel);
+        await fs.promises.mkdir(path.dirname(to), { recursive: true });
+        try {
+          await fs.promises.copyFile(path.join(root, file.rel), to);
+        } catch (error) {
+          if (vanished(error, path.join(root, file.rel))) continue;
+          queue.length = 0;
+          throw error;
+        }
+      }
+    };
+    const ended = await Promise.allSettled(Array.from({ length: 8 }, copyNext));
+    const failed = ended.find((one) => one.status === "rejected");
+    if (failed) throw failed.reason;
+    return finishBackup({ root, dir, files: plan.files, version, product });
   } catch (error) {
     if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
     return { ok: false, error: `Backup failed: ${error.message}` };
@@ -1286,18 +1344,6 @@ function ownBackup(root, named, product) {
   }
 }
 
-/** rename() that retries a few times when an antivirus or indexer holds the folder (EPERM/EBUSY/EACCES). */
-function renameRetry(from, to, tries = 6) {
-  for (let i = 0; ; i += 1) {
-    try {
-      return fs.renameSync(from, to);
-    } catch (error) {
-      if (i >= tries - 1 || !/^(EPERM|EBUSY|EACCES)$/.test(String(error?.code))) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150 * (i + 1));
-    }
-  }
-}
-
 /** What a rollback needs before it touches anything: the backup to read and the folder the replaced data moves into. */
 function rollbackPlan({ root, backup, product }) {
   const pending = readFor(stateFile(root), product);
@@ -1328,116 +1374,225 @@ function rollbackResult({ root, product, plan, restored }) {
 }
 
 /**
- * Put the protected data back from a backup and report which installer can
+ * What a rollback does, as steps, so the synchronous and the asynchronous run are one piece of code. Each file is judged by
+ * its class today, so the backup of an older FRIDAY, which copied whole folders with FRIDAY's own files in them, is read
+ * through the same filter: what is hers is never put back beside a newer version of the rest.
+ *
+ *   whole     settings, memory, brain data, database, old chats, plugin data: as they were at the backup, so what was made
+ *             since lies in backup/rolled-back and never beside an older database
+ *   items     his agents, skills, plugins, modules, workflows and tools: each one the backup holds comes back, one he made
+ *             since stays
+ *   missing   chats and pages (state), voice choices, corrected words, module data: a file comes back only when it is gone
+ *             or damaged, so newer chats are never replaced by older ones
+ */
+const WHOLE = new Set(OWNERSHIP.backedUp);
+const isDatabase = (rel) => /\.(?:sqlite3?|db)$/i.test(rel);
+const SIDECARS = ["-wal", "-shm", "-journal"];
+
+/** Is the live file unusable where the copy is good: empty, or no longer the JSON or the database the copy is? */
+function isDamaged(live, copy) {
+  try {
+    const now = fs.readFileSync(live);
+    if (!now.length) return fs.statSync(copy).size > 0;
+    if (isDatabase(live)) return now.subarray(0, 15).toString("latin1") !== "SQLite format 3";
+    if (/\.json$/i.test(live)) JSON.parse(now.toString("utf8"));
+    return false;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) return false; // it cannot be read right now: it stays as it is
+    try {
+      JSON.parse(fs.readFileSync(copy, "utf8"));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function rollbackUnits(root, source) {
+  const units = []; // { rel, mode: "swap" | "missing" }
+  const newer = []; // settings and data made since the backup: they go aside, as they always did
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  const mixed = (rel) =>
+    PATHS.some(
+      (one) =>
+        one.path.toLowerCase().startsWith(`${rel.toLowerCase()}/`) &&
+        one.path.length > rel.length + 1 &&
+        (isHers(one.path) || !isCopied(one)),
+    );
+  const his = (rel) => KINDS[classOf(rel).kind].group === "data";
+  const visit = (rel, isDir) => {
+    const one = classOf(rel);
+    const whole = WHOLE.has(rel.split("/")[0]);
+    if (isDir && mixed(rel)) {
+      for (const entry of list(path.join(source, rel)))
+        visit(`${rel}/${entry.name}`, entry.isDirectory());
+      if (his(rel) && whole)
+        for (const entry of list(path.join(root, rel))) {
+          const child = `${rel}/${entry.name}`;
+          if (his(child) && !fs.existsSync(path.join(source, child)))
+            if (!/\.restoring$/.test(child)) newer.push(child);
+        }
+      return;
+    }
+    if (!KINDS[one.kind].putBack || !isCopied(one)) return;
+    const items =
+      one.kind === "custom" && isDir && one.path.toLowerCase() === `${rel}/`.toLowerCase();
+    const missing = one.putBack === "missing" || (one.kind !== "custom" && !whole);
+    if (isDir && (items || missing))
+      for (const entry of list(path.join(source, rel)))
+        visit(`${rel}/${entry.name}`, entry.isDirectory());
+    else units.push({ rel, mode: missing ? "missing" : "swap" });
+  };
+  for (const top of PROTECTED) if (isFolder(path.join(source, top))) visit(top, true);
+  return { units, newer };
+}
+
+/** Yields [operation, from, to]; the runner does it and sends an error back in, so the clean-up below is written once. */
+function* rollbackSteps({ root, source, aside, restored }) {
+  const moveAside = function* (rel) {
+    const to = path.join(aside, rel);
+    yield ["mkdir", path.dirname(to)];
+    yield ["rename", path.join(root, rel), to];
+    return to;
+  };
+  const { units, newer } = rollbackUnits(root, source);
+  for (const { rel, mode } of units) {
+    const from = path.join(source, rel);
+    const to = path.join(root, rel);
+    const staged = `${to}.restoring`;
+    // A '.restoring' copy left by an interrupted rollback: put it in place when the folder is gone, else drop it.
+    // It may be half a copy, so it is no reason to leave the whole one of the backup out below.
+    const cut = fs.existsSync(staged) && !fs.existsSync(to);
+    if (cut) yield ["rename", staged, to];
+    const sidecar = SIDECARS.find((end) => rel.endsWith(end));
+    if (mode === "missing") {
+      // The working file of a database belongs to its database and to one moment: it comes with it, never alone.
+      if (sidecar && isDatabase(rel.slice(0, -sidecar.length))) continue;
+      if (!cut && fs.existsSync(to) && !isDamaged(to, from)) continue;
+      if (isDatabase(rel))
+        for (const end of SIDECARS)
+          if (fs.existsSync(`${to}${end}`)) yield* moveAside(`${rel}${end}`);
+    }
+    // Copy beside the original first and swap it in only once the copy is whole: a copy that fails halfway (disk
+    // full, a locked file) leaves the current one as it was instead of a half-restored one.
+    let moved = "";
+    try {
+      yield ["rm", staged];
+      yield ["mkdir", path.dirname(to)];
+      yield ["cp", from, staged];
+      if (fs.existsSync(to)) moved = yield* moveAside(rel);
+      yield ["rename", staged, to];
+      if (mode === "missing" && isDatabase(rel))
+        for (const end of SIDECARS)
+          if (fs.existsSync(`${from}${end}`)) yield ["cp", `${from}${end}`, `${to}${end}`];
+    } catch (error) {
+      // Put the current one back, so a failed swap never leaves it missing.
+      if (moved && !fs.existsSync(to)) {
+        try {
+          yield ["rename", moved, to];
+        } catch {
+          /* it still exists under backup/rolled-back */
+        }
+      }
+      yield ["rm", staged];
+      throw error;
+    }
+    restored.add(rel.split("/")[0]);
+  }
+  for (const rel of newer) yield* moveAside(rel);
+}
+
+const HELD = /^(EPERM|EBUSY|EACCES)$/;
+const RENAME_TRIES = 6;
+
+/**
+ * Put the owner's data back from a backup and report which installer can
  * reinstall the previous stable build. FRIDAY never runs it by herself.
  * Synchronous: used before any window exists (boot recovery). The Updates page uses `rollbackAsync`.
  */
 function rollback({ root, backup, product }) {
   const plan = rollbackPlan({ root, backup, product });
   if (plan.error) return { ok: false, error: plan.error };
-  const { source, aside } = plan;
-  const restored = [];
-  try {
-    for (const name of PROTECTED) {
-      const from = path.join(source, name);
-      if (!fs.existsSync(from)) continue;
-      const to = path.join(root, name);
-      const staged = `${to}.restoring`;
-      // A '.restoring' folder left by an interrupted rollback: put it in place when the folder is gone, else drop it.
-      if (fs.existsSync(staged) && !fs.existsSync(to)) fs.renameSync(staged, to);
-      // Copy beside the folder first and swap it in only once the copy is whole: a copy that fails halfway (disk
-      // full, a locked file) leaves the current folder as it was instead of a half-restored one.
-      let moved = "";
-      try {
-        fs.rmSync(staged, { recursive: true, force: true });
-        fs.cpSync(from, staged, { recursive: true });
-        if (fs.existsSync(to)) {
-          moved = path.join(aside, name);
-          fs.mkdirSync(aside, { recursive: true });
-          renameRetry(to, moved);
+  const restored = new Set();
+  const run = {
+    mkdir: (at) => fs.mkdirSync(at, { recursive: true }),
+    rm: (at) => fs.rmSync(at, { recursive: true, force: true }),
+    cp: (from, to) => fs.cpSync(from, to, { recursive: true }),
+    // An antivirus or the indexer can hold a folder for a moment.
+    rename: (from, to) => {
+      for (let i = 0; ; i += 1) {
+        try {
+          return fs.renameSync(from, to);
+        } catch (error) {
+          if (i >= RENAME_TRIES - 1 || !HELD.test(String(error?.code))) throw error;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150 * (i + 1));
         }
-        renameRetry(staged, to);
-      } catch (error) {
-        // Put the current folder back, so a failed swap never leaves the data folder missing.
-        if (moved && !fs.existsSync(to)) {
-          try {
-            fs.renameSync(moved, to);
-          } catch {
-            /* the folder still exists under backup/rolled-back */
-          }
-        }
-        fs.rmSync(staged, { recursive: true, force: true });
-        throw error;
       }
-      restored.push(name);
+    },
+  };
+  try {
+    const steps = rollbackSteps({ root, ...plan, restored });
+    for (let at = steps.next(); !at.done;) {
+      const [what, ...args] = at.value;
+      let failed = null;
+      try {
+        run[what](...args);
+      } catch (error) {
+        failed = error;
+      }
+      at = failed ? steps.throw(failed) : steps.next();
     }
   } catch (error) {
     return { ok: false, error: `Rollback failed: ${error.message}` };
   }
-  return rollbackResult({ root, product, plan, restored });
-}
-
-const exists = (file) =>
-  fs.promises.access(file).then(
-    () => true,
-    () => false,
-  );
-
-/** rename() with the same retry, waiting on a timer instead of freezing the main thread. */
-async function renameRetryAsync(from, to, tries = 6) {
-  for (let i = 0; ; i += 1) {
-    try {
-      return await fs.promises.rename(from, to);
-    } catch (error) {
-      if (i >= tries - 1 || !/^(EPERM|EBUSY|EACCES)$/.test(String(error?.code))) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 150 * (i + 1)));
-    }
-  }
+  return rollbackResult({ root, product, plan, restored: [...restored] });
 }
 
 /**
  * The same rollback with every copy and rename asynchronous: a data folder of several GB is restored while the
- * window keeps drawing and answering. Same safety: copy beside, swap only when whole, current data moved aside.
+ * window keeps drawing and answering.
  */
 async function rollbackAsync({ root, backup, product }) {
   const plan = rollbackPlan({ root, backup, product });
   if (plan.error) return { ok: false, error: plan.error };
-  const { source, aside } = plan;
-  const restored = [];
-  try {
-    for (const name of PROTECTED) {
-      const from = path.join(source, name);
-      if (!(await exists(from))) continue;
-      const to = path.join(root, name);
-      const staged = `${to}.restoring`;
-      if ((await exists(staged)) && !(await exists(to))) await fs.promises.rename(staged, to);
-      let moved = "";
-      try {
-        await fs.promises.rm(staged, { recursive: true, force: true });
-        await fs.promises.cp(from, staged, { recursive: true });
-        if (await exists(to)) {
-          moved = path.join(aside, name);
-          await fs.promises.mkdir(aside, { recursive: true });
-          await renameRetryAsync(to, moved);
+  const restored = new Set();
+  const run = {
+    mkdir: (at) => fs.promises.mkdir(at, { recursive: true }),
+    rm: (at) => fs.promises.rm(at, { recursive: true, force: true }),
+    cp: (from, to) => fs.promises.cp(from, to, { recursive: true }),
+    rename: async (from, to) => {
+      for (let i = 0; ; i += 1) {
+        try {
+          return await fs.promises.rename(from, to);
+        } catch (error) {
+          if (i >= RENAME_TRIES - 1 || !HELD.test(String(error?.code))) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 150 * (i + 1)));
         }
-        await renameRetryAsync(staged, to);
-      } catch (error) {
-        if (moved && !(await exists(to))) {
-          try {
-            await fs.promises.rename(moved, to);
-          } catch {
-            /* the folder still exists under backup/rolled-back */
-          }
-        }
-        await fs.promises.rm(staged, { recursive: true, force: true });
-        throw error;
       }
-      restored.push(name);
+    },
+  };
+  try {
+    const steps = rollbackSteps({ root, ...plan, restored });
+    for (let at = steps.next(); !at.done;) {
+      const [what, ...args] = at.value;
+      let failed = null;
+      try {
+        await run[what](...args);
+      } catch (error) {
+        failed = error;
+      }
+      at = failed ? steps.throw(failed) : steps.next();
     }
   } catch (error) {
     return { ok: false, error: `Rollback failed: ${error.message}` };
   }
-  return rollbackResult({ root, product, plan, restored });
+  return rollbackResult({ root, product, plan, restored: [...restored] });
 }
 
 /** Pending update record, for the Settings → Updates panel. */

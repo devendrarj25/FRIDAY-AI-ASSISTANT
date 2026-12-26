@@ -10,8 +10,8 @@ import {
   LEGACY_MODEL_SECTIONS,
   LEGACY_MODEL_TABS,
   MODELS_SECTION_KEY,
-  MODELS_UI_KEY,
   MODEL_BLOCKS,
+  MODEL_VIEWS,
   MODEL_PAGE_BLOCKS,
   MODEL_SECTIONS,
   blockById,
@@ -19,17 +19,17 @@ import {
   firstPage,
   homeOfBlock,
   initialSection,
-  isBlockOpen,
   isModelSection,
+  isModelView,
+  modelsFacts,
+  viewOfLink,
   launcherLines,
   legacyModelsLink,
   parseModelsSearch,
   pinAgeDays,
   pinAgeLabel,
-  readSavedOpen,
   readSavedSection,
   selectCloud,
-  writeSavedOpen,
   writeSavedSection,
 } from "../../src/lib/friday/model-sections";
 
@@ -68,29 +68,38 @@ describe("model sections", () => {
     expect(new Set(ids).size).toBe(ids.length);
     for (const block of MODEL_BLOCKS) {
       expect(isModelSection(block.section)).toBe(true);
-      expect(["daily", "manage"]).toContain(block.zone);
+      expect(isModelView(block.section, block.view), block.id).toBe(true);
       expect(block.title.length).toBeGreaterThan(2);
       expect(block.summary(EMPTY_SUMMARY_INPUT).length).toBeGreaterThan(2);
     }
     for (const section of MODEL_SECTIONS) {
-      expect(blocksFor(section.key, "daily").length).toBeGreaterThan(0);
+      // Every sub-tab holds something, and none is so full that it is a page of its own.
+      for (const view of MODEL_VIEWS[section.key]) {
+        const count = blocksFor(section.key, view.key).length;
+        expect(count, `${section.key}/${view.key}`).toBeGreaterThan(0);
+        expect(count, `${section.key}/${view.key}`).toBeLessThanOrEqual(2);
+      }
     }
     // The page ids never collide with a tab's block ids.
     for (const entry of MODEL_PAGE_BLOCKS) expect(blockById(entry.id)).toBeUndefined();
   });
 
-  it("opens Get models when nothing is installed and Connect when no key is saved", () => {
-    const get = blockById("get")!;
-    const connect = blockById("connect")!;
-    const jobs = blockById("jobs")!;
-    expect(isBlockOpen(get, {}, EMPTY_SUMMARY_INPUT)).toBe(true);
-    expect(isBlockOpen(get, {}, { ...EMPTY_SUMMARY_INPUT, installedLocal: 3 })).toBe(false);
-    expect(isBlockOpen(connect, {}, EMPTY_SUMMARY_INPUT)).toBe(true);
-    expect(isBlockOpen(connect, {}, { ...EMPTY_SUMMARY_INPUT, cloudConnected: 1 })).toBe(false);
-    expect(isBlockOpen(jobs, {}, EMPTY_SUMMARY_INPUT)).toBe(false);
-    // A saved choice always wins over the first-open rule.
-    expect(isBlockOpen(get, { get: false }, EMPTY_SUMMARY_INPUT)).toBe(false);
-    expect(isBlockOpen(jobs, { jobs: true }, EMPTY_SUMMARY_INPUT)).toBe(true);
+  it("opens the sub-tab a link names: a block's own, then the view, then the first", () => {
+    expect(viewOfLink("local", { section: "local", open: "bench" })).toBe("pc");
+    expect(viewOfLink("local", { section: "local", view: "engines" })).toBe("engines");
+    expect(viewOfLink("local", { section: "local", view: "nope" })).toBe("installed");
+    expect(viewOfLink("chat", { section: "local", open: "bench" })).toBe("now");
+    expect(viewOfLink("voice", undefined)).toBe("pipeline");
+    for (const block of MODEL_BLOCKS)
+      expect(viewOfLink(block.section, parseModelsSearch({ open: block.id })), block.id).toBe(
+        block.view,
+      );
+  });
+
+  it("tells Ask FRIDAY where the owner looks and one line about every block", () => {
+    const facts = modelsFacts(EMPTY_SUMMARY_INPUT, { section: "local", view: "get" });
+    expect(facts).toContain("Models > Local > Get models");
+    for (const block of MODEL_BLOCKS) expect(facts, block.id).toContain(`${block.title}: `);
   });
 
   it("maps every old section and tab key to a block that exists", () => {
@@ -130,6 +139,16 @@ describe("model sections", () => {
       section: "local",
       open: "get",
     });
+    // A sub-tab stays only where it exists, and a block says its own.
+    expect(parseModelsSearch({ section: "cloud", view: "free" })).toEqual({
+      section: "cloud",
+      view: "free",
+    });
+    expect(parseModelsSearch({ section: "chat", view: "free" })).toEqual({ section: "chat" });
+    expect(parseModelsSearch({ section: "cloud", view: "free", open: "keys" })).toEqual({
+      section: "cloud",
+      open: "keys",
+    });
     // The old keys still land on the new home.
     expect(parseModelsSearch({ section: "local", tab: "benchmarks" })).toEqual({
       section: "local",
@@ -150,7 +169,7 @@ describe("model sections", () => {
     expect(initialSection({})).toBe("chat");
   });
 
-  it("keeps the last tab and the open accordions in versioned storage and survives damage", () => {
+  it("keeps the last tab in versioned storage and survives damage", () => {
     const store = new Map<string, string>();
     const storage = {
       getItem: (key: string) => store.get(key) ?? null,
@@ -160,20 +179,6 @@ describe("model sections", () => {
     writeSavedSection(storage, "limits");
     expect(JSON.parse(store.get(MODELS_SECTION_KEY)!)).toEqual({ v: 1, section: "limits" });
     expect(readSavedSection(storage)).toBe("limits");
-    writeSavedOpen(storage, { get: true, jobs: false });
-    expect(JSON.parse(store.get(MODELS_UI_KEY)!)).toEqual({
-      v: 1,
-      open: { get: true, jobs: false },
-    });
-    expect(readSavedOpen(storage)).toEqual({ get: true, jobs: false });
-    // Unknown ids and non-boolean values are dropped; broken JSON reads as nothing.
-    store.set(
-      MODELS_UI_KEY,
-      JSON.stringify({ v: 1, open: { get: "yes", gone: true, bench: true } }),
-    );
-    expect(readSavedOpen(storage)).toEqual({ bench: true });
-    store.set(MODELS_UI_KEY, "{not json");
-    expect(readSavedOpen(storage)).toEqual({});
     store.set(MODELS_SECTION_KEY, JSON.stringify({ v: 1, section: "gone" }));
     expect(readSavedSection(storage)).toBeNull();
     expect(readSavedSection(null)).toBeNull();
@@ -185,8 +190,8 @@ describe("model sections", () => {
         throw new Error("blocked");
       },
     };
-    expect(readSavedOpen(failing)).toEqual({});
-    expect(() => writeSavedOpen(failing, { get: true })).not.toThrow();
+    expect(readSavedSection(failing)).toBeNull();
+    expect(() => writeSavedSection(failing, "chat")).not.toThrow();
   });
 
   it("shows how old a launcher pin is without using today's date", () => {

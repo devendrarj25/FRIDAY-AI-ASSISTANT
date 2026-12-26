@@ -1,0 +1,2085 @@
+{
+  "note": "Files FRIDAY shipped once: name and Git id of each version (scripts/retired-files.cjs).",
+  "folders": {
+    "agents/core/archive-checksum-gap-scanner/": {
+      "index.cjs": "~3baccd038b29~1e873be25a0a",
+      "manifest.json": "~b0aa659fdb93~057187b46456"
+    },
+    "agents/core/bookmark-html-parser/": {
+      "index.cjs": "~bde5193b225d~df6226f1dd57",
+      "manifest.json": "~7b1d8c24a40c~c6f184a3f5ac"
+    },
+    "agents/core/boq-spreadsheet-finder/": {
+      "index.cjs": "~7538ac6684c9~fbe15ce1ff69",
+      "manifest.json": "~8d731b237cfa~f8f3056b0f35"
+    },
+    "agents/core/browser-extension-inventory/": {
+      "index.cjs": "~4740ad9b5400",
+      "manifest.json": "~617b71edb6dd"
+    },
+    "agents/core/browser-profile-size-auditor/": {
+      "index.cjs": "~0b92a82d3a3f",
+      "manifest.json": "~94b4a91c6bab~99c7873f9cf0"
+    },
+    "agents/core/build-artifact-scanner/": {
+      "index.cjs": "~3fa485b18ce3~a01c4a0d8b67",
+      "manifest.json": "~52b8fbde8dd7~8f9673eedfc4"
+    },
+    "agents/core/cache-trim/": {
+      "index.cjs": "~97f55f8c889d~183a05f45983",
+      "manifest.json": "~111f0ab9cc59~d79fc2c90bad"
+    },
+    "agents/core/camera-burst-inventory/": {
+      "index.cjs": "~234d41d462d4",
+      "manifest.json": "~03007f0517fe~a03b34d361b5"
+    },
+    "agents/core/config-backup-reminder/": {
+      "index.cjs": "~9f2499ddbb35~65cb378df810",
+      "manifest.json": "~481ef879c6a8~74fa2177690b"
+    },
+    "agents/core/contract-filename-scanner/": {
+      "index.cjs": "~4754f8d89f71~f01173fc452b",
+      "manifest.json": "~bbbf35f591e7~4a6b0832388e"
+    },
+    "agents/core/coverage-artifact-cleaner/": {
+      "index.cjs": "~c8eb1d1a70f0~6c8a05f6205a",
+      "manifest.json": "~837a155845ce~d3915aeab369"
+    },
+    "agents/core/cpu-memory-snapshot/": {
+      "index.cjs": "~c45f5276380e",
+      "manifest.json": "~28d367fcc7ef~83e8ff463a18"
+    },
+    "agents/core/csv-expense-total/": {
+      "index.cjs": "~1dac2bf4db4f~ffa4451bd2d0",
+      "manifest.json": "~9a18771259eb~ae8029242686"
+    },
+    "agents/core/desktop-clutter-sorter/": {
+      "index.cjs": "~afe76976c593~acbce20dd164",
+      "manifest.json": "~402891aab6ee~5d93c5bb528f"
+    },
+    "agents/core/desktop-shortcut-inventory/": {
+      "index.cjs": "~900db48037ca",
+      "manifest.json": "~7dd9948cd54a~46312fd411d1"
+    },
+    "agents/core/disk-hotspot-walker/": {
+      "index.cjs": "~ed7010048b01~b6803003f897",
+      "manifest.json": "~2690ae4ca040~25ef65aa2db5"
+    },
+    "agents/core/disk-space-watcher/": {
+      "index.cjs": "~f51e5491bf75~23e826766171",
+      "manifest.json": "~48f3b35ebffc"
+    },
+    "agents/core/dockerignore-missing-auditor/": {
+      "index.cjs": "~f0174faa669a~115bb64be261",
+      "manifest.json": "~289bce9e980a~2d1a779889d6"
+    },
+    "agents/core/documents-folder-size/": {
+      "index.cjs": "~ef31f89e4f17",
+      "manifest.json": "~db97eebf8f90~6c7a691a5b3b"
+    },
+    "agents/core/downloads-extension-breakdown/": {
+      "index.cjs": "~c6fd62e226ea",
+      "manifest.json": "~0ed4aa85a548~de3224d5548b"
+    },
+    "agents/core/drawing-revision-scanner/": {
+      "index.cjs": "~0e6a63415740~8e7ebd933eb6",
+      "manifest.json": "~8a197dda504b~8a9f7e17d6db"
+    },
+    "agents/core/duplicate-pdf-finder/": {
+      "index.cjs": "~82318754a803~3619f5252d7d",
+      "manifest.json": "~adcf4c49da1e~f2d742f3e3fb~55865522189c"
+    },
+    "agents/core/duplicate-photo-finder/": {
+      "index.cjs": "~357b56ebcbf5~252f77743fac",
+      "manifest.json": "~495daf85922a~59914344144d"
+    },
+    "agents/core/editor-swap-cleaner/": {
+      "index.cjs": "~7dc744f4119a~7484d0d1d352",
+      "manifest.json": "~1d35923925c2~a71c0f19cf05"
+    },
+    "agents/core/empty-folder-cleaner/": {
+      "index.cjs": "~037544f87a14~1ded4ecaf5c1",
+      "manifest.json": "~5150d596c632~4c616a69105a"
+    },
+    "agents/core/env-example-gap-auditor/": {
+      "index.cjs": "~20bbae68f053~bb2c1afa90f6",
+      "manifest.json": "~bcfaa41f7cc1~23f2bd237929"
+    },
+    "agents/core/env-presence-auditor/": {
+      "index.cjs": "~2ab4c96ece4c~7b2b80aa3a08",
+      "manifest.json": "~d14f4ea6f737~6a9f98171ee9"
+    },
+    "agents/core/executable-download-scanner/": {
+      "index.cjs": "~f43c9f33c20e",
+      "manifest.json": "~fe576271fefc~d949426cfb5e"
+    },
+    "agents/core/folder-copy-planner/": {
+      "index.cjs": "~5c6eb8df8732~99cde0bf435d",
+      "manifest.json": "~5f7f9a7b5176~ab22d979e53d"
+    },
+    "agents/core/folder-growth-snapshot/": {
+      "index.cjs": "~0af1bb0285f1~51e05a60068c",
+      "manifest.json": "~f07f8af9f9d3~3e2d680325fd"
+    },
+    "agents/core/friday-root-age-auditor/": {
+      "index.cjs": "~4d712d745f6d",
+      "manifest.json": "~b79a44bfbbd6~744c2525424b"
+    },
+    "agents/core/git-branch-head-reader/": {
+      "index.cjs": "~b0385fd237a2~7c16eaf8e86f~87c52747d30b",
+      "manifest.json": "~74409bd95860~f8183863d1d3"
+    },
+    "agents/core/git-dirty-scanner/": {
+      "index.cjs": "~c34d80c6a075~0ce0a6041516~df04fffe0083",
+      "manifest.json": "~12efb7469f22~79ea4e8b17cd"
+    },
+    "agents/core/gitignore-env-auditor/": {
+      "index.cjs": "~3e74360ee43d~867620ea60f4",
+      "manifest.json": "~61b851b1dceb~03270553b45f"
+    },
+    "agents/core/gst-invoice-filename-lister/": {
+      "index.cjs": "~a7267873154e~757fb5c55680",
+      "manifest.json": "~19c290fb0d25~a0705aa8a7d6"
+    },
+    "agents/core/hosts-file-snapshot/": {
+      "index.cjs": "~132df1ad8088",
+      "manifest.json": "~f4859d49c10a~4768fbe47be4"
+    },
+    "agents/core/huge-file-finder/": {
+      "index.cjs": "~6c39e57808db~614d175e1718",
+      "manifest.json": "~bcfdc4f0bd03~dd44d432960e"
+    },
+    "agents/core/ics-upcoming-events/": {
+      "index.cjs": "~459c2732bbf7~062159b6c31b~246b12fbcf7c",
+      "manifest.json": "~9131f1e801df~3499ed587ad6"
+    },
+    "agents/core/": {
+      "index.ts": "~8dc1340c1be9"
+    },
+    "agents/core/installer-leftover-cleaner/": {
+      "index.cjs": "~662640c35fd1~d969480aee01",
+      "manifest.json": "~68fdf07abcdd~768b70cf87a1"
+    },
+    "agents/core/invoice-filename-scanner/": {
+      "index.cjs": "~560c12d3e04a~41fd314d073e",
+      "manifest.json": "~c296b2cec421~95391e091128"
+    },
+    "agents/core/iso-naming-auditor/": {
+      "index.cjs": "~0fef80a55f19~e8124e05738b",
+      "manifest.json": "~8a95273bc490~d9aa198f5f88"
+    },
+    "agents/core/json-config-inventory/": {
+      "index.cjs": "~85721224c242~e245f440e25e",
+      "manifest.json": "~d024d000011c~9ed0aadae0c2"
+    },
+    "agents/core/large-log-watcher/": {
+      "index.cjs": "~59600ba886b5~de8be2acf963",
+      "manifest.json": "~c24235556dd6~24cde507e882"
+    },
+    "agents/core/large-source-file-finder/": {
+      "index.cjs": "~a45edfb0faac~5518dc274e85",
+      "manifest.json": "~50c03a76e619~b964c8e97018"
+    },
+    "agents/core/leftover-extract-scanner/": {
+      "index.cjs": "~65ae1b279266~d068956de937",
+      "manifest.json": "~9df90e27b091~35feaf57d6fc"
+    },
+    "agents/core/leftover-patch-cleaner/": {
+      "index.cjs": "~5fc830f1a931~d2fe032f4e8c",
+      "manifest.json": "~9b2b12d26968~26e907a3d24c"
+    },
+    "agents/core/license-file-finder/": {
+      "index.cjs": "~527724e50189~b46387c556d4",
+      "manifest.json": "~a057eb176055~b3c18dc69d30"
+    },
+    "agents/core/lockfile-presence-auditor/": {
+      "index.cjs": "~3cbbe87158d5~75e2f52b474a",
+      "manifest.json": "~37e3c8fd5533~caaa24a2cb20"
+    },
+    "agents/core/log-rotation-cleanup/": {
+      "index.cjs": "~30567bcdfd6e~01ddbde9cfa5",
+      "manifest.json": "~1101422a0fae~b40dbc8e66e9"
+    },
+    "agents/core/markdown-index-agent/": {
+      "index.cjs": "~272c7d27aebf~433b4134bee5",
+      "manifest.json": "~0127da64a8db~6215d6dd81c9"
+    },
+    "agents/core/missing-readme-scanner/": {
+      "index.cjs": "~f3fc14ca1927~dcf454052a69",
+      "manifest.json": "~db6240f7ede1~b9bfd53aed99"
+    },
+    "agents/core/music-download-inventory/": {
+      "index.cjs": "~488105ea9179",
+      "manifest.json": "~1e84901c07ea~c369653ff0a1"
+    },
+    "agents/core/network-connection-snapshot/": {
+      "index.cjs": "~f139cd1491a2",
+      "manifest.json": "~14fc3de518da"
+    },
+    "agents/core/node-modules-size-auditor/": {
+      "index.cjs": "~e7439c07be21~e3e4d7933f10",
+      "manifest.json": "~a81d01e21a14~21f8a9e113c3"
+    },
+    "agents/core/npmrc-presence-auditor/": {
+      "index.cjs": "~fa5489a6ee7c~6b89095e44ee",
+      "manifest.json": "~b6b8b11df965~60e9aa5808e2"
+    },
+    "agents/core/old-archive-cleaner/": {
+      "index.cjs": "~1849434d6e61~6f045de3caec",
+      "manifest.json": "~86d631ae3fa0~819cb8adb53e"
+    },
+    "agents/core/old-iso-scanner/": {
+      "index.cjs": "~462d29741957",
+      "manifest.json": "~639057e90236~51429a689109"
+    },
+    "agents/core/old-sql-dump-scanner/": {
+      "index.cjs": "~3327a25381e1~c5ef6eb5857f",
+      "manifest.json": "~e1ca6a0bdab8~2aa20125ac05"
+    },
+    "agents/core/overdue-dated-filename-scanner/": {
+      "index.cjs": "~a1e1b413a9c7~c9cf0c94e041",
+      "manifest.json": "~27acf5237202~bdba84b9aa03"
+    },
+    "agents/core/package-script-inventory/": {
+      "index.cjs": "~bd374989c91f~8f3818b940bf",
+      "manifest.json": "~815883c63d41~6ee3ee19bccd"
+    },
+    "agents/core/pdf-copy-planner/": {
+      "index.cjs": "~06f7575ed5ed~2a39e89ccbb5",
+      "manifest.json": "~4acd5e46558e~34ef14877e5f"
+    },
+    "agents/core/pdf-inventory-agent/": {
+      "index.cjs": "~e09a2470f067~4aec16ba3d5b",
+      "manifest.json": "~8e446ef1844c~519624899e65"
+    },
+    "agents/core/pictures-year-folder-planner/": {
+      "index.cjs": "~2e4b902d02e0~9f2fdcbeb746",
+      "manifest.json": "~72bbe9aa7883~8d01d7456027"
+    },
+    "agents/core/private-key-path-alert/": {
+      "index.cjs": "~2d66e975da19",
+      "manifest.json": "~09321a8bd57e~005ab98682cb"
+    },
+    "agents/core/process-health-snapshot/": {
+      "index.cjs": "~5a97b8e1d9e1~e4887dfe150d",
+      "manifest.json": "~152fb21bd648"
+    },
+    "agents/core/python-pycache-cleaner/": {
+      "index.cjs": "~16f8ce295758~359806a7ecdf",
+      "manifest.json": "~12f62bd2ba5d~229d60aa27ca"
+    },
+    "agents/core/ra-bill-filename-scanner/": {
+      "index.cjs": "~4d2db67cd08f~9606f5b8a9e8",
+      "manifest.json": "~faf148eb453b~ef72aba45176"
+    },
+    "agents/core/readme-link-extractor/": {
+      "index.cjs": "~173631dd8259~6a1b5f828a48",
+      "manifest.json": "~ca4f9f9df950~cd85dde993d4"
+    },
+    "agents/core/recurring-task-nudger/": {
+      "index.cjs": "~f7f79629bc9c",
+      "manifest.json": "~34866d8bc1c7"
+    },
+    "agents/core/recycle-bin-hint/": {
+      "index.cjs": "~ccd689ce89a5",
+      "manifest.json": "~295ea1f9ea64~63f19786d7a5"
+    },
+    "agents/core/scanned-image-finder/": {
+      "index.cjs": "~b844a9c1cd53~fff9cd599005",
+      "manifest.json": "~e68502da4d48~fac50b52f496"
+    },
+    "agents/core/screenshot-dump-organizer/": {
+      "index.cjs": "~02d6ab31acd6~1ee759f76de9",
+      "manifest.json": "~fb97c2b36172~883cea4b3c25"
+    },
+    "agents/core/secret-filename-scanner/": {
+      "index.cjs": "~32d17f59c4ba~d0f3b9e7af1d",
+      "manifest.json": "~c25fe0ef380e~8c4ca016d13d"
+    },
+    "agents/core/site-photo-inventory/": {
+      "index.cjs": "~23899be5fbe9",
+      "manifest.json": "~639499c595b2~d0a2e5f809aa"
+    },
+    "agents/core/spreadsheet-inventory/": {
+      "index.cjs": "~edeecc6d5d72~22822442d9cb",
+      "manifest.json": "~5f7996e991ec~86dcf1b09369"
+    },
+    "agents/core/sqlite-inventory-agent/": {
+      "index.cjs": "~fcaf68928a9a~271447404f96",
+      "manifest.json": "~a0d90215fb89~0bf63de9b4a3"
+    },
+    "agents/core/ssh-folder-permission-auditor/": {
+      "index.cjs": "~32f6db3e4162",
+      "manifest.json": "~c5c13db1bbae~4b44548a83fd"
+    },
+    "agents/core/ssh-public-key-inventory/": {
+      "index.cjs": "~335152a9c1fd",
+      "manifest.json": "~ea6522ba7be0~02700c4f5731"
+    },
+    "agents/core/stale-backup-folder-scanner/": {
+      "index.cjs": "~cdff9c373825~7a97c4fd5862",
+      "manifest.json": "~5d9a33b8a3be~940aa8a6a389"
+    },
+    "agents/core/stale-document-scanner/": {
+      "index.cjs": "~d05d33f4a817~a2d7c2b6a005",
+      "manifest.json": "~96324b661133~e414db91828d"
+    },
+    "agents/core/stale-download-scanner/": {
+      "index.cjs": "~07488c4de1f2~3c7f5d9e8773",
+      "manifest.json": "~dcff2d194381~f833ddeccb19"
+    },
+    "agents/core/startup-program-auditor/": {
+      "index.cjs": "~b0eb893e4e21",
+      "manifest.json": "~6f0793602a69"
+    },
+    "agents/core/suspicious-extension-scanner/": {
+      "index.cjs": "~f4276e251c85",
+      "manifest.json": "~c7dadcd0afbe~1060922a395b"
+    },
+    "agents/core/temp-file-cleanup/": {
+      "index.cjs": "~d18e1bddc856~f4b2bbb84c0e",
+      "manifest.json": "~653e50e151f8~3e4fbdd8d700"
+    },
+    "agents/core/tender-filename-scanner/": {
+      "index.cjs": "~6046c0cd96b6~e2118178c801",
+      "manifest.json": "~c6e3a75b9b70~7e7832986e1f"
+    },
+    "agents/core/text-notes-wordcount/": {
+      "index.cjs": "~317c4af1fdd2~279a2c991097",
+      "manifest.json": "~8278b2156fb1~5d870acda7f3"
+    },
+    "agents/core/tsconfig-presence-auditor/": {
+      "index.cjs": "~e301f8859e32~876d19a06ee3",
+      "manifest.json": "~b9f0b91cf09e~4291c9b75158"
+    },
+    "agents/core/uptime-snapshot/": {
+      "index.cjs": "~b4a0aee26ea0",
+      "manifest.json": "~59be604bd127~702445f69790"
+    },
+    "agents/core/url-harvest-from-folder/": {
+      "index.cjs": "~d73187f8ab02~b2520b9bb186",
+      "manifest.json": "~c799df27efba~6467aa1037c4"
+    },
+    "agents/core/video-stash-inventory/": {
+      "index.cjs": "~ffc7849eb1b7",
+      "manifest.json": "~64b8b0008694~9953ad9cf05b"
+    },
+    "agents/core/whatsapp-image-dump-scanner/": {
+      "index.cjs": "~bf56aaac6daa",
+      "manifest.json": "~3d74dd5f22e0~03a450e2d945"
+    },
+    "agents/core/work-order-filename-scanner/": {
+      "index.cjs": "~15c69de1cb3f~fa2d6490314f",
+      "manifest.json": "~750d9c4a0438~d07b6dddbfcd"
+    },
+    "agents/core/workspace-change-scanner/": {
+      "index.cjs": "~4c2b58adc7ca",
+      "manifest.json": "~f5c647a190c9"
+    },
+    "agents/core/workspace-todo-scanner/": {
+      "index.cjs": "~db8783e3e997~193586d76f73",
+      "manifest.json": "~096fb7e44ee0~db1316e0426a"
+    },
+    "agents/core/world-writable-scanner/": {
+      "index.cjs": "~f27364405fd8~7c5a0d8eea80",
+      "manifest.json": "~f8229f138800~56f0cf56895d"
+    },
+    "agents/core/zero-byte-file-cleaner/": {
+      "index.cjs": "~e3e1b7325b32~b600f7d1d3a4",
+      "manifest.json": "~6aad83cf8dfa~bdb6f7dd3fda"
+    },
+    "agents/core/zip-archive-inventory/": {
+      "index.cjs": "~ebe9f49296a3~19ba5396dd3a",
+      "manifest.json": "~3e51d4e74bef~50af1c9014da"
+    },
+    "agents/system/builder-desk/": {
+      "manifest.json": "~83ee85d42b09~69ad5b9f86bc"
+    },
+    "agents/system/career-desk/": {
+      "manifest.json": "~eb3b3c0520fa~604ef968b6da"
+    },
+    "agents/system/code-desk/": {
+      "manifest.json": "~90a85331e30d~192d82349d15"
+    },
+    "agents/system/comms-desk/": {
+      "manifest.json": "~ace6587883ea~515ace8d8081"
+    },
+    "agents/system/data-desk/": {
+      "manifest.json": "~dea9f7747fb2~c841e18fe64b~4aef19d38893~319266234e1f~a7e09190e817~7000b13f81f1"
+    },
+    "agents/system/dev-helper/": {
+      "manifest.json": "~c23ff2d9b572~fb2e66e3a68b~253793dc42c9~56e347b61076~f7ebf57b8c7b"
+    },
+    "agents/system/home-desk/": {
+      "manifest.json": "~a9af65294141~945c98337063"
+    },
+    "agents/system/": {
+      "index.ts": "~ed6a68294056"
+    },
+    "agents/system/india-desk/": {
+      "manifest.json": "~34f9f422ebd5~4e415b381783~3abe0309adef~e4f80003619f"
+    },
+    "agents/system/kitchen-desk/": {
+      "manifest.json": "~7592d52943ff~be0383017e8a"
+    },
+    "agents/system/legal-desk/": {
+      "manifest.json": "~b387a15eac39~1d7d87d21131"
+    },
+    "agents/system/life-desk/": {
+      "manifest.json": "~a042a1cb4b8f~6d74321723d7"
+    },
+    "agents/system/log-doctor/": {
+      "manifest.json": "~d3eba744bb33~45f0100dfdf1~a4f725a1419b"
+    },
+    "agents/system/logic-desk/": {
+      "manifest.json": "~47f50be34b2c~823a8a917692"
+    },
+    "agents/system/markets-desk/": {
+      "manifest.json": "~2282d40909f3~526c359ab493"
+    },
+    "agents/system/math-desk/": {
+      "manifest.json": "~c0685f99002c~09ee99b87dd3~55846ecae351"
+    },
+    "agents/system/office-desk/": {
+      "manifest.json": "~ca0019e307aa~29514b1eb08e"
+    },
+    "agents/system/privacy-guard/": {
+      "manifest.json": "~455cdda949ec~e7cfe332c6df~b57449ec29dd~c1dda4f53ed1"
+    },
+    "agents/system/security-desk/": {
+      "manifest.json": "~8efcf0dd3e3f~0ff312220ae2"
+    },
+    "agents/system/skill-desk/": {
+      "manifest.json": "~9325239d7a25~8b09d6627dc5"
+    },
+    "agents/system/study-desk/": {
+      "manifest.json": "~4ef447e53917~ed2b272a47be"
+    },
+    "agents/system/system-desk/": {
+      "manifest.json": "~acc54175808a~c2d3cc6f32f4~930e85c695f2~d56cb8dbb6b1"
+    },
+    "agents/system/time-planner/": {
+      "manifest.json": "~a748e37c93b8~3109848f8db0~a19ad26e3994~4e686a752f9f~c9a5f72f238b"
+    },
+    "agents/system/travel-desk/": {
+      "manifest.json": "~ca1bc1eb3dac~943a426f7a02"
+    },
+    "agents/system/writing-desk/": {
+      "manifest.json": "~14693e7ce934~32fd87b0496d~a963e9c12990~e59e82654391"
+    },
+    "builder/build-manager/": {
+      "index.ts": "~4644fb79f8c4"
+    },
+    "builder/dependency-manager/": {
+      "index.ts": "~a636b666327b"
+    },
+    "builder/": {
+      "index.ts": "~664078843af1"
+    },
+    "builder/release-manager/": {
+      "index.ts": "~73473bc96fa5"
+    },
+    "builder/source-manager/": {
+      "index.ts": "~c86d05407a7b"
+    },
+    "builder/templates/": {
+      "index.ts": "~114f4aa88c1d"
+    },
+    "builder/upgrade-manager/": {
+      "index.ts": "~cb71f318048b"
+    },
+    "config/ai/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/brain/": {
+      "NOTICE.base.txt": "~271f896041a5",
+      "brain.json": "~465ca985d079",
+      "chat-template.jinja": "~fa624e8fc38f",
+      "tool-schema.json": "~b9615555aa7e"
+    },
+    "config/brain/recipes/": {
+      "convert.json": "~7898f80f4d54",
+      "eval.json": "~9afa244fcf34",
+      "merge.json": "~e2be3083f6d9",
+      "package-step.json": "~1f9fe1a16658",
+      "quantize.json": "~dafeee79ad98",
+      "train.json": "~cea35b0e1113"
+    },
+    "config/": {
+      "friday-models.json": "~be62650fc03d~cf6146fff8c0~ea1394f228cf~4234e2e84e56~f62fbd8be694~70f52aee26b8~e8248e4417cd"
+    },
+    "config/memory/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/network/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/paths/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/permissions/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/plugins/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/system/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/updates/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "config/voice/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "core/__tests__/": {
+      "assemble-weights.test.ts": "~23a0e510085f~547ad1310ce7~c399ed5991e4~429b2e489bed",
+      "brain-eval-integration.test.ts": "~18b6dddfd4b0",
+      "build-friday-brain.test.ts": "~fe40128e9a20~df1c0025b099",
+      "ci-release-packs.test.ts": "~84c626757d3f~c243ef14759e~b90c09147949~a05c1d262ec3",
+      "doctor-weights-rows.test.ts": "~5d0901ca68ff~5fd7963d1f0e~1360da486e9c",
+      "friday-brain-variant.test.ts": "~59b9c40fdb0e",
+      "friday-models-pack.test.ts": "~06f311002cc9~dd98c4fae5d8~67477ae49e4b~d98b621eb0d9~2b1157a46a62~dde2f84f5c1e",
+      "friday-models-source.test.ts": "~27cd39ddefcb~02abffc143a7~63c1e7376fe4~b0c120d5a19b~6b9acd9de3d3",
+      "friday-plugin-manager.test.ts": "~d8a77659e222~0f5541c8fa33",
+      "friday-weight-packs.test.ts": "~fcf9f8ed0090~8a2323d90064~0083cc36f22a~ec1ba9eca5c7~750e70d90bc2~0bf9cddc64ee",
+      "local-bundle-derived.test.ts": "~d831fb5cfb76",
+      "model-release-404-cache.test.ts": "~fb0385e95211~9556e5066f3e~4ab51992ad04",
+      "place-build-derived.test.ts": "~d74c17e17a4e~888600ebb29e",
+      "prefetch-assemble-order.test.ts": "~b609b6aa68f8~cead64a4527f",
+      "prefetch-packs-derived.test.ts": "~c26f5800d9c7",
+      "skill-manager.test.ts": "~8ba49d4c5319~862ebca6c340~af938171ea28"
+    },
+    "core/__tests__/helpers/": {
+      "settled-pack.ts": "~f8317ec90d86"
+    },
+    "core/": {
+      "paths.ts": "~37048daa1f3f",
+      "probes.ts": "~850db17736c6"
+    },
+    "docs/": {
+      "FRIDAY_ARCHITECTURE_BASELINE.md": "~eb4cd69d6051~3b13598338aa~a7d7917d16e5~120d006fd5cd~e9a712e81786~63fc68c91bbb~a9a9b42ef2b2~b0268d31880d~2ddee83ebb58~c299ccece38c~bb293ed54b5d~cca5ff393ca9~c5e9e159bfca~e1d0569bfae5~41ee44bfe73c~6c6607fff6c5~dd1355fbcf1b~f2c813d9a50b~345416befc98~58fadc81a6a4~dc2fd384ef4d~57687c59de54~12828f7f0fe6~212518a56d0f~f1895dcfa33f~a9d5a474da35~a66c96966278~f5f2ece3233b~e3f7ec03daec~135a656ff569~b7866f778b4b~565369aca331",
+      "FRIDAY_IMPORT_FORMAT.md": "~526ae31269c7~f69ee0783a4e~1ea634843c7f~1df64505a61c~09c279a3aceb~b4489c1af063~5958b10d3d20~a83937674f08~774d29011f1b~e2d7e75e3db4~91f2972e61c7~580521fb7aa1",
+      "FRIDAY_MASTER_FLOW.md": "~1621bdbb8b99~cb43adb9e1ab~933a3254b52d~6aee2f47b8f7~f1a1b36084de~67f6d21f4be5~2034898b6f1f~73b4cbc1c70a~7e8e22dc1080~827e5978af2d~30f31a34e439~d63b2872c836~e21f0e95ed84~ab8395a6da64~32c1b8310af0~0c876fc4d6aa~691260d39aed~e40ea92b69f8~c71a72bd3c9c~67a1b64aaa63~74b2d725771a",
+      "FRIDAY_SKILLS.md": "~10fbd1845de8~759fd39e4c67~a84bf3ec32b7~e4c17725c2a4~b29c2866af1a~481c9cac07dd~f2e012e9b220~d0ea88480e3a"
+    },
+    "docs/research/": {
+      "FRIDAY_BRAIN_BENCHMARK.md": "~6ebece051868~7c5371b1d51a~ef2d9ac07b43~e10e2cd710a2~37375ca7cc73~c01c9856991d~fefeb5513afa",
+      "FRIDAY_BRAIN_CAPABILITY_MATRIX.md": "~1de03e2aa581~3daee6d36787~1c4fbf0edd53~4e6a8f761b4a~1d0c31cc5554~8f12dc913706",
+      "FRIDAY_BRAIN_GAP_ANALYSIS.md": "~5b5f33d6d7ea~a5efae2e7eb6~c85842eb5635~1726c597ac62~48101f68c347~af1f8417c043~91f5e97b5712",
+      "FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md": "~a230f00a3c32~c0dcbfc26229~cff1fb9cb1d0~84a67d39e6c4~2c243c87d52b~dbb4fc453582~907d0a0d9276~fd2e71699758~00125f493410",
+      "FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md": "~95e2d41d868b~8b9d8ebe341c~26d12c7db148~cf65b848e740",
+      "FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md": "~96de01055929~a793e3867203~feb5f0c3fdd6~86b4a466f4b0~9ce5d812d966~2a321a33eeb8"
+    },
+    "electron/": {
+      "kernel-tool-run.cjs": "~acf4bc491f29~b03aaae5c119~f7c070f5ddab"
+    },
+    "installer/build/": {
+      "icon.ico": "~3ee862201ddf"
+    },
+    "installer/first-run/": {
+      "index.ts": "~ca448fc24c34"
+    },
+    "installer/folder-selector/": {
+      "index.ts": "~06a2fd916b77"
+    },
+    "installer/": {
+      "index.ts": "~b7e4c9eac78d"
+    },
+    "installer/migration/": {
+      "index.ts": "~670d53533e7a~b414234c3e22~892847292cc4~77da25f3df80~f2524fc293d7"
+    },
+    "installer/registration/": {
+      "index.ts": "~7ec6f93657f7"
+    },
+    "installer/scanner/": {
+      "index.ts": "~e71b62e86449"
+    },
+    "installer/setup/": {
+      "index.ts": "~5eef1c66fbb2"
+    },
+    "installer/uninstall/": {
+      "index.ts": "~d1dc2adaa31f~fde82a56679e~4c3a7ad60758~86080f154227~3eefc87a6f69~bfae29364a04"
+    },
+    "modules/automation/backup-index/": {
+      "main.py": "~c11ab2240de9~44e4c3d873de",
+      "manifest.json": "~29ac2e810ec2~fb2443eed09a"
+    },
+    "modules/automation/checksum-manifest/": {
+      "main.py": "~c863bd68b17b~e3afcfeadb01",
+      "manifest.json": "~73340d253bf4~5c9566f97ce0"
+    },
+    "modules/automation/copy-plan/": {
+      "main.py": "~856ef19fdfb3~d8f434a97ac5",
+      "manifest.json": "~8b2fd64b2a70~b3106ddfc385"
+    },
+    "modules/automation/hash-chain-append/": {
+      "main.py": "~ff414dfb3bd3",
+      "manifest.json": "~2dc2a7d6e18e~004ef10a179a"
+    },
+    "modules/automation/": {
+      "index.ts": "~28a42a6cca47"
+    },
+    "modules/automation/json-sort-preview/": {
+      "main.py": "~d3c970696962",
+      "manifest.json": "~054f9072943d~1b1940d2e9fc"
+    },
+    "modules/automation/rename-preview/": {
+      "main.py": "~55d7f5651d5f~ca1b78e610d4",
+      "manifest.json": "~3c410e8c483a~c49849603292"
+    },
+    "modules/automation/snapshot-mtimes/": {
+      "main.py": "~83aa287473f0~b7f42ae4d591",
+      "manifest.json": "~9d9625419610~80917bd45d1e"
+    },
+    "modules/communication/email-harvest/": {
+      "main.py": "~576fe3bf7c3d~3e170cc647ba",
+      "manifest.json": "~34bd870c2a12~1995649c07ba"
+    },
+    "modules/communication/eml-headers/": {
+      "main.py": "~6716e95afd78",
+      "manifest.json": "~bbc8f4f053d0~9ea84c17a5a5"
+    },
+    "modules/communication/ics-summary/": {
+      "main.py": "~0fa59f8df75e",
+      "manifest.json": "~9fb32fbd9d5d~ae6072302f50"
+    },
+    "modules/communication/": {
+      "index.ts": "~4f0e0cceb639"
+    },
+    "modules/communication/markdown-links/": {
+      "main.py": "~61ac57f7a184",
+      "manifest.json": "~849c49d52260~fb41be673c07"
+    },
+    "modules/communication/markdown-toc/": {
+      "main.py": "~80ec0e6c9970",
+      "manifest.json": "~eda43a650d58~7dcc60ac7685"
+    },
+    "modules/communication/url-harvest/": {
+      "main.py": "~0e323173edb4~7be8319f5703",
+      "manifest.json": "~743b54542b4e~d95d4a3057ee"
+    },
+    "modules/developer/bom-report/": {
+      "main.py": "~c3a661cd4e6d~371d0f260a8d",
+      "manifest.json": "~1c745a530a54~9999e3ed99ec"
+    },
+    "modules/developer/cargo-bin-names/": {
+      "main.py": "~aa57c60decb4",
+      "manifest.json": "~29da0411014f~9b69cec5cd2d"
+    },
+    "modules/developer/changelog-head/": {
+      "main.py": "~335de45bd92b",
+      "manifest.json": "~46e9ee545763~d0f20ab28259"
+    },
+    "modules/developer/compose-service-list/": {
+      "main.py": "~ddd6f73d4896",
+      "manifest.json": "~01b8a2769b3d~6233eb768004"
+    },
+    "modules/developer/coverage-artifact-scan/": {
+      "main.py": "~f0b8fcd23bd4~b4631841c900",
+      "manifest.json": "~47cf17fc052e~a4fc946b5573"
+    },
+    "modules/developer/csv-delimiter-detect/": {
+      "main.py": "~b4c2d6c3457f",
+      "manifest.json": "~4f06b38eee69~a1837af6af78"
+    },
+    "modules/developer/csv-profile/": {
+      "main.py": "~25fee81e462c",
+      "manifest.json": "~aee560c1fd78~4d4c2538670f"
+    },
+    "modules/developer/data-normalize/": {
+      "main.py": "~2e9b92c27122",
+      "manifest.json": "~97e0b5547e85"
+    },
+    "modules/developer/diff-files/": {
+      "main.py": "~8aff5da4e32a",
+      "manifest.json": "~5ed4fb543922~54d537877737"
+    },
+    "modules/developer/dockerfile-inspect/": {
+      "main.py": "~d93ada1f34f2",
+      "manifest.json": "~c4df71e0f3da~83340149eef6"
+    },
+    "modules/developer/duplicate-hash/": {
+      "main.py": "~51316001d45c~0cd02f267e2c",
+      "manifest.json": "~a78006e0a923~78cdc94ea7f0"
+    },
+    "modules/developer/editorconfig-keys/": {
+      "main.py": "~bd32b0afa4bc",
+      "manifest.json": "~26e9fcecba1e~3f8b5dc5f18a"
+    },
+    "modules/developer/empty-dirs/": {
+      "main.py": "~0d2ddd39a77e~addff12631ca",
+      "manifest.json": "~8ad68288a2b5~bbea82fddcf3"
+    },
+    "modules/developer/env-key-audit/": {
+      "main.py": "~e4772c19b1b9",
+      "manifest.json": "~6040aaed23db~9bd904890900"
+    },
+    "modules/developer/git-status-report/": {
+      "main.py": "~327aa6e2dbfb",
+      "manifest.json": "~cb8aee923118~a65538c379d0"
+    },
+    "modules/developer/gitignore-audit/": {
+      "main.py": "~8cb832d6abd7",
+      "manifest.json": "~e5ef17584f9a~47906d974153"
+    },
+    "modules/developer/go-mod-line/": {
+      "main.py": "~11f7b258d0e0",
+      "manifest.json": "~ea27d25680ee~d44e0d8d7567"
+    },
+    "modules/developer/": {
+      "index.ts": "~d3826bcde51b"
+    },
+    "modules/developer/ini-inspect/": {
+      "main.py": "~da5fb8074717",
+      "manifest.json": "~a0194362a029~5da6cd04d690"
+    },
+    "modules/developer/json-keys/": {
+      "main.py": "~864d4cf71e8d",
+      "manifest.json": "~859681b35412~b1ef4333c70d"
+    },
+    "modules/developer/large-files/": {
+      "main.py": "~4064115a9d35~88fd498e84af",
+      "manifest.json": "~aff1a83c960e~3ad8eecb0c5b"
+    },
+    "modules/developer/license-files/": {
+      "main.py": "~d69327293dd1~35a840598d6c",
+      "manifest.json": "~c1ffd063fd50~4004e03bb7d3"
+    },
+    "modules/developer/line-ending-report/": {
+      "main.py": "~0989e28b6244~93a831a94e1c",
+      "manifest.json": "~d6239a637da9~8247bc104361"
+    },
+    "modules/developer/loc-by-extension/": {
+      "main.py": "~b5b3e27157eb~0c4efe27561b",
+      "manifest.json": "~fbf3270762f0~d0e3504f6c5f"
+    },
+    "modules/developer/makefile-targets/": {
+      "main.py": "~1c4ca96028c1",
+      "manifest.json": "~9d5157be9687~76994744ba51"
+    },
+    "modules/developer/ndjson-validate/": {
+      "main.py": "~a55ebe77ddfe",
+      "manifest.json": "~45945cd26aca~8252241587c3"
+    },
+    "modules/developer/package-scripts/": {
+      "main.py": "~1175fc8df237",
+      "manifest.json": "~4c6cd9b33084~f625102406e6"
+    },
+    "modules/developer/project-scaffold/": {
+      "main.py": "~b351c3bdd2ed",
+      "manifest.json": "~a1bd56dc9d74"
+    },
+    "modules/developer/python-requires-list/": {
+      "main.py": "~8b46c1cfbe1b",
+      "manifest.json": "~3443ea4ece10~d5550059de6c"
+    },
+    "modules/developer/readme-headings/": {
+      "main.py": "~256c4faa8853",
+      "manifest.json": "~9d61369ca4c0~ceaec423faca"
+    },
+    "modules/developer/secret-filename-scan/": {
+      "main.py": "~010fe0759dd7~95446ef9afe7",
+      "manifest.json": "~16854821cb7f~7cc5d35b2856"
+    },
+    "modules/developer/shebang-scan/": {
+      "main.py": "~21979aec96ce~5d78b33562d2",
+      "manifest.json": "~8977ab3fe179~e40e93473b20"
+    },
+    "modules/developer/sqlite-inspect/": {
+      "main.py": "~051d6de5c2f4",
+      "manifest.json": "~cc5a52ba384b"
+    },
+    "modules/developer/stack-audit/": {
+      "main.py": "~9fee4b3c903e",
+      "manifest.json": "~f1d45ffbefbd"
+    },
+    "modules/developer/table-inspect/": {
+      "main.py": "~51a66a359ec8",
+      "manifest.json": "~92a440024197"
+    },
+    "modules/developer/tar-contents/": {
+      "main.py": "~065072ca0975",
+      "manifest.json": "~68954dc7cb3b~e3f0e372bf32"
+    },
+    "modules/developer/test-inventory/": {
+      "main.py": "~acb79ce01e61~6b8ebcf9f0e6",
+      "manifest.json": "~a93c6b803a26~b2f415641eab"
+    },
+    "modules/developer/todo-comment-scan/": {
+      "main.py": "~5a4a6c419f14~e430601642e8",
+      "manifest.json": "~e393f44722c4~ee76d5e2a2dc"
+    },
+    "modules/developer/toml-inspect/": {
+      "main.py": "~3bfd80889452",
+      "manifest.json": "~e3aaf246d315~072e0de344ed"
+    },
+    "modules/developer/tsconfig-inspect/": {
+      "main.py": "~d5e7e20ee4d2",
+      "manifest.json": "~997f89b28c61~5bc2fff6d0da"
+    },
+    "modules/developer/workflow-list/": {
+      "main.py": "~846fd25463d9",
+      "manifest.json": "~13c72c37c570~a89a3136eeea"
+    },
+    "modules/developer/xml-tags/": {
+      "main.py": "~db640effbbe8",
+      "manifest.json": "~e5760b379d11~e4fd7837ee66"
+    },
+    "modules/developer/yaml-keys/": {
+      "main.py": "~80834e215af9",
+      "manifest.json": "~07a8e1004bec~248014554e9f"
+    },
+    "modules/developer/zip-contents/": {
+      "main.py": "~0b8afd820676",
+      "manifest.json": "~53053df0aecf~8f5a10c09710"
+    },
+    "modules/system/broken-symlink-list/": {
+      "main.py": "~7f8abd6fa985~c894ad1491ec",
+      "manifest.json": "~3838b67e649b~2a2584a5f315"
+    },
+    "modules/system/disk-usage/": {
+      "main.py": "~fb3ef158e48b~ec5539f256c0",
+      "manifest.json": "~0f74fadbca85~c0559c26eed3"
+    },
+    "modules/system/documents-inventory/": {
+      "main.py": "~aa2a33294be9~86e59d6a2700",
+      "manifest.json": "~ef5edfa17903~1b9446051984"
+    },
+    "modules/system/extension-histogram/": {
+      "main.py": "~98d4c6944dbb~614aeafe95fe",
+      "manifest.json": "~79a18767a41d~7d567461443b"
+    },
+    "modules/system/folder-inventory/": {
+      "main.py": "~3499ff135678~a461fc4ee104",
+      "manifest.json": "~69d7b3a24085~ceb22c57195e"
+    },
+    "modules/system/hosts-read/": {
+      "main.py": "~c43630fcfb98",
+      "manifest.json": "~695c86c087fc~b9d015c90028"
+    },
+    "modules/system/image-inventory/": {
+      "main.py": "~cbe3fd3c2f46~54ea8eab087d",
+      "manifest.json": "~ee59894c3edd~1844c18a1399"
+    },
+    "modules/system/": {
+      "index.ts": "~044495096275"
+    },
+    "modules/system/log-inspect/": {
+      "main.py": "~997f0f42b132",
+      "manifest.json": "~1b0cf3127654"
+    },
+    "modules/system/media-inventory/": {
+      "main.py": "~d937d311fa56~daeb935f8a99",
+      "manifest.json": "~95d19edd1290~88b791291ff4"
+    },
+    "modules/system/mtime-recent/": {
+      "main.py": "~7b5eb3888d13~1477751ac232",
+      "manifest.json": "~dbb5fd59aa92~c83c603a2936"
+    },
+    "modules/system/symlink-list/": {
+      "main.py": "~1f864d5eba85~444a3a876626",
+      "manifest.json": "~6faa4d491a68~3023ab0488ea"
+    },
+    "modules/system/unix-mode-report/": {
+      "main.py": "~7d13c8512910~0c9438f8c362",
+      "manifest.json": "~3c7ec1ad7ed2~1c3f114508c4"
+    },
+    "modules/system/utf8-check/": {
+      "main.py": "~333f3d07c4be~567037fdb8f0",
+      "manifest.json": "~730a15d96f8e~00fefeaf3c80"
+    },
+    "plugins/core/": {
+      "index.ts": "~aadedaaaa042"
+    },
+    "releases/current/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "releases/installers/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "releases/manifests/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "releases/notes/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "releases/previous/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "resources/animations/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "resources/icons/": {
+      ".gitkeep": "~e69de29bb2d1",
+      "Friday-128x128.ico": "~add14a35884d",
+      "Friday-16x16.ico": "~e2c8c9367e5c",
+      "Friday-20x20.ico": "~abc870e97019",
+      "Friday-24x24.ico": "~415ccc2ea801",
+      "Friday-256x256.ico": "~b1e15423ab4a",
+      "Friday-32x32.ico": "~07b9445f964a",
+      "Friday-40x40.ico": "~2ff1860f0986",
+      "Friday-48x48.ico": "~1c5978eb9365",
+      "Friday-64x64.ico": "~a5f085e65a38"
+    },
+    "resources/logo/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "resources/speech/": {
+      "clips.json": "~ed93a6f198f8",
+      "wer-cases.json": "~6a9353d57edb"
+    },
+    "resources/themes/": {
+      ".gitkeep": "~e69de29bb2d1"
+    },
+    "resources/wake/": {
+      "friday-demo.wav": "~a8431e6273b7",
+      "friday-wake.json": "~2c35739322af",
+      "friday.onnx": "~95cad9997c25",
+      "noise-demo.wav": "~afdbdac79cea"
+    },
+    "scripts/": {
+      "assemble-weights.cjs": "~6da3ab9eecf9~c279cb5c1fba~df83c7093b12",
+      "build-friday-brain.cjs": "~1052921c50ff~c970bdd0e748",
+      "build-friday-models.cjs": "~616efdb9e55f~1b22b8559e13~25d8d60bc328~aa12fd45427f~24f99122e545~fc159496d903~a6a33cc8f5f5",
+      "prewarm-builder-cache.cjs": "~99b0eb127ff8"
+    },
+    "skills/core/cal-age-calc/": {
+      "skill.json": "~12d068d15bf9",
+      "skill.mjs": "~8ef879c0b1a9"
+    },
+    "skills/core/cal-ics-event/": {
+      "skill.json": "~7ae2b45c33f4",
+      "skill.mjs": "~41cfd18549ce"
+    },
+    "skills/core/cal-time-blocks/": {
+      "skill.json": "~878b6fe548ca",
+      "skill.mjs": "~d1fedf377766"
+    },
+    "skills/core/dat-csv-profile/": {
+      "skill.json": "~f3f3bf4789db",
+      "skill.mjs": "~ab51af50a5c8"
+    },
+    "skills/core/dat-stats/": {
+      "skill.json": "~30995d67edcd",
+      "skill.mjs": "~677e66fafc34"
+    },
+    "skills/core/dat-table-convert/": {
+      "skill.json": "~8d41667a7a12",
+      "skill.mjs": "~15692d2c8c78"
+    },
+    "skills/core/dev-base-convert/": {
+      "skill.json": "~822c7bbc43bb",
+      "skill.mjs": "~ed763aabb721"
+    },
+    "skills/core/dev-commit-lint/": {
+      "skill.json": "~1df2af471d1c",
+      "skill.mjs": "~e6a8ba2d7d01"
+    },
+    "skills/core/dev-env-audit/": {
+      "skill.json": "~6b1603873379",
+      "skill.mjs": "~7e31345586dc"
+    },
+    "skills/core/dev-json-query/": {
+      "skill.json": "~a52108991980",
+      "skill.mjs": "~6c06cf60a817"
+    },
+    "skills/core/dev-json-repair/": {
+      "skill.json": "~22a4a835509a",
+      "skill.mjs": "~3da1465d96d4"
+    },
+    "skills/core/dev-regex-test/": {
+      "skill.json": "~407c64465cc3",
+      "skill.mjs": "~e291ae242a89"
+    },
+    "skills/core/dev-text-diff/": {
+      "skill.json": "~cb43c9c4657c",
+      "skill.mjs": "~56ab7e4f1b36"
+    },
+    "skills/core/dev-token-decode/": {
+      "skill.json": "~bd903f8ade21",
+      "skill.mjs": "~2d4acadee7f1"
+    },
+    "skills/core/dev-uuid-inspect/": {
+      "skill.json": "~fae4fac09c72",
+      "skill.mjs": "~494764872112"
+    },
+    "skills/core/doc-case-convert/": {
+      "skill.json": "~4bbd95492719",
+      "skill.mjs": "~f6747a767ebd"
+    },
+    "skills/core/doc-markdown-toc/": {
+      "skill.json": "~e4abe3f47abf",
+      "skill.mjs": "~0dcaf1e6863a"
+    },
+    "skills/core/doc-text-clean/": {
+      "skill.json": "~b35fc68c2b6d",
+      "skill.mjs": "~23622a226bb6"
+    },
+    "skills/core/doc-word-stats/": {
+      "skill.json": "~af048b235f55",
+      "skill.mjs": "~f87ebe99cca3"
+    },
+    "skills/core/in-emi-sip/": {
+      "skill.json": "~f45a178841e2",
+      "skill.mjs": "~fd0090fbdf89"
+    },
+    "skills/core/in-fd-compound/": {
+      "skill.json": "~b6abb08c6a9e",
+      "skill.mjs": "~9953c61afe49"
+    },
+    "skills/core/in-gst-calc/": {
+      "skill.json": "~eac47bc0ccac",
+      "skill.mjs": "~c0f5a8b2ee0e"
+    },
+    "skills/core/in-inr-words/": {
+      "skill.json": "~2dacbb2d0019",
+      "skill.mjs": "~f03d9466904d~6bedb0710258"
+    },
+    "skills/core/in-invoice-total/": {
+      "skill.json": "~e7774399395e",
+      "skill.mjs": "~a2320df296b1"
+    },
+    "skills/core/in-percent-calc/": {
+      "skill.json": "~9d23dedfc487",
+      "skill.mjs": "~c94ac40c5904~f567368adf50"
+    },
+    "skills/core/in-split-bill/": {
+      "skill.json": "~c064e0eb1d30",
+      "skill.mjs": "~8a4aba3f56ff"
+    },
+    "skills/core/": {
+      "index.ts": "~d42b553fda0e"
+    },
+    "skills/core/ops-cidr-calc/": {
+      "skill.json": "~45349c21676d",
+      "skill.mjs": "~e11d786d5b73"
+    },
+    "skills/core/ops-cron-explain/": {
+      "skill.json": "~c76aa1de18c0",
+      "skill.mjs": "~5505f90ee99b"
+    },
+    "skills/core/ops-date-calc/": {
+      "skill.json": "~c4f7c522f03b",
+      "skill.mjs": "~408927a675e8"
+    },
+    "skills/core/ops-download-time/": {
+      "skill.json": "~6650f8bb3235",
+      "skill.mjs": "~52729d9afccf"
+    },
+    "skills/core/ops-exit-code/": {
+      "skill.json": "~ded383ab146f",
+      "skill.mjs": "~6b29f1036e17~a55619a01df8"
+    },
+    "skills/core/ops-file-type/": {
+      "skill.json": "~708c3b383eb9",
+      "skill.mjs": "~dbbd48ba7395"
+    },
+    "skills/core/ops-hash-check/": {
+      "skill.json": "~e995e2f23d2d",
+      "skill.mjs": "~46fa67284eec"
+    },
+    "skills/core/ops-ip-inspect/": {
+      "skill.json": "~d8743b46093b",
+      "skill.mjs": "~9d617d60658f"
+    },
+    "skills/core/ops-log-triage/": {
+      "skill.json": "~bd8434cd2f44",
+      "skill.mjs": "~bc35bac0c98c"
+    },
+    "skills/core/ops-port-lookup/": {
+      "skill.json": "~6917a931d801",
+      "skill.mjs": "~154d9feec2d8"
+    },
+    "skills/core/ops-size-convert/": {
+      "skill.json": "~bfe6ae658d0a",
+      "skill.mjs": "~fcdd3575bdf8"
+    },
+    "skills/core/ops-time-zone/": {
+      "skill.json": "~6df6de04c3f7",
+      "skill.mjs": "~432ad8e626d0"
+    },
+    "skills/core/ops-timestamp/": {
+      "skill.json": "~726c57cb7d5d",
+      "skill.mjs": "~582e03ddcd9c"
+    },
+    "skills/core/ops-unit-convert/": {
+      "skill.json": "~eb8a1a83546d",
+      "skill.mjs": "~cd1cba74d297"
+    },
+    "skills/core/ops-version-compare/": {
+      "skill.json": "~ae9fa4c2702e",
+      "skill.mjs": "~d6edcaaa9ceb"
+    },
+    "skills/core/ops-win-path/": {
+      "skill.json": "~8382c12cae4b",
+      "skill.mjs": "~e6aaf97f375d"
+    },
+    "skills/core/ops-workdays/": {
+      "skill.json": "~29673a24a1b0",
+      "skill.mjs": "~234286b66800"
+    },
+    "skills/core/saf-injection-scan/": {
+      "skill.json": "~7b0a883ba7fe",
+      "skill.mjs": "~8773a703e1a8~1115eb52c3d9"
+    },
+    "skills/core/saf-pii-redact/": {
+      "skill.json": "~d8dc7d7b4a21",
+      "skill.mjs": "~5a95e1cd214f"
+    },
+    "skills/core/saf-secret-scan/": {
+      "skill.json": "~6f20d6b5863f",
+      "skill.mjs": "~6341785966cc"
+    },
+    "skills/core/saf-url-risk/": {
+      "skill.json": "~b58825c9dcca",
+      "skill.mjs": "~9eee6ef4b0bc"
+    },
+    "skills/core/web-http-status/": {
+      "skill.json": "~7f2e20582502",
+      "skill.mjs": "~e5cb2af6b98b"
+    },
+    "skills/core/web-url-clean/": {
+      "skill.json": "~f361a16e710c",
+      "skill.mjs": "~cc428208d9d2"
+    },
+    "skills/system/": {
+      "index.ts": "~f62ba4f496fe"
+    },
+    "src/components/friday/": {
+      "ActivityTimelinePanel.tsx": "~1d21314b9d56~fa2b65b8e75b",
+      "HubWorkbench.tsx": "~f4c559b4045d~6484c5d3bd7b~dbca674eb56f",
+      "ImportChat.tsx": "~0136b33fa3dd~53856dc3e3cc",
+      "MemoryConsole.tsx": "~d31f9167cbe5~8d66145b3ff9~47b53274ccc4~fe05155f3dd1~a57ea9eb92f3~73ae9947ef0b~0113e451fed9~b4177dcea926",
+      "ModelsLivePanel.tsx": "~a971b43d2422~1b74849f37fc~f6c94823f129",
+      "SelfAutonomyPanels.tsx": "~25225e2ae8b1~f169c545e456~7cc778c32fc5~df00fed4bf2c~c46a1f0a560c~ce17eb1df9b5",
+      "SelfCore.tsx": "~0550e2c1a0af",
+      "SystemOverviewPanels.tsx": "~85cc25711a6a",
+      "TodoPanel.tsx": "~6ff976709f1d"
+    },
+    "src/components/friday/agents/": {
+      "page-doors.ts": "~e32dbe4afb3f"
+    },
+    "src/components/friday/connectors/": {
+      "ActivitySection.tsx": "~eef18b8fb27d"
+    },
+    "src/components/friday/hub/": {
+      "HubChat.tsx": "~fa743bec020f"
+    },
+    "src/components/friday/install/": {
+      "InstallTabs.tsx": "~4716e1031567"
+    },
+    "src/components/friday/models/": {
+      "ManageGroup.tsx": "~68e09bb50c35~232f27cee0d2",
+      "ModelPanel.tsx": "~43803ee5d453",
+      "ModelsTabs.tsx": "~fa3439256175~91f5de77e15a",
+      "PlaceholderPanel.tsx": "~3b404cc17d60"
+    },
+    "src/components/friday/models/local/": {
+      "runner-status.ts": "~fcc432ed802f"
+    },
+    "src/components/friday/tools/": {
+      "AddToolPanel.tsx": "~18ddc371496d",
+      "CreateToolPanel.tsx": "~9599e0b46879",
+      "ToolAbout.tsx": "~81ea9c30daa3",
+      "ToolArgsForm.tsx": "~de18f5552c8a",
+      "ToolBulkBar.tsx": "~23a6b0c8801a~5e3ceb7f2212~19261e36d6a4~0576d0fb8afb~30c333d93b09",
+      "ToolCodePanel.tsx": "~487300d86a05~c442e7d5a436",
+      "ToolDetails.tsx": "~d9eec59144e0~aeed4e89b347~d523905e73df~33d6bcacd7f9~33fd30599df3~bc9a48612925",
+      "ToolForgeProgress.tsx": "~6a7947627ae9",
+      "ToolJobsPanel.tsx": "~eccfdd761370~51e8059781ba~0e7677dd896b",
+      "ToolPackSettingsFields.tsx": "~db78e73baf26",
+      "ToolRunsList.tsx": "~5dab4408bbce",
+      "ToolRunsPanel.tsx": "~435c4e905775~fda06442d40d",
+      "ToolTestPanel.tsx": "~bf26e5814c55~ece5ba9c63ca~d39a2846aba2",
+      "ToolVersionsPanel.tsx": "~ee25c5d4097b",
+      "ToolkitTable.tsx": "~27af10fc5bc3~98e1cfbed1e8~a8217297294b",
+      "ToolsAttention.tsx": "~4c3aa4671e79~5e831dd37980~00c4dd083441",
+      "ToolsSummary.tsx": "~a45cd7dbb807~547da44f2754",
+      "ToolsTabs.tsx": "~c25926901351",
+      "ToolsToolbar.tsx": "~96e871634ce5~ba22e8cdb71f",
+      "tool-filters.ts": "~770921acdd79",
+      "tool-save.ts": "~1afd15ce8797",
+      "use-forging.ts": "~fbd49f5945c1",
+      "use-tool-approvals.ts": "~64530e35cfbc",
+      "use-tool-import.ts": "~956a3a47cbf5",
+      "use-tool-lifecycle.ts": "~aa255eb84313",
+      "use-tool-switches.ts": "~1e570061445b~9da1d1bf14ba",
+      "use-tool-test.ts": "~ea809df7544f~034655dfe383~f86a330b6aad",
+      "use-tools-live.ts": "~26a1b0d1fc74"
+    },
+    "src/components/ui/": {
+      "accordion.tsx": "~16ee9004561a",
+      "alert.tsx": "~cd0a0627702e",
+      "aspect-ratio.tsx": "~c9e6f4bf9e1c",
+      "avatar.tsx": "~7904926b9d89",
+      "breadcrumb.tsx": "~94eb6291a6f2",
+      "calendar.tsx": "~94d60d80a7d4~0b6d5d3092c0",
+      "card.tsx": "~d886b0202432",
+      "carousel.tsx": "~7069811ea9db",
+      "chart.tsx": "~f27e7ca5343c~03606c6942f7",
+      "collapsible.tsx": "~cb003d175635",
+      "context-menu.tsx": "~82096b07eebe",
+      "drawer.tsx": "~33533cc7600c",
+      "form.tsx": "~4d15828dac13",
+      "hover-card.tsx": "~ed467c326883",
+      "input-otp.tsx": "~7eabf266b713",
+      "menubar.tsx": "~0685d3534779",
+      "navigation-menu.tsx": "~94b2ecc95158",
+      "pagination.tsx": "~f8cd41fbaad7",
+      "progress.tsx": "~039e8ae8f3c7~83795c3baced",
+      "resizable.tsx": "~02e9460e72e5",
+      "separator.tsx": "~5f5966c41731",
+      "sidebar.tsx": "~718dc64c5ddd",
+      "skeleton.tsx": "~6d9a616758e3",
+      "table.tsx": "~49d2d5c7c3e9",
+      "tabs.tsx": "~769050eb0672",
+      "toggle-group.tsx": "~d2c9f8ee385d",
+      "toggle.tsx": "~9d146b6a1051",
+      "tooltip.tsx": "~ba7461a23be8"
+    },
+    "src/hooks/": {
+      "use-mobile.tsx": "~c984e8b453b7"
+    },
+    "src/lib/friday/": {
+      "audio-devices.ts": "~d0556eb0b5dd",
+      "use-visibility.ts": "~a04dfd80ba31"
+    },
+    "src/lib/friday/brain/": {
+      "plugin-manager.ts": "~25e7fde197bf~de65a2caadbd",
+      "skill-manager.ts": "~455b430e1f09~0dee13746789~0953fb6bdd39"
+    },
+    "src/renderer/": {
+      "favicon.png": "~708b4d5ac122"
+    },
+    "testing/compatibility/": {
+      "index.ts": "~b1bfd93d1bf9"
+    },
+    "testing/experimental/": {
+      "index.ts": "~ad1e4d3b6690"
+    },
+    "testing/": {
+      "index.ts": "~6a2974bfab1e"
+    },
+    "testing/integration/": {
+      "index.ts": "~8ed75f8f5b6f"
+    },
+    "testing/performance/": {
+      "index.ts": "~c50db0aa5b73"
+    },
+    "testing/sandbox/": {
+      "index.ts": "~ace576d4726d"
+    },
+    "testing/security/": {
+      "index.ts": "~265c39c942ad"
+    },
+    "testing/ui/": {
+      "index.ts": "~2ee5b7d7af6f"
+    },
+    "testing/unit/": {
+      "index.ts": "~4b129d84160e"
+    },
+    "tools/applications/app-close/": {
+      "index.cjs": "~891007e4b0a0",
+      "tool.json": "~f6b8ec29aae7~f89ca824f4cf"
+    },
+    "tools/applications/app-focus/": {
+      "index.cjs": "~aab362ba6772",
+      "tool.json": "~ca367dc0cb44~8559a9d5ac6e"
+    },
+    "tools/applications/app-launch/": {
+      "index.cjs": "~8e979e960ef2",
+      "tool.json": "~07ad586193d9~720f91a9be70"
+    },
+    "tools/applications/": {
+      "index.ts": "~124c258ef139"
+    },
+    "tools/applications/which-app/": {
+      "index.cjs": "~69f71be9c020",
+      "tool.json": "~8b1b6d561889~5f6e25e96147"
+    },
+    "tools/automation/clipboard-read/": {
+      "index.cjs": "~083cde3f284b",
+      "tool.json": "~0fe87db7b2ab~6fe553f16cba"
+    },
+    "tools/automation/clipboard-write/": {
+      "index.cjs": "~47034b01448a",
+      "tool.json": "~6cee8e406bc3~b2936223fd4e"
+    },
+    "tools/automation/env-get/": {
+      "index.cjs": "~ebacaa0cc3fa",
+      "tool.json": "~8ec569624b6d~b2390d9ec0e4"
+    },
+    "tools/automation/file-organizer/": {
+      "index.cjs": "~df172f744351",
+      "tool.json": "~c879efd6e712"
+    },
+    "tools/automation/ics-events/": {
+      "index.cjs": "~5fe120fa1621",
+      "tool.json": "~cab811ecbcb9~cd941d05e830"
+    },
+    "tools/automation/": {
+      "index.ts": "~bae01cbf66a1"
+    },
+    "tools/automation/input-click/": {
+      "index.cjs": "~0d60cfae2979",
+      "tool.json": "~06dafe314331~b5332c5f8cb4"
+    },
+    "tools/automation/input-hotkey/": {
+      "index.cjs": "~1dc0ae29fa72",
+      "tool.json": "~bd5c96f99681~a043af10302f"
+    },
+    "tools/automation/input-type/": {
+      "index.cjs": "~644ac47c533d",
+      "tool.json": "~bdd4e29ae1a2~117a11082eae"
+    },
+    "tools/automation/json-pretty/": {
+      "index.cjs": "~8de72d8da18a",
+      "tool.json": "~4c59a62b9fdc~11d430877af0"
+    },
+    "tools/automation/replace-in-file/": {
+      "index.cjs": "~bf0df3979233",
+      "tool.json": "~57cc6636af83~b9da3f0a1bde"
+    },
+    "tools/automation/text-hash/": {
+      "index.cjs": "~38d9fd2f6db1",
+      "tool.json": "~b7448fccc59d~9b1f326ab77b"
+    },
+    "tools/browser/cookie-dump/": {
+      "index.cjs": "~94da886fb9c8",
+      "tool.json": "~8a473ab7577a"
+    },
+    "tools/browser/html-strip/": {
+      "index.cjs": "~eee9ac47f994",
+      "tool.json": "~0bbd44117715~376166366de4"
+    },
+    "tools/browser/": {
+      "index.ts": "~2d5d9a9a5115"
+    },
+    "tools/browser/web-bookmarks/": {
+      "index.cjs": "~1281d37b3026",
+      "tool.json": "~b5c77a5876d3~aeb3cb2edc31"
+    },
+    "tools/browser/web-cookie-count/": {
+      "index.cjs": "~0e1d91e2669f",
+      "tool.json": "~43988dd04b01~41a105430ea3"
+    },
+    "tools/browser/web-download/": {
+      "index.cjs": "~940847a86bc4",
+      "tool.json": "~0f19a4803e79~84b128f20c13"
+    },
+    "tools/browser/web-extract-links/": {
+      "index.cjs": "~e3ea0a952bfc",
+      "tool.json": "~aa6f95de3712~12d89cbd85dc"
+    },
+    "tools/browser/web-extract-text/": {
+      "index.cjs": "~e98709ef0678",
+      "tool.json": "~0323321110ca~5ffd64dc0320"
+    },
+    "tools/browser/web-history/": {
+      "index.cjs": "~3564deb1a1e2",
+      "tool.json": "~e193ff6f3193~4c70547c70c7"
+    },
+    "tools/browser/web-interact/": {
+      "index.cjs": "~a87451186cac",
+      "tool.json": "~4c410ffd59cd~cb4c9e214ad5"
+    },
+    "tools/browser/web-live-open/": {
+      "index.cjs": "~91693f267a62",
+      "tool.json": "~99c70516f6cd~5f921c206d1f"
+    },
+    "tools/browser/web-open/": {
+      "index.cjs": "~9a40b04ab4ea",
+      "tool.json": "~3fb7ed64e06f~6b406a2290ec"
+    },
+    "tools/browser/web-research/": {
+      "index.cjs": "~5b8a1a0b7433",
+      "tool.json": "~b45b306d90f6~1b355872fdad"
+    },
+    "tools/browser/web-screenshot/": {
+      "index.cjs": "~268afca8e3fd",
+      "tool.json": "~41a6d8cf2b33~1ddcc434e532"
+    },
+    "tools/browser/web-search/": {
+      "index.cjs": "~5ab3226477e4",
+      "tool.json": "~02a53f6f9a2c~302d5358956f"
+    },
+    "tools/data/": {
+      ".gitkeep": "~e69de29bb2d1",
+      "index.ts": "~7cfb7b6ce87e"
+    },
+    "tools/data/csv-headers/": {
+      "index.cjs": "~834cf82ac98e",
+      "tool.json": "~4c72b9c565de~f42c41293a59"
+    },
+    "tools/data/csv-parse/": {
+      "index.cjs": "~2c88db7c2706",
+      "tool.json": "~bb6fbc9e48d1~859760fcd250"
+    },
+    "tools/data/csv-row-count/": {
+      "index.cjs": "~f496d046aab8",
+      "tool.json": "~768d30a7209f~aec1d0bca580"
+    },
+    "tools/data/csv-to-json/": {
+      "index.cjs": "~b9ce6a227ded",
+      "tool.json": "~d41d3a45254e~2c862eb4bd02"
+    },
+    "tools/data/json-flatten/": {
+      "index.cjs": "~030469e58126",
+      "tool.json": "~cff0887014a7~24f6377a5f02"
+    },
+    "tools/data/json-get/": {
+      "index.cjs": "~3f580b33079b",
+      "tool.json": "~e67ac86961c6~97bb24a46bd3"
+    },
+    "tools/data/json-keys/": {
+      "index.cjs": "~b6a3987d5201",
+      "tool.json": "~79ccc1b27edf~d49bc1793f88"
+    },
+    "tools/data/json-merge/": {
+      "index.cjs": "~f215a2ed25f5",
+      "tool.json": "~c80a61792a80~75ad0f4a2398"
+    },
+    "tools/data/json-validate/": {
+      "index.cjs": "~977345627b4b",
+      "tool.json": "~c9982bd7209a~00f66f8cb54a"
+    },
+    "tools/data/ndjson-preview/": {
+      "index.cjs": "~fe43eac3ab97",
+      "tool.json": "~938c8cfc7613~fd350536066b"
+    },
+    "tools/data/tsv-preview/": {
+      "index.cjs": "~e87e82482460",
+      "tool.json": "~0fea8bd2a325~028cecd76d8e"
+    },
+    "tools/developer/changelog-draft/": {
+      "index.cjs": "~4197d6b39ae5",
+      "tool.json": "~728ab4e169f1~3ac83450cd59"
+    },
+    "tools/developer/dep-audit/": {
+      "index.cjs": "~bdd5c94db88e",
+      "tool.json": "~6beee4cd1834~eb45d2d5d4c1"
+    },
+    "tools/developer/env-versions/": {
+      "index.cjs": "~4d9fc355fc67",
+      "tool.json": "~07e605560179~fa8e19102c2c"
+    },
+    "tools/developer/git-branch/": {
+      "index.cjs": "~89c59481cb6d",
+      "tool.json": "~0dab754ec3fc~fa7126dab571"
+    },
+    "tools/developer/git-commit/": {
+      "index.cjs": "~a68816a75c4c",
+      "tool.json": "~db67b8510375"
+    },
+    "tools/developer/git-diff/": {
+      "index.cjs": "~45943aa467ad",
+      "tool.json": "~d83687268b1b~7f85d72ed0d5"
+    },
+    "tools/developer/git-log/": {
+      "index.cjs": "~e290c7744358",
+      "tool.json": "~4008cf788fea~864ac02619f4"
+    },
+    "tools/developer/git-merge/": {
+      "index.cjs": "~ca2ed1092a88",
+      "tool.json": "~f30d683061d0"
+    },
+    "tools/developer/git-push/": {
+      "index.cjs": "~bc49b1becdc3",
+      "tool.json": "~53aabb0984ce"
+    },
+    "tools/developer/git-remote/": {
+      "index.cjs": "~2bcbe3d30cff",
+      "tool.json": "~0153a48886e3~646b4833f76e"
+    },
+    "tools/developer/git-show/": {
+      "index.cjs": "~f36546d6c506",
+      "tool.json": "~bd51917487bd~db350603de36"
+    },
+    "tools/developer/git-stash-list/": {
+      "index.cjs": "~0b6f75ddb598",
+      "tool.json": "~658dd7571d88~890605d8d408"
+    },
+    "tools/developer/git-status/": {
+      "index.cjs": "~78142ce53783",
+      "tool.json": "~e12ea03e47c0~f10d16244274"
+    },
+    "tools/developer/github-config/": {
+      "index.cjs": "~7ab6a79c68c5",
+      "tool.json": "~b363afee6498~f4d56329ba8a"
+    },
+    "tools/developer/": {
+      "index.ts": "~5a6b7d229be6"
+    },
+    "tools/developer/npm-scripts/": {
+      "index.cjs": "~37a81f5156b5",
+      "tool.json": "~7d671ab69fdf~8c80053395a1"
+    },
+    "tools/developer/paths-names/": {
+      "index.cjs": "~fac2625ad85e",
+      "tool.json": "~60615a444ccc~da0f3f4ef49d"
+    },
+    "tools/developer/project-summarise/": {
+      "index.cjs": "~b7cf16a2ab3e",
+      "tool.json": "~a9b9d9c7c502~c5329a09007b"
+    },
+    "tools/developer/python-resolve/": {
+      "index.cjs": "~2818e874c6e7",
+      "tool.json": "~fc9577bdac0b~f5ce9772a3d6"
+    },
+    "tools/developer/run-lint/": {
+      "index.cjs": "~fef43771eeaf",
+      "tool.json": "~c9e415c2cff0~e2a1dfd2ebaf"
+    },
+    "tools/developer/run-tests/": {
+      "index.cjs": "~0f69971eee56",
+      "tool.json": "~a7f2b75c09d8~8273122dbe22"
+    },
+    "tools/developer/run-typecheck/": {
+      "index.cjs": "~19575c1ccf26",
+      "tool.json": "~e99ec466ae42~0c8e4c5e49a0"
+    },
+    "tools/developer/sandbox-run/": {
+      "index.cjs": "~9ed30a592d5d",
+      "tool.json": "~cc20c4a23b29~c5eabd019052"
+    },
+    "tools/developer/which-tool/": {
+      "index.cjs": "~d2214f578f82",
+      "tool.json": "~026f02ab6a29~b2a8b919ecb6"
+    },
+    "tools/developer/workspace-shell/": {
+      "index.cjs": "~9cf16677f7a7",
+      "tool.json": "~12ce368956e6"
+    },
+    "tools/devices/android/android-input/": {
+      "index.cjs": "~7f11e33229c2",
+      "tool.json": "~debed2ed3e83~1cf1fbf7447d"
+    },
+    "tools/devices/android/android-list/": {
+      "index.cjs": "~752bb072a39d",
+      "tool.json": "~417524c516f1~60cd6ab18cd2"
+    },
+    "tools/devices/android/android-mirror/": {
+      "index.cjs": "~4aca42003d20",
+      "tool.json": "~4864837b18ba~a008637317f0"
+    },
+    "tools/devices/android/android-open-app/": {
+      "index.cjs": "~63b4504438fe",
+      "tool.json": "~87012f1b2baf~6850e8ff7d08"
+    },
+    "tools/devices/android/android-transfer/": {
+      "index.cjs": "~5683df4fb5f1",
+      "tool.json": "~4a420c8be87b~ac4403214a31"
+    },
+    "tools/devices/bluetooth/bluetooth-list/": {
+      "index.cjs": "~0f322e4df254",
+      "tool.json": "~d3faa0d1ea38~a2348d49e79b"
+    },
+    "tools/devices/bluetooth/bluetooth-media/": {
+      "index.cjs": "~17444c8a923a",
+      "tool.json": "~11fc227d27f8~e1bc231240a8"
+    },
+    "tools/devices/bluetooth/bluetooth-scan/": {
+      "index.cjs": "~f4b1712c2118",
+      "tool.json": "~4ce9d6303317~ca3c36e5baf1"
+    },
+    "tools/devices/bluetooth/bluetooth-send-file/": {
+      "index.cjs": "~21d781e79ff8",
+      "tool.json": "~ed2b4bc4e81f~add2e617e9cf"
+    },
+    "tools/devices/": {
+      "index.ts": "~b7526418185c"
+    },
+    "tools/devices/local-adapters/": {
+      "index.cjs": "~dd2130fc01f9",
+      "tool.json": "~e06e4937bd5a~d0862941b640"
+    },
+    "tools/devices/network/network-cast/": {
+      "index.cjs": "~730b0728eb30",
+      "tool.json": "~654c5bc9edd2~5a51433a13f2"
+    },
+    "tools/devices/network/network-discover/": {
+      "index.cjs": "~329c7940203a",
+      "tool.json": "~5ebad764c3fc~e58917354ace"
+    },
+    "tools/documents/": {
+      ".gitkeep": "~e69de29bb2d1",
+      "index.ts": "~82450fa8877a"
+    },
+    "tools/documents/documents/lib/": {
+      "docs-extract.cjs": "~e8ef51923e68",
+      "docx-text.cjs": "~1ea506735f53",
+      "pdf-text.cjs": "~1ea506735f53",
+      "xlsx-sheets.cjs": "~1ea506735f53"
+    },
+    "tools/documents/docx-text/": {
+      "index.cjs": "~d709b647bc6d",
+      "tool.json": "~760939959200~6866aeeb8421"
+    },
+    "tools/documents/mime-from-name/": {
+      "index.cjs": "~dc28a920dd6f",
+      "tool.json": "~fb17e02d7292~5f7fce7bf9ba"
+    },
+    "tools/documents/pdf-text/": {
+      "index.cjs": "~d709b647bc6d",
+      "tool.json": "~343eb6c668b2~66f64abcfd3f"
+    },
+    "tools/documents/spreadsheets/lib/": {
+      "csv.cjs": "~4fb8a8a6ca38",
+      "xlsx.cjs": "~2416f8a94f57"
+    },
+    "tools/documents/xlsx-sheets/": {
+      "index.cjs": "~d709b647bc6d",
+      "tool.json": "~0be4cb3788c0~b6ac6025ad8a"
+    },
+    "tools/documents/zip-entries/": {
+      "index.cjs": "~febe5f963692",
+      "tool.json": "~f9db8a55c314~bdac76c4793a"
+    },
+    "tools/filesystem/archive-compress/": {
+      "index.cjs": "~fca68b921b4d",
+      "tool.json": "~146498f7e131~db73742a2332"
+    },
+    "tools/filesystem/archive-extract/": {
+      "index.cjs": "~477d1be7e08e",
+      "tool.json": "~63cef004b169~9c2f092f3153"
+    },
+    "tools/filesystem/archive-list/": {
+      "index.cjs": "~cbc08ea4b302",
+      "tool.json": "~81d562e4e235~6cf1a2b40b6e"
+    },
+    "tools/filesystem/bulk-rename/lib/": {
+      "plan.cjs": "~a053df916c2c",
+      "regex-worker.cjs": "~412588c4634f"
+    },
+    "tools/filesystem/csv-preview/": {
+      "index.cjs": "~fc47ec9ef2d8",
+      "tool.json": "~a611184f67a6~02421cf5d68b"
+    },
+    "tools/filesystem/docs-extract/": {
+      "index.cjs": "~14ed8e050596",
+      "tool.json": "~48524df55b66~bf92504800b2"
+    },
+    "tools/filesystem/file-copy/": {
+      "index.cjs": "~2ae634882641",
+      "tool.json": "~639f58038248~e73c1d74bebb"
+    },
+    "tools/filesystem/file-delete/": {
+      "index.cjs": "~2f3df05f7067",
+      "tool.json": "~d022587d20d0~a4e57094a243"
+    },
+    "tools/filesystem/file-hash/": {
+      "index.cjs": "~4d4f84b20452",
+      "tool.json": "~8946312eb173~b5f89762407e"
+    },
+    "tools/filesystem/file-list/": {
+      "index.cjs": "~1408a3bfc0bc",
+      "tool.json": "~cf4d0592c555~b186a118eda0"
+    },
+    "tools/filesystem/file-mkdir/": {
+      "index.cjs": "~3b3e14a8f73b",
+      "tool.json": "~3a6a6585c11e~140fa3cda183"
+    },
+    "tools/filesystem/file-move/": {
+      "index.cjs": "~781fdca25c11",
+      "tool.json": "~137a78dd9278~d12a88bae41b"
+    },
+    "tools/filesystem/file-read/": {
+      "index.cjs": "~dcc3c1fb964a",
+      "tool.json": "~7a7dcddfbe65~0874563f17ef"
+    },
+    "tools/filesystem/file-rename/": {
+      "index.cjs": "~b49a956fdcc1",
+      "tool.json": "~2c6035bd18cb~32b197d3173e"
+    },
+    "tools/filesystem/file-search/": {
+      "index.cjs": "~17eacf153393",
+      "tool.json": "~5cbef0b38063~e28a19b328af"
+    },
+    "tools/filesystem/file-stat/": {
+      "index.cjs": "~06f13ac3f5cc",
+      "tool.json": "~dc4c1c6b76c4~6dfacd8913df"
+    },
+    "tools/filesystem/file-tree/": {
+      "index.cjs": "~1d19ad2cf930",
+      "tool.json": "~840865d0ce57~fa8b3d460d40"
+    },
+    "tools/filesystem/file-write/": {
+      "index.cjs": "~224c3bb2bb36",
+      "tool.json": "~0813f4e1a795~d1b31bf33d99"
+    },
+    "tools/filesystem/find-duplicates/": {
+      "index.cjs": "~6b2e7d54bf9f",
+      "tool.json": "~486b19eb7b4a~6e8c85e680de"
+    },
+    "tools/filesystem/": {
+      "index.ts": "~c28640713e3a"
+    },
+    "tools/filesystem/json-read/": {
+      "index.cjs": "~34af1a52f549",
+      "tool.json": "~6351e7bd0c38~9a6a8215564b"
+    },
+    "tools/filesystem/text-stats/": {
+      "index.cjs": "~124b385a9463",
+      "tool.json": "~a022e390bc2d~8350f943114c"
+    },
+    "tools/health/cpu-count/": {
+      "index.cjs": "~4095f47475a8",
+      "tool.json": "~9ac458f4c7ee~3271a77fe3fc"
+    },
+    "tools/health/hostname-info/": {
+      "index.cjs": "~0f6b4afad00e",
+      "tool.json": "~873adb50b86b~97490db04ecd"
+    },
+    "tools/health/load-avg/": {
+      "index.cjs": "~cbe81965feac",
+      "tool.json": "~81188d55c284~054732f730b2"
+    },
+    "tools/health/memory-free/": {
+      "index.cjs": "~8e81f69a4c06",
+      "tool.json": "~5cc47367bfa6~e4e35ef19da8"
+    },
+    "tools/health/os-uptime/": {
+      "index.cjs": "~52ca3c9c1f12",
+      "tool.json": "~bab262ec297e~5ec1c432269e"
+    },
+    "tools/knowledge/": {
+      "index.ts": "~db0c0038ec49"
+    },
+    "tools/math/average-list/": {
+      "index.cjs": "~1e321d131418",
+      "tool.json": "~0dd21880828b~81b8c3d41248"
+    },
+    "tools/math/clamp-number/": {
+      "index.cjs": "~5e71fdaaac11",
+      "tool.json": "~90fea9515b06~cb1eead661e2"
+    },
+    "tools/math/": {
+      "index.ts": "~777a431568f8"
+    },
+    "tools/math/percent-of/": {
+      "index.cjs": "~dd7b8132e54d",
+      "tool.json": "~d73f2c8026ac~2874875caaf6"
+    },
+    "tools/math/random-int/": {
+      "index.cjs": "~992ecd199e2e",
+      "tool.json": "~66fd9b20048e~8e2d2051ba5a"
+    },
+    "tools/math/round-number/": {
+      "index.cjs": "~36baeccd4606",
+      "tool.json": "~da4305422f4d~0f83637c411a"
+    },
+    "tools/math/sum-list/": {
+      "index.cjs": "~16c74811798c",
+      "tool.json": "~3ff308a284df~d81e929dfcd0"
+    },
+    "tools/math/uuid-v4/": {
+      "index.cjs": "~c71609a22f57",
+      "tool.json": "~571d1a5ade0f~4f75148190ec"
+    },
+    "tools/media/": {
+      ".gitkeep": "~e69de29bb2d1",
+      "index.ts": "~80ba13f11f2d"
+    },
+    "tools/media/camera-capture/": {
+      "index.cjs": "~ac9b47843243",
+      "tool.json": "~635d11fbdfb3"
+    },
+    "tools/media/camera-clip/": {
+      "index.cjs": "~ae77a65d9d7d",
+      "tool.json": "~aac1204d9cee"
+    },
+    "tools/media/comfyui-generate/": {
+      "index.cjs": "~80a02889c176",
+      "tool.json": "~89895e4b2d4f"
+    },
+    "tools/media/ffmpeg-transcode/": {
+      "index.cjs": "~06bddb3e9843",
+      "tool.json": "~56aeba87fc20"
+    },
+    "tools/media/screen-capture/": {
+      "index.cjs": "~afcd537b8143",
+      "tool.json": "~0c0f765a2689~d160cdbe5da1"
+    },
+    "tools/media/screen-sources/": {
+      "index.cjs": "~e8cda1b9b904",
+      "tool.json": "~f5de1454002b~cf2a8267c94b"
+    },
+    "tools/media/screen-state/": {
+      "index.cjs": "~f1b071f7d5fd",
+      "tool.json": "~ea712116d01f~4605729ab3ce"
+    },
+    "tools/network/dns-lookup/": {
+      "index.cjs": "~73a25e130431",
+      "tool.json": "~6f50679218fb~67e66da3e78c"
+    },
+    "tools/network/http-get-preview/": {
+      "index.cjs": "~ee7f2f919c36",
+      "tool.json": "~0f00206274fa~385e33f37ed1"
+    },
+    "tools/network/http-head/": {
+      "index.cjs": "~058b7b6a8b75",
+      "tool.json": "~634c43b02e3f~4f8e1e2fd6cd"
+    },
+    "tools/network/": {
+      "index.ts": "~394ca53fb78c"
+    },
+    "tools/network/ip-local/": {
+      "index.cjs": "~8828f5f5e491",
+      "tool.json": "~2d3434b02990~c45c1539ea8a"
+    },
+    "tools/network/net-snapshot/": {
+      "index.cjs": "~66927d2b2285",
+      "tool.json": "~fc4b82331ce9~975d95c78cf8"
+    },
+    "tools/network/network-diagnostics/": {
+      "index.cjs": "~05ecfc8cf7aa",
+      "tool.json": "~8b3f1faecafe"
+    },
+    "tools/network/port-scan/": {
+      "index.cjs": "~52e9032b67ac",
+      "tool.json": "~fc9eadcf23bd"
+    },
+    "tools/network/tcp-check/": {
+      "index.cjs": "~ee7684704422",
+      "tool.json": "~29b606e80e42~2b025e883489"
+    },
+    "tools/network/tls-info/": {
+      "index.cjs": "~0a47d99f893d",
+      "tool.json": "~93b1316c2f96~22ef8c0c6a45"
+    },
+    "tools/network/url-parts/": {
+      "index.cjs": "~8c75d3db6b65",
+      "tool.json": "~0fc168bded8d~2b45e029b7cb"
+    },
+    "tools/productivity/": {
+      "index.ts": "~b62a071d95e4"
+    },
+    "tools/system/clipboard-history/": {
+      "index.cjs": "~fcab4da70eb4",
+      "tool.json": "~756dcc8cc373"
+    },
+    "tools/system/credential-vault/": {
+      "index.cjs": "~092aad69b1ec",
+      "tool.json": "~4370366eb647"
+    },
+    "tools/system/disk-space/": {
+      "index.cjs": "~e72d4f17cdbc",
+      "tool.json": "~1e0e5b56b3c4~4ea969b18e0b"
+    },
+    "tools/system/env-report/": {
+      "index.cjs": "~7626d9a9ee99",
+      "tool.json": "~dc16f6677356~95735f3f8c5b"
+    },
+    "tools/system/hardware-info/": {
+      "index.cjs": "~d79ef3119216",
+      "tool.json": "~026ca2a0c10f~f8aa13f823c1"
+    },
+    "tools/system/": {
+      "index.ts": "~ec6bf40f2bbb"
+    },
+    "tools/system/lan-addresses/": {
+      "index.cjs": "~37efdbccc00f",
+      "tool.json": "~3f32f15099f0~3f18760c2612"
+    },
+    "tools/system/monitor-snapshot/": {
+      "index.cjs": "~d3607d3fcd7a",
+      "tool.json": "~cf729677b58c~0f27716bfd76"
+    },
+    "tools/system/os-info/": {
+      "index.cjs": "~550c07362972",
+      "tool.json": "~b99328ae47a7~b97923e24a0d"
+    },
+    "tools/system/process-list/": {
+      "index.cjs": "~d0fde308f5e6~214cfd516e9f",
+      "tool.json": "~7e4850b7984a~b7250a9fc0ed~d0d7fa4c7f37"
+    },
+    "tools/system/screen-read-text/": {
+      "index.cjs": "~6df51783e9da",
+      "tool.json": "~0ef1929d6ff6~67a4ac173716"
+    },
+    "tools/system/security-detect/": {
+      "index.cjs": "~3b3dd8743156",
+      "tool.json": "~59ea1fc55ac0~f2037c05bcc0"
+    },
+    "tools/system/security-posture/": {
+      "index.cjs": "~86ed922cfa48",
+      "tool.json": "~017e864d8e37~2a6305bc4d0a"
+    },
+    "tools/system/sensors-read/": {
+      "index.cjs": "~8d8728a64b97",
+      "tool.json": "~57c971a6cd7f~aa74b72be59d"
+    },
+    "tools/system/system-health/": {
+      "index.cjs": "~0fa88a38e863",
+      "tool.json": "~b626b1a34953"
+    },
+    "tools/system/timezone-now/": {
+      "index.cjs": "~b402deb2d6a3",
+      "tool.json": "~5efea797f3f5"
+    },
+    "tools/system/window-list/": {
+      "index.cjs": "~0ea365d16eed",
+      "tool.json": "~9900f1b6080a~261eefa88b74"
+    },
+    "tools/text/": {
+      ".gitkeep": "~e69de29bb2d1",
+      "index.ts": "~a548fe02c69e"
+    },
+    "tools/text/base64-decode/": {
+      "index.cjs": "~dc0c7517c97b",
+      "tool.json": "~d85fc1031409~8239be2885b0"
+    },
+    "tools/text/base64-encode/": {
+      "index.cjs": "~21f1b20c0241",
+      "tool.json": "~efb589b0f791~6dda30412e30"
+    },
+    "tools/text/case-fold/": {
+      "index.cjs": "~ba06e0801587",
+      "tool.json": "~2d74f9568c5b~a34ebac3c945"
+    },
+    "tools/text/diff-lines/": {
+      "index.cjs": "~a29b95c2ceb4",
+      "tool.json": "~7cf9553431e2~73e8d67e2d94"
+    },
+    "tools/text/extract-emails/": {
+      "index.cjs": "~251f501af032",
+      "tool.json": "~8b6a915ce2ab~861ea1628b2e"
+    },
+    "tools/text/extract-numbers/": {
+      "index.cjs": "~ea77fdbb1edd",
+      "tool.json": "~2511f96a1ac4~1458429627e3"
+    },
+    "tools/text/extract-urls/": {
+      "index.cjs": "~e5f49518e63d",
+      "tool.json": "~75e273c57364~b70cfae2ccb7"
+    },
+    "tools/text/hex-decode/": {
+      "index.cjs": "~acb24db17f51",
+      "tool.json": "~229fea094b52~a318a81e807f"
+    },
+    "tools/text/hex-encode/": {
+      "index.cjs": "~81d08eef6db4",
+      "tool.json": "~cb01c9f6cb02~084c889751e4"
+    },
+    "tools/text/html-entities/": {
+      "index.cjs": "~895da74f7356",
+      "tool.json": "~f7347c2f5108~254571a176ca"
+    },
+    "tools/text/join-lines/": {
+      "index.cjs": "~7163cfcabc05",
+      "tool.json": "~d19180092110~3101cd6698a8"
+    },
+    "tools/text/json-escape/": {
+      "index.cjs": "~2ac6e38c6a4b",
+      "tool.json": "~1616af2bbedc~19addc3d200a"
+    },
+    "tools/text/line-sort/": {
+      "index.cjs": "~11449bb72147",
+      "tool.json": "~65833edd7113~042c2d220f7d"
+    },
+    "tools/text/markdown-strip/": {
+      "index.cjs": "~f01af3a94aa6",
+      "tool.json": "~4adfd6dfed83~038eb239a8b2"
+    },
+    "tools/text/prefix-lines/": {
+      "index.cjs": "~33a940663abc",
+      "tool.json": "~aa635d008b8a~971665e1426e"
+    },
+    "tools/text/query-parse/": {
+      "index.cjs": "~aa2295de60c3",
+      "tool.json": "~140a3fac103b~1b250586ac07"
+    },
+    "tools/text/slugify-text/": {
+      "index.cjs": "~464d79d16e9d",
+      "tool.json": "~167f6c0b3fdb~2cc55a32315e"
+    },
+    "tools/text/split-lines/": {
+      "index.cjs": "~e638fff9da22",
+      "tool.json": "~5b0b568ae3ff~b77bf1cb80bf"
+    },
+    "tools/text/template-fill/": {
+      "index.cjs": "~b0b2f37dbc40",
+      "tool.json": "~dd00b213994e~6af460764fd3"
+    },
+    "tools/text/unique-lines/": {
+      "index.cjs": "~8d8883dc3e7c",
+      "tool.json": "~b012f9acdcfa~2f66634831ef"
+    },
+    "tools/text/url-decode/": {
+      "index.cjs": "~cb45e40054c0",
+      "tool.json": "~254401317177~c2191a2434bb"
+    },
+    "tools/text/url-encode/": {
+      "index.cjs": "~720e9489decd",
+      "tool.json": "~0c6ad6b3712e~83e19b7d27ef"
+    },
+    "tools/text/word-count/": {
+      "index.cjs": "~3510dff98a4b",
+      "tool.json": "~93a35165c7f1~31202ce5dc55"
+    },
+    "tools/text/word-frequency/": {
+      "index.cjs": "~98836a3a1b31",
+      "tool.json": "~aaead30c4c91~993eb23418b9"
+    },
+    "tools/text/wrap-text/": {
+      "index.cjs": "~221fc577857f",
+      "tool.json": "~b87ad39442dd~aa79e01aa94d"
+    },
+    "tools/time/add-days/": {
+      "index.cjs": "~8f7cb6f5539a",
+      "tool.json": "~4b4992359914~84c5b316e16d"
+    },
+    "tools/time/duration-ms/": {
+      "index.cjs": "~af47a28de5d8",
+      "tool.json": "~c96b019e1731~f00e1d584d60"
+    },
+    "tools/time/format-local/": {
+      "index.cjs": "~3cbdc0cb1197",
+      "tool.json": "~59336196b96b~38861437f7ff"
+    },
+    "tools/time/": {
+      "index.ts": "~6f940938ceed"
+    },
+    "tools/time/parse-iso/": {
+      "index.cjs": "~eea34b52455d",
+      "tool.json": "~73f8583e2d9e~308c3d69cd6d"
+    },
+    "tools/time/reminder-engine/": {
+      "index.cjs": "~a8fe01940369",
+      "tool.json": "~bd43e45b4c16"
+    },
+    "tools/time/unix-now/": {
+      "index.cjs": "~0fe77cecea03",
+      "tool.json": "~574fb892513e~55d50dff59fb"
+    },
+    "tools/time/weekday-name/": {
+      "index.cjs": "~51b9c042e440",
+      "tool.json": "~a3f2fca678a4~b7bd8d4593cf"
+    },
+    "updater/": {
+      "index.ts": "~206dbd480cc5"
+    },
+    "updater/manifests/": {
+      "index.ts": "~166ee3c703fd"
+    },
+    "updater/migration/": {
+      "index.ts": "~014551da7352~abf236791e9b~295873af60b4"
+    },
+    "updater/rollback/": {
+      "index.ts": "~5418fd6cf9cf"
+    },
+    "updater/update-checker/": {
+      "index.ts": "~b9dc1c8316dd"
+    },
+    "updater/update-manager/": {
+      "index.ts": "~7d5f22fad754"
+    },
+    "updater/version-manager/": {
+      "index.ts": "~6774745fdc7f"
+    },
+    "workflows/core/": {
+      "index.ts": "~f875f900c4c0"
+    }
+  }
+}

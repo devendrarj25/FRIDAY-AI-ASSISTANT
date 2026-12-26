@@ -42,6 +42,61 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
 
+/**
+ * A run that was cut while it laid down the sources (power, a killed console) can leave files of two versions side by side
+ * that do not load together, the helpers of this script among them. So, before any of them is loaded, the old files go
+ * back from the backup the journal names (electron/source-update.cjs), with nothing but Node itself. The run that follows
+ * closes the journal and takes the new files away. Answers how many files went back; 0 also while another update lives.
+ */
+function putBackCutFiles(root) {
+  const read = (...at) => JSON.parse(fs.readFileSync(path.join(root, ...at), "utf8"));
+  const living = () => {
+    let holder = null;
+    try {
+      holder = read("system", "update.lock");
+      if (Date.now() - (Number(holder.heartbeatAt) || 0) > 10 * 60 * 1000) return false;
+      process.kill(holder.pid, 0);
+      return true;
+    } catch (error) {
+      return Boolean(holder) && error.code === "EPERM";
+    }
+  };
+  try {
+    const journal = read("updates", "source-apply.journal.json");
+    const swap = journal.steps.find((step) => step.name === "swap").status;
+    if (journal.state !== "running" || !["running", "failed"].includes(swap)) return 0;
+    if (!journal.backup || living()) return 0;
+    const backup = ["backups", String(journal.backup).split(/[\\/]/).pop()];
+    let count = 0;
+    for (const { rel, existed } of read(...backup, "import-manifest.json").files) {
+      const names = String(rel).split("/");
+      if (!existed || names.includes("..")) continue;
+      const target = path.join(root, ...names);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      // Whole or untouched: this very file is one of them, and a second cut must not leave half of it.
+      fs.copyFileSync(path.join(root, ...backup, "files", ...names), `${target}.partial`);
+      fs.renameSync(`${target}.partial`, target);
+      count += 1;
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+if (
+  require.main === module &&
+  !process.env.FRIDAY_UPDATE_PUT_BACK &&
+  putBackCutFiles(path.resolve(__dirname, "..")) > 0
+) {
+  // This very file may be the older one now: Node reads it again.
+  const again = spawnSync(process.execPath, process.argv.slice(1), {
+    stdio: "inherit",
+    env: { ...process.env, FRIDAY_UPDATE_PUT_BACK: "1" },
+  });
+  process.exit(again.status ?? 1);
+}
+
 const identity = require("./identity.cjs");
 const table = require("./console-table.cjs");
 const winSpawn = require("./win-spawn.cjs");
@@ -112,7 +167,31 @@ const PROTECTED_AREAS = Object.freeze([
     name: "preferences",
     copy: true,
     verify: "content",
-    paths: ["preferences", "state", "tasks", "knowledge", "library", "data"],
+    paths: [
+      "preferences",
+      "state",
+      "tasks",
+      "knowledge",
+      "library",
+      "data",
+      "glossary",
+      "plugins/data",
+    ],
+  },
+  // Pictures and recordings made for him, what he imported or brought back: too big to copy, never touched.
+  {
+    name: "pictures-and-restored",
+    copy: false,
+    verify: "stat",
+    paths: [
+      "assets",
+      "resources/assets",
+      "resources/fonts",
+      "resources/sounds",
+      "Restored",
+      ".friday-trash",
+      "voice-eval",
+    ],
   },
   {
     name: "settings",
@@ -164,7 +243,9 @@ const PROTECTED_AREAS = Object.freeze([
       "installer/installers",
       "installer/logs",
       "installer/manifests",
+      "installer/packs",
       "App",
+      "TestApp",
       "profiles",
       "runtime",
       "engines",
@@ -177,7 +258,7 @@ const PROTECTED_AREAS = Object.freeze([
     name: "caches",
     copy: false,
     verify: "names",
-    paths: ["cache", ".cache", "temporary", "training"],
+    paths: ["cache", ".cache", "temporary", "training", "samples", "reports", "Character"],
   },
   { name: "logs", copy: false, verify: "stat", paths: ["logs", "debug", "backup", "backups"] },
 ]);
@@ -551,6 +632,7 @@ function copyAreas(root, before, filesDir, manifest) {
   let copiedFiles = 0;
   let copiedBytes = 0;
   let failed = 0;
+  const tooBig = [];
   for (const [area, entry] of Object.entries(before.areas)) {
     manifest.areas[area] = { files: entry.files.size, bytes: entry.bytes, copied: entry.copy };
     for (const [rel, record] of entry.files) {
@@ -562,7 +644,7 @@ function copyAreas(root, before, filesDir, manifest) {
         sha256: record.sha256 || null,
         copied: false,
       };
-      if (record.size <= COPY_CAP_BYTES && copiedBytes + record.size <= SNAPSHOT_BUDGET_BYTES) {
+      if (fitsCopy(rel, record.size) && copiedBytes + record.size <= SNAPSHOT_BUDGET_BYTES) {
         try {
           const dest = path.join(filesDir, ...rel.split("/"));
           fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -574,12 +656,40 @@ function copyAreas(root, before, filesDir, manifest) {
           item.copied = false;
           failed += 1;
         }
-      }
+      } else tooBig.push({ path: rel, size: record.size });
       manifest.files.push(item);
     }
   }
-  return { copiedFiles, copiedBytes, failed };
+  return { copiedFiles, copiedBytes, failed, tooBig };
 }
+
+/** A single big file is left out of the snapshot, but never a database: his chats and memory are in it. */
+const fitsCopy = (rel, size) =>
+  size <= COPY_CAP_BYTES || /\.(?:sqlite3?|db)(?:-wal|-shm|-journal)?$/i.test(rel);
+
+/** What copyAreas will write, for the check of the free space. */
+function bytesToCopy(before) {
+  let sum = 0;
+  for (const entry of Object.values(before.areas))
+    if (entry.copy)
+      for (const [rel, record] of entry.files) if (fitsCopy(rel, record.size)) sum += record.size;
+  return Math.min(sum, SNAPSHOT_BUDGET_BYTES);
+}
+
+/** One row that names the files the snapshot left out because of their size. */
+const tooBigRows = ({ tooBig = [] } = {}) =>
+  tooBig.length
+    ? [
+        {
+          state: "NOTICE",
+          what: "not copied",
+          detail: `${table.countText(tooBig.length, "file")} of yours ${tooBig.length === 1 ? "is" : "are"} too big for the snapshot; the update does not write there and checks ${tooBig.length === 1 ? "it" : "them"} by size: ${tooBig
+            .slice(0, 4)
+            .map((one) => `${one.path} (${table.formatBytes(one.size)})`)
+            .join(", ")}${tooBig.length > 4 ? ", ..." : ""}`,
+        },
+      ]
+    : [];
 
 const countsOf = (inv) =>
   Object.fromEntries(Object.entries(inv.areas).map(([name, a]) => [name, a.files.size]));
@@ -1006,14 +1116,18 @@ function readJson(file) {
   }
 }
 
+/** "1.3.5.7" of a config/friday-version.json (parsed), "" when it names none. */
+function versionOf(v) {
+  if (!v || !Number.isInteger(v.major)) return "";
+  const parts = [v.major, v.minor, v.patch];
+  if (v.fourPart && Number.isInteger(v.revision)) parts.push(v.revision);
+  return parts.join(".");
+}
+
 /** The four-part public version the build names its installer by. */
 function publicVersion(root) {
-  const v = readJson(path.join(root, "config", "friday-version.json"));
-  if (v && Number.isInteger(v.major)) {
-    const parts = [v.major, v.minor, v.patch];
-    if (v.fourPart && Number.isInteger(v.revision)) parts.push(v.revision);
-    return parts.join(".");
-  }
+  const named = versionOf(readJson(path.join(root, "config", "friday-version.json")));
+  if (named) return named;
   const pkg = readJson(path.join(root, "package.json"));
   return String(pkg?.version || "");
 }
@@ -1128,6 +1242,8 @@ async function runUpdate(options, depsIn, ctl) {
   };
   let snapshot = "";
   let interrupted = [];
+  // What stops the run without a word of its own (updateRoot): closed like every other end, so the table is shown too.
+  ctl.failed = finish;
   /**
    * A refusal after the snapshot was taken but before anything in the folder changed: your edited files go back exactly
    * as they were (from the saved copies) and the snapshot nobody needs is removed, so a refused run leaves nothing behind.
@@ -1594,6 +1710,23 @@ async function runUpdate(options, depsIn, ctl) {
         what: "live stores",
         detail: `${drift.map((a) => `${a} (${driftFiles[a].slice(0, 3).join(", ")})`).join(", ")} changed while this ran (the app or a download is writing); nothing here was touched by the update`,
       });
+    }
+
+    // What this update brought and what of his stayed, in plain words, for the table and for FRIDAY (update-summary.cjs).
+    if (ctl.changes) {
+      try {
+        const words = require("./update-summary.cjs");
+        const summary = words.describe({
+          ...ctl.changes,
+          at: deps.now().toISOString(),
+          dataFiles: protectedCount,
+        });
+        words.save(root, summary);
+        rows.push(...words.rowsOf(summary, { builds: Boolean(options.build) }));
+        info.summary = summary;
+      } catch {
+        /* the update itself is done; only its words are missing */
+      }
     }
 
     const exe = `release\\FRIDAY-Setup-${publicVersion(root)}.exe`;
@@ -2368,7 +2501,8 @@ async function runUpdate(options, depsIn, ctl) {
     areas: {},
     files: [],
   };
-  const { copiedFiles, copiedBytes } = copyAreas(root, before, filesDir, manifest);
+  const copiedAreas = copyAreas(root, before, filesDir, manifest);
+  const { copiedFiles, copiedBytes } = copiedAreas;
   if (localChanged.length || lockGenerated.length) {
     // The patch is a byte-exact record; the files themselves are copied too, so --discard-local loses nothing.
     const patch = git(["diff", "--binary", "HEAD"], { raw: true });
@@ -2408,17 +2542,14 @@ async function runUpdate(options, depsIn, ctl) {
     what: "snapshot",
     detail: `${table.countText(copiedFiles, "file")} (${table.formatBytes(copiedBytes)}) copied to ${posix(path.relative(root, snapshot))}; the rest is counted`,
   });
-  const notCopied = manifest.files.filter((item) => !item.copied);
-  if (notCopied.length) {
+  if (copiedAreas.failed) {
     rows.push({
       state: "NOTICE",
-      what: "not copied",
-      detail: `${table.countText(notCopied.length, "file")} too big or unreadable for the snapshot (still checked by size): ${notCopied
-        .slice(0, 3)
-        .map((item) => item.path)
-        .join(", ")}`,
+      what: "snapshot",
+      detail: `${table.countText(copiedAreas.failed, "data file")} could not be copied (locked or unreadable); ${copiedAreas.failed === 1 ? "it stays" : "they stay"} in place untouched`,
     });
   }
+  rows.push(...tooBigRows(copiedAreas));
 
   {
     const stop = stopIfCancelled();
@@ -2523,6 +2654,13 @@ async function runUpdate(options, depsIn, ctl) {
     );
   }
   info.phase = "applied";
+  const versionBefore = (() => {
+    try {
+      return versionOf(JSON.parse(git(["show", `${head}:config/friday-version.json`]).stdout));
+    } catch {
+      return "";
+    }
+  })();
   ctl.localChanged = localChanged;
   const after = joinMode ? git(["rev-parse", "HEAD"]).stdout.trim() : upstream;
   const touched = joinMode ? changedNames(root, head, "HEAD") || names : names;
@@ -2570,6 +2708,40 @@ async function runUpdate(options, depsIn, ctl) {
     else needsYou.push(rel);
   }
   snapshots().removeTree(root, path.join(snapshot, "merge"));
+  const states = changedStatus(root, head, "HEAD", Infinity);
+  const named = (state) => states.filter((one) => one.state === state).map((one) => one.path);
+  const shown = (at, rel) => {
+    const out = git(["show", `${at}:${rel}`]);
+    return out.status === 0 ? out.stdout : "";
+  };
+  ctl.changes = {
+    route: "git",
+    from: head,
+    to: after,
+    version: { from: versionBefore, to: publicVersion(root) },
+    added: named("added"),
+    changed: named("modified"),
+    removed: named("removed"),
+    readOld: (rel) => shown(head, rel),
+    readNew: (rel) => shown("HEAD", rel),
+    edited: {
+      kept:
+        options.discardLocal && !options.keepLocal
+          ? []
+          : localChanged.filter((rel) => !needsYou.includes(rel)),
+      replaced: options.discardLocal && !options.keepLocal ? localChanged : needsYou,
+    },
+  };
+  // Git lays down what the commit holds; a file in a place of his is a fault of that version, and he is told.
+  const place = electronModule("source-update.cjs").placementOf(root);
+  const misplaced = ctl.changes.added.filter((rel) => !place(rel).ok);
+  if (misplaced.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "your folders",
+      detail: `this version brought ${table.countText(misplaced.length, "file")} into places that are yours; nothing of yours was replaced: ${misplaced.slice(0, 4).join(", ")}`,
+    });
+  }
   if (needsYou.length) {
     info.needsYou = needsYou;
     rows.push({
@@ -2586,9 +2758,11 @@ async function runUpdate(options, depsIn, ctl) {
   return stepVerify({
     measure: () => {
       const { tracked: trackedAfter, untracked: untrackedAfter } = sourceAndData(git);
+      // A name the new .gitignore hides is as much his as before: what was measured then is measured again.
+      const still = untracked.filter((name) => !trackedAfter.has(name) && occupies(root, name));
       return inventory(root, {
         tracked: trackedAfter,
-        untracked: untrackedAfter,
+        untracked: [...new Set([...untrackedAfter, ...still])],
         tick: () => ctl.lock?.touch(),
       });
     },
@@ -2645,10 +2819,29 @@ async function updateRoot(options = {}, depsIn = {}) {
       }).removed;
     }
     return result;
+  } catch (error) {
+    const why = DISK_TROUBLE[error?.code];
+    if (!why || !ctl.failed) throw error;
+    return ctl.failed(
+      EXIT.FAILED,
+      `The update stopped: ${why} (${scrub(String(error.message || error))}). Your data was not touched. Then run npm run update:root again: it puts back what was half done and goes on.`,
+    );
   } finally {
     if (ctl.lock) ctl.lock.release();
   }
 }
+
+const HELD =
+  "another program holds a file; close FRIDAY, editors and the antivirus scan of this folder";
+const DISK_TROUBLE = {
+  ENOSPC: "the disk is full; make some room on it",
+  EDQUOT: "the disk is full; make some room on it",
+  EROFS: "the disk is read-only",
+  EIO: "the disk could not be read or written; check the drive",
+  EBUSY: HELD,
+  EPERM: HELD,
+  EACCES: HELD,
+};
 
 /** True when git's stderr says the credential is missing or refused (the cases a token can fix). */
 const authFailure = (stderr) =>
@@ -3077,6 +3270,7 @@ async function cli(argv = process.argv.slice(2)) {
 }
 
 module.exports = {
+  putBackCutFiles,
   buildInCmd,
   EXIT,
   PROTECTED_AREAS,
@@ -3120,6 +3314,9 @@ module.exports = {
   electronModule,
   countsOf,
   copyAreas,
+  bytesToCopy,
+  tooBigRows,
+  versionOf,
   stamp,
   unfinishedSnapshots,
   snapshotsModule: () => snapshots(),

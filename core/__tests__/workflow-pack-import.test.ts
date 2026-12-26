@@ -50,8 +50,8 @@ afterEach(() => {
 });
 
 const ROOT = path.resolve(__dirname, "../..");
-const WORKFLOW_DIR = path.join(ROOT, "workflows", "saved", "morning-briefing");
-const SKILL_DIR = path.join(ROOT, "skills", "custom", "wrt-headlines");
+const WORKFLOW_DIR = path.join(ROOT, "workflows", "core", "morning-briefing");
+const SKILL_DIR = path.join(ROOT, "skills", "core", "writing-coach");
 
 describe("workflow-pack heal and workflows-only prepare", () => {
   it("heals an incomplete workflow into workflow.json shape, still disabled", () => {
@@ -93,7 +93,7 @@ describe("workflow-pack heal and workflows-only prepare", () => {
 
   it("refuses a skill folder on the Workflows importer", () => {
     const dir = temp();
-    fs.cpSync(SKILL_DIR, path.join(dir, "wrt-headlines"), { recursive: true });
+    fs.cpSync(SKILL_DIR, path.join(dir, "writing-coach"), { recursive: true });
     const collected = workflowPack.collectWorkflowPacksFromDir(dir);
     expect(collected.nonWorkflowKinds).toContain("skills");
     const prepared = workflowPack.prepareWorkflowsOnly(collected.packs, {
@@ -130,8 +130,10 @@ describe("workflow-pack heal and workflows-only prepare", () => {
 describe("main process wires prepareWorkflowsOnly", () => {
   it("installCapabilityPayload and classified source mention workflows", () => {
     const main = fs.readFileSync(path.join(ROOT, "electron/main.cjs"), "utf8");
-    expect(main).toContain("workflowPack.prepareWorkflowsOnly");
-    expect(main).toContain("collectWorkflowPacksFromDir");
+    expect(main).toContain("capabilityKinds.readersOf(tree)");
+    const kinds = require("../../electron/capability-kinds.cjs");
+    expect(kinds.readersOf("workflows").prepare).toBe(workflowPack.prepareWorkflowsOnly);
+    expect(kinds.readersOf("workflows").collect).toBe(workflowPack.collectWorkflowPacksFromDir);
     expect(main).toContain("capabilities:install-workflow-zip");
   });
 });

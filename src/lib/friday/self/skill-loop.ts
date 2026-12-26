@@ -18,6 +18,7 @@
  * runs through the same approval and kill switch as any other work.
  */
 
+import { readLocalState, writeState } from "../persist";
 import { memory, type MemoryItem } from "./memory-engine";
 import { PROTECTED_POLICY_FILES } from "./governance";
 import {
@@ -474,6 +475,48 @@ export function promoteCandidate(
     passRate,
     reason: "passed held-out cases; the older version is kept and can be restored",
   };
+}
+
+const TRIALS_KEY = "friday.skill-trials.v1";
+type Trials = Record<string, HeldOutCase[]>;
+const trialsNow = (): Trials => {
+  const stored = readLocalState<Trials>(TRIALS_KEY);
+  return stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
+};
+
+/** The real cases the owner tried a candidate on, and how each went. */
+export function trialsOf(skillId: string): HeldOutCase[] {
+  return trialsNow()[skillId] ?? [];
+}
+
+/**
+ * The owner tried a candidate on something he needed and says whether it worked. Each case counts once; with enough of
+ * them the candidate becomes active, or stays one with the reason. This is how a candidate ever leaves that state.
+ */
+export function recordTrial(
+  candidateId: string,
+  trial: HeldOutCase,
+  now = Date.now(),
+): Promotion & { cases: number } {
+  const goal = trial.goal.replace(/\s+/g, " ").trim().slice(0, 200);
+  const all = trialsNow();
+  const known = (all[candidateId] ?? []).filter(
+    (row) => row.goal.toLowerCase() !== goal.toLowerCase(),
+  );
+  const cases = goal ? [...known, { goal, passed: trial.passed }].slice(-12) : known;
+  const parent = getSkill(getSkill(candidateId)?.meta.parent ?? "");
+  const tried = parent ? parent.meta.wins + parent.meta.losses : 0;
+  const result = promoteCandidate(
+    candidateId,
+    cases,
+    parent && tried ? parent.meta.wins / tried : 0,
+    now,
+  );
+  const waits = getSkill(candidateId)?.meta.status === "candidate";
+  if (waits) all[candidateId] = cases;
+  else delete all[candidateId];
+  writeState(TRIALS_KEY, all);
+  return { ...result, cases: cases.length };
 }
 
 /** Put the older version back and quarantine the revision. Nothing is deleted. */

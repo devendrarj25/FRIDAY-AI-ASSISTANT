@@ -48,11 +48,11 @@ const rowsIn = (root: ParentNode, label: string) =>
   root.querySelectorAll(`ul[aria-label="${label}"] > li[data-model-row]`).length;
 
 describe("Get models list", () => {
-  it("draws three catalogue rows and a Show more that says how many it adds", async () => {
+  it("draws the first page of catalogue rows and a Show more that says how many it adds", async () => {
     view = await mount(createElement(CatalogPanel, { scope: "local" }));
     await settle(8);
     const root = view.container;
-    expect(CATALOG_FIRST).toBe(3);
+    expect(CATALOG_FIRST).toBe(12);
     expect(rowsIn(root, "Master catalog")).toBe(CATALOG_FIRST);
     const more = [...root.querySelectorAll("button")].find((b) =>
       /^Show \d+ more$/.test(b.textContent?.trim() ?? ""),

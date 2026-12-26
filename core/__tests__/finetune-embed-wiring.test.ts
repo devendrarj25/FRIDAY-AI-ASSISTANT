@@ -127,7 +127,7 @@ describe("finetune:due listener", () => {
   it("is mounted once in the shell and calls the owner's rails", () => {
     expect(read("src/components/friday/AppShell.tsx")).toContain("useFinetuneDue();");
     const hook = read("src/lib/friday/use-finetune-due.ts");
-    expect(hook).toContain("onFinetuneDue(");
+    expect(hook).toMatch(/onFinetuneDue\?\.\(\(\) =>/);
     expect(hook).toContain("answerFinetuneDue(");
   });
 

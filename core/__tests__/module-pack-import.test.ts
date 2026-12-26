@@ -32,6 +32,9 @@ const modulePack = require("../../electron/module-pack.cjs") as {
     nonModuleKinds: string[];
   };
 };
+const kinds = require("../../electron/capability-kinds.cjs") as {
+  readersOf: (tree: string) => { collect: unknown; prepare: unknown };
+};
 const capabilities = require("../../electron/capabilities.cjs") as {
   installPack: (
     roots: { workspaceRoot: string },
@@ -171,12 +174,13 @@ describe("Modules page zip/folder/git wiring", () => {
     expect(main).toContain('ipcMain.handle("capabilities:install-module-zip"');
     expect(main).toContain('ipcMain.handle("capabilities:install-module-folder"');
     expect(main).toContain('ipcMain.handle("capabilities:install-module-git"');
-    expect(main).toContain("modulePack.prepareModulesOnly");
-    expect(main).toContain("collectModulePacksFromDir");
+    expect(main).toContain("capabilityKinds.readersOf(tree)");
+    expect(kinds.readersOf("modules").prepare).toBe(modulePack.prepareModulesOnly);
+    expect(kinds.readersOf("modules").collect).toBe(modulePack.collectModulePacksFromDir);
     expect(main.match(/function installCapabilityPayload\(/g)?.length).toBe(1);
     expect(
-      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, "tools")/g),
-    ).toHaveLength(5);
+      main.match(/installCapabilityPayload\((?:payload, hint|found\.packs, tree)/g),
+    ).toHaveLength(4);
 
     const preload = read("electron/preload.cjs");
     expect(preload).toContain("capabilities:install-module-zip");
@@ -188,14 +192,12 @@ describe("Modules page zip/folder/git wiring", () => {
     expect(market).toContain("export async function installModuleFolder");
     expect(market).toContain("export async function installModuleGit");
 
-    const importerUi = read("src/components/friday/CapabilityImport.tsx");
-    expect(importerUi).toContain('tree === "modules"');
-    expect(importerUi).toContain("installModuleZip");
-    expect(importerUi).toContain("installModuleFolder");
-    expect(importerUi).toContain("installModuleGit");
-    expect(importerUi).toContain("Git clone");
-    expect(importerUi).not.toContain("installSkillZip");
-    expect(importerUi).not.toContain("installToolZip");
+    // The page's own Zip, Folder and Git clone (use-import.ts) give each kind its own reader, never another kind's.
+    const ways = read("src/components/friday/capability/use-import.ts");
+    expect(ways).toMatch(
+      /modules: \{ zip: installModuleZip, folder: installModuleFolder, git: installModuleGit \}/,
+    );
+    expect(read("src/components/friday/capability/AddPanel.tsx")).toContain("Git clone");
 
     expect(fs.existsSync(path.join(MODULE_DIR, "manifest.json"))).toBe(true);
   });

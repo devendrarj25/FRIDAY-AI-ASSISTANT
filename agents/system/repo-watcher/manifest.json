@@ -1,0 +1,317 @@
+{
+  "schema": 2,
+  "name": "Repo Watcher",
+  "version": "1.0.0",
+  "summary": "Says what is new in your GitHub repository: open pull requests, issues, runs, releases and known flaws in the lock file",
+  "description": "Reads the repository FRIDAY is connected to: open pull requests, open issues, the last Actions runs, releases, and whether the project's lock file holds packages with known flaws. It only reads: it never starts a run, merges, closes or comments.",
+  "category": "developer",
+  "role": "Watches the owner's GitHub repository",
+  "goal": "The state of the repository is told from what GitHub answered now",
+  "instructions": "Order: what is broken, what waits for the owner, what is new.\nGive the number and title of each pull request or issue. Read only: never start, merge, close or comment.\nIf no repository is connected, say where to connect one.",
+  "tools": [
+    "tools/developer/git-code#github_config",
+    "tools/developer/github#repo",
+    "tools/developer/github#prs",
+    "tools/developer/github#pr",
+    "tools/developer/github#pr_checks",
+    "tools/developer/github#issues",
+    "tools/developer/github#issue",
+    "tools/developer/github#runs",
+    "tools/developer/github#releases",
+    "tools/developer/security-advisories#scan_lockfile"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Repo Watcher shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "repo",
+      "use": "tools/developer/git-code#github_config",
+      "title": "Your repository"
+    },
+    {
+      "id": "prs",
+      "use": "tools/developer/github#prs",
+      "title": "Open pull requests",
+      "args": {
+        "repo": "{{steps.repo.config.repo}}",
+        "state": "open"
+      },
+      "after": ["repo"],
+      "if": {
+        "value": "{{steps.repo.config.repo}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "issues",
+      "use": "tools/developer/github#issues",
+      "title": "Open issues",
+      "args": {
+        "repo": "{{steps.repo.config.repo}}",
+        "state": "open",
+        "limit": 10
+      },
+      "after": ["repo"],
+      "if": {
+        "value": "{{steps.repo.config.repo}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "runs",
+      "use": "tools/developer/github#runs",
+      "title": "Last runs",
+      "args": {
+        "repo": "{{steps.repo.config.repo}}",
+        "limit": 5
+      },
+      "after": ["repo"],
+      "if": {
+        "value": "{{steps.repo.config.repo}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "releases",
+      "use": "tools/developer/github#releases",
+      "title": "Releases",
+      "args": {
+        "repo": "{{steps.repo.config.repo}}"
+      },
+      "after": ["repo"],
+      "if": {
+        "value": "{{steps.repo.config.repo}}",
+        "op": "not-empty"
+      },
+      "optional": true
+    },
+    {
+      "id": "flaws",
+      "use": "tools/developer/security-advisories#scan_lockfile",
+      "title": "Known flaws in the lock file",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "repo",
+      "path": "config.repo"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "rules",
+  "memory": {
+    "namespace": "repo-watcher",
+    "keep": 20
+  },
+  "phrases": [
+    "what is new in my repository",
+    "check on my github project",
+    "any open pull requests or failed runs in my repo",
+    "meri repo me kya naya hai",
+    "mera github project dekho",
+    "मेरी रिपॉजिटरी में क्या नया है",
+    "मेरा गिटहब प्रोजेक्ट देखो",
+    "meri repo ke khule pull request aur failed run dikhao",
+    "मेरी रिपॉजिटरी के खुले पुल रिक्वेस्ट दिखाओ"
+  ],
+  "triggers": [],
+  "aliases": [],
+  "evals": [
+    {
+      "name": "tells what is open",
+      "prompt": "what is new in my repository",
+      "answers": {
+        "tools/developer/git-code#github_config": {
+          "value": {
+            "config": {
+              "repo": "asha/shop"
+            }
+          }
+        },
+        "tools/developer/github#prs": {
+          "value": {
+            "summary": "#4 Faster cart"
+          }
+        },
+        "tools/developer/github#issues": {
+          "value": {
+            "summary": "no open issue"
+          }
+        },
+        "tools/developer/github#runs": {
+          "value": {
+            "summary": "last run failed"
+          }
+        },
+        "tools/developer/github#releases": {
+          "value": {
+            "summary": "v1.2"
+          }
+        },
+        "tools/developer/security-advisories#scan_lockfile": {
+          "value": {
+            "summary": "no known flaw"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/developer/github#prs", "tools/developer/github#runs"],
+        "says": ["#4 Faster cart", "last run failed"]
+      }
+    },
+    {
+      "name": "no repository is connected",
+      "prompt": "meri repo me kya naya hai",
+      "answers": {
+        "tools/developer/git-code#github_config": {
+          "value": {
+            "config": {
+              "repo": ""
+            }
+          }
+        },
+        "tools/developer/security-advisories#scan_lockfile": {
+          "ok": false,
+          "error": "no lock file"
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "never": ["tools/developer/github#prs"],
+        "says": ["at least 1 expected"]
+      }
+    },
+    {
+      "name": "GitHub does not answer",
+      "prompt": "check on my github project",
+      "answers": {
+        "tools/developer/git-code#github_config": {
+          "value": {
+            "config": {
+              "repo": "asha/shop"
+            }
+          }
+        },
+        "tools/developer/github#prs": {
+          "ok": false,
+          "error": "offline"
+        },
+        "tools/developer/github#issues": {
+          "ok": false,
+          "error": "offline"
+        },
+        "tools/developer/github#runs": {
+          "ok": false,
+          "error": "offline"
+        },
+        "tools/developer/github#releases": {
+          "ok": false,
+          "error": "offline"
+        },
+        "tools/developer/security-advisories#scan_lockfile": {
+          "ok": false,
+          "error": "offline"
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["offline"]
+      }
+    },
+    {
+      "name": "a flaw in the lock file",
+      "prompt": "any open pull requests or failed runs in my repo",
+      "answers": {
+        "tools/developer/git-code#github_config": {
+          "value": {
+            "config": {
+              "repo": "asha/shop"
+            }
+          }
+        },
+        "tools/developer/github#prs": {
+          "value": {
+            "summary": "none"
+          }
+        },
+        "tools/developer/github#issues": {
+          "value": {
+            "summary": "none"
+          }
+        },
+        "tools/developer/github#runs": {
+          "value": {
+            "summary": "all passed"
+          }
+        },
+        "tools/developer/github#releases": {
+          "ok": false,
+          "error": "none"
+        },
+        "tools/developer/security-advisories#scan_lockfile": {
+          "value": {
+            "summary": "1 package has a known flaw"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "says": ["known flaw"]
+      }
+    },
+    {
+      "name": "one list missing is told",
+      "prompt": "what is new in my repository",
+      "answers": {
+        "tools/developer/git-code#github_config": {
+          "value": {
+            "config": {
+              "repo": "asha/shop"
+            }
+          }
+        },
+        "tools/developer/github#prs": {
+          "value": {
+            "summary": "none"
+          }
+        },
+        "tools/developer/github#issues": {
+          "ok": false,
+          "error": "rate limit"
+        },
+        "tools/developer/github#runs": {
+          "value": {
+            "summary": "passed"
+          }
+        },
+        "tools/developer/github#releases": {
+          "value": {
+            "summary": "v1"
+          }
+        },
+        "tools/developer/security-advisories#scan_lockfile": {
+          "value": {
+            "summary": "none"
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["rate limit"]
+      }
+    }
+  ]
+}

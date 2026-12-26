@@ -1,0 +1,90 @@
+{
+  "id": "api-builder",
+  "kind": "instructions",
+  "name": "API builder",
+  "summary": "Designs an API contract first, checks it, then builds handler, tests and errors",
+  "description": "Designs a web API contract first (paths, fields, statuses, one error shape), checks it for the usual mistakes, writes it out as OpenAPI 3.1, then builds the handlers and tests from it. Use when the owner wants to build an API, an endpoint or a backend for an app.",
+  "category": "developer",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "title", "version", "endpoints"],
+  "compute": "scripts/check-contract.mjs",
+  "allowedTools": ["tools/data/http-client#request", "tools/developer/dev-runner#run_tests"],
+  "triggers": ["api builder", "api contract", "openapi spec", "rest api design"],
+  "phrases": [
+    "design an api for {thing}",
+    "build a rest api for {thing}",
+    "check my api contract",
+    "{thing} ke liye api banao",
+    "{thing} ka rest api design karo",
+    "meri api ka contract check karo",
+    "{thing} के लिए एपीआई बनाओ",
+    "{thing} का रेस्ट एपीआई डिज़ाइन करो",
+    "मेरी एपीआई का कॉन्ट्रैक्ट चेक करो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What the API is for, or lines like POST /orders - create an order."
+      },
+      "title": {
+        "type": "string",
+        "description": "The name of the API."
+      },
+      "version": {
+        "type": "string",
+        "description": "Its version, 1.0.0 when left out."
+      },
+      "endpoints": {
+        "type": "array",
+        "description": "Rows {method, path, summary, auth, query, body, responses}. A type ends in ! when required."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "title": "Orders",
+        "endpoints": [
+          {
+            "method": "POST",
+            "path": "/orders",
+            "summary": "Create an order",
+            "auth": true,
+            "body": {
+              "item": "string!",
+              "qty": "integer!"
+            },
+            "responses": {
+              "201": {
+                "id": "uuid!"
+              },
+              "400": "error",
+              "401": "error"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "problems": []
+      }
+    },
+    {
+      "input": {
+        "prompt": "POST /createOrder"
+      },
+      "expect": {
+        "ok": false
+      }
+    }
+  ]
+}

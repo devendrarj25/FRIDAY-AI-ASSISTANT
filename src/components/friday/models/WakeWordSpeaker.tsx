@@ -1,16 +1,15 @@
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { roleEngines, wakeSpeakerView } from "@/lib/friday/models-voice";
 import { ModelChipPill } from "./ModelChipPill";
-import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
 import { useVoiceprint } from "./voice/use-voiceprint";
 
 /**
- * Voice > Manage > Wake word and speaker: what is listening for the wake word and whether a voiceprint is saved,
+ * Voice > Wake word and speaker: what is listening for the wake word and whether a voiceprint is saved,
  * read-only. The wake word, the voiceprint and the speaker match switch are Settings > Voice's. A speaker match only
  * adds care and never approves an action.
  */
@@ -32,7 +31,7 @@ export function WakeWordSpeaker() {
     { label: "Speaker match engines", engines: roleEngines("speaker", facts) },
   ];
   return (
-    <ModelPanel
+    <HudPanel
       title="Wake word and speaker"
       hint="Read-only. The wake word and the voiceprint are set in Settings > Voice"
     >
@@ -107,6 +106,6 @@ export function WakeWordSpeaker() {
           </Button>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

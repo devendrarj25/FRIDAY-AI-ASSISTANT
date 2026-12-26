@@ -25,7 +25,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { isDesktopApp } from "@/lib/friday/desktop";
 import { SELECT_CLASS } from "./tool-args";
-import type { EditRequest } from "./ToolCodePanel";
+import type { EditRequest } from "../capability/CodePanel";
 import {
   TOOL_TEMPLATES,
   diffLines,
@@ -43,7 +43,7 @@ import {
   type Tier,
   type ToolLanguage,
 } from "./tool-model";
-import { saveTool } from "./tool-save";
+import { savePack } from "../capability/save-pack";
 
 export function CustomToolDialog({
   taken,
@@ -137,7 +137,7 @@ export function CustomToolDialog({
     setProblem("");
     setBusy(true);
     try {
-      const result = await saveTool(built.id, built.pack, {
+      const result = await savePack(built.id, built.pack, {
         ...(mine || options.replace ? { replace: true } : {}),
         reason: edit ? "Edited on the Tools page" : "Written on the Tools page",
       });

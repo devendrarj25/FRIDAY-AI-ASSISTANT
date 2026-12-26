@@ -10,6 +10,7 @@ import {
   sessionTitle,
   trimSessions,
   upsertSession,
+  withStored,
   wouldDrop,
   type Session,
 } from "../../src/lib/friday/chat-history";
@@ -49,6 +50,7 @@ function harness(initial: Session[] = [], answers: boolean[] = []) {
         messages = list;
         return true;
       },
+      forget: (list) => void calls.push(`forget ${list.map((m) => m.text).join(" ")}`),
     },
   });
   return {
@@ -59,6 +61,18 @@ function harness(initial: Session[] = [], answers: boolean[] = []) {
     stored: () => store.get("friday.chat.sessions.v1") as Session[],
   };
 }
+
+it("a saved chat that is deleted leaves the copies of the database too", () => {
+  const { history, calls, setMessages } = harness();
+  setMessages([msg("1", "user", "secret")]);
+  history.autosave();
+  history.newChat();
+  setMessages([msg("2", "user", "open")]);
+  history.autosave();
+  const old = history.getView().sessions.find((s) => s.messages[0]!.text === "secret")!;
+  history.deleteSaved(old.id);
+  expect(calls.at(-1)).toBe("forget secret");
+});
 
 describe("saved chats are updated, not duplicated", () => {
   it("upserts by id and keeps the owner's title", () => {
@@ -213,5 +227,39 @@ describe("rename is a plain function", () => {
     expect(isSaved(list, "a", [msg("1", "user")])).toBe(true);
     expect(isSaved(list, "a", [msg("1", "user"), msg("2", "friday")])).toBe(false);
     expect(isSaved([], null, [])).toBe(true);
+  });
+});
+
+describe("the FRIDAY folder's copy counts over a browser copy that fell behind", () => {
+  const chat = (id: string, at: number, text = id): Session => ({
+    id,
+    title: id,
+    at,
+    messages: [msg(`m-${id}`, "user", text)],
+  });
+
+  it("takes newer and unknown chats, drops what the folder no longer has, keeps what was saved since", () => {
+    const list = [chat("new", 90), chat("a", 10, "old text"), chat("deleted", 20)];
+    const stored = [chat("a", 50, "new text"), chat("b", 40)];
+    expect(withStored(list, stored).map((s) => [s.id, s.messages[0]!.text])).toEqual([
+      ["new", "new"],
+      ["a", "new text"],
+      ["b", "b"],
+    ]);
+    expect(withStored(list, [])).toEqual(list);
+  });
+
+  it("a browser copy that lost everything never writes one new chat over all the saved ones", () => {
+    const h = harness([]);
+    h.history.takeStored([chat("a", 5), chat("b", 4)]);
+    h.history.takeStored(null);
+    h.setMessages([msg("m1", "friday", "Hey.")]);
+    h.history.autosave();
+    expect(
+      h
+        .stored()
+        .map((s) => s.id)
+        .slice(1),
+    ).toEqual(["a", "b"]);
   });
 });

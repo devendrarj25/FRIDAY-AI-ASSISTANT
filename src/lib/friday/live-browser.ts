@@ -190,9 +190,8 @@ export const loadDownloads = async (): Promise<BrowserDownload[]> =>
   (await api()?.browserDownloads?.()) ?? [];
 export const clearDownloads = async (): Promise<BrowserDownload[]> =>
   (await api()?.clearBrowserDownloads?.()) ?? [];
-export const revealDownload = async (file: string) => {
-  await api()?.revealDownload?.(file);
-};
+export const revealDownload = async (file: string) =>
+  (await api()?.revealDownload?.(file)) as { ok?: boolean; error?: string } | undefined;
 
 export const clearBrowsingData = async (kinds?: string[]) =>
   (await api()?.clearBrowserData?.(kinds ?? null)) ?? { ok: false };
@@ -240,6 +239,28 @@ export const onDownload = (cb: (item: BrowserDownload) => void) =>
   api()?.onBrowserDownload?.(cb) ?? (() => {});
 export const onPopup = (cb: (payload: { url: string; disposition: string }) => void) =>
   api()?.onBrowserPopup?.(cb) ?? (() => {});
+/** What was under the right mouse button of a page. Every text is the page's: shown, never followed. */
+export type PageMenuTarget = {
+  x: number;
+  y: number;
+  linkURL: string;
+  srcURL: string;
+  selectionText: string;
+  isEditable: boolean;
+  mediaType: string;
+};
+export const onPageMenu = (cb: (target: PageMenuTarget) => void) =>
+  api()?.onBrowserContextMenu?.((raw) =>
+    cb({
+      x: Number(raw["x"]) || 0,
+      y: Number(raw["y"]) || 0,
+      linkURL: String(raw["linkURL"] ?? ""),
+      srcURL: String(raw["srcURL"] ?? ""),
+      selectionText: String(raw["selectionText"] ?? ""),
+      isEditable: raw["isEditable"] === true,
+      mediaType: String(raw["mediaType"] ?? ""),
+    }),
+  ) ?? (() => undefined);
 export const onGuestGone = (cb: (payload: { reason: string; url?: string }) => void) =>
   api()?.onBrowserGuestGone?.(cb) ?? (() => {});
 

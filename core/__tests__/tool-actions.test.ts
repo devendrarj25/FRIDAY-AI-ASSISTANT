@@ -396,8 +396,8 @@ describe("actionState precedence", () => {
 
   it("keeps a schema-1 pack's old on switch working", () => {
     const appRoot = temp("app");
-    writeToolkit(appRoot, "custom/v1", { name: "V1", entry: "index.cjs", risk: "exec" });
-    const item = capabilities.list({ appRoot, state: { "tools/custom/v1": true } }).items[0]!;
+    writeToolkit(appRoot, "text/v1", { name: "V1", entry: "index.cjs", risk: "exec" });
+    const item = capabilities.list({ appRoot, state: { "tools/text/v1": true } }).items[0]!;
     expect(item.actions![0]!.enabled).toBe(true);
   });
 });

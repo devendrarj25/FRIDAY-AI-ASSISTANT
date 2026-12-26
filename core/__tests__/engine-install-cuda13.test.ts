@@ -208,16 +208,27 @@ describe("the ONNX Runtime GPU sets", () => {
 
 describe("gpuStackFor: the driver picks the stack", () => {
   const pick = (driver: unknown) => engines.gpuStackFor(driver);
-  it("580 and above: CUDA 13 libraries then the PyPI ORT", () => {
+  it("one CUDA family per environment, the ear's: no two sets of a stack write the same files", () => {
+    expect(engines.SPEECH_CUDA_FAMILY).toBe(12);
+    for (const driver of ["576.02", "580.00", "596.36", "621.47"]) {
+      const names = new Set(
+        ["cuda-libs", ...pick(driver).bundles].flatMap((id: string) =>
+          engines.PIP_BUNDLES[id].parts.map((p: { dist: string }) => p.dist),
+        ),
+      );
+      expect([...names].filter((n) => /cudnn/.test(String(n)))).toEqual(["nvidia-cudnn-cu12"]);
+    }
+  });
+  it("the day the ear runs on CUDA 13, 580 and above: CUDA 13 libraries then the PyPI ORT", () => {
     for (const driver of ["580.00", "581.15", "596.36", 590, "580"]) {
-      expect(pick(driver)).toMatchObject({
+      expect(engines.gpuStackFor(driver, null, { family: 13 })).toMatchObject({
         tier: "cuda13",
         bundles: ["cuda13-libs", "ort-gpu"],
       });
     }
   });
-  it("576 to 579: the CUDA 12 set with the CUDA 12 ORT feed build", () => {
-    for (const driver of ["576.02", "579.99", 578]) {
+  it("576 and above: the CUDA 12 set with the CUDA 12 ORT feed build", () => {
+    for (const driver of ["576.02", "579.99", 578, "580.00", "621.47"]) {
       expect(pick(driver)).toMatchObject({
         tier: "cuda12",
         bundles: ["cuda-libs", "cuda12-ort-libs", "ort-gpu-cu12"],
@@ -231,13 +242,13 @@ describe("gpuStackFor: the driver picks the stack", () => {
   });
   it("a card below compute capability 7.5 (Maxwell, Pascal, Volta) never gets CUDA 13, whatever the driver", () => {
     for (const cap of [5.2, 6.1, 7.0, "6.1"])
-      expect(engines.gpuStackFor("581.57", cap)).toMatchObject({
+      expect(engines.gpuStackFor("581.57", cap, { family: 13 })).toMatchObject({
         tier: "cuda12",
         bundles: ["cuda-libs", "cuda12-ort-libs", "ort-gpu-cu12"],
       });
     expect(engines.gpuStackFor("575.00", 6.1).tier).toBe("directml");
     for (const cap of [7.5, 8.6, 12.0, null, undefined])
-      expect(engines.gpuStackFor("581.57", cap).tier).toBe("cuda13");
+      expect(engines.gpuStackFor("581.57", cap, { family: 13 }).tier).toBe("cuda13");
   });
   it("names the floors and every bundle it returns exists", () => {
     expect(engines.CUDA13_DRIVER_FLOOR).toBe(580);

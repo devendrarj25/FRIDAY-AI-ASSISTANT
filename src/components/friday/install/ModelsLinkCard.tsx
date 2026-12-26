@@ -8,7 +8,7 @@ import { useInstaller } from "@/lib/friday/use-installer";
 
 /**
  * Models, their runners, the chat engines and the cloud model providers live on the Models page (and the chat engine
- * choice in Settings > General > Brain). The Install Manager lists everything else and points there with live counts.
+ * choice in Settings > Brain & learning). The Install Manager lists everything else and points there with live counts.
  */
 export function ModelsLinkCard() {
   const navigate = useNavigate();
@@ -50,8 +50,8 @@ export function ModelsLinkCard() {
           size="sm"
           variant="ghost"
           className="h-7 px-2 text-note"
-          title="Open Settings › General › Brain: which chat engine FRIDAY uses, and its benchmark"
-          onClick={() => navigate({ to: "/settings", search: { section: "general" } as never })}
+          title="Open Settings › Brain & learning: which chat engine FRIDAY uses, and its benchmark"
+          onClick={() => navigate({ to: "/settings", search: { section: "brain" } as never })}
         >
           <Cpu className="size-3.5" /> Chat engine
         </Button>

@@ -1,6 +1,6 @@
 import { Lock, Plus, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, LoadingState } from "@/components/friday/ui";
+import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { modelRegistry } from "@/lib/friday/model-registry";
 import { providers, type ProviderId } from "@/lib/friday/model-catalog";
@@ -8,17 +8,16 @@ import { connectedCards, moreProvidersLine } from "@/lib/friday/models-cloud";
 import { models as engine } from "@/lib/friday/models-engine";
 import { connectIntent } from "./cloud/connect-intent";
 import { KeyCard } from "./cloud/KeyCard";
-import { ModelPanel } from "./ModelPanel";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 
 const cloudProviders = providers.filter((p) => p.kind === "cloud");
 
 /**
- * Cloud > Daily > Cloud keys: one card per connected provider, with Connected and Verified as two separate chips, how
+ * Cloud > Cloud keys: one card per connected provider, with Connected and Verified as two separate chips, how
  * many of its models were found and how many can answer now, and Test and Disconnect. The key is write-only (the card
  * says one is stored, never what it is), and a stored key never authorises spending. Connecting is the form in
- * Manage > Connect a cloud provider; this block only opens it.
+ * the Connect block under it; this one only opens it.
  */
 export function CloudKeys() {
   const { state, registry } = useModelsPage();
@@ -29,7 +28,7 @@ export function CloudKeys() {
   const reading = desktop && registry.at === 0 && !registry.error;
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Cloud keys"
       hint="your own keys, kept on this PC"
       actions={
@@ -108,6 +107,6 @@ export function CloudKeys() {
           </p>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

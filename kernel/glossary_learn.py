@@ -35,6 +35,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import paths
 import privacy
 
 FILE_VERSION = 1
@@ -89,19 +90,6 @@ def _off(value: Any) -> bool:
     return value is False or (isinstance(value, int) and value == 0)
 
 
-def _settings_files() -> list[Path]:
-    """Where the kernel keeps its stored settings, seen from a process that is not the kernel (the ears worker)."""
-    out: list[Path] = []
-    for env, sub in (("FRIDAY_ROOT", "database"), ("FRIDAY_WORKSPACE_ROOT", "database")):
-        base = os.environ.get(env, "").strip()
-        if base:
-            out.append(Path(base) / sub / "friday.sqlite3")
-    data = os.environ.get("FRIDAY_DATA_DIR", "").strip()
-    if data:
-        out.append(Path(data) / "friday.sqlite3")
-    return out
-
-
 def setting_on(settings: dict[str, Any] | None = None) -> bool:
     """The owner's stored ``brain.learn.glossary``: True when it was never set, False when he turned it off.
 
@@ -110,7 +98,7 @@ def setting_on(settings: dict[str, Any] | None = None) -> bool:
     """
     if settings is not None:
         return SETTING_KEY not in settings or not _off(settings[SETTING_KEY])
-    for path in _settings_files():
+    for path in paths.settings_databases():
         if not path.is_file():
             continue
         try:
@@ -128,8 +116,7 @@ def setting_on(settings: dict[str, Any] | None = None) -> bool:
 
 
 def glossary_path(root: Path | str | None = None) -> Path:
-    base = Path(root) if root else (Path(os.environ.get("FRIDAY_ROOT", "").strip() or Path.home() / ".friday"))
-    return base / "glossary" / "learned.json"
+    return paths.place("glossary", "learned.json", base=root)
 
 
 # ---- the stored shape ---------------------------------------------------------------------------------------------

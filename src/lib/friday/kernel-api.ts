@@ -247,10 +247,13 @@ export const kernelApi = {
     replace: (
       sessionId: string,
       messages: { role: string; text: string; origin?: string; modelId?: string }[],
+      /** The lines of a saved chat he deleted: they leave the daily copies of the database too. */
+      forget?: string[],
     ) =>
       call<{ ok: boolean; sessionId: string; count: number }>("chat.replace", {
         sessionId,
         messages,
+        ...(forget ? { forget } : {}),
       }),
     /** Tell the kernel which conversation is open (phone turns join it). */
     setActiveSession: (sessionId: string) =>

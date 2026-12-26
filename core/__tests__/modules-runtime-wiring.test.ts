@@ -11,9 +11,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { chooseModules } from "../../src/lib/friday/brain/module-router";
+import { chooseModules } from "../../src/lib/friday/brain/module-choice";
 import { observeBrain, noteObserve } from "../../src/lib/friday/brain/observe";
 import type { ModulePackManifest } from "../../src/lib/friday/brain/module-forge";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const modules = require("../../electron/modules.cjs") as {
@@ -26,6 +27,8 @@ const modules = require("../../electron/modules.cjs") as {
       runnable?: boolean;
       inputs?: string[];
       risk?: string;
+      actions?: { name: string; risk: string }[];
+      aliases?: string[];
       origin?: string;
       permissions?: string[];
     }[];
@@ -62,9 +65,8 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-  temps.length = 0;
+afterEach(async () => {
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 const APP = process.cwd();
@@ -143,24 +145,18 @@ describe("app catalog vs workspace runtime", () => {
     const workspaceRoot = temp();
     const listed = modules.list({ appRoot: APP, workspaceRoot }).modules;
     expect(listed.some((item) => item.id === "modules/repo-import")).toBe(true);
-    expect(listed.find((item) => item.id === "modules/repo-import")?.enabled).toBe(true);
+    expect(listed.find((item) => item.id === "modules/repo-import")?.enabled).toBe(false);
     expect(listed.find((item) => item.id === "modules/repo-import")?.risk).toBe("exec");
-    expect(listed.find((item) => item.id === "modules/system/folder-inventory")?.enabled).toBe(
-      false,
-    );
-    expect(listed.find((item) => item.id === "modules/system/folder-inventory")?.runnable).toBe(
-      true,
-    );
-    expect(listed.find((item) => item.id === "modules/developer/project-scaffold")?.risk).toBe(
+    expect(listed.find((item) => item.id === "modules/system/folder-studio")?.enabled).toBe(false);
+    expect(listed.find((item) => item.id === "modules/system/folder-studio")?.runnable).toBe(true);
+    expect(listed.find((item) => item.id === "modules/developer/project-doctor")?.risk).toBe(
       "write",
     );
     const page = capabilities
       .list({ appRoot: APP, workspaceRoot })
       .items.filter((item) => item.tree === "modules");
-    expect(page.map((item) => item.id)).toContain("modules/system/folder-inventory");
-    expect(listed.filter((item) => item.enabled).map((item) => item.id)).toEqual([
-      "modules/repo-import",
-    ]);
+    expect(page.map((item) => item.id)).toContain("modules/system/folder-studio");
+    expect(listed.filter((item) => item.enabled)).toEqual([]);
   });
 
   it("Enable writes capabilities.json and calls kernel module.toggle", async () => {
@@ -168,7 +164,7 @@ describe("app catalog vs workspace runtime", () => {
     const calls: { name: string; enabled: boolean }[] = [];
     const result = await modules.setEnabled(
       { appRoot: APP, workspaceRoot },
-      "modules/system/folder-inventory",
+      "modules/system/folder-studio",
       true,
       {
         kernelToggle: async (name, enabled) => {
@@ -178,12 +174,12 @@ describe("app catalog vs workspace runtime", () => {
       },
     );
     expect(result.ok).toBe(true);
-    expect(result.name).toBe("folder-inventory");
-    expect(calls).toEqual([{ name: "folder-inventory", enabled: true }]);
+    expect(result.name).toBe("folder-studio");
+    expect(calls).toEqual([{ name: "folder-studio", enabled: true }]);
     expect(
       capabilities
         .list({ appRoot: APP, workspaceRoot })
-        .items.find((item) => item.id === "modules/system/folder-inventory")?.enabled,
+        .items.find((item) => item.id === "modules/system/folder-studio")?.enabled,
     ).toBe(true);
   });
 
@@ -191,13 +187,15 @@ describe("app catalog vs workspace runtime", () => {
     const workspaceRoot = temp();
     fs.writeFileSync(path.join(workspaceRoot, "note.txt"), "desk note", "utf8");
     const roots = { appRoot: APP, workspaceRoot };
-    capabilities.setEnabled({ workspaceRoot }, "modules/system/folder-inventory", true);
+    capabilities.setEnabled({ workspaceRoot }, "modules/system/folder-studio", true);
     const listed = modules
       .list(roots)
-      .modules.find((item) => item.id === "modules/system/folder-inventory");
+      .modules.find((item) => item.id === "modules/system/folder-studio");
     expect(listed?.enabled).toBe(true);
     expect(listed?.runnable).toBe(true);
-    expect(listed?.risk).toBe("safe");
+    // The app can move files to the Recycle Bin, so it counts as one that writes; its report alone is safe.
+    expect(listed?.risk).toBe("write");
+    expect(listed?.actions?.[0]).toMatchObject({ name: "scan", risk: "safe" });
 
     const asManifest: ModulePackManifest = {
       id: listed!.id,
@@ -208,17 +206,30 @@ describe("app catalog vs workspace runtime", () => {
       risk: "safe",
       inputs: listed!.inputs ?? ["folder"],
       enabled: true,
+      // The id it had before is one of its names: "folder inventory" still finds it.
+      aliases: listed!.aliases ?? [],
       ...(typeof listed?.runnable === "boolean" ? { runnable: listed.runnable } : {}),
     };
     expect(
       chooseModules("please folder-inventory this", [asManifest]).map((item) => item.id),
-    ).toEqual(["modules/system/folder-inventory"]);
+    ).toEqual(["modules/system/folder-studio"]);
 
-    const ran = await modules.invoke(roots, "modules/system/folder-inventory", { prompt: "." });
+    // Saved calls of before gave the folder as `path` or as the whole prompt; main puts both in today's words.
+    const { oldInput } = require("../../electron/module-tools.cjs") as {
+      oldInput: (item: unknown, id: string, input: object) => Record<string, unknown>;
+    };
+    const old = "modules/system/folder-inventory";
+    expect(oldInput(listed, old, { path: "." })).toEqual({ action: "scan", folder: "." });
+    expect(oldInput(listed, old, { prompt: "." })).toMatchObject({ action: "scan", folder: "." });
+    // A sentence is no folder, and today's id is never rewritten.
+    expect(oldInput(listed, old, { prompt: "list this" })).not.toHaveProperty("folder");
+    expect(oldInput(listed, listed!.id, { path: "." })).toEqual({ path: "." });
+
+    const ran = await modules.invoke(roots, old, oldInput(listed, old, { path: "." }));
     expect(ran.ok, String(ran.error)).toBe(true);
-    const value = ran.value as { ok?: boolean; children?: { name: string }[] };
+    const value = ran.value as { ok?: boolean; largest?: { path: string }[] };
     expect(value?.ok).toBe(true);
-    expect((value?.children ?? []).some((child) => child.name === "note.txt")).toBe(true);
+    expect((value?.largest ?? []).some((child) => child.path === "note.txt")).toBe(true);
   });
 
   it("lets Test selected run a still-disabled shipped module without enabling it", async () => {
@@ -229,21 +240,24 @@ describe("app catalog vs workspace runtime", () => {
       "utf8",
     );
     const roots = { appRoot: APP, workspaceRoot };
+    // An id of before: the module that took it over runs the action that does its work now.
     const blocked = await modules.invoke(roots, "modules/developer/package-scripts", {
-      prompt: "package.json",
+      path: "package.json",
     });
     expect(blocked.ok).toBe(false);
     expect(String(blocked.error)).toMatch(/disabled/i);
     const tested = await modules.invoke(
       roots,
       "modules/developer/package-scripts",
-      { prompt: "package.json" },
+      { path: "package.json" },
       { allowDisabled: true },
     );
     expect(tested.ok, String(tested.error)).toBe(true);
-    expect((tested.value as { scripts?: string[] })?.scripts).toEqual(["test"]);
+    expect((tested.value as { rows?: { name: string }[] })?.rows?.map((row) => row.name)).toEqual([
+      "npm run test",
+    ]);
     expect(
-      modules.list(roots).modules.find((item) => item.id === "modules/developer/package-scripts")
+      modules.list(roots).modules.find((item) => item.id === "modules/developer/project-doctor")
         ?.enabled,
     ).toBe(false);
   });
@@ -298,8 +312,8 @@ describe("app catalog vs workspace runtime", () => {
 
 describe("observability", () => {
   it("records the last catalog module id the same way baseline skills do", () => {
-    noteObserve({ tool: "modules/system/folder-inventory" });
-    expect(observeBrain().tool).toBe("modules/system/folder-inventory");
+    noteObserve({ tool: "modules/system/folder-studio" });
+    expect(observeBrain().tool).toBe("modules/system/folder-studio");
   });
 });
 
@@ -313,7 +327,7 @@ describe("desktop IPC wiring", () => {
 
   it("lists and invokes through capabilityRoots() so app packs are visible", () => {
     expect(main).toContain("fridayModules.list(capabilityRoots())");
-    expect(main).toContain("fridayModules.invoke(capabilityRoots()");
+    expect(main).toMatch(/fridayModules\.invoke\(\s*capabilityRoots\(\)/);
     expect(main).toContain("fridayModules.setEnabled(capabilityRoots()");
     expect(main).toContain('kernelRequest("module.toggle"');
     expect(main).toContain("allowDisabled: Boolean(options && options.allowDisabled)");

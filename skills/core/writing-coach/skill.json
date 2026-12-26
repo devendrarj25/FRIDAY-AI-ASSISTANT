@@ -1,0 +1,104 @@
+{
+  "id": "writing-coach",
+  "kind": "instructions",
+  "name": "Writing coach",
+  "summary": "Outlines, tightens and sharpens your text: headlines, blurbs, FAQs, letters, memos",
+  "description": "Helps with a text from plan to last edit: outline, claim and evidence, tightening without losing facts, headlines, a short blurb, an FAQ, three tones of the same message, a formal letter, a one-page memo and the right closing. Use when the owner wants to plan, shorten, sharpen or change the tone of a text he writes.",
+  "category": "writing",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "before", "after", "words"],
+  "compute": "scripts/measure.mjs",
+  "allowedTools": [
+    "tools/productivity/language-studio#rewrite",
+    "tools/productivity/language-studio#proofread"
+  ],
+  "triggers": [
+    "writing coach",
+    "headline options",
+    "piece outline",
+    "forty word blurb",
+    "faq from notes",
+    "memo outline",
+    "formal letter skeleton",
+    "tone rewrite options",
+    "thesis split",
+    "tighten sentences",
+    "sign off block options"
+  ],
+  "phrases": [
+    "tighten this draft",
+    "give me headline options for {topic}",
+    "make an outline for my article on {topic}",
+    "is draft ko chhota aur tez karo",
+    "{topic} ke liye headline options do",
+    "{topic} article ka outline banao",
+    "इस ड्राफ्ट को छोटा और तेज़ करो",
+    "{topic} के लिए हेडलाइन दो",
+    "{topic} आर्टिकल की आउटलाइन बनाओ"
+  ],
+  "aliases": [
+    "skills/custom/off-letter-skeleton",
+    "skills/custom/off-memo-outline",
+    "skills/custom/off-sign-off-block",
+    "skills/custom/wrt-blurb",
+    "skills/custom/wrt-faq",
+    "skills/custom/wrt-headlines",
+    "skills/custom/wrt-outline",
+    "skills/custom/wrt-thesis-split",
+    "skills/custom/wrt-tighten",
+    "skills/custom/wrt-tone-options"
+  ],
+  "replaces": [
+    "skills/custom/off-letter-skeleton",
+    "skills/custom/off-memo-outline",
+    "skills/custom/off-sign-off-block",
+    "skills/custom/wrt-blurb",
+    "skills/custom/wrt-faq",
+    "skills/custom/wrt-headlines",
+    "skills/custom/wrt-outline",
+    "skills/custom/wrt-thesis-split",
+    "skills/custom/wrt-tighten",
+    "skills/custom/wrt-tone-options"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want done, with the text pasted under it."
+      },
+      "before": {
+        "type": "string",
+        "description": "The draft."
+      },
+      "after": {
+        "type": "string",
+        "description": "The new version, to compare."
+      },
+      "words": {
+        "type": "integer",
+        "description": "How many words it may have."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "before": "In order to win 25 clients we basically need 3 calls a day.",
+        "after": "To win 25 clients we need 4 calls a day."
+      },
+      "expect": {
+        "lost": ["3"],
+        "added": ["4"],
+        "changePercent": -23
+      }
+    }
+  ]
+}

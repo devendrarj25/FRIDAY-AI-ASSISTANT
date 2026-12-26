@@ -79,7 +79,12 @@ type LibraryBridge = {
   libraryDelete?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   libraryReveal?: (id: string) => Promise<boolean>;
   libraryZip?: (ids: string[]) => Promise<{ ok: boolean; item?: LibraryRecord; error?: string }>;
-  libraryScan?: () => Promise<{ ok: boolean; items: LibraryRecord[]; error?: string }>;
+  libraryScan?: () => Promise<{
+    ok: boolean;
+    items: LibraryRecord[];
+    dir?: string;
+    error?: string;
+  }>;
   libraryWrite?: (
     payload: Record<string, unknown>,
   ) => Promise<{ ok: boolean; item?: LibraryRecord; error?: string }>;
@@ -294,11 +299,12 @@ class LibraryEngine {
     const api = bridge();
     if (!api?.libraryScan) return this.list();
     const scanned = await api.libraryScan();
-    if (scanned?.ok && Array.isArray(scanned.items)) {
-      this.items = scanned.items;
-      this.loaded = true;
-      this.emit();
-    }
+    if (!scanned?.ok || !Array.isArray(scanned.items))
+      throw new Error(scanned?.error || "The Library folder did not answer.");
+    this.items = scanned.items;
+    if (scanned.dir) this.dir = scanned.dir;
+    this.loaded = true;
+    this.emit();
     return this.list();
   }
 
@@ -361,6 +367,20 @@ class LibraryEngine {
       chunkCount: chunkText(nextText).length,
       truncated: nextText.length > 24_000,
     };
+    const api = bridge();
+    if (api?.libraryIngest) {
+      const remote = await api.libraryIngest({
+        id: current.id,
+        name: current.name,
+        mime: current.mime,
+        text: nextText,
+        origin: "modified",
+        source: "edit",
+      });
+      if (!remote?.ok || !remote.item) return null;
+      this.upsert({ ...remote.item, text: nextText });
+      return this.get(id) ?? null;
+    }
     this.upsert(updated);
     return updated;
   }
@@ -375,11 +395,32 @@ class LibraryEngine {
     return this.items.length !== before;
   }
 
+  /** Deletes files and says which could not be: those stay on the list. */
+  async discard(ids: string[]): Promise<{ removed: string[]; failed: string[] }> {
+    const api = bridge();
+    const removed: string[] = [];
+    const failed: string[] = [];
+    for (const id of ids) {
+      const name = this.get(id)?.name ?? id;
+      const answer = api?.libraryDelete
+        ? await api
+            .libraryDelete(id)
+            .catch((error: unknown) => ({ ok: false, error: String((error as Error)?.message) }))
+        : { ok: true };
+      if (answer?.ok) removed.push(id);
+      else failed.push(`${name}: ${answer?.error || "not deleted"}`);
+    }
+    if (removed.length) {
+      this.items = this.items.filter((item) => !removed.includes(item.id));
+      this.emit();
+    }
+    return { removed, failed };
+  }
+
   pin(id: string, pinned: boolean): LibraryRecord | null {
     const item = this.get(id);
     if (!item) return null;
     item.pinnedForAuto = pinned;
-    item.updatedAt = Date.now();
     this.upsert(item);
     const api = bridge();
     if (api?.libraryPin) void api.libraryPin({ id, pinned });
@@ -473,7 +514,6 @@ class LibraryEngine {
     });
     item.memoryIds = [...new Set([...item.memoryIds, ...ids])];
     item.chunkCount = chunks.length;
-    item.updatedAt = Date.now();
     this.upsert(item);
     this.persistMeta(item);
     return { ok: true, chunks: chunks.length, skipped: "", item };
@@ -500,7 +540,6 @@ class LibraryEngine {
     const item = this.get(id);
     if (!item) return;
     item.hisabLinked = true;
-    item.updatedAt = Date.now();
     this.upsert(item);
     this.persistMeta(item);
   }

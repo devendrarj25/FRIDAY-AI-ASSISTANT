@@ -1,0 +1,692 @@
+{
+  "schema": 2,
+  "name": "backup-centre",
+  "title": "Backup Centre",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "files",
+  "icon": "archive",
+  "summary": "What is protected, how old the last good copy is, whether it can be read back, and one button to back up.",
+  "description": "Lists every folder you back up with its last good copy and its drive, shows what a backup would copy, runs it after your yes, reads copies back to prove they are good, and brings a copy into a new folder. A seal keeps a list of checksums beside a folder and finds every file that changed, disappeared or came since. Nothing is ever deleted in a copy.",
+  "permissions": ["fs.read", "fs.write"],
+  "entry": "main.py",
+  "enabled": false,
+  "keywords": ["backup", "last backup", "checksum", "restore test", "copy safe", "बैकअप"],
+  "phrases": [
+    "open the backup centre",
+    "what is protected and what is not",
+    "show all my backups and how old they are",
+    "backup centre kholo",
+    "kaun se folder ka backup hai aur kaun se ka nahi",
+    "backup kitna purana hai sabka dikhao",
+    "बैकअप सेंटर खोलो",
+    "किस फोल्डर का बैकअप है और किसका नहीं",
+    "सभी बैकअप कितने पुराने हैं दिखाओ"
+  ],
+  "aliases": {
+    "modules/automation/copy-plan": { "action": "plan", "names": { "folder": "source" } },
+    "modules/automation/checksum-manifest": { "action": "seal_look", "apply": "seal" },
+    "modules/automation/snapshot-mtimes": { "action": "seal_look", "apply": "seal" },
+    "modules/automation/hash-chain-append": {
+      "action": "journal_check",
+      "apply": "journal_add",
+      "names": { "payload": "line" }
+    }
+  },
+  "replaces": [
+    "modules/automation/copy-plan",
+    "modules/automation/checksum-manifest",
+    "modules/automation/snapshot-mtimes",
+    "modules/automation/hash-chain-append"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/core/backup-on-drive", "workflows/core/backup-restore-test"],
+  "actions": {
+    "overview": {
+      "title": "What is protected",
+      "summary": "Every folder you back up, its last good copy, what is due, and the free space.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "uses": [
+        "plugins/core/backup-watcher#backup_status",
+        "tools/filesystem/backup-sync#history",
+        "tools/filesystem/disk-analyzer#drives"
+      ]
+    },
+    "add": {
+      "title": "Protect a folder",
+      "summary": "Remembers the folder and where its copy goes. Copies nothing yet.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "dest"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Folder to protect",
+            "description": "What you do not want to lose.",
+            "format": "folder",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "title": "Where the copy goes",
+            "description": "A folder on another drive.",
+            "format": "save",
+            "maxLength": 4096,
+            "examples": ["D:\\Backup\\Documents"]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "What you call it.",
+            "maxLength": 60,
+            "examples": ["Documents"]
+          },
+          "everyDays": {
+            "type": "integer",
+            "title": "Remind after days",
+            "description": "How old the copy may get.",
+            "minimum": 1,
+            "maximum": 365,
+            "default": 7
+          }
+        }
+      },
+      "example": { "source": "photos", "dest": "copy", "name": "Sample" },
+      "uses": ["plugins/core/backup-watcher#watch_folder"]
+    },
+    "plan": {
+      "title": "Show what would be copied",
+      "summary": "New and changed files; nothing is copied.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Backup",
+            "description": "The name you gave it. Left empty when there is only one.",
+            "maxLength": 60,
+            "examples": ["Documents"]
+          },
+          "source": {
+            "type": "string",
+            "title": "Folder",
+            "description": "Instead of a name: the folder itself.",
+            "format": "folder",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "title": "Copy",
+            "description": "Instead of a name: where its copy is.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": { "source": "photos", "dest": "copy" },
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#plan"],
+      "phrases": [
+        "what would the next backup of {name} copy",
+        "{name} ke agle backup me kya copy hoga",
+        "{name} के अगले बैकअप में क्या कॉपी होगा"
+      ]
+    },
+    "run": {
+      "title": "Back up now",
+      "summary": "Copies new and changed files. Nothing in the copy is deleted.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Backup",
+            "description": "The name you gave it. Left empty when there is only one.",
+            "maxLength": 60,
+            "examples": ["Documents"]
+          },
+          "source": {
+            "type": "string",
+            "title": "Folder",
+            "description": "Instead of a name: the folder itself.",
+            "format": "folder",
+            "maxLength": 4096
+          },
+          "dest": {
+            "type": "string",
+            "title": "Copy",
+            "description": "Instead of a name: where its copy goes.",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": { "source": "photos", "dest": "copy" },
+      "preview": "plan",
+      "function": "run_backup",
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#backup"]
+    },
+    "verify": {
+      "title": "Read the copy back",
+      "summary": "Compares files of the copy byte for byte with the originals.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Backup",
+            "description": "The name you gave it. Left empty when there is only one.",
+            "maxLength": 60,
+            "examples": ["Documents"]
+          },
+          "sample": {
+            "type": "integer",
+            "title": "How many files",
+            "description": "Picked from the whole copy.",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 50
+          }
+        }
+      },
+      "example": { "name": "Sample" },
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#verify"],
+      "phrases": [
+        "can the backup of {name} be read back",
+        "{name} ka backup wapas padha ja sakta hai kya",
+        "{name} का बैकअप वापस पढ़ा जा सकता है क्या"
+      ]
+    },
+    "restore_look": {
+      "title": "Show what would come back",
+      "summary": "What the copy holds that the new folder does not have.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["to"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Backup",
+            "description": "The name you gave it. Left empty when there is only one.",
+            "maxLength": 60,
+            "examples": ["Documents"]
+          },
+          "to": {
+            "type": "string",
+            "title": "New folder",
+            "description": "Where the files go; your own folder is not touched.",
+            "maxLength": 4096,
+            "examples": ["restored"]
+          }
+        }
+      },
+      "example": { "name": "Sample", "to": "restored" },
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#plan"]
+    },
+    "restore": {
+      "title": "Bring the copy back",
+      "summary": "Copies the backup into a new folder. The original folder stays as it is.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["to"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Backup",
+            "description": "The name you gave it. Left empty when there is only one.",
+            "maxLength": 60,
+            "examples": ["Documents"]
+          },
+          "to": {
+            "type": "string",
+            "title": "New folder",
+            "description": "Where the files go; your own folder is not touched.",
+            "maxLength": 4096,
+            "examples": ["restored"]
+          }
+        }
+      },
+      "example": { "name": "Sample", "to": "restored" },
+      "preview": "restore_look",
+      "uses": ["plugins/core/backup-watcher#backup_status", "tools/filesystem/backup-sync#backup"]
+    },
+    "snapshot": {
+      "title": "Pack a dated archive",
+      "summary": "One .tar.gz of the folder as it is today.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source"],
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Folder",
+            "description": "What to pack.",
+            "format": "folder",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": { "source": "." },
+      "uses": ["tools/filesystem/backup-sync#snapshot_zip"]
+    },
+    "remove": {
+      "title": "Stop protecting",
+      "summary": "Takes a folder off the list. Its copy stays where it is.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Backup",
+            "description": "The name you gave it.",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": { "name": "Sample" },
+      "uses": ["plugins/core/backup-watcher#stop_watching"]
+    },
+    "seal_look": {
+      "title": "Show the checksums",
+      "summary": "The checksum of every file; nothing is written.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to seal or check.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Documents"]
+          }
+        }
+      },
+      "example": { "folder": "." }
+    },
+    "seal": {
+      "title": "Seal a folder",
+      "summary": "Writes the list of checksums into the folder, so any later change can be found.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to seal or check.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Documents"]
+          }
+        }
+      },
+      "example": { "folder": "." },
+      "preview": "seal_look"
+    },
+    "seal_check": {
+      "title": "Check a seal",
+      "summary": "Compares a sealed folder with its list: changed, missing and new files.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "The folder to seal or check.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["Documents"]
+          }
+        }
+      },
+      "example": { "folder": "photos" },
+      "phrases": [
+        "check the seal of {folder}",
+        "has anything changed in the sealed folder {folder}",
+        "{folder} ki seal check karo",
+        "{folder} की सील जांचो"
+      ]
+    },
+    "journal_add": {
+      "title": "Write in the sealed journal",
+      "summary": "Adds one line to a journal in which no earlier line can be changed unseen.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "line"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "Where the journal is kept.",
+            "format": "folder",
+            "maxLength": 4096
+          },
+          "line": {
+            "type": "string",
+            "title": "Line",
+            "description": "What to note.",
+            "maxLength": 2000,
+            "examples": ["Handed the original papers to the bank"]
+          }
+        }
+      },
+      "example": { "folder": ".", "line": "Sample" },
+      "preview": "journal_check"
+    },
+    "journal_check": {
+      "title": "Check the sealed journal",
+      "summary": "Reads the journal and says whether every line is as it was written.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "Where the journal is kept.",
+            "format": "folder",
+            "maxLength": 4096
+          }
+        }
+      },
+      "example": { "folder": "." }
+    }
+  },
+  "data": {
+    "checks": {
+      "title": "Copies read back",
+      "key": "id",
+      "limit": 200,
+      "full": "drop-oldest",
+      "fields": {
+        "name": { "type": "string", "label": "Backup" },
+        "result": { "type": "string", "label": "Result" },
+        "files": { "type": "integer", "label": "Files read" },
+        "at": { "type": "datetime", "label": "When" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "All backups",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Backups",
+      "action": "overview",
+      "tiles": [
+        { "label": "Protected", "value": "protected" },
+        { "label": "Due", "value": "due" },
+        { "label": "Never copied", "value": "never" },
+        { "label": "Proved good", "value": "tested" }
+      ]
+    },
+    {
+      "id": "sets",
+      "type": "table",
+      "title": "Folders",
+      "action": "overview",
+      "source": "folders",
+      "columns": [
+        { "key": "name", "label": "Name" },
+        { "key": "source", "label": "Folder" },
+        { "key": "dest", "label": "Copy" },
+        { "key": "last", "label": "Last good copy" },
+        { "key": "state", "label": "State" }
+      ],
+      "empty": "No folder is protected yet. Use “Protect a folder”."
+    },
+    {
+      "id": "runs",
+      "type": "table",
+      "title": "Last runs",
+      "action": "overview",
+      "source": "runs",
+      "columns": [
+        { "key": "at", "label": "When", "format": "datetime" },
+        { "key": "kind", "label": "What" },
+        { "key": "source", "label": "From" },
+        { "key": "copied", "label": "Files" },
+        { "key": "result", "label": "Result" }
+      ],
+      "empty": "No backup ran yet."
+    },
+    {
+      "id": "drives",
+      "type": "table",
+      "title": "Free space",
+      "action": "overview",
+      "source": "drives",
+      "columns": [
+        { "key": "drive", "label": "Drive" },
+        { "key": "free", "label": "Free" },
+        { "key": "total", "label": "Size" },
+        { "key": "usedPercent", "label": "Used", "format": "percent" }
+      ],
+      "empty": "No drive could be read."
+    },
+    { "id": "say-add", "type": "text", "title": "", "action": "add", "source": "answer" },
+    { "id": "say-plan", "type": "text", "title": "", "action": "plan", "source": "answer" },
+    {
+      "id": "psum",
+      "type": "tiles",
+      "title": "Would be copied",
+      "action": "plan",
+      "tiles": [
+        { "label": "Files", "value": "toCopy" },
+        { "label": "Size", "value": "bytes", "format": "bytes" },
+        { "label": "New", "value": "newCount" },
+        { "label": "Changed", "value": "changedCount" }
+      ]
+    },
+    {
+      "id": "pl",
+      "type": "table",
+      "title": "New files",
+      "action": "plan",
+      "source": "newFiles",
+      "columns": [{ "key": "value", "label": "File" }],
+      "empty": "No new file."
+    },
+    {
+      "id": "pc",
+      "type": "table",
+      "title": "Changed files",
+      "action": "plan",
+      "source": "changedFiles",
+      "columns": [{ "key": "value", "label": "File" }],
+      "empty": "No changed file."
+    },
+    { "id": "say-run", "type": "text", "title": "", "action": "run", "source": "answer" },
+    {
+      "id": "rsum",
+      "type": "tiles",
+      "title": "Copied",
+      "action": "run",
+      "tiles": [
+        { "label": "Files", "value": "copied" },
+        { "label": "Size", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    {
+      "id": "rf",
+      "type": "table",
+      "title": "Could not be copied",
+      "action": "run",
+      "source": "failed",
+      "columns": [{ "key": "value", "label": "File" }],
+      "empty": "Every file was copied."
+    },
+    { "id": "say-verify", "type": "text", "title": "", "action": "verify", "source": "answer" },
+    {
+      "id": "vsum",
+      "type": "tiles",
+      "title": "Read back",
+      "action": "verify",
+      "tiles": [
+        { "label": "Files read", "value": "checked" },
+        { "label": "The same", "value": "matched" },
+        { "label": "Different or missing", "value": "wrong" }
+      ]
+    },
+    {
+      "id": "vw",
+      "type": "table",
+      "title": "To look at",
+      "action": "verify",
+      "source": "problems",
+      "columns": [
+        { "key": "file", "label": "File" },
+        { "key": "problem", "label": "What" }
+      ],
+      "empty": "Every file read is the same."
+    },
+    {
+      "id": "say-restore_look",
+      "type": "text",
+      "title": "",
+      "action": "restore_look",
+      "source": "answer"
+    },
+    { "id": "say-restore", "type": "text", "title": "", "action": "restore", "source": "answer" },
+    { "id": "say-snapshot", "type": "text", "title": "", "action": "snapshot", "source": "answer" },
+    { "id": "say-remove", "type": "text", "title": "", "action": "remove", "source": "answer" },
+    {
+      "id": "say-seal_look",
+      "type": "text",
+      "title": "",
+      "action": "seal_look",
+      "source": "answer"
+    },
+    {
+      "id": "sl",
+      "type": "table",
+      "title": "Files",
+      "action": "seal_look",
+      "source": "files",
+      "columns": [
+        { "key": "path", "label": "File" },
+        { "key": "bytes", "label": "Size", "format": "bytes" },
+        { "key": "sha256", "label": "Checksum" }
+      ],
+      "empty": "No file in it."
+    },
+    { "id": "say-seal", "type": "text", "title": "", "action": "seal", "source": "answer" },
+    {
+      "id": "say-seal_check",
+      "type": "text",
+      "title": "",
+      "action": "seal_check",
+      "source": "answer"
+    },
+    {
+      "id": "scs",
+      "type": "tiles",
+      "title": "Since the seal",
+      "action": "seal_check",
+      "tiles": [
+        { "label": "The same", "value": "same" },
+        { "label": "Changed", "value": "changed" },
+        { "label": "Missing", "value": "missing" },
+        { "label": "New", "value": "added" }
+      ]
+    },
+    {
+      "id": "sc",
+      "type": "table",
+      "title": "What changed",
+      "action": "seal_check",
+      "source": "problems",
+      "columns": [
+        { "key": "path", "label": "File" },
+        { "key": "problem", "label": "What" }
+      ],
+      "empty": "Nothing changed."
+    },
+    {
+      "id": "say-journal_add",
+      "type": "text",
+      "title": "",
+      "action": "journal_add",
+      "source": "answer"
+    },
+    {
+      "id": "say-journal_check",
+      "type": "text",
+      "title": "",
+      "action": "journal_check",
+      "source": "answer"
+    },
+    {
+      "id": "jl",
+      "type": "table",
+      "title": "Journal",
+      "action": "journal_check",
+      "source": "lines",
+      "columns": [
+        { "key": "n", "label": "Line" },
+        { "key": "at", "label": "When", "format": "datetime" },
+        { "key": "line", "label": "Text" },
+        { "key": "state", "label": "State" }
+      ],
+      "empty": "The journal is empty."
+    },
+    {
+      "id": "hist",
+      "type": "table",
+      "title": "Copies read back",
+      "source": "data:checks",
+      "columns": [
+        { "key": "name", "label": "Backup" },
+        { "key": "result", "label": "Result" },
+        { "key": "files", "label": "Files read" },
+        { "key": "at", "label": "When", "format": "datetime" }
+      ],
+      "empty": "No copy was read back yet."
+    }
+  ],
+  "selfTest": { "export": "self_test", "input": {} }
+}

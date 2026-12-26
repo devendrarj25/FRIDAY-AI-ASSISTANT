@@ -26,7 +26,6 @@ const ALLOWLIST = new Set([
   "scripts/docs-engine.cjs", // the guard that looks for those marks
   "scripts/check-provenance.cjs", // the guard that matches assistant commit marks
   "core/__tests__/commit-provenance.test.ts", // throwaway samples that must be caught
-  "docs/FRIDAY_ARCHITECTURE_BASELINE.md", // records the independence contract itself
 ]);
 
 const LIVE_ROOTS = [
@@ -109,7 +108,7 @@ const CURSOR_SCAN_ROOTS = [
 /** Skip lists may name the folder. They do not open it. */
 const CURSOR_SKIP_LISTS = [
   "electron/architecture-index.cjs",
-  "electron/plugins.cjs",
+  "electron/plugin-harness.cjs",
   "scripts/docs-engine.cjs",
 ];
 

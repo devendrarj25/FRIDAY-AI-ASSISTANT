@@ -26,6 +26,7 @@ const GROUPS = [
   "backups",
   "logs",
   "inventory",
+  "own-files",
 ];
 const WALK_LIMIT = 5000;
 const SQLITE_MAGIC = "SQLite format 3\u0000";
@@ -474,6 +475,36 @@ async function buildAtlas(ctx = {}) {
       value: `${got.items.length} item(s)${outdated ? ` · ${outdated} with an update` : ""}`,
       status: outdated ? "warn" : "ok",
       confidence: 0.85,
+    };
+  });
+
+  /* --------------------------------------------------------------- own files */
+  await add("own-files", "own-files", "FRIDAY's own files", "integrity.json", () => {
+    const seen = typeof ctx.folder === "function" ? ctx.folder() : null;
+    if (!seen?.counts)
+      return {
+        value: "not looked yet",
+        status: "unknown",
+        confidence: 0,
+        note: "it is done after the start",
+      };
+    const row = require("./folder-report.cjs").doctorRow(seen);
+    return {
+      value: row.detail,
+      status: row.ok ? "ok" : "bad",
+      confidence: 0.95,
+      note: `looked ${ageText(now - seen.at)}`,
+    };
+  });
+  await add("own-files", "folder", "Things in the FRIDAY folder", "integrity.json", () => {
+    const seen = typeof ctx.folder === "function" ? ctx.folder() : null;
+    if (!seen?.counts) return null;
+    const { misplaced, stale, duplicate, stray, unknown } = seen.counts;
+    return {
+      value: `${misplaced} misplaced · ${stale} left over · ${duplicate} twice · ${stray} waiting · ${unknown} not known to FRIDAY`,
+      status: misplaced + stale + duplicate ? "warn" : "ok",
+      confidence: 0.9,
+      note: `looked ${ageText(now - seen.at)}`,
     };
   });
 

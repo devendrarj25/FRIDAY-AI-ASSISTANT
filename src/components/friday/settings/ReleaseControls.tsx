@@ -7,6 +7,7 @@
  * owner's stored token. One release system, one versioning rule, one changelog.
  */
 import { useCallback, useEffect, useState } from "react";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import { visibleInterval } from "@/lib/friday/visibility-store";
 import {
@@ -23,7 +24,7 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { HudPanel, StatusPill } from "@/components/friday/ui";
+import { FilterTabs, HudPanel, StatusPill } from "@/components/friday/ui";
 import { useAppVersion } from "@/lib/friday/version";
 import {
   githubAnalyze,
@@ -68,7 +69,7 @@ const quiet = (read: Promise<unknown>) => {
   read.catch(() => undefined);
 };
 
-export function ReleaseControls() {
+export function ReleaseControls({ turn = 0 }: { turn?: number }) {
   const desktop = githubBridgeAvailable();
   const { label } = useAppVersion();
   const [type, setType] = useState<ReleaseType>("auto");
@@ -106,7 +107,7 @@ export function ReleaseControls() {
       quiet(loadRuns());
       quiet(loadStatus());
     });
-  }, [desktop, loadReleases, loadRuns, loadStatus]);
+  }, [desktop, loadReleases, loadRuns, loadStatus, turn]);
 
   // While a release is running on GitHub, follow it — then stop polling.
   useEffect(() => {
@@ -134,6 +135,21 @@ export function ReleaseControls() {
    * shown to the owner instead of being pushed around silently.
    */
   const startRelease = async (stage: ReleaseStage, acknowledge: boolean) => {
+    const yes = await askConfirm({
+      title: stage === "publish" ? "Publish the merged release?" : "Prepare a release?",
+      lines:
+        stage === "publish"
+          ? [
+              `GitHub builds the EXE of ${status?.pr?.tag ?? "the merged version"}, makes its tag and puts it out as an official release.`,
+              "Everyone who uses this repository can see it.",
+            ]
+          : [
+              "GitHub works out the next version and its changelog and opens a pull request with them.",
+              "Nothing is published until you merge it and press Publish.",
+            ],
+      confirmLabel: stage === "publish" ? "Publish it" : "Prepare it",
+    });
+    if (!yes) return;
     const result = await githubBuildAndRelease({
       stage,
       releaseType: type,
@@ -192,22 +208,19 @@ export function ReleaseControls() {
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">Version increment</span>
-        {TYPES.map((option) => (
-          <Button
-            key={option.id}
-            size="sm"
-            variant={type === option.id ? "default" : "outline"}
-            onClick={() => setType(option.id)}
-          >
-            {option.label}
-          </Button>
-        ))}
+        <FilterTabs
+          label="Version increment"
+          value={type}
+          onChange={(key) => setType(key as ReleaseType)}
+          tabs={TYPES.map((option) => ({ key: option.id, label: option.label }))}
+        />
       </div>
 
       <Input
         className="mt-3"
         value={title}
         placeholder="Release title (optional)"
+        aria-label="Release title"
         onChange={(e) => setTitle(e.target.value)}
       />
 
@@ -247,8 +260,8 @@ export function ReleaseControls() {
             })
           }
         >
-          <ScanSearch className={busy === "analyze" ? "size-4 animate-pulse" : "size-4"} /> Analyze
-          changes
+          <ScanSearch className={busy === "analyze" ? "size-4 animate-pulse" : "size-4"} />{" "}
+          {busy === "analyze" ? "Reading the changes…" : "Analyze changes"}
         </Button>
 
         <Button
@@ -262,6 +275,11 @@ export function ReleaseControls() {
         <Button
           variant={status?.stage === "publish" ? "default" : "outline"}
           disabled={!desktop || busy !== null || status?.stage !== "publish"}
+          title={
+            status?.stage === "publish"
+              ? undefined
+              : "First prepare the release pull request and merge it into main"
+          }
           onClick={() => act("publish", () => startRelease("publish", true))}
         >
           <Rocket className="size-4" /> Publish merged release
@@ -272,6 +290,12 @@ export function ReleaseControls() {
           disabled={!desktop || busy !== null}
           onClick={() =>
             act("test", async () => {
+              const yes = await askConfirm({
+                title: "Start a FRIDAY Test Build?",
+                lines: ["GitHub builds a test EXE. No official version is made."],
+                confirmLabel: "Start it",
+              });
+              if (!yes) return;
               const result = await githubTestBuild({ publish: true });
               if (!result.ok) toast.error(result.error || "The test build could not be started.");
               else toast.success(`FRIDAY Test Build from ${result.ref} — no official version.`);
@@ -363,7 +387,7 @@ export function ReleaseControls() {
               : " — merge it into main before publishing."}{" "}
           <button
             type="button"
-            className="underline underline-offset-2"
+            className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
             onClick={() => window.open(status.pr!.url, "_blank")}
           >
             <GitPullRequest className="size-3" aria-hidden="true" />

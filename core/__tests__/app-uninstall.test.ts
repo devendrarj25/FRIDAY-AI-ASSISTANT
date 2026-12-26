@@ -109,22 +109,28 @@ describe("what the in-app entry can do on this install", () => {
 describe("the confirmation names exactly what the uninstaller will remove", () => {
   it("erase on an owned folder names the whole folder; on an adopted one only the data folders", () => {
     const owned = uninstall.confirmation(uninstall.describe(deps()), "erase");
-    expect(owned.detail).toContain(`The WHOLE folder ${ROOT} goes`);
-    expect(owned.detail).toContain("any file of yours inside it");
+    expect(owned.detail).toContain(
+      `FRIDAY's folder ${ROOT} goes, with everything of FRIDAY's in it`,
+    );
+    expect(owned.detail).toContain("scheduled task and start-up entry of FRIDAY is stopped first");
+    expect(owned.detail).toContain("such as Python or Ollama, stay");
     expect(owned.detail).toContain("cannot be undone");
     const adopted = uninstall.confirmation(
       uninstall.describe(deps({ readRegistry: () => null })),
       "erase",
     );
-    expect(adopted.detail).not.toContain("WHOLE");
+    expect(adopted.detail).not.toContain("goes, with everything");
     expect(adopted.detail).toContain("your other files stay");
     expect(owned.buttons).toEqual(["Erase all data and uninstall", "Cancel"]);
   });
 
   it("keep says the data, installations and downloads stay and a reinstall continues from them", () => {
     const keep = uninstall.confirmation(uninstall.describe(deps()), "keep");
-    expect(keep.detail).toContain("Your data, installations and downloads");
-    expect(keep.detail).toContain("installing FRIDAY again continues from them");
+    expect(keep.detail).toContain(
+      "chats, memory, settings, keys, projects, models, downloads and installations",
+    );
+    expect(keep.detail).toContain("FRIDAY installed into this folder again finds them");
+    expect(keep.detail).toContain("her caches and her start-up entries are removed");
   });
 });
 
@@ -293,7 +299,9 @@ describe("the wiring", () => {
     expect(read("electron/preload.cjs")).toContain('ipcRenderer.invoke("app:uninstall", { mode })');
     expect(read("electron/ipc-budget-table.cjs")).toContain('"app:uninstall": "long-job"');
     expect(read("src/lib/friday/desktop.ts")).toContain("export async function uninstallApp");
-    expect(read("src/routes/settings.tsx")).toContain("<RepairAndRemove />");
+    expect(read("src/components/friday/settings/updates/HistoryTab.tsx")).toContain(
+      "<RepairAndRemove />",
+    );
   });
 
   it("the page has loading, unavailable, error-with-Retry states and no path in its text", () => {

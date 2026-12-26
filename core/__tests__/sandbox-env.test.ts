@@ -3,11 +3,13 @@
  * never a key, token or password the main process holds. A workspace tool gets the network
  * only for the exact "network" permission (electron/tools.cjs).
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { trustItem } from "./helpers/capability-trust";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const sandbox = require("../../electron/sandbox.cjs") as {
@@ -15,6 +17,8 @@ const sandbox = require("../../electron/sandbox.cjs") as {
   runIsolated: (options: Record<string, unknown>) => Promise<{
     ok: boolean;
     output: string;
+    dir?: string;
+    timedOut?: boolean;
     result?: { ok: boolean; value: unknown };
   }>;
 };
@@ -36,12 +40,11 @@ const temp = () => {
 const engines = require("../../electron/sandbox-engines.cjs") as Record<string, unknown>;
 const realEngines = { ...engines };
 const realRun = sandbox.runIsolated;
-afterEach(() => {
+afterEach(async () => {
   sandbox.runIsolated = realRun;
   Object.assign(engines, realEngines);
   delete process.env["FRIDAY_TEST_API_KEY"];
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-  temps.length = 0;
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 describe("the sandbox environment is scrubbed", () => {
@@ -86,6 +89,39 @@ writeFileSync("result.json", JSON.stringify({ ok: true, value: {
     });
     expect(run.ok).toBe(true);
     expect(run.result?.value).toEqual({ key: null, sandbox: "1", hasPath: true });
+  }, 60000);
+});
+
+describe("a run that is ended by its time limit", () => {
+  it("answers only when its process is gone, so its folder can be removed on Windows too", async () => {
+    Object.assign(engines, { ensureSelected: async () => ({ id: "process", isolated: false }) });
+    const root = temp();
+    // Whether its process was still there when the run's folder was removed.
+    const alive: boolean[] = [];
+    const remove = fs.rmSync;
+    const spy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      const pid = Number(fs.readFileSync(path.join(String(target), "pid.txt"), "utf8"));
+      try {
+        alive.push(process.kill(pid, 0));
+      } catch {
+        alive.push(false);
+      }
+      remove(target, options);
+    });
+    const run = await sandbox
+      .runIsolated({
+        root,
+        language: "node",
+        timeoutMs: 1500,
+        code: `import { writeFileSync } from "node:fs";
+writeFileSync("pid.txt", String(process.pid));
+setInterval(() => undefined, 1000);
+`,
+      })
+      .finally(() => spy.mockRestore());
+    expect(run).toMatchObject({ ok: false, timedOut: true });
+    expect(alive).toEqual([false]);
+    expect(fs.existsSync(run.dir!)).toBe(false);
   }, 60000);
 });
 
@@ -146,6 +182,7 @@ describe("a workspace tool reaches the network only with the exact permission", 
   ])("permissions %j -> allowNetwork %s", async (permissions, expected) => {
     const workspaceRoot = temp();
     writeTool(workspaceRoot, "probe", permissions);
+    trustItem(workspaceRoot, "tools/custom/probe");
     let seen: unknown = "not called";
     sandbox.runIsolated = async (options: Record<string, unknown>) => {
       seen = options["allowNetwork"];
@@ -155,7 +192,7 @@ describe("a workspace tool reaches the network only with the exact permission", 
       { workspaceRoot },
       "tools/custom/probe",
       {},
-      // A folder put here by hand is off until its test; the permission is what this checks.
+      // It passed its check and is switched off; the permission is what this checks.
       { allowDisabled: true },
     );
     expect(ran.ok).toBe(true);

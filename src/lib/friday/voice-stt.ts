@@ -474,8 +474,8 @@ export async function awaitSttWarm(
         ready: false,
         ...(rest.stage ? { stage: "failed" as const } : {}),
         reason: fetching
-          ? `The speech model download made no progress for ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`
-          : `The speech engine is still starting after ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Install Manager > Models to check it, or use Fix voice.`,
+          ? `The speech model download made no progress for ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Models > Voice to check it, or use Fix voice.`
+          : `The speech engine is still starting after ${Math.round(quiet / 1000)} s (${loading.stage || "engine"}). Open Models > Voice to check it, or use Fix voice.`,
       };
     }
     await sleep(pollMs);

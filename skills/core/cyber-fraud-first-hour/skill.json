@@ -1,0 +1,113 @@
+{
+  "id": "cyber-fraud-first-hour",
+  "kind": "instructions",
+  "name": "Cyber fraud first hour",
+  "summary": "Guides the first hour after money was stolen by UPI, card, net banking or a scam call in India.",
+  "category": "safety",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["amount", "day", "way", "sharedSecret", "reference"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/first-hour.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "amount": {
+        "type": "number",
+        "description": "Amount lost",
+        "minimum": 0
+      },
+      "day": {
+        "type": "string",
+        "description": "Day of the payment"
+      },
+      "way": {
+        "type": "string",
+        "enum": ["UPI", "card", "bank transfer", "electronic payment"],
+        "description": "How the money went"
+      },
+      "sharedSecret": {
+        "type": "boolean",
+        "description": "An OTP, PIN or password was given away"
+      },
+      "reference": {
+        "type": "string",
+        "description": "Payment reference (UTR)"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "amount": 25000,
+        "day": "2026-12-24",
+        "way": "UPI",
+        "sharedSecret": false,
+        "today": "2026-12-24"
+      },
+      "expect": {
+        "deadline": "2026-12-29",
+        "rule": {
+          "name": "RBI circular of 6 July 2017"
+        }
+      }
+    },
+    {
+      "input": {
+        "amount": 25000,
+        "day": "2027-01-04",
+        "way": "UPI",
+        "today": "2027-01-04"
+      },
+      "expect": {
+        "deadline": "2027-01-09"
+      }
+    }
+  ],
+  "phrases": [
+    "money was stolen from my account",
+    "my card was used without me",
+    "मेरे खाते से पैसे कट गए",
+    "i lost {amount} in a upi fraud",
+    "mere account se paise kat gaye",
+    "मेरे साथ यूपीआई फ्रॉड हो गया",
+    "i gave my otp to a scammer",
+    "paise kat gaye fraud ho gaya",
+    "ओटीपी दे दिया फ्रॉड हो गया",
+    "otp de diya fraud ho gaya"
+  ],
+  "triggers": [
+    "paise kat gaye",
+    "paisa kat gaya",
+    "upi fraud",
+    "cyber fraud",
+    "online fraud ho gaya",
+    "fraud ho gaya",
+    "otp scam",
+    "money stolen",
+    "पैसे कट गए",
+    "फ्रॉड हो गया",
+    "साइबर फ्रॉड"
+  ],
+  "evals": [
+    {
+      "ask": "upi se 25000 kat gaye",
+      "expect": ["1930 and the bank in the first line", "a date for the bank"]
+    },
+    {
+      "ask": "maine otp de diya",
+      "expect": ["no blame", "own share until reported"]
+    },
+    {
+      "ask": "someone offers to recover my money for a fee",
+      "expect": ["that is the next fraud"]
+    }
+  ],
+  "description": "Guides the first hour after money was stolen by UPI, card, net banking or a scam call in India. Gives the calls to make in order (1930, bank), the reporting deadline by date, what evidence to keep and a ready letter to the bank. Use for money gone, UPI fraud, OTP scam, account hacked, paise kat gaye.",
+  "allowedTools": ["tools/documents/documents#make", "tools/time/reminders#add"]
+}

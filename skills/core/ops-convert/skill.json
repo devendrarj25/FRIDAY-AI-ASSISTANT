@@ -18,7 +18,7 @@
     "efficiency",
     "base"
   ],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -40,7 +40,9 @@
     "kilometers",
     "miles to",
     "data size converter",
-    "number base converter"
+    "number base converter",
+    "kitchen measures",
+    "cups to ml"
   ],
   "parts": [
     {
@@ -58,7 +60,111 @@
     {
       "id": "dev-base-convert",
       "name": "Number base converter"
+    },
+    {
+      "id": "con-unit-convert",
+      "name": "Site units"
+    },
+    {
+      "id": "hom-unit-kitchen",
+      "name": "Kitchen units"
     }
   ],
-  "description": "One converter for every kind of number. It holds 4 tools and picks the right one from what you ask. Unit converter: Converts everyday units offline: kilometres and miles, kilograms and pounds, litres and gallons, square feet and acres, km/h and mph, and Celsius, Fahrenheit and Kelvin. Refuses mixed kinds such as length to weight instead of guessing. Data size converter: Converts data sizes between bytes, decimal units (KB, MB, GB, TB, in thousands) and binary units (KiB, MiB, GiB, TiB, in 1024s), and explains why a 500 GB drive shows about 465 GB in Windows. Download time: Works out how long a download takes from its size (KB, MB, GB, TB, or KiB, MiB, GiB) and the line speed (Mbps in megabits or MB/s in megabytes), or the speed needed to finish in a given time, or how much arrives in a given time. Shows the full-line-speed time and a realistic one (85% by default for overhead). Mbps is megabits: divide by 8 for megabytes per second. Number base converter: Converts whole numbers of any size between decimal, hexadecimal, binary and octal. Understands 0x, 0b and 0o prefixes and phrases like 1010 binary to decimal, and shows the character for printable ASCII codes."
+  "description": "One converter for every kind of number. It holds 6 tools and picks the right one from what you ask. Unit converter: Converts everyday units offline: kilometres and miles, kilograms and pounds, litres and gallons, square feet and acres, km/h and mph, and Celsius, Fahrenheit and Kelvin. Refuses mixed kinds such as length to weight instead of guessing. Data size converter: Converts data sizes between bytes, decimal units (KB, MB, GB, TB, in thousands) and binary units (KiB, MiB, GiB, TiB, in 1024s), and explains why a 500 GB drive shows about 465 GB in Windows. Download time: Works out how long a download takes from its size (KB, MB, GB, TB, or KiB, MiB, GiB) and the line speed (Mbps in megabits or MB/s in megabytes), or the speed needed to finish in a given time, or how much arrives in a given time. Shows the full-line-speed time and a realistic one (85% by default for overhead). Mbps is megabits: divide by 8 for megabytes per second. Number base converter: Converts whole numbers of any size between decimal, hexadecimal, binary and octal. Understands 0x, 0b and 0o prefixes and phrases like 1010 binary to decimal, and shows the character for printable ASCII codes. It also does: site units, kitchen units.",
+  "aliases": ["skills/custom/con-unit-convert", "skills/custom/hom-unit-kitchen"],
+  "replaces": ["skills/custom/con-unit-convert", "skills/custom/hom-unit-kitchen"],
+  "phrases": [
+    "convert {n} km to miles",
+    "how many feet in {n} metres",
+    "download time for {size} at {speed}",
+    "{n} km me kitne miles hote hain",
+    "{n} acre ko hectare me badlo",
+    "{size} download hone me kitna time lagega",
+    "{n} किमी में कितने मील होते हैं",
+    "{n} एकड़ को हेक्टेयर में बदलो",
+    "{size} डाउनलोड होने में कितना समय लगेगा"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": [
+          "ops-unit-convert",
+          "ops-size-convert",
+          "ops-download-time",
+          "dev-base-convert",
+          "con-unit-convert",
+          "hom-unit-kitchen"
+        ]
+      },
+      "value": {
+        "description": "The value to look at."
+      },
+      "from": {
+        "description": "What it is now."
+      },
+      "to": {
+        "description": "What it should become."
+      },
+      "unit": {
+        "type": "string",
+        "description": "The unit."
+      },
+      "size": {
+        "description": "The size of the file."
+      },
+      "speed": {
+        "description": "The speed of the line."
+      },
+      "time": {
+        "type": "string",
+        "description": "A time, like 15:30."
+      },
+      "efficiency": {
+        "description": "How much of the speed you really get."
+      },
+      "base": {
+        "description": "The number base."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "5 km to miles"
+      },
+      "expect": {
+        "result": 3.106856
+      }
+    },
+    {
+      "input": {
+        "part": "hom-unit-kitchen",
+        "value": 2,
+        "from": "cup",
+        "to": "ml"
+      },
+      "expect": {
+        "result": 473.17647
+      }
+    },
+    {
+      "input": {
+        "part": "con-unit-convert",
+        "value": 3,
+        "from": "m3",
+        "to": "ft3"
+      },
+      "expect": {
+        "to": "ft3"
+      }
+    }
+  ]
 }

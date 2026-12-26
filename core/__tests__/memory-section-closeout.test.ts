@@ -17,34 +17,12 @@ import {
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
 describe("Memory page wiring", () => {
-  const page = read("src/components/friday/MemoryConsole.tsx");
-  const engine = read("src/lib/friday/self/memory-engine.ts");
-  const kernel = read("kernel/main.py");
-  const vectors = read("src/lib/friday/brain/vector-index.ts");
-
-  it("Teach writes the six-tier store and indexes with the canonical id", () => {
-    expect(page).toContain("teachDurable");
-    expect(page).toContain("reviseDurable");
-    expect(page).toContain("brain.remember");
-    expect(page).toContain("brain.recall");
-    expect(page).toContain("vectorIndex.add");
-    expect(page).toContain("Import JSON");
-    expect(page).toContain("Hygiene now");
-    expect(page).toContain("Compact now");
-    expect(page).toContain("Clear working");
-    expect(page).toContain("Update memory");
-    expect(page).toContain("memoryEngine.pin");
-    expect(page).toContain("memoryEngine.restore");
-    expect(page).toContain("unpinnedBrain.forEach");
-    expect(page).toContain("vectorIndex.refresh()");
-  });
-
-  it("search uses ranked durable lookup and live vector queryHits", () => {
-    expect(page).toContain("searchDurable");
-    expect(page).toContain("vectorIndex.search(memQuery)");
-    expect(vectors).toContain("const hits = await this.queryHits");
-    expect(engine).toContain("hygiene()");
-    expect(kernel).toContain('record_id=params.get("id")');
+  // What the page does with a record is pressed in memory-page.test.ts; here stands what lies behind it.
+  it("the kernel keeps the id a taught record is indexed with, and a search asks it live", () => {
+    expect(read("kernel/main.py")).toContain('record_id=params.get("id")');
+    expect(read("src/lib/friday/brain/vector-index.ts")).toContain(
+      "const hits = await this.queryHits",
+    );
   });
 });
 

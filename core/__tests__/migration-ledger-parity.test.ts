@@ -1,18 +1,14 @@
 /**
  * FRIDAY · migration ledger: one reading rule
  *
- * electron/data-migrations.cjs (boot) and installer/migration/index.ts (the typed runner the updater uses) read
- * the same ledger, database/migrations.json. The reading rule lives once, in the CommonJS module
- * (readLedger, settleLedger), and the typed runner calls it. This table feeds the same fixtures to both runners
- * and fails when their outcomes differ, so a damaged ledger is never "left as it is" by one and "restored from
- * the backup and run" by the other.
+ * electron/data-migrations.cjs reads and writes database/migrations.json. This table feeds it every damaged ledger we could
+ * think of: what can be recovered is recovered from the backup, and what cannot be read is left as it is.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { runMigrations, appliedMigrations, settleLedger } from "../../installer/migration";
 
 const require = createRequire(import.meta.url);
 const repo = path.resolve(__dirname, "../..");
@@ -23,12 +19,13 @@ const boot = require(path.join(repo, "electron/data-migrations.cjs")) as {
     root: string,
     options?: Record<string, unknown>,
   ) => { rows: { id: string }[]; source: "file" | "backup" | "none" } | null;
+  appliedMigrations: (root: string) => { id: string }[];
   settleLedger: (root: string, options?: Record<string, unknown>) => boolean;
 };
 
 const BOM = String.fromCharCode(0xfeff);
 const OLD = JSON.stringify([{ id: "0000-old", appliedAt: 1 }]);
-const NEW_ID = "0001-config-capabilities";
+const NEW_IDS = ["0001-config-capabilities", "0002-voiceprint-home"];
 
 type Fixture = {
   name: string;
@@ -39,20 +36,25 @@ type Fixture = {
 };
 
 const fixtures: Fixture[] = [
-  { name: "no ledger at all", main: null, bak: null, after: [NEW_ID] },
-  { name: "a good main file", main: OLD, bak: null, after: ["0000-old", NEW_ID] },
-  { name: "main is {} and the backup is good", main: "{}", bak: OLD, after: ["0000-old", NEW_ID] },
+  { name: "no ledger at all", main: null, bak: null, after: NEW_IDS },
+  { name: "a good main file", main: OLD, bak: null, after: ["0000-old", ...NEW_IDS] },
+  {
+    name: "main is {} and the backup is good",
+    main: "{}",
+    bak: OLD,
+    after: ["0000-old", ...NEW_IDS],
+  },
   {
     name: "main is null and the backup is good",
     main: "null",
     bak: OLD,
-    after: ["0000-old", NEW_ID],
+    after: ["0000-old", ...NEW_IDS],
   },
   {
     name: "main is a number and the backup is good",
     main: "7",
     bak: OLD,
-    after: ["0000-old", NEW_ID],
+    after: ["0000-old", ...NEW_IDS],
   },
   { name: "main is {} and there is no backup", main: "{}", bak: null, after: "left" },
   { name: "main is null and there is no backup", main: "null", bak: null, after: "left" },
@@ -60,7 +62,7 @@ const fixtures: Fixture[] = [
     name: "main is truncated and the backup is good",
     main: '[{"id":"0000-old","appliedAt":1',
     bak: OLD,
-    after: ["0000-old", NEW_ID],
+    after: ["0000-old", ...NEW_IDS],
   },
   {
     name: "main is truncated and there is no backup",
@@ -72,38 +74,43 @@ const fixtures: Fixture[] = [
     name: "main starts with a byte order mark",
     main: `${BOM}${OLD}`,
     bak: null,
-    after: ["0000-old", NEW_ID],
+    after: ["0000-old", ...NEW_IDS],
   },
   {
     name: "the backup starts with a byte order mark and main is damaged",
     main: "{not json",
     bak: `${BOM}${OLD}`,
-    after: ["0000-old", NEW_ID],
+    after: ["0000-old", ...NEW_IDS],
   },
   {
     name: "main is missing and the backup is good",
     main: null,
     bak: OLD,
-    after: ["0000-old", NEW_ID],
+    after: ["0000-old", ...NEW_IDS],
   },
   { name: "main is missing and the backup is damaged", main: null, bak: "[oops", after: "left" },
   { name: "main and backup are both damaged", main: "{not json", bak: "[oops", after: "left" },
   { name: "main and backup are both valid but not lists", main: "{}", bak: "{}", after: "left" },
-  { name: "main is empty and the backup is good", main: "", bak: OLD, after: ["0000-old", NEW_ID] },
+  {
+    name: "main is empty and the backup is good",
+    main: "",
+    bak: OLD,
+    after: ["0000-old", ...NEW_IDS],
+  },
   { name: "main is empty and there is no backup", main: "", bak: null, after: "left" },
   { name: "main is empty and the backup is empty", main: "", bak: "", after: "left" },
-  { name: "main holds a null row", main: "[null]", bak: null, after: [null, NEW_ID] },
+  { name: "main holds a null row", main: "[null]", bak: null, after: [null, ...NEW_IDS] },
   {
     name: "main holds rows without an id (a number and an empty object)",
     main: "[1,{}]",
     bak: null,
-    after: [null, null, NEW_ID],
+    after: [null, null, ...NEW_IDS],
   },
   {
     name: "main holds a good row, a null row and a bare number",
     main: `[{"id":"0000-old","appliedAt":1},null,5]`,
     bak: null,
-    after: ["0000-old", null, null, NEW_ID],
+    after: ["0000-old", null, null, ...NEW_IDS],
   },
   {
     name: "main cannot be replaced (a folder stands in its place) and the backup is good",
@@ -140,7 +147,8 @@ function outcome(root: string, fixture: Fixture) {
     try {
       const rows = JSON.parse(fs.readFileSync(file, "utf8"));
       const idOf = (row: { id?: string } | null) => row?.id ?? null;
-      if (Array.isArray(rows) && rows.some((row) => idOf(row) === NEW_ID)) ids = rows.map(idOf);
+      if (Array.isArray(rows) && rows.some((row) => NEW_IDS.includes(String(idOf(row)))))
+        ids = rows.map(idOf);
     } catch {
       /* damaged and left as it is */
     }
@@ -149,30 +157,18 @@ function outcome(root: string, fixture: Fixture) {
   return { ids, bak, expectedBak: fixture.bak };
 }
 
-describe("both ledger runners reach the same outcome on every damaged-ledger fixture", () => {
+describe("a run on every damaged ledger", () => {
   for (const fixture of fixtures) {
     it(`${fixture.name}`, () => {
-      const bootRoot = makeRoot(fixture);
-      const typedRoot = makeRoot(fixture);
-      const bootResult = boot.run(bootRoot, "3.0.0");
-      let typedThrew = false;
-      try {
-        runMigrations(typedRoot, "3.0.0");
-      } catch {
-        typedThrew = true;
-      }
-      expect(typedThrew).toBe(false);
-      const fromBoot = outcome(bootRoot, fixture);
-      const fromTyped = outcome(typedRoot, fixture);
-      expect(fromBoot.ids).toEqual(fixture.after);
-      expect(fromTyped.ids).toEqual(fixture.after);
-      // A backup is only ever replaced by a copy of a good ledger, never by a damaged one.
-      for (const result of [fromBoot, fromTyped]) {
-        if (fixture.after === "left") expect(result.bak).toBe(fixture.bak);
-      }
+      const root = makeRoot(fixture);
+      const result = boot.run(root, "3.0.0");
+      const after = outcome(root, fixture);
+      expect(after.ids).toEqual(fixture.after);
       if (fixture.after === "left") {
-        expect(bootResult.applied).toEqual([]);
-        expect(fs.existsSync(path.join(typedRoot, "config", "capabilities.json"))).toBe(false);
+        // A backup is only ever replaced by a copy of a good ledger, never by a damaged one.
+        expect(after.bak).toBe(fixture.bak);
+        // The step itself may have run (it is safe to repeat), but nothing is recorded over a file that cannot be read.
+        if (fixture.main !== "dir") expect(result.applied).toEqual([]);
       }
     });
   }
@@ -198,8 +194,7 @@ describe("readLedger is one rule for every caller", () => {
       if (source === "file" || source === "backup")
         expect(ledger?.rows.map((row) => row.id)).toEqual(["0000-old"]);
       if (source === "none") expect(ledger?.rows).toEqual([]);
-      // The typed side reports the same rows.
-      expect(appliedMigrations(root).map((row) => row.id)).toEqual(
+      expect(boot.appliedMigrations(root).map((row) => row.id)).toEqual(
         ledger ? ledger.rows.map((row) => row.id) : [],
       );
     });
@@ -212,12 +207,6 @@ describe("settleLedger restores a damaged main file from a good backup and never
     expect(boot.settleLedger(root)).toBe(true);
     expect(fs.readFileSync(boot.ledgerFile(root), "utf8")).toBe(OLD);
     expect(fs.readFileSync(`${boot.ledgerFile(root)}.bak`, "utf8")).toBe(OLD);
-  });
-
-  it("is the same function the typed runner exports", () => {
-    const root = makeRoot({ name: "x", main: "null", bak: OLD, after: [] });
-    expect(settleLedger(root)).toBe(true);
-    expect(fs.readFileSync(boot.ledgerFile(root), "utf8")).toBe(OLD);
   });
 
   it("leaves a readable or absent ledger alone", () => {
@@ -246,5 +235,12 @@ describe("settleLedger restores a damaged main file from a good backup and never
     expect(boot.settleLedger(root, { fsApi: locked })).toBe(false);
     expect(fs.readFileSync(boot.ledgerFile(root), "utf8")).toBe("{}");
     expect(fs.readFileSync(`${boot.ledgerFile(root)}.bak`, "utf8")).toBe(OLD);
+  });
+
+  it("a start with nothing left to run still repairs a damaged main file from its backup", () => {
+    const done = JSON.stringify(NEW_IDS.map((id) => ({ id, appliedAt: 1 })));
+    const root = makeRoot({ name: "x", main: "{}", bak: done, after: [] });
+    expect(boot.run(root, "1.0.0")).toEqual({ applied: [] });
+    expect(fs.readFileSync(boot.ledgerFile(root), "utf8")).toBe(done);
   });
 });

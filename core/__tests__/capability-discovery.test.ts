@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { collectModules, PIPELINE, TREE_MODULES } from "../registry";
-import { updatesModule } from "../../plugins/updates";
+import { CAPABILITY_FOLDERS } from "../capability-folders";
+import { TREES } from "../discovery";
+import { pluginModules } from "../../plugins";
 
 const require = createRequire(import.meta.url);
 const capabilities = require("../../electron/capabilities.cjs") as {
@@ -92,10 +94,16 @@ describe("module auto-registration", () => {
     expect(collectModules({ helper: () => 1, value: 42 })).toEqual([]);
   });
 
-  it("registers the plugins/updates segment the barrel already exports", () => {
-    expect(updatesModule.id).toBe("plugins/updates");
-    expect(typeof updatesModule.init).toBe("function");
-    expect(TREE_MODULES.some((mod) => mod.id === "plugins/updates")).toBe(true);
+  it("has one module for each folder of the contract, without a file in the folder", () => {
+    const wanted = Object.entries(TREES).flatMap(([tree, { segments }]) =>
+      [...segments, "manifests"].map((segment) => `${tree}/${segment}`),
+    );
+    expect(CAPABILITY_FOLDERS.map((mod) => mod.id)).toEqual(wanted);
+    expect(TREE_MODULES.map((mod) => mod.id).sort()).toEqual([...wanted].sort());
+    // An EXE of 1.3.5.7 looks for the list of each tree until the next build.
+    expect(pluginModules.map((mod) => mod.id)).toEqual(
+      wanted.filter((id) => id.startsWith("plugins/")),
+    );
     // Runtime download staging is <root>/updates. The ignore must stay anchored
     // there so this source folder can be committed.
     const ignore = fs.readFileSync(path.resolve(".gitignore"), "utf8").split("\n");

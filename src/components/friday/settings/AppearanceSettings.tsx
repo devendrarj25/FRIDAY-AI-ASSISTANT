@@ -1,5 +1,3 @@
-import { GpuControls } from "@/components/friday/settings/GpuControls";
-import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import {
   Check,
@@ -44,6 +42,7 @@ import { HudPanel, SegmentedControl, StatusPill, ToggleRow } from "@/components/
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { SelectField } from "@/components/friday/settings/fields";
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { SIDEBAR_PREF_EVENT } from "@/lib/friday/navigation";
@@ -125,7 +124,6 @@ function LivePreview() {
 }
 
 export function AppearanceSettings() {
-  const navigate = useNavigate();
   const prefs = usePreferences();
   const mode = resolveColorMode(prefs);
   const accent = resolveAccent(prefs);
@@ -153,9 +151,9 @@ export function AppearanceSettings() {
 
   return (
     <div className="space-y-4">
-      {/* Live preview: the real primitives under the real settings. */}
-      <HudPanel title="Appearance" hint="Changes apply immediately">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+      {/* Live preview: the real primitives beside the real settings. */}
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+        <HudPanel title="Appearance" hint="how it looks now">
           <div
             className="hud-tile rounded-surface p-3"
             aria-label="Preview of your current choices"
@@ -182,6 +180,8 @@ export function AppearanceSettings() {
             </div>
             <LivePreview />
           </div>
+        </HudPanel>
+        <HudPanel title="Theme" hint="Changes apply immediately">
           <Choice
             label="Color mode"
             value={mode}
@@ -189,64 +189,63 @@ export function AppearanceSettings() {
             onChange={(id) => persistColorMode(id)}
             icon={MODE_ICON[mode] ?? Moon}
           />
-        </div>
-      </HudPanel>
+          <p className="mt-2 text-note text-muted-foreground">
+            Dark and Daylight are surfaces. Match system follows Windows light / dark and still uses
+            the accent below.
+          </p>
 
-      <HudPanel title="Theme">
-        <p className="text-note text-muted-foreground">
-          Dark and Daylight are surfaces. Match system follows Windows light / dark and still uses
-          the accent below.
-        </p>
-
-        <p className="label-xs mt-4 text-muted-foreground">Accent color</p>
-        <div className="mt-2 flex flex-wrap gap-3">
-          {ACCENTS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-label={item.label}
-              aria-pressed={accent === item.id}
-              onClick={() => persistAccent(item.id)}
-              className="friday-btn flex flex-col items-center gap-1 rounded-surface p-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <span
-                className={cn(
-                  "size-6 rounded-full border transition-transform hover:scale-110",
-                  accent === item.id ? "border-foreground ring-2 ring-primary/70" : "border-border",
-                  ACCENT_SWATCH[item.id],
-                )}
-              />
-              <span className="text-meta-sm text-muted-foreground">{item.label}</span>
-            </button>
-          ))}
-        </div>
-
-        <p className="label-xs mt-4 text-muted-foreground">Color combinations</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {COLOR_COMBOS.map((combo) => (
-            <Button
-              key={combo.id}
-              size="sm"
-              variant={comboId === combo.id ? "default" : "outline"}
-              aria-pressed={comboId === combo.id}
-              onClick={() => persistColorCombo(combo)}
-              className="gap-2"
-            >
-              <span
-                className={cn(
-                  "flex size-4 overflow-hidden rounded-full border border-border",
-                  combo.mode === "daylight" && "theme-daylight",
-                  accentClassFor(combo.accent),
-                )}
+          <p className="label-xs mt-4 text-muted-foreground">Accent color</p>
+          <div className="mt-2 flex flex-wrap gap-3">
+            {ACCENTS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-label={item.label}
+                aria-pressed={accent === item.id}
+                onClick={() => persistAccent(item.id)}
+                className="friday-btn flex flex-col items-center gap-1 rounded-surface p-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <span className="w-1/2 bg-background" />
-                <span className="w-1/2 bg-primary" />
-              </span>
-              {combo.label}
-            </Button>
-          ))}
-        </div>
-      </HudPanel>
+                <span
+                  className={cn(
+                    "size-6 rounded-full border transition-transform hover:scale-110",
+                    accent === item.id
+                      ? "border-foreground ring-2 ring-primary/70"
+                      : "border-border",
+                    ACCENT_SWATCH[item.id],
+                  )}
+                />
+                <span className="text-meta-sm text-muted-foreground">{item.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <p className="label-xs mt-4 text-muted-foreground">Color combinations</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {COLOR_COMBOS.map((combo) => (
+              <Button
+                key={combo.id}
+                size="sm"
+                variant={comboId === combo.id ? "default" : "outline"}
+                aria-pressed={comboId === combo.id}
+                onClick={() => persistColorCombo(combo)}
+                className="gap-2"
+              >
+                <span
+                  className={cn(
+                    "flex size-4 overflow-hidden rounded-full border border-border",
+                    combo.mode === "daylight" && "theme-daylight",
+                    accentClassFor(combo.accent),
+                  )}
+                >
+                  <span className="w-1/2 bg-background" />
+                  <span className="w-1/2 bg-primary" />
+                </span>
+                {combo.label}
+              </Button>
+            ))}
+          </div>
+        </HudPanel>
+      </div>
 
       <HudPanel title="Look">
         <div className="grid gap-4 lg:grid-cols-2">
@@ -308,7 +307,6 @@ export function AppearanceSettings() {
             on={isOn("circuit")}
             onToggle={() => flip("circuit")}
           />
-          <GpuControls />
           <label className="block">
             <span className="label-xs text-muted-foreground">Graphic intensity</span>
             <Slider
@@ -356,21 +354,6 @@ export function AppearanceSettings() {
         </div>
       </HudPanel>
 
-      <HudPanel title="Fonts and text" hint="now in their own section">
-        <p className="text-note text-muted-foreground">
-          Fonts, text size, spacing, weight, chat text size, chat bubbles and the contrast setting
-          for text have their own section in Settings.
-        </p>
-        <Button
-          size="sm"
-          variant="outline"
-          className="mt-3"
-          onClick={() => navigate({ to: "/settings", search: { section: "text" } as never })}
-        >
-          Open Fonts &amp; Text
-        </Button>
-      </HudPanel>
-
       <HudPanel title="Text and layout">
         <div className="grid gap-3 sm:grid-cols-2">
           <SelectField
@@ -403,6 +386,17 @@ export function AppearanceSettings() {
             accessible label and the tooltip.
           </p>
         </div>
+        <SettingLinks
+          lead="In their own place:"
+          items={[
+            { label: "Fonts, text size and contrast", section: "text" },
+            {
+              label: "Graphics acceleration and Compute",
+              section: "performance",
+              setting: "Graphics acceleration",
+            },
+          ]}
+        />
       </HudPanel>
 
       <div className="flex flex-wrap items-center gap-2">

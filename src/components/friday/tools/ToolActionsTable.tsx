@@ -188,7 +188,7 @@ export function ToolActionsTable({
                 key="n"
                 data-tool-action={a.name}
                 className={cn(
-                  "flex max-w-[24rem] flex-col gap-1 whitespace-normal rounded-ctl",
+                  "flex max-w-[18.5rem] flex-col gap-1 whitespace-normal rounded-ctl",
                   highlight === a.name && "bg-primary/10 px-2 py-1 ring-1 ring-primary/40",
                 )}
               >

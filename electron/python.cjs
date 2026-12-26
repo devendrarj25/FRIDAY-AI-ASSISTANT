@@ -1,5 +1,10 @@
 /** Resolve the same usable Python interpreter for kernel, Doctor and installer.
  *
+ * The places, their order and the question asked are electron/python-places.cjs, the one list the scripts read too.
+ * The answer says what it is: `managed` (an environment or a Python of FRIDAY's own; only there pip may install) and
+ * `ready` (the service's core packages are in it). A Python of the PC is taken only when it is ready, so the service is
+ * never started on one that lacks its packages, and it is never written to.
+ *
  * Version policy is shared with scripts/python-runtime.cjs via
  * config/toolchain-versions.json: the minimum is a FLOOR, so any newer stable
  * CPython that is already installed is detected and reused (never rejected).
@@ -9,6 +14,7 @@ const path = require("path");
 const { execFile } = require("child_process");
 const { killProcessTree } = require("./app-lifecycle.cjs");
 const paths = require("./friday-paths.cjs");
+const places = require("./python-places.cjs");
 const resourcePaths = require("./resource-paths.cjs");
 
 const WIN = process.platform === "win32";
@@ -189,12 +195,18 @@ const venvIn = (dir) => venvPython(dir);
  * Primary is <root>/runtime/.venv (what setup/CMD actually creates). Legacy
  * is <root>/.venv (source checkout / older installs). Does not probe version
  * and does not consult PATH — resolvePython() still does that for the kernel.
+ * One whose pyvenv.cfg names a base Python that is not there counts as missing.
  */
 function resolveManagedPython(fridayRoot, options = {}) {
   const existsSync = options.existsSync || fs.existsSync;
+  // An environment whose base Python is gone (removed, or a folder that moved) still has its python.exe: it is not one.
   const present = (file) => {
     try {
-      return Boolean(file) && existsSync(file);
+      return (
+        Boolean(file) &&
+        existsSync(file) &&
+        places.environmentStands(path.dirname(path.dirname(file)))
+      );
     } catch {
       return false;
     }
@@ -241,9 +253,8 @@ function bundledEmbedCandidate() {
     const layout = require("./runtime-layout.cjs");
     const roots = [];
     if (paths.hasRoot()) roots.push(paths.dir("runtime"));
-    if (process.env.FRIDAY_RUNTIME) roots.push(process.env.FRIDAY_RUNTIME);
     const file = layout.findToolFile("python-embed", roots);
-    return file ? { exe: file, prefix: [] } : null;
+    return file ? { exe: file, prefix: [], managed: true } : null;
   } catch {
     return null;
   }
@@ -266,7 +277,6 @@ function materialiseBundledRuntime() {
   const bundled = require("./bundled-runtime.cjs");
   const runtimeRoots = [];
   if (paths.hasRoot()) runtimeRoots.push(paths.dir("runtime"));
-  if (process.env.FRIDAY_RUNTIME) runtimeRoots.push(process.env.FRIDAY_RUNTIME);
   if (!runtimeRoots.length) return null;
   const resourcesRoots = layout.resourceRoots({
     resourcesPath: process.resourcesPath,
@@ -282,49 +292,60 @@ function materialiseBundledRuntime() {
   });
 }
 
+/** FRIDAY_PYTHON without the quotes a Windows variable is often written with; "" when unset. */
+const namedPython = (env = process.env) =>
+  String(env.FRIDAY_PYTHON || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+
+/**
+ * The interpreter FRIDAY's helpers run on, without starting one: the one named by FRIDAY_PYTHON while it exists, the
+ * environment of the FRIDAY folder, then the checkout's (development). "" when there is none: a Python of the PC lacks her
+ * packages, so it never stands in. `root` undefined = the chosen folder.
+ */
+function helperPython({ root, env = process.env, existsSync = fs.existsSync } = {}) {
+  const named = namedPython(env);
+  if (named && existsSync(named)) return named;
+  const chosen = root !== undefined ? root : paths.hasRoot() ? paths.root() : "";
+  return (
+    (chosen && resolveManagedPython(chosen, { existsSync }).exe) ||
+    resolveManagedPython(path.join(__dirname, ".."), { existsSync }).exe ||
+    ""
+  );
+}
+
 function candidates(projectRoot = null) {
   // Readiness must not scan the registry, the py launcher, or extract a
   // bundled runtime. Those calls are synchronous and held the packaged
   // process until the parent killed it. The parent passes --friday-python.
+  const named = namedPython();
   if (process.env.FRIDAY_READINESS === "1") {
-    const listed = [];
-    if (process.env.FRIDAY_PYTHON) listed.push({ exe: process.env.FRIDAY_PYTHON, prefix: [] });
-    if (paths.hasRoot()) listed.push({ exe: venvIn(paths.dir("runtime")), prefix: [] });
-    if (process.env.FRIDAY_WORKSPACE_ROOT) {
-      listed.push({
-        exe: venvIn(path.join(process.env.FRIDAY_WORKSPACE_ROOT, "runtime")),
-        prefix: [],
-      });
-    }
-    return listed;
+    return [
+      named ? { exe: named, prefix: [], managed: true } : null,
+      ...places
+        .environmentPlaces({
+          root: paths.hasRoot() ? paths.root() : "",
+          workspaceRoot: process.env.FRIDAY_WORKSPACE_ROOT,
+        })
+        .map((row) => ({ exe: venvIn(row.parent), prefix: [], managed: true })),
+    ].filter(Boolean);
   }
   // A FRIDAY-managed environment inside the selected folder always wins, so a
   // moved or re-selected FRIDAY home brings its own runtime with it.
-  const workspaceVenv = paths.hasRoot() ? venvIn(paths.dir("runtime")) : null;
-  const workspaceEnv = process.env.FRIDAY_WORKSPACE_ROOT
-    ? venvIn(path.join(process.env.FRIDAY_WORKSPACE_ROOT, "runtime"))
-    : null;
-  const installDir =
-    process.env.FRIDAY_INSTALL_DIR ||
-    (process.resourcesPath ? path.dirname(path.dirname(process.resourcesPath)) : null);
-  const appRoot = path.join(__dirname, "..");
   return [
-    workspaceVenv ? { exe: workspaceVenv, prefix: [] } : null,
-    workspaceEnv ? { exe: workspaceEnv, prefix: [] } : null,
-    installDir ? { exe: venvIn(path.join(installDir, "runtime")), prefix: [] } : null,
-    projectRoot ? { exe: venvIn(projectRoot), prefix: [] } : null,
-    // The checkout / unpacked app itself — the environment `npm run
-    // setup:python` really creates.
-    { exe: venvIn(appRoot), prefix: [] },
-    WIN
-      ? {
-          // prettier-ignore
-          exe: path.join(path.dirname(process.execPath), "runtime", ".venv", "Scripts", "python.exe"),
-          prefix: [],
-        }
-      : null,
-
-    process.env.FRIDAY_PYTHON ? { exe: process.env.FRIDAY_PYTHON, prefix: [] } : null,
+    ...places
+      .environmentPlaces({
+        root: paths.hasRoot() ? paths.root() : "",
+        workspaceRoot: process.env.FRIDAY_WORKSPACE_ROOT,
+        installDir: process.resourcesPath ? path.dirname(path.dirname(process.resourcesPath)) : "",
+        programDir: WIN ? path.dirname(process.execPath) : "",
+        checkout: projectRoot || "",
+        // The checkout / unpacked app itself — the environment `npm run
+        // setup:python` really creates.
+        app: path.join(__dirname, ".."),
+      })
+      .map((row) => ({ exe: venvIn(row.parent), prefix: [], managed: true })),
+    named ? { exe: named, prefix: [], managed: true } : null,
     bundledEmbedCandidate(),
 
     WIN ? { exe: "py", prefix: ["-3"] } : null,
@@ -386,22 +407,21 @@ function probe(candidate) {
     };
     const child = execFile(
       candidate.exe,
-      [
-        ...candidate.prefix,
-        "-c",
-        "import sys;print(sys.executable);print('.'.join(map(str,sys.version_info[:3])))",
-      ],
-      { timeout: 8000, windowsHide: true },
+      [...candidate.prefix, "-c", places.PROBE_CODE],
+      { timeout: 8000, windowsHide: true, env: places.isolatedPythonEnv() },
       (error, stdout) => {
-        if (error || !stdout) return finish(null);
-        const [executable, version = ""] = stdout.trim().split(/\r?\n/);
-        if (!executable || !isSupported(version.trim()) || isAboveFit(version.trim()))
-          return finish(null);
+        const said = error ? null : places.readProbe(stdout);
+        if (!said || !isSupported(said.version) || isAboveFit(said.version)) return finish(null);
+        // A 32-bit or ARM64 Python starts too, but no package of FRIDAY's exists for it.
+        if (!places.platformFits(said.platform)) return finish(null);
         finish({
           exe: candidate.exe,
           prefix: candidate.prefix,
-          executable,
-          version: version.trim(),
+          executable: said.executable,
+          version: said.version,
+          managed: candidate.managed === true,
+          ready: said.missing.length === 0,
+          missing: said.missing,
         });
       },
     );
@@ -428,7 +448,6 @@ function cacheKey(projectRoot) {
     projectRoot || "",
     process.env.FRIDAY_PYTHON || "",
     process.env.FRIDAY_WORKSPACE_ROOT || "",
-    process.env.FRIDAY_INSTALL_DIR || "",
   ].join("|");
 }
 
@@ -452,7 +471,7 @@ async function resolvePython(projectRoot = null, force = false) {
     cachedKey = key;
     for (const candidate of candidates(projectRoot)) {
       const found = await probe(candidate);
-      if (found) {
+      if (found?.ready) {
         cached = found;
         return found;
       }
@@ -470,11 +489,55 @@ async function resolvePython(projectRoot = null, force = false) {
   return run;
 }
 
+/** The folders whose environments were looked at in this run (repairMovedRoot): once per folder and start. */
+const lookedAt = new Set();
+
+/**
+ * The FRIDAY folder was renamed, moved or copied: every environment whose base Python came along gets the new path before
+ * the first interpreter is asked (python-places.cjs repairEnvironments; proven by a real start, else put back). Nothing is
+ * downloaded, and nothing happens in a folder that did not move.
+ */
+async function repairMovedRoot() {
+  if (!paths.hasRoot() || lookedAt.has(paths.root())) return;
+  lookedAt.add(paths.root());
+  const done = await places
+    .repairEnvironments(paths.root(), {
+      log: (line) => console.log(`[FRIDAY] ${line}`),
+      prove: async (exe) => Boolean(await startsAt(exe)),
+    })
+    .catch(() => []);
+  for (const row of done)
+    if (row.state === "failed")
+      console.warn(`[FRIDAY] the Python path in ${row.envDir} was not repaired: ${row.reason}`);
+}
+
+/** Whether an interpreter starts and answers (its packages are not asked). */
+function startsAt(exe) {
+  return new Promise((resolve) => {
+    execFile(
+      exe,
+      ["-c", places.PROBE_CODE],
+      { timeout: 20_000, windowsHide: true, env: places.isolatedPythonEnv() },
+      (error, stdout) => resolve(!error && places.readProbe(stdout)),
+    );
+  });
+}
+
 /** The sequential probe of every candidate for one cache key (see resolvePython). */
 async function probeInterpreters(projectRoot, key) {
   cached = null;
   cachedKey = key;
   let staged = false;
+  // FRIDAY's own environment that starts but lacks its packages (an install that was cut): the best one is the answer when
+  // no whole one is found, so that it is filled again (kernel-deps.cjs ensureCoreImportable) instead of being passed over.
+  let unfilled = null;
+  const take = (found) => {
+    if (!found) return null;
+    if (found.ready) return (cached = found);
+    if (found.managed) unfilled ||= found;
+    return null;
+  };
+  await repairMovedRoot();
   for (const candidate of candidates(projectRoot)) {
     // Sequential by design: explicit configuration and the project venv win.
     // The bundled embed is extracted once, before py or the system interpreter.
@@ -487,27 +550,21 @@ async function probeInterpreters(projectRoot, key) {
       }
       const embed = bundledEmbedCandidate();
       if (embed) {
-        const landed = await probe(embed);
-        if (landed) {
-          cached = landed;
-          return landed;
-        }
+        const landed = take(await probe(embed));
+        if (landed) return landed;
       }
+      // A Python of the PC never stands in for an environment of FRIDAY's that only has to be filled.
+      if (unfilled) return (cached = unfilled);
     }
-    const found = await probe(candidate);
-    if (found) {
-      cached = found;
-      return found;
-    }
+    const found = take(await probe(candidate));
+    if (found) return found;
   }
+  if (unfilled) return (cached = unfilled);
   // Registry interpreters are last, so a working venv never waits on reg.exe during startup.
   if (WIN) {
     for (const exe of await windowsInstalledPythons()) {
-      const found = await probe({ exe, prefix: [] });
-      if (found) {
-        cached = found;
-        return found;
-      }
+      const found = take(await probe({ exe, prefix: [] }));
+      if (found) return found;
     }
   }
   return null;
@@ -518,6 +575,7 @@ function invalidatePython() {
   cached = null;
   cachedKey = "";
   inflight.clear();
+  lookedAt.clear();
 }
 
 module.exports = {
@@ -535,6 +593,8 @@ module.exports = {
   venvPython,
   runtimeVenvPython,
   resolveManagedPython,
+  helperPython,
+  namedPython,
   isWindowsStoreAlias,
   skipUnusableInterpreter,
 };

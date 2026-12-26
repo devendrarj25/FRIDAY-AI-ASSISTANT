@@ -1,12 +1,9 @@
 /**
  * The to-do list: one store (personal desk) behind the chat commands
- * ("todo: ...", "remind me to ...") and the To-do panel on the Tasks page.
+ * ("todo: ...", "remind me to ...") and the To-do tab of the Tasks page
+ * (its controls are pressed in tasks-page.test.ts).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
-const root = path.resolve(import.meta.dirname, "../..");
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -83,30 +80,5 @@ describe("to-do store", () => {
     expect(parseTaskTitle("todo renew the licence").title).toBe("renew the licence");
     expect(parseTaskTitle("remind me to call mom").title).toBe("call mom");
     expect(parseTaskTitle("remind me to call mom tomorrow at 6 pm").title).toBe("call mom");
-  });
-});
-
-describe("to-do panel", () => {
-  const panel = readFileSync(path.join(root, "src/components/friday/TodoPanel.tsx"), "utf8");
-  const page = readFileSync(path.join(root, "src/routes/tasks.tsx"), "utf8");
-
-  it("sits on the Tasks page and reads the live store", () => {
-    expect(page).toContain('import { TodoPanel } from "@/components/friday/TodoPanel"');
-    expect(page).toContain("<TodoPanel />");
-    expect(panel).toContain("useSyncExternalStore");
-    expect(panel).toContain("personalDesk.subscribe");
-  });
-
-  it("wires every control to a real handler and shows an empty state", () => {
-    for (const call of [
-      "personalDesk.add(",
-      "personalDesk.toggle(",
-      "personalDesk.remove(",
-      "personalDesk.clearDone(",
-    ]) {
-      expect(panel).toContain(call);
-    }
-    expect(panel).toContain("Nothing to do yet");
-    expect(panel).toContain("aria-label");
   });
 });

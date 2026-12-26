@@ -19,6 +19,7 @@ import {
 } from "../../src/lib/friday/voice-engine/text-normalizer";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
 import { bestOfMs } from "./helpers/wall-clock";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 type Case = {
   kind: "prep" | "full";
@@ -530,9 +531,7 @@ describe("Speech Prep setting", () => {
   });
 
   it("has a switch in Settings, Voice and is in the flow registry", () => {
-    expect(read("src/components/friday/settings/VoiceSettings.tsx")).toContain(
-      "prefs.voice.speechPrep !== false",
-    );
+    expect(voiceSettingsSource()).toContain("prefs.voice.speechPrep !== false");
     expect(read("src/lib/friday/flow-registry.gen.ts")).toContain('"voice.speechPrep"');
   });
 });

@@ -1,6 +1,6 @@
 /**
  * The state the Models page shares between its blocks: everything from
- * `useModels` and the model registry, the open tab and accordions, and the
+ * `useModels` and the model registry, the open tab and sub-tab, and the
  * numbers derived from them. One provider mounts it once, and each block
  * reads only what it shows through `useModelsPage()`. The catalogue lists
  * keep their own search and filters per list (catalog-scope.tsx).
@@ -11,6 +11,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -24,17 +25,13 @@ import {
   ROUTE_STRATEGY_LABELS,
 } from "@/lib/friday/model-registry";
 import {
-  blockById,
   homeOfBlock,
   initialSection,
   isModelSection,
-  isBlockOpen,
   knowledgeLine,
-  readSavedOpen,
   readSavedSection,
-  writeSavedOpen,
+  viewOfLink,
   writeSavedSection,
-  type ModelBlock,
   type ModelSection,
   type ModelsLink,
   type ModelsSummaryInput,
@@ -42,6 +39,7 @@ import {
 import { isJobActive, jobName, models as engine } from "@/lib/friday/models-engine";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import { catalogPool, isVoiceStackModel } from "@/lib/friday/models-local";
+import { activityPopover } from "@/lib/friday/models-strip";
 import { useModels } from "@/lib/friday/use-models";
 import { VOICE_IDS } from "./local/voice-ids";
 
@@ -63,60 +61,80 @@ function browserStorage(): Storage | null {
   }
 }
 
-function useModelsPageState(rawLink: ModelsLink | undefined) {
+/** How long a new sub-tab takes to mount, and then to lay out its rows, before its block is brought into view. */
+const SETTLE_MS = [60, 500];
+
+/** Brings a block into view without pushing the tab rows off the screen, and puts the keyboard on it. */
+function revealBlock(id: string, focus: boolean) {
+  const el = document.getElementById(`models-block-${id}`);
+  if (!el) return;
+  el.scrollIntoView?.({ block: "nearest" });
+  if (!focus) return;
+  if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
+  el.focus({ preventScroll: true });
+}
+
+function useModelsPageState(
+  rawLink: ModelsLink | undefined,
+  onGo: ((to: ModelsLink) => void) | undefined,
+) {
   // Whatever the route hands over is checked again: a section that is not one of the tabs, or a
   // block that does not exist, never reaches the page state.
-  const link: ModelsLink | undefined = rawLink && {
-    section: isModelSection(rawLink.section) ? rawLink.section : undefined,
-    open: rawLink.open && homeOfBlock(rawLink.open) ? rawLink.open : undefined,
+  const link: ModelsLink = {
+    section: isModelSection(rawLink?.section) ? rawLink.section : undefined,
+    view: rawLink?.view,
+    open: rawLink?.open && homeOfBlock(rawLink.open) ? rawLink.open : undefined,
   };
   const state = useModels();
   const registry = useModelRegistry();
-  const [section, setSectionState] = useState<ModelSection>(() => {
+  // The place an address without a section opens, and the whole place where the page has no address (a test).
+  const [own, setOwn] = useState<ModelsLink>(() => {
     const noLocal = !modelCatalog.some((m) => m.kind === "local" && state.installed[m.id]);
     const noCloud = !providers.some((p) => p.kind === "cloud" && state.providerState[p.id]?.apiKey);
-    return initialSection({
-      ...(link ? { link } : {}),
-      saved: readSavedSection(browserStorage()),
-      firstRun: noLocal && noCloud,
-    });
+    return {
+      section: initialSection({
+        saved: readSavedSection(browserStorage()),
+        firstRun: noLocal && noCloud,
+      }),
+    };
   });
-  const setSection = (next: ModelSection) => {
-    setSectionState(next);
-    writeSavedSection(browserStorage(), next);
+  const place = link.section ? link : own;
+  const section = place.section!;
+  const view = viewOfLink(section, place);
+  // Only the newest press brings its block into view, and none does after the page is left.
+  const reveals = useRef<number[]>([]);
+  const stopReveals = () => {
+    reveals.current.forEach((timer) => window.clearTimeout(timer));
+    reveals.current = [];
   };
-  const [savedOpen, setSavedOpen] = useState<Record<string, boolean>>(() =>
-    readSavedOpen(browserStorage()),
-  );
-  const setBlockOpen = (id: string, open: boolean) =>
-    setSavedOpen((prev) => {
-      const next = { ...prev, [id]: open };
-      writeSavedOpen(browserStorage(), next);
-      return next;
-    });
-
-  // A deep link (/models?section=local&open=get) picks the tab and opens the accordion it names. The
-  // link is applied once per link, while rendering, so no effect has to set state after the first paint.
-  const linkKey = `${link?.section ?? ""}|${link?.open ?? ""}`;
-  const [appliedLink, setAppliedLink] = useState("");
-  if (link && linkKey !== "|" && appliedLink !== linkKey) {
-    setAppliedLink(linkKey);
-    if (link.section && link.section !== section) setSectionState(link.section);
-    const target = link.open;
-    const block = target ? blockById(target) : undefined;
-    if (target && (!block || block.zone === "manage")) {
-      setSavedOpen((prev) => ({ ...prev, [target]: true }));
-    }
-  }
-  const scrollTarget = link?.open;
+  useEffect(() => stopReveals, []);
+  const go = (to: ModelsLink) => {
+    stopReveals();
+    if (to.section) writeSavedSection(browserStorage(), to.section);
+    if (onGo) onGo(to);
+    else setOwn(to);
+  };
+  const setSection = (next: ModelSection) => go({ section: next });
+  const setView = (next: string) => go({ section, view: next });
+  /** Opens the tab and sub-tab that own a block and brings it into view, also when they are open already. */
+  const openBlock = (id: string) => {
+    const home = homeOfBlock(id);
+    if (home && home !== "page") go({ section: home, open: id });
+    reveals.current = SETTLE_MS.map((ms, turn) =>
+      window.setTimeout(() => revealBlock(id, turn === 0), ms),
+    );
+  };
+  // A link into the page (/models?section=local&open=get) brings its block into view; `activity` is the popover.
+  const linked = link.open;
   useEffect(() => {
-    if (!scrollTarget) return;
-    // Scrolled twice: once when the tab has mounted, and again after its rows have laid out and moved the block.
-    const scroll = () =>
-      document.getElementById(`models-block-${scrollTarget}`)?.scrollIntoView({ block: "start" });
-    const timers = [window.setTimeout(scroll, 60), window.setTimeout(scroll, 500)];
+    if (!linked) return;
+    if (linked === "activity") {
+      activityPopover.set(true);
+      return;
+    }
+    const timers = SETTLE_MS.map((ms) => window.setTimeout(() => revealBlock(linked, false), ms));
     return () => timers.forEach((timer) => window.clearTimeout(timer));
-  }, [scrollTarget, linkKey]);
+  }, [linked]);
 
   const [routeDraft, setRouteDraft] = useState("");
   const [routePreview, setRoutePreview] = useState("No dry run yet.");
@@ -257,11 +275,9 @@ function useModelsPageState(rawLink: ModelsLink | undefined) {
     registry,
     section,
     setSection,
-    /** Manage accordions: a saved choice wins, then the block's own first-open rule. */
-    isBlockOpen: (block: ModelBlock) => isBlockOpen(block, savedOpen, summary),
-    /** The activity log and any other page-level disclosure: closed until opened. */
-    isOpenById: (id: string) => savedOpen[id] === true,
-    setBlockOpen,
+    view,
+    setView,
+    openBlock,
     summary,
     routeDraft,
     setRouteDraft,
@@ -291,12 +307,15 @@ const ModelsPageContext = createContext<ModelsPageValue | null>(null);
 export function ModelsPageProvider({
   children,
   link,
+  onGo,
 }: {
   children: ReactNode;
-  /** The validated /models search: the tab and the block a deep link names. */
+  /** The validated /models search: the tab, the sub-tab and the block it names. */
   link?: ModelsLink;
+  /** Puts a place in the address, so Back returns to the one before. */
+  onGo?: (to: ModelsLink) => void;
 }) {
-  const value = useModelsPageState(link);
+  const value = useModelsPageState(link, onGo);
   return createElement(ModelsPageContext.Provider, { value }, children);
 }
 

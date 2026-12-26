@@ -15,6 +15,7 @@ import {
   newSessionId,
   trimSessions,
   upsertSession,
+  withStored,
   wouldDrop,
   type Session,
 } from "./chat-history";
@@ -30,6 +31,8 @@ export type ChatHistoryDeps = {
     getMessages: () => Message[];
     clear: () => void;
     load: (messages: Message[]) => boolean;
+    /** A saved chat was deleted: it leaves the other places that hold a copy of it. */
+    forget?: (messages: Message[]) => void;
   };
 };
 
@@ -108,6 +111,12 @@ export function createChatHistory(deps: ChatHistoryDeps) {
     getView: () => view,
     /** Autosave, called when the open thread changes and no reply is running. */
     autosave: save,
+    /** What the FRIDAY folder holds, once it has been read (nothing is written for it). */
+    takeStored(stored: Session[] | null) {
+      if (!Array.isArray(stored)) return;
+      const sessions = withStored(view.sessions, stored);
+      if (JSON.stringify(sessions) !== JSON.stringify(view.sessions)) set({ sessions });
+    },
     saveNow() {
       if (save()) set({ notice: deps.brain.getMessages().length ? "Chat saved." : null });
     },
@@ -163,6 +172,7 @@ export function createChatHistory(deps: ChatHistoryDeps) {
       if (!target) return false;
       if (!deps.confirm(`Delete the saved chat "${target.title}"?`)) return false;
       storeSessions(view.sessions.filter((s) => s.id !== id));
+      deps.brain.forget?.(target.messages);
       if (view.currentId === id) {
         const open = deps.brain.getMessages();
         quietAfter = open.length ? open[open.length - 1]!.id : null;

@@ -136,7 +136,9 @@ describe("awaitSttWarm (renderer)", () => {
     });
     expect(out.ready).toBe(false);
     expect(out.reason).toMatch(/still starting after 60 s \(model\)/);
-    expect(out.reason).toContain("Install Manager");
+    // Where the speech model is seen and repaired.
+    expect(out.reason).toContain("Models > Voice");
+    expect(out.reason).toContain("Fix voice");
     expect(out.loading).toBeUndefined();
   });
 

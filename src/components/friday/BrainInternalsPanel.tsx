@@ -1,11 +1,12 @@
 /**
  * Brain internals, read straight from the live stores: what the forges drafted for a missing ability, how many
  * modules and tools the last route scored, the source-health result, the dev baseline, the last turn's durable
- * mark, and a read-only look at FRIDAY's own source folder. Two small tools sit here as well: "which skill would
- * take this request" and the source browser. Nothing here changes anything.
+ * mark. A small tool sits here as well: "which skill would take this request". Nothing here changes anything.
+ * (Her own source is read under Health, in self/SourceBrowser.tsx.)
  */
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HudPanel, StatusPill } from "@/components/friday/ui";
@@ -20,11 +21,7 @@ import { routeSkill, type SkillRun } from "@/lib/friday/brain/skill-router";
 import { lastToolScoredCount } from "@/lib/friday/brain/tool-router";
 import { recentWorkflowGapDrafts, workflowForgeAvailable } from "@/lib/friday/brain/workflow-forge";
 import { devBaseline } from "@/lib/friday/self/dev-pipeline";
-import { listSource } from "@/lib/friday/self/maintenance-bridge";
 import { useBrain } from "@/lib/friday/use-brain";
-
-type Entry = { name: string; path: string; kind: "dir" | "file" };
-type Listing = { ok: true; path: string; entries: Entry[] } | { ok: false; error: string };
 
 const when = (at: number) => (at ? new Date(at).toLocaleTimeString() : "never");
 
@@ -33,7 +30,6 @@ export function BrainInternalsPanel() {
   const [tick, setTick] = useState(0);
   const [request, setRequest] = useState("");
   const [skill, setSkill] = useState<SkillRun | null | "none">(null);
-  const [listing, setListing] = useState<Listing | null>(null);
   void tick;
 
   const forges = [
@@ -52,17 +48,27 @@ export function BrainInternalsPanel() {
   const ask = async () => {
     const text = request.trim();
     if (!text) return;
-    setSkill((await routeSkill(text)) ?? "none");
+    try {
+      setSkill((await routeSkill(text)) ?? "none");
+    } catch (failure) {
+      setSkill(null);
+      toast.error(failure instanceof Error ? failure.message : String(failure));
+    }
   };
-
-  const browse = async (relative = "") => setListing((await listSource(relative)) as Listing);
 
   return (
     <HudPanel
       title="Brain internals"
       hint="live, read only"
       actions={
-        <Button size="sm" variant="ghost" onClick={() => setTick((n) => n + 1)}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            setTick((n) => n + 1);
+            toast.message("Read again from the live stores.");
+          }}
+        >
           <RefreshCw className="size-3.5" /> Refresh
         </Button>
       }
@@ -135,7 +141,13 @@ export function BrainInternalsPanel() {
               className="h-8 font-mono text-xs"
               aria-label="Request to route"
             />
-            <Button size="sm" variant="outline" disabled={!request.trim()} onClick={() => ask()}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!request.trim()}
+              title={request.trim() ? undefined : "Type a request first"}
+              onClick={() => ask()}
+            >
               Route
             </Button>
           </div>
@@ -145,45 +157,6 @@ export function BrainInternalsPanel() {
             <p className="text-meta-sm">
               <span className="text-primary">{skill.name}</span> · {skill.detail}
             </p>
-          ) : null}
-        </div>
-
-        <div className="grid gap-1">
-          <div className="flex items-center gap-2">
-            <p className="label-xs text-primary/70">My own source</p>
-            <Button size="sm" variant="outline" onClick={() => browse("")}>
-              Browse
-            </Button>
-          </div>
-          {listing && !listing.ok ? (
-            <p className="text-meta-sm text-muted-foreground">{listing.error}</p>
-          ) : listing ? (
-            <ul className="flex max-h-40 flex-wrap gap-1 overflow-y-auto text-meta-sm">
-              {listing.path ? (
-                <li>
-                  <button
-                    type="button"
-                    className="rounded-ctl border border-primary/25 px-1.5 hover:border-primary/60"
-                    onClick={() => void browse(listing.path.split("/").slice(0, -1).join("/"))}
-                  >
-                    ..
-                  </button>
-                </li>
-              ) : null}
-              {listing.entries.map((entry) => (
-                <li key={entry.path}>
-                  <button
-                    type="button"
-                    disabled={entry.kind === "file"}
-                    onClick={() => void browse(entry.path)}
-                    className="rounded-ctl border border-primary/25 px-1.5 hover:border-primary/60 disabled:opacity-60"
-                  >
-                    {entry.name}
-                    {entry.kind === "dir" ? "/" : ""}
-                  </button>
-                </li>
-              ))}
-            </ul>
           ) : null}
         </div>
       </div>

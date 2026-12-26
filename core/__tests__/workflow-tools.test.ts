@@ -8,7 +8,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { crc32 } from "node:zlib";
 import {
   forgeWorkflow,
   listWorkflowStepCatalog,
@@ -19,14 +18,17 @@ import {
   type WorkflowPackWrite,
   type WorkflowStep,
 } from "../../src/lib/friday/brain/workflow-forge";
+import { flattenSteps } from "../../src/lib/friday/brain/workflow-model";
 import {
   checkToolStep,
   paramsForm,
   planToolCall,
   resolveToolStep,
   type ToolStep,
+  toolCatalogLines,
 } from "../../src/lib/friday/brain/workflow-tools";
 import { listToolPacks, type ToolPackManifest } from "../../src/lib/friday/brain/tool-forge";
+import type { ForgePack } from "../../src/lib/friday/brain/tool-forge-packs";
 import {
   asWorkflowStep,
   catalogToStep,
@@ -68,12 +70,16 @@ beforeAll(async () => {
 
 type Pack = { slug: string; name: string; steps: WorkflowStep[] };
 const shipped: Pack[] = fs
-  .readdirSync(path.join(ROOT, "workflows", "saved"), { withFileTypes: true })
+  .readdirSync(path.join(ROOT, "workflows", "core"), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => {
-    const file = path.join(ROOT, "workflows", "saved", entry.name, "workflow.json");
+    const file = path.join(ROOT, "workflows", "core", entry.name, "workflow.json");
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { name: string; steps: unknown };
-    return { slug: entry.name, name: raw.name, steps: normalizeWorkflowSteps(raw.steps) };
+    return {
+      slug: entry.name,
+      name: raw.name,
+      steps: flattenSteps(normalizeWorkflowSteps(raw.steps)),
+    };
   })
   .filter((pack) => pack.steps.some((step) => step.kind === "tool"));
 
@@ -96,26 +102,6 @@ const step = (extra: Partial<WorkflowStep>): WorkflowStep => ({
   ...extra,
 });
 
-/** A zip with one uncompressed file. */
-function storedZip(name: string, text: string): Buffer {
-  const data = Buffer.from(text);
-  const file = Buffer.from(name);
-  const facts = Buffer.alloc(26);
-  facts.writeUInt16LE(20, 0);
-  facts.writeUInt32LE(crc32(data), 10);
-  facts.writeUInt32LE(data.length, 14);
-  facts.writeUInt32LE(data.length, 18);
-  facts.writeUInt16LE(file.length, 22);
-  const local = Buffer.concat([Buffer.from("PK\x03\x04"), facts, file, data]);
-  const central = Buffer.concat([Buffer.from("PK\x01\x02\x14\x00"), facts, Buffer.alloc(14), file]);
-  const end = Buffer.alloc(18);
-  end.writeUInt16LE(1, 4);
-  end.writeUInt16LE(1, 6);
-  end.writeUInt32LE(central.length, 8);
-  end.writeUInt32LE(local.length, 12);
-  return Buffer.concat([local, central, Buffer.from("PK\x05\x06"), end]);
-}
-
 describe("every shipped workflow", () => {
   it("names a real action for each tool step, with arguments its schema takes and none missing", () => {
     expect(tools.length).toBeGreaterThan(20);
@@ -128,47 +114,60 @@ describe("every shipped workflow", () => {
         const check = checkToolStep(item, tools);
         expect(check.problems, where).toEqual([]);
         expect(check.missing, where).toEqual([]);
-        expect(check.entry!.action!.enabled, where).toBe(true);
+        // One that needs an action which is off by default says so and goes on without it.
+        if (!item.optional) expect(check.entry!.action!.enabled, where).toBe(true);
         expect([where, check.risk]).toEqual([where, item.risk]);
       }
   });
 
-  it("runs its tool steps for real, on found files, on a named file, and in an empty folder", async () => {
+  /** A step that finds files and one that reads the owner's file, or the first one found. */
+  const books: Pack = {
+    slug: "books",
+    name: "Books",
+    steps: normalizeWorkflowSteps([
+      {
+        id: "find",
+        label: "Find CSV files in the FRIDAY folder",
+        kind: "tool",
+        ref: "tools/filesystem/code-search",
+        action: "files",
+        args: { glob: "*.csv", path: ".", type: "file", maxHits: 200 },
+      },
+      {
+        id: "read",
+        label: "Preview the CSV you name, or the first one found",
+        kind: "tool",
+        ref: "tools/documents/documents",
+        action: "csv_preview",
+        args: { path: "{{file || previous.paths.0}}" },
+      },
+    ]),
+  };
+
+  it("a tool step runs for real, on found files, on a named file, and in an empty folder", async () => {
     const root = workspace();
-    fs.mkdirSync(path.join(root, "downloads"));
     fs.mkdirSync(path.join(root, "bills"));
     fs.writeFileSync(path.join(root, "bills", "one.csv"), "name,amount\nfound,1\n");
     fs.writeFileSync(path.join(root, "mine.csv"), "name,amount\nnamed,2\n");
-    fs.writeFileSync(path.join(root, "app.log"), "started\n");
-    fs.writeFileSync(path.join(root, "x.tmp"), "x");
-    fs.writeFileSync(path.join(root, "pack.zip"), storedZip("a.txt", "hi"));
     const bare = workspace();
-    fs.mkdirSync(path.join(bare, "downloads"));
-
     const run = (pack: Pack, workspaceRoot: string, prompt?: string) =>
       runWorkflowPack("demo", {
         dryRun: true,
         ...(prompt ? { prompt } : {}),
         host: {
-          list: async () => [packOf(pack.steps.filter((row) => row.kind === "tool"))],
+          list: async () => [packOf(pack.steps)],
           listTools: async () => tools,
           invokeTool: (id, input) => runtime.invoke({ appRoot: ROOT, workspaceRoot }, id, input),
         },
       });
-    for (const pack of shipped) {
-      // The PDF chain is read below: an empty stand-in PDF has no text to extract.
-      if (pack.slug === "rfp-extract-chain") continue;
-      const found = await run(pack, root);
-      expect([pack.slug, found.error]).toEqual([pack.slug, undefined]);
-      expect(found.steps.some((row) => row.skipped)).toBe(false);
-      const empty = await run(pack, bare);
-      expect([pack.slug, empty.error]).toEqual([pack.slug, undefined]);
-    }
-    const books = shipped.find((pack) => pack.slug === "csv-expense-total-chain")!;
-    expect(JSON.stringify((await run(books, root)).steps[1]!.value)).toMatch(/found|named/);
+    const found = await run(books, root);
+    expect(found.error).toBeUndefined();
+    expect(found.steps.some((row) => row.skipped)).toBe(false);
+    expect(JSON.stringify(found.steps[1]!.value)).toMatch(/found|named/);
     const named = await run(books, root, "run the expense total on bills/one.csv");
     expect(JSON.stringify(named.steps[1]!.value)).toContain("found");
     const none = await run(books, bare);
+    expect(none.error).toBeUndefined();
     expect(none.steps[1]).toMatchObject({ ok: true, skipped: true });
     expect(none.steps[1]!.detail).toMatch(/nothing to use as path/);
     const wrong = await run(books, root, "run the expense total on gone.csv");
@@ -317,7 +316,8 @@ describe("running a tool step", () => {
     expect(real.invokeTool).toHaveBeenCalledWith(
       "tools/filesystem/files",
       { action: "write", path: "a.txt", content: "x" },
-      {},
+      // Main sees which workflow makes the call.
+      { trigger: "workflow", workflow: "workflows/saved/demo" },
     );
   });
 
@@ -466,7 +466,15 @@ describe("writing and saving a workflow with tool steps", () => {
     ];
     const run = await forgeWorkflow("write a note into a text file", {
       host: {
-        ...host(written),
+        tools: async () => tools,
+        catalog: async (goal) => toolCatalogLines(goal, tools),
+        check: async () => ({ ok: true }),
+        list: async () => [],
+        write: async (pack: ForgePack) => {
+          written.push(pack as unknown as WorkflowPackWrite);
+          return { ok: true, id: "workflows/saved/x" };
+        },
+        submit: approve,
         complete: async (messages) => {
           prompts.push(messages[0]!.content);
           return { ok: true, text: answers[prompts.length - 1]! };

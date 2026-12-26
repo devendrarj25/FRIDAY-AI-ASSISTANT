@@ -14,6 +14,7 @@ import {
   wordUnits,
 } from "../../src/lib/friday/voice-engine/played-text";
 import { DEFAULT_PREFERENCES, preferences } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = resolve(import.meta.dirname, "../..");
 const source = (rel: string) => readFileSync(resolve(root, rel), "utf8").replace(/\r\n/g, "\n");
@@ -392,7 +393,7 @@ describe("wiring of the played text (source-pinned; the live path cannot run her
     expect(DEFAULT_PREFERENCES.voice.trimHistoryToPlayed).toBe(true);
     expect(source("src/lib/friday/preferences.ts")).toMatch(/trimHistoryToPlayed: true,/);
     expect(source("src/lib/friday/flow-registry.gen.ts")).toContain('"voice.trimHistoryToPlayed"');
-    const ui = source("src/components/friday/settings/VoiceSettings.tsx");
+    const ui = voiceSettingsSource();
     expect(ui.match(/prefs\.voice\.trimHistoryToPlayed !== false/g)).toHaveLength(1);
     expect(ui).toMatch(/preferences\.setVoice\(\{\s*trimHistoryToPlayed:/);
   });

@@ -1,0 +1,268 @@
+{
+  "schema": 2,
+  "name": "pc-health",
+  "title": "PC Health",
+  "version": "2.0.0",
+  "recommended": true,
+  "author": "Devendra Singh Meena",
+  "category": "computer",
+  "icon": "cpu",
+  "summary": "How your PC is doing: a score, every check with its fix, the drives, old programs and the score of the last weeks.",
+  "description": "Shows what the PC Health Guardian finds (space, crashes, devices, updates, restarts, antivirus) with a score, next to the drives, the temp folders, programs that have an update and the battery. The usual fixes are one click each and always ask first. A check that cannot run here is named as not checked, never as good.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "keywords": [
+    "pc health",
+    "computer health",
+    "score",
+    "slow pc",
+    "cleanup",
+    "windows check",
+    "पीसी हेल्थ",
+    "कंप्यूटर"
+  ],
+  "phrases": [
+    "open pc health",
+    "give my pc a full health report",
+    "show the health score of my pc with all checks",
+    "pc health kholo",
+    "mere pc ki poori health report do",
+    "pc ka health score saare check ke saath dikhao",
+    "पीसी हेल्थ खोलो",
+    "मेरे पीसी की पूरी हेल्थ रिपोर्ट दो",
+    "पीसी का हेल्थ स्कोर सभी जांच के साथ दिखाओ"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/core/weekly-pc-health", "workflows/core/low-disk-rescue"],
+  "actions": {
+    "overview": {
+      "title": "Health report",
+      "summary": "Score, checks, drives and what to do first.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "timeoutMs": 120000,
+      "uses": [
+        "plugins/core/pc-health-guardian#check_now",
+        "plugins/core/pc-health-guardian#this_pc",
+        "tools/filesystem/disk-analyzer#drives",
+        "tools/filesystem/disk-analyzer#temp_report",
+        "tools/system/windows-settings#battery"
+      ]
+    },
+    "updates": {
+      "title": "Programs with an update",
+      "summary": "Asks WinGet which programs are old. Needs the internet.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "uses": ["tools/system/packages#upgrades"]
+    },
+    "update": {
+      "title": "Update one program",
+      "summary": "Installs the new version of one program.",
+      "risk": "exec",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Program id",
+            "description": "As in the list, like Mozilla.Firefox.",
+            "maxLength": 200,
+            "examples": ["Mozilla.Firefox"]
+          }
+        }
+      },
+      "example": { "id": "Mozilla.Firefox" },
+      "uses": ["tools/system/packages#upgrade"]
+    },
+    "fix_look": {
+      "title": "What this fix does",
+      "summary": "Explains it; nothing runs.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fix"],
+        "properties": {
+          "fix": {
+            "type": "string",
+            "title": "Fix",
+            "description": "What to do.",
+            "enum": [
+              "clean the temp folder",
+              "scan for viruses",
+              "update virus definitions",
+              "clear the DNS cache",
+              "restart the desktop",
+              "check Windows files"
+            ]
+          }
+        }
+      },
+      "example": { "fix": "clean the temp folder" },
+      "phrases": [
+        "what does the pc health fix {fix} do",
+        "pc health ka fix {fix} kya karta hai",
+        "पीसी हेल्थ का फिक्स {fix} क्या करता है"
+      ]
+    },
+    "fix": {
+      "title": "Run a small fix",
+      "summary": "Cleaning, scanning and restarting parts of Windows. Each one asks first.",
+      "risk": "exec",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fix"],
+        "properties": {
+          "fix": {
+            "type": "string",
+            "title": "Fix",
+            "description": "What to do.",
+            "enum": [
+              "clean the temp folder",
+              "scan for viruses",
+              "update virus definitions",
+              "clear the DNS cache",
+              "restart the desktop",
+              "check Windows files"
+            ]
+          }
+        }
+      },
+      "example": { "fix": "clean the temp folder" },
+      "preview": "fix_look",
+      "uses": [
+        "tools/filesystem/disk-analyzer#clean_temp",
+        "tools/system/file-safety#quick_scan",
+        "tools/system/file-safety#update_definitions",
+        "tools/system/windows-repair#flush_dns",
+        "tools/system/windows-repair#restart_explorer",
+        "tools/system/windows-repair#system_files_check"
+      ]
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "How is my PC",
+      "action": "overview",
+      "submit": "Check now"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Health",
+      "action": "overview",
+      "tiles": [
+        { "label": "Score of 100", "value": "score" },
+        { "label": "To fix", "value": "problems" },
+        { "label": "Checks done", "value": "checkedCount" },
+        { "label": "Fullest drive", "value": "fullest", "format": "percent" },
+        { "label": "Temp files", "value": "temp", "format": "bytes" },
+        { "label": "Hours on", "value": "hoursOn" },
+        { "label": "Battery health", "value": "battery", "format": "percent" }
+      ]
+    },
+    {
+      "id": "find",
+      "type": "table",
+      "title": "What to fix, worst first",
+      "action": "overview",
+      "source": "findings",
+      "columns": [
+        { "key": "cost", "label": "Points" },
+        { "key": "what", "label": "What I found" },
+        { "key": "advice", "label": "What helps" }
+      ],
+      "empty": "Nothing to fix in what could be checked."
+    },
+    {
+      "id": "chk",
+      "type": "table",
+      "title": "Checks",
+      "action": "overview",
+      "source": "checks",
+      "columns": [
+        { "key": "check", "label": "Check" },
+        { "key": "state", "label": "State" }
+      ],
+      "empty": "No check ran."
+    },
+    {
+      "id": "wk",
+      "type": "chart",
+      "kind": "line",
+      "title": "Score of the last weeks",
+      "action": "overview",
+      "source": "weeks",
+      "x": "day",
+      "y": "score",
+      "format": "number",
+      "empty": "The first week starts now."
+    },
+    {
+      "id": "drv",
+      "type": "table",
+      "title": "Drives",
+      "action": "overview",
+      "source": "drives",
+      "columns": [
+        { "key": "drive", "label": "Drive" },
+        { "key": "free", "label": "Free" },
+        { "key": "total", "label": "Size" },
+        { "key": "usedPercent", "label": "Used", "format": "percent" }
+      ],
+      "empty": "No drive could be read."
+    },
+    {
+      "id": "tmp",
+      "type": "table",
+      "title": "Temp folders",
+      "action": "overview",
+      "source": "places",
+      "columns": [
+        { "key": "place", "label": "Place" },
+        { "key": "size", "label": "Size" },
+        { "key": "files", "label": "Files" }
+      ],
+      "empty": "None."
+    },
+    { "id": "say-updates", "type": "text", "title": "", "action": "updates", "source": "answer" },
+    {
+      "id": "up",
+      "type": "table",
+      "title": "Programs with an update",
+      "action": "updates",
+      "source": "apps",
+      "columns": [
+        { "key": "name", "label": "Program" },
+        { "key": "version", "label": "Now" },
+        { "key": "available", "label": "New" },
+        { "key": "id", "label": "Program id" }
+      ],
+      "empty": "Every program is up to date."
+    },
+    { "id": "say-update", "type": "text", "title": "", "action": "update", "source": "answer" },
+    { "id": "say-fix_look", "type": "text", "title": "", "action": "fix_look", "source": "answer" },
+    { "id": "say-fix", "type": "text", "title": "", "action": "fix", "source": "answer" }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

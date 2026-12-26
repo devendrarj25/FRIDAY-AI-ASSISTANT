@@ -21,6 +21,7 @@ const secretBox = require("../../electron/secret-box.cjs");
 const credentials = require("../../electron/credentials.cjs");
 const models = require("../../electron/models.cjs");
 const voiceprint = require("../../electron/voiceprint.cjs");
+const fridayPaths = require("../../electron/friday-paths.cjs");
 const github = require("../../electron/github-sync.cjs");
 
 const SYNC = "SYNC:";
@@ -99,14 +100,14 @@ beforeEach(() => {
   store = makeStore();
   secretBox.useForTests(store);
   secretBox.setCallLimitForTests(60);
-  process.env["FRIDAY_ROOT"] = root;
+  fridayPaths.setRoot(root);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   secretBox.setCallLimitForTests(0);
   secretBox.useForTests(null);
-  delete process.env["FRIDAY_ROOT"];
+  fridayPaths.setRoot(null);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -215,7 +216,7 @@ describe("encryption unavailable", () => {
     store.state.available = false;
     const result = await voiceprint.save([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(result.ok).toBe(false);
-    expect(fs.existsSync(path.join(root, "voiceprint.json"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "security", "voiceprint.json"))).toBe(false);
   });
 
   it("available() is false, never an exception, when the API throws or is missing", async () => {
@@ -545,7 +546,8 @@ describe("callers that existed before the change", () => {
 
 describe("voiceprint and voice profile storage", () => {
   const vector = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
-  const file = () => path.join(root, "voiceprint.json");
+  const file = () => path.join(root, "security", "voiceprint.json");
+  beforeEach(() => fs.mkdirSync(path.join(root, "security")));
 
   it("a voiceprint saved by the old synchronous API loads with decryptStringAsync", async () => {
     fs.writeFileSync(

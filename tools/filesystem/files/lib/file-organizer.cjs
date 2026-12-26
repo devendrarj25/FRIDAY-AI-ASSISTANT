@@ -11,6 +11,7 @@ const skills = require(path.join(ELECTRON, "skills.cjs"));
 // The canonical FRIDAY root contract; there is no working-directory fallback.
 const contract = require(path.join(ELECTRON, "friday-contract.cjs"));
 const { locate } = require(path.join(ELECTRON, "workspace-file.cjs"));
+const agentFiles = require(path.join(ELECTRON, "agent-files.cjs"));
 
 const some = (names) =>
   `${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`;
@@ -36,7 +37,13 @@ async function run({ folder, dryRun = false, root = contract.rootFromEnv() } = {
       error: "The FRIDAY folder itself keeps its own files at the top. Name a folder inside it.",
     };
   const organise = async (plan) => {
-    const result = await skills.invoke(root, "file.organise", { folder: place.path, dryRun: plan });
+    // This action has its own switch in Tools; the skill of the same work has another.
+    const result = await skills.invoke(
+      root,
+      "file.organise",
+      { folder: place.path, dryRun: plan },
+      { allowDisabled: true },
+    );
     return result.ok
       ? {
           ok: true,
@@ -68,11 +75,21 @@ async function run({ folder, dryRun = false, root = contract.rootFromEnv() } = {
   if (!done.ok) return done;
   const stayed = done.skipped;
   const moved = done.moved;
+  const undo = moved.length
+    ? agentFiles.writeUndo(
+        moved.map((row) => ({
+          from: path.join(place.path, row.from),
+          dest: path.join(place.path, row.to),
+        })),
+        { workspaceRoot: root },
+      )
+    : null;
   return {
     ok: !stayed.length || moved.length > 0,
     dryRun: false,
     folder,
     moved,
+    ...(undo ? { undo } : {}),
     ...(stayed.length
       ? {
           stayed: stayed.map((row) => row.from),

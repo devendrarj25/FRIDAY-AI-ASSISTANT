@@ -292,7 +292,8 @@ describe("clean exit contracts (source level; the real Windows behaviour is unve
   it("every process FRIDAY starts is tracked or refused while closing", () => {
     for (const [file, marker] of [
       ["electron/kernel-deps.cjs", 'trackOwned("installer"'],
-      ["electron/modules.cjs", 'trackOwned("installer"'],
+      // A module runs in the sandbox like every added tool: it starts no process of its own.
+      ["electron/sandbox.cjs", 'trackOwned("sandbox"'],
       ["electron/finetune.cjs", 'trackOwned("installer"'],
       ["electron/toolchain.cjs", 'trackOwned("installer"'],
       ["electron/models.cjs", 'trackOwned("runner"'],
@@ -307,6 +308,7 @@ describe("clean exit contracts (source level; the real Windows behaviour is unve
     ]) {
       expect(read(file), file).toContain("isQuitting()");
     }
+    expect(read("electron/modules.cjs")).not.toMatch(/child_process|\bspawn\(/);
     const m = main();
     const kernelStart = m.slice(
       m.indexOf("async function startKernelNow"),

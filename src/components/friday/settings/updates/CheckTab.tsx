@@ -7,6 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HudPanel, StatusPill, ToggleRow } from "@/components/friday/ui";
+import { brain as brainStore } from "@/lib/friday/brain-engine";
+import { useBrain } from "@/lib/friday/use-brain";
 import { CheckResults } from "./CheckResults";
 import { foundBy, rateLimitActive, relativeTime, when, type Tone } from "./shared";
 import { useUpdates } from "./UpdatesContext";
@@ -56,6 +58,7 @@ function ways(c: ReturnType<typeof useUpdates>): Way[] {
 
 export function CheckTab() {
   const c = useUpdates();
+  const brainState = useBrain();
   const { desktop, config, check, connection } = c;
   const rate = connection?.rateLimit ?? check?.rate;
   return (
@@ -131,6 +134,7 @@ export function CheckTab() {
         <div className="flex flex-wrap gap-2">
           <Button
             variant={config.updateChannel === "test" ? "outline" : "default"}
+            aria-pressed={config.updateChannel !== "test"}
             disabled={c.locked}
             onClick={() =>
               c.run("channel-stable", async () => {
@@ -150,6 +154,7 @@ export function CheckTab() {
           </Button>
           <Button
             variant={config.updateChannel === "test" ? "default" : "outline"}
+            aria-pressed={config.updateChannel === "test"}
             disabled={c.locked}
             onClick={() =>
               c.run("channel-test", async () => {
@@ -204,6 +209,12 @@ export function CheckTab() {
           hint="Applies to a source checkout only; an installed FRIDAY always asks before it installs. Still backs up and can roll back."
           on={config.autoApply}
           onToggle={() => c.flip("autoApply")}
+        />
+        <ToggleRow
+          label="Check for model/app updates on start"
+          hint="Also looks for newer models, plugins, modules, agents and providers when FRIDAY starts."
+          on={brainState.settings.checkUpdatesOnStart}
+          onToggle={() => brainStore.toggleSetting("checkUpdatesOnStart")}
         />
         <label className="mt-2 block space-y-1 text-xs text-muted-foreground">
           Check interval (hours)

@@ -302,11 +302,10 @@ describe("a literal detached:true is a written decision", () => {
   });
 });
 
-describe("the agent scripts that run git and ps are hidden", () => {
+describe("the agent scripts that run git and reg are hidden", () => {
   for (const rel of [
-    "agents/core/git-dirty-scanner/index.cjs",
-    "agents/core/git-branch-head-reader/index.cjs",
-    "agents/core/process-health-snapshot/index.cjs",
+    "agents/core/project-checkup/index.cjs",
+    "agents/core/safety-checkup/index.cjs",
   ]) {
     it(`${rel} passes windowsHide:true`, () => {
       expect(fs.readFileSync(path.join(ROOT, rel), "utf8")).toMatch(/windowsHide:\s*true/);

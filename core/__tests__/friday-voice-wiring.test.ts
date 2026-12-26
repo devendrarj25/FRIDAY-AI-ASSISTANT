@@ -34,6 +34,7 @@ import {
 } from "../../src/lib/friday/voice-doctor";
 import { previewStyleToken } from "../../src/lib/friday/voice-library";
 import { TTS_INFO, rankTtsProviders } from "../../src/lib/friday/voice-engine/tts-provider";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -382,7 +383,7 @@ describe("the Settings voice picker", () => {
   });
 
   it("is mounted in Settings, uses shared parts, previews through the sample path and has Retry", () => {
-    const page = read("src/components/friday/settings/VoiceSettings.tsx");
+    const page = voiceSettingsSource();
     expect(page).toContain("<LocalVoicePicker />");
     expect(page).toContain("previewStyle: style");
     expect(page).toContain("speakSample(");

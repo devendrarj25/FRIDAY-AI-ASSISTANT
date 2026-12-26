@@ -1,0 +1,120 @@
+{
+  "schema": 2,
+  "id": "developer-onboard-scan",
+  "name": "Project tour",
+  "version": "2.0.0",
+  "summary": "Explains a code project you do not know: what it is, how to start it, its commands and what is missing.",
+  "description": "Explains a code project you do not know: what it is, how to start it, its commands and what is missing.",
+  "category": "code",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["project tour", "codebase", "onboarding"],
+  "phrases": [
+    "explain this code project to me",
+    "give me a tour of this project",
+    "how do i start with this codebase",
+    "ye project kya hai samjhao",
+    "is code project ko kaise chalate hain",
+    "naye project ka tour do",
+    "यह प्रोजेक्ट क्या है समझाओ",
+    "इस कोड प्रोजेक्ट को कैसे चलाते हैं",
+    "नए प्रोजेक्ट का टूर दो"
+  ],
+  "aliases": [
+    "workflows/saved/missing-readme-chain",
+    "workflows/saved/json-config-inventory",
+    "workflows/saved/package-script-inventory",
+    "workflows/saved/tsconfig-presence-pass",
+    "workflows/saved/node-modules-size-check"
+  ],
+  "example": "A Vite app, 412 files, start with npm run dev, no .env.example.",
+  "inputs": [],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "sum",
+      "label": "What it is",
+      "kind": "tool",
+      "ref": "tools/developer/git-code",
+      "action": "project_summary",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "scripts",
+      "label": "Its commands",
+      "kind": "tool",
+      "ref": "tools/developer/dev-runner",
+      "action": "npm_scripts",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "env",
+      "label": "Settings it needs",
+      "kind": "tool",
+      "ref": "tools/developer/dev-env",
+      "action": "env_file_check",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "readme",
+      "label": "Its read-me",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "read",
+      "args": {
+        "path": "README.md",
+        "maxChars": 8000
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "todo",
+      "label": "Open notes in the code",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "todo_scan",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "tour",
+      "label": "Explain it",
+      "kind": "brain",
+      "prompt": "Explain this project to somebody who sees it for the first time: what it is, its main folders, how to start it, its commands, what is missing. At most 12 short lines. Use only the data.",
+      "data": "Summary: {{steps.sum}}\nCommands: {{steps.scripts.answer || steps.scripts || \"none found\"}}\nSettings: {{steps.env.problems || \"nothing missing\"}}\nRead-me: {{steps.readme.text || \"there is none\"}}\nOpen notes: {{steps.todo.total || \"0\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "The project",
+      "text": "{{steps.tour.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Project tour did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

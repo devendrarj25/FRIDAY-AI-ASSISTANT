@@ -626,23 +626,12 @@ function clearVoiceData() {
   const print = voiceprint();
   try {
     if (print.status().enrolled) {
-      print.clear();
+      // Every place it was ever kept in, not only the one of today.
+      bytes += print.clear().bytes || 0;
       removed += 1;
     }
   } catch {
     failed += 1;
-  }
-  if (paths.root()) {
-    // The voiceprint file the root holds, when the store above did not reach it.
-    const own = path.join(paths.root(), "voiceprint.json");
-    if (isFile(own)) {
-      const size = removeClip(own);
-      if (size < 0) failed += 1;
-      else {
-        removed += 1;
-        bytes += size;
-      }
-    }
   }
   for (const target of cacheTargets()) {
     if (!insideBase(target)) continue;

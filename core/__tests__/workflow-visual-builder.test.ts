@@ -21,7 +21,7 @@ import {
 import {
   runWorkflowPack,
   saveWorkflowPack,
-  type WorkflowForgeHost,
+  type WorkflowSaveHost,
   type WorkflowPackWrite,
   type WorkflowStep,
 } from "../../src/lib/friday/brain/workflow-forge";
@@ -38,7 +38,7 @@ const capabilities = require("../../electron/capabilities.cjs") as {
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
-const morning = JSON.parse(read("workflows/saved/morning-briefing/workflow.json")) as {
+const morning = JSON.parse(read("workflows/core/morning-briefing/workflow.json")) as {
   id: string;
   name: string;
   description: string;
@@ -66,30 +66,31 @@ async function autoApprove(action: GovAction): Promise<GovItem> {
 }
 
 describe("Workflow Visual Builder wiring", () => {
-  const page = read("src/routes/workflows.tsx");
+  const sections = read("src/lib/friday/workflows-sections.ts");
+  const builder = read("src/components/friday/workflows/BuilderPanel.tsx");
   const visual =
     read("src/components/friday/WorkflowVisualBuilder.tsx") +
     read("src/lib/friday/workflow-visual-model.ts");
 
-  it("adds a Visual Builder tab on the existing Workflows page, not a sidebar item", () => {
-    expect(page).toContain("Visual Builder");
-    expect(page).toContain("WorkflowVisualBuilder");
-    expect(page).toContain('key: "visual"');
-    expect(page).toContain('pageView === "visual"');
-    const nav = read("src/lib/friday/navigation.ts");
-    expect(nav).not.toContain("/workflow-visual");
+  it("is a section of the Workflows page, not a sidebar item, and its older address leads there", () => {
+    expect(sections).toContain('key: "builder"');
+    expect(builder).toContain("<WorkflowVisualBuilder");
+    expect(read("src/lib/friday/navigation.ts")).not.toContain("/workflow-visual");
+    const old = read("src/routes/workflow-visual.tsx");
+    expect(old).toContain("redirect(");
+    expect(old).toContain('section: "builder"');
   });
 
-  it("uses @xyflow/react and the existing saveWorkflowPack / installPack path", () => {
+  it("uses @xyflow/react, draws every kind of step, and shares one draft and one save with the form", () => {
     expect(visual).toContain('from "@xyflow/react"');
-    expect(visual).toContain("saveWorkflowPack");
-    expect(visual).toContain("runWorkflowPack");
-    expect(visual).toContain("listWorkflowStepCatalog");
+    expect(visual).toContain("STEP_KINDS.map((kind) => [kind, StepNode])");
     expect(visual).toContain("capabilityRegistry");
     expect(visual).toContain("StatusPill");
-    expect(visual).not.toContain('from "../../core/workflow"');
-    expect(visual).not.toContain('from "@/../core/workflow"');
     expect(visual).not.toContain("core/workflow");
+    // The dead consent switch is gone, and the canvas neither saves nor runs by itself.
+    expect(visual).not.toMatch(/watchConsent|I consent/);
+    expect(visual).not.toMatch(/saveWorkflowPack\(|runWorkflowPack\(/);
+    expect(builder).toContain("saveWorkflowPack(");
     const pkg = JSON.parse(read("package.json")) as {
       dependencies: Record<string, string>;
       devDependencies: Record<string, string>;
@@ -101,9 +102,12 @@ describe("Workflow Visual Builder wiring", () => {
   });
 
   it("keeps write/exec behind the existing approval / dry-run gate", () => {
-    expect(visual).toContain("write/exec steps still need owner approval");
-    expect(visual).toContain("dryRun: true");
-    expect(visual).toContain("saveWorkflowPack(draft");
+    const runs = read("src/components/friday/workflows/use-workflow-runs.ts");
+    // Only the Run button is real; a draft that is not saved can only be previewed.
+    expect(runs).toContain('dryRun: mode !== "real"');
+    expect(read("src/components/friday/workflows/RunPanel.tsx")).toContain("{draft ? null : (");
+    expect(builder).toContain("allowGateItem(asking.id)");
+    expect(builder).not.toContain("governance.approve(");
   });
 });
 
@@ -114,12 +118,11 @@ describe("steps[] graph mapping", () => {
     const { nodes, edges } = stepsToFlow(steps);
     expect(nodes.map((node) => node.id)).toEqual(steps.map((step) => step.id));
     expect(nodes.map((node) => node.type)).toEqual(steps.map((step) => step.kind));
-    expect(nodes[0]?.data.kind).toBe("agent");
-    expect(nodes[5]?.data.kind).toBe("connector");
-    expect(nodes[6]?.data.kind).toBe("skill");
-    expect(nodes[7]?.data.kind).toBe("note");
+    expect(new Set(nodes.map((node) => node.data.kind))).toEqual(
+      new Set(["tool", "plugin", "connector", "brain", "notify"]),
+    );
     expect(edges).toHaveLength(steps.length - 1);
-    expect(edges[0]).toMatchObject({ source: "s1", target: "s2" });
+    expect(edges[0]).toMatchObject({ source: steps[0]!.id, target: steps[1]!.id });
     expect(sequentialEdges(steps).map((edge) => `${edge.source}->${edge.target}`)).toEqual(
       edges.map((edge) => `${edge.source}->${edge.target}`),
     );
@@ -130,11 +133,13 @@ describe("steps[] graph mapping", () => {
       steps,
       steps.map((step, index) => ({ id: step.id, position: { x: 0, y: index * 10 } })),
       [
-        { source: "s1", target: "s3" },
-        { source: "s3", target: "s2" },
+        { source: steps[0]!.id, target: steps[2]!.id },
+        { source: steps[2]!.id, target: steps[1]!.id },
       ],
     );
-    expect(reordered.map((step) => step.id).slice(0, 3)).toEqual(["s1", "s3", "s2"]);
+    expect(reordered.map((step) => step.id).slice(0, 3)).toEqual(
+      [0, 2, 1].map((at) => steps[at]!.id),
+    );
     expect(reordered.map((step) => ({ kind: step.kind, ref: step.ref, risk: step.risk }))).toEqual(
       expect.arrayContaining(
         steps.map((step) => ({ kind: step.kind, ref: step.ref, risk: step.risk })),
@@ -179,10 +184,10 @@ describe("Visual Builder write-back", () => {
     expect(nodes.at(-1)?.type).toBe("note");
     pack.steps = [...pack.steps, extra];
 
-    const host: Partial<WorkflowForgeHost> = {
+    const host: Partial<WorkflowSaveHost> = {
       installPack: async (next: WorkflowPackWrite) =>
         capabilities.installPack({ workspaceRoot: ownerRoot }, next, "workflows"),
-      sandboxVerify: async () => ({ ok: true, mode: "manifest" }),
+      sandboxVerify: async () => ({ ok: true }),
       submit: autoApprove,
     };
     const saved = await saveWorkflowPack(pack, { host });
@@ -221,7 +226,6 @@ describe("Visual Builder write-back", () => {
           },
         ],
         invokeSkill: async () => ({ ok: true, value: "skill-ok" }),
-        planAgent: async () => ({ ok: true, value: "planned" }),
         runAgent: async () => ({ ok: true, value: "ran" }),
         listConnectors: async () => [
           { id: "google-calendar", name: "Google Calendar", connected: true },

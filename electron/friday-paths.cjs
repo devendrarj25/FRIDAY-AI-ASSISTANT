@@ -5,11 +5,13 @@
  * user selected is the home of the whole application; nothing FRIDAY owns may
  * be written anywhere else once that folder is known.
  *
- * Resolution order for the root (owned by main.cjs, applied here via setRoot):
- *   1. explicit selection this session (workspace:set / --workspace / env)
- *   2. persisted FRIDAY settings pointer
- *   3. installer-recorded folder (HKCU\Software\FRIDAY -> WorkspacePath)
- *   4. nothing — first run must ask; no invented C:\FRIDAY or home folder.
+ * Order in which main.cjs (resolveWorkspaceRoot) finds the root and applies it here via setRoot; the scripts keep the
+ * same order (scripts/friday-root.cjs). The folder can have any name and lie anywhere:
+ *   1. FRIDAY_WORKSPACE_ROOT;
+ *   2. the folder the program itself lives in (<root>\App\FRIDAY.exe), or the one its data was moved to from there;
+ *   3. the folder Setup or the CMD setup recorded (HKCU\Software\FRIDAY -> WorkspacePath);
+ *   4. the pointer in FRIDAY's settings;
+ *   5. nothing: the first run asks. No folder is ever invented.
  *
  * Before a root exists the service falls back to Electron's userData so the
  * very first launch can still log and store its bootstrap pointer. Every
@@ -108,6 +110,18 @@ function dir(name) {
   return live || path.join(from, ...candidates[0].split("/"));
 }
 
+/** Where each top folder lies that always exists (foldersToMake); a name of an older layout is no missing folder. */
+const madeFolders = () => {
+  const made = new Set(contract.requiredFolders());
+  return NAMES.filter((name) => made.has(name)).map(dir);
+};
+
+/** What every Python program of FRIDAY is told: the folder, and whose data in it (kernel/paths.py reads both). */
+const rootEnv = () => ({
+  FRIDAY_ROOT: rootPath || process.env.FRIDAY_ROOT || "",
+  FRIDAY_PROFILE: profileName,
+});
+
 /** Resolve a folder and make sure it exists (used before a write). */
 function ensureDir(name) {
   const full = dir(name);
@@ -136,92 +150,122 @@ function layoutBase(target, name) {
 }
 
 /**
- * Create the full canonical structure inside the selected root — the exact
- * same folder contract `workspace.verifyWorkspace()` checks, including the
- * required sub-folders. Existing folders (canonical or legacy) are mapped,
- * never re-created and never overwritten.
+ * Make every folder of the contract that has to exist (foldersToMake) inside the selected root, whatever its name and
+ * whether it is also the source folder: the same list `workspace.verifyWorkspace()` checks. What exists is used as it is,
+ * under an older name (`Models`, `temp`) or another letter case too; nothing is overwritten and nothing is made through a
+ * link. Then the root says what is where, in FRIDAY-FOLDERS.txt.
  */
 function ensureStructure(target = rootPath) {
-  if (!target) return { root: null, created: [], existing: [], migrated: [], skipped: [] };
+  if (!target)
+    return { root: null, created: [], existing: [], migrated: [], restored: [], failed: [] };
   const restored = restoreCheckoutCollisions(target);
   const migrated = migrateLegacy(target);
-  const checkout = isCheckoutShaped(target);
-  const dataOnly = isFridayCheckout(target);
   const created = [];
   const existing = [];
-  const skipped = [];
-  const list = scanner();
-  /** Create a folder unless a link sits on the way: a write never lands outside the root through a junction. */
-  const make = (full) => {
-    if (throughLink(target, full)) return false;
+  const failed = [];
+  const known = new Map();
+  /** The names in a folder, read once until something is made below it. */
+  const list = (folder) => {
+    if (!known.has(folder)) known.set(folder, readNames(folder));
+    return known.get(folder);
+  };
+  const make = (full, present) => {
+    const relative = path.relative(target, full).replace(/\\/g, "/");
+    if (present) return void existing.push(relative);
+    if (throughLink(target, full)) return;
     try {
       fs.mkdirSync(full, { recursive: true });
-      return true;
-    } catch {
-      return false; /* reported by verifyRoot */
+      created.push(relative);
+    } catch (error) {
+      failed.push({ path: relative, error: String(error?.code || error?.message || error) });
     }
+    for (let up = path.dirname(full); known.has(up); up = path.dirname(up)) known.delete(up);
   };
-  const makeChildren = (parent, name) => {
-    for (const child of contract.FOLDERS[name].children) {
-      const live = findEntry(parent, child, { list: scanner() });
-      if (live) {
-        existing.push(path.relative(target, live).replace(/\\/g, "/"));
-        continue;
-      }
-      const full = path.join(parent, child);
-      if (make(full)) created.push(path.relative(target, full).replace(/\\/g, "/"));
+  // Below its top folder a place goes under the name that is live there, so a legacy `Tools` never grows a second `tools`.
+  const tops = new Map();
+  for (const relative of contract.requiredFolders()) {
+    const [top, ...rest] = relative.split("/");
+    if (!tops.has(top)) {
+      const candidates = DIRS[top] || [top];
+      // A place outside the resolver's names (backup, training, …) is the same for every profile.
+      const from = DIRS[top] ? layoutBase(target, top) : target;
+      const found = liveEntry(from, candidates, top, { list });
+      const full = found || path.join(from, ...candidates[0].split("/"));
+      make(full, Boolean(found));
+      tops.set(top, full);
     }
-  };
-  for (const name of NAMES) {
-    if (dataOnly ? !CHECKOUT_DATA_NAMES.has(name) : checkout && CHECKOUT_SOURCE_NAMES.has(name)) {
-      skipped.push(name);
-      continue;
-    }
-    const candidates = DIRS[name];
-    const base = layoutBase(target, name);
-    const found = liveEntry(base, candidates, name, { list });
-    if (found) {
-      existing.push(path.relative(target, found).replace(/\\/g, "/"));
-      makeChildren(found, name);
-      continue;
-    }
-    const full = path.join(base, ...candidates[0].split("/"));
-    if (make(full)) {
-      created.push(path.relative(target, full).replace(/\\/g, "/"));
-      makeChildren(full, name);
-    }
+    if (!rest.length) continue;
+    const parent = tops.get(top);
+    const found = findEntry(parent, rest.join("/"), { list });
+    make(found || path.join(parent, ...rest), Boolean(found));
   }
-  // TREES segments (skills/core, tools/filesystem, …) live under the live
-  // alias of that tree so a legacy `Tools` folder never grows a second `tools`.
-  // A checkout keeps its own source trees: it gets none of them.
-  const seen = new Set(
-    [...created, ...existing].map((relative) => relative.replace(/\\/g, "/").toLowerCase()),
-  );
-  for (const relative of dataOnly ? [] : contract.capabilityLayoutFolders()) {
-    const slash = relative.indexOf("/");
-    if (slash < 0) continue;
-    const tree = relative.slice(0, slash);
-    const rest = relative.slice(slash + 1);
-    const candidates = DIRS[tree];
-    if (!candidates) continue;
-    const base = layoutBase(target, tree);
-    const found = liveEntry(base, candidates, tree, { list });
-    const parent = found || path.join(base, ...candidates[0].split("/"));
-    const present = findEntry(parent, rest, { list: scanner() });
-    const full = present || path.join(parent, ...rest.split("/"));
-    const live = path.relative(target, full).replace(/\\/g, "/");
-    if (seen.has(live.toLowerCase()) || present) {
-      if (present && !created.includes(live) && !existing.includes(live)) {
-        existing.push(live);
-      }
-      continue;
-    }
-    if (make(full)) {
-      created.push(live);
-      seen.add(live.toLowerCase());
-    }
+  // FRIDAY Test shares the root: the text there is the installed FRIDAY's.
+  const guide = profileName === "production" && writeFolderGuide(target);
+  return { root: target, created, existing, migrated, restored, failed, guide };
+}
+
+/**
+ * The text of FRIDAY-FOLDERS.txt: what each folder is for, whose it is, and where chats, settings and models are. Built
+ * from the contract, without the name of the root, so it stays true wherever the folder goes. With `source` it also names
+ * the folders of the source code. A BOM and CRLF, so every editor of Windows shows it right.
+ */
+function folderGuide({ source = false } = {}) {
+  const rows = contract
+    .folderMap("owner")
+    .filter((row) => row.make || row.kind === "program" || (source && row.kind === "source"));
+  const shown = (rel) => rel.replace(/\//g, "\\");
+  const width = Math.max(...rows.map((row) => row.path.length)) + 2;
+  const line = (rel, about) => `  ${shown(rel).padEnd(width)}${about}`;
+  const lines = [
+    "FRIDAY: WHAT IS IN THIS FOLDER",
+    "",
+    "FRIDAY writes this file and makes it new when something changes. Nothing reads it.",
+    "This folder can have any name and lie on any drive. Everything of FRIDAY is in it.",
+    "",
+    "WHERE YOUR THINGS ARE",
+    line("state/", "your chats (friday.sqlite3 in database\\ holds the chats of the service)"),
+    line("config/", "your settings"),
+    line("security/", "your keys, encrypted for your Windows account"),
+    line("memory/", "what FRIDAY remembers"),
+    line("library/", "files you uploaded and files FRIDAY made for you"),
+    line("projects/", "your projects"),
+    line("models/", "downloaded models"),
+    line("installer/installers/", "the Setup you built on this PC"),
+    "",
+    "WHAT HAPPENS TO THEM",
+    "  An update replaces only FRIDAY's own files. It never writes into yours.",
+    "  Uninstall keeps everything but the program, unless you choose to erase all data.",
+    "  Install again into this same folder and FRIDAY finds and uses what is here.",
+    "  A name that is not in this list is yours: FRIDAY leaves it alone.",
+  ];
+  let title = "";
+  const order = Object.values(contract.KINDS).map((kind) => kind.group);
+  const place = (row) => order.indexOf(row.group);
+  for (const row of [...rows].sort((a, b) => place(a) - place(b))) {
+    if (row.title !== title) lines.push("", (title = row.title).toUpperCase());
+    lines.push(line(row.path, row.about));
   }
-  return { root: target, created, existing, migrated, restored, skipped };
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
+}
+
+/** Writes the text when it differs. True when it was written; a folder or a link with that name is left alone. */
+function writeFolderGuide(target) {
+  const full = path.join(target, contract.FOLDERS_TEXT);
+  try {
+    const text = folderGuide({ source: isFridayCheckout(target) });
+    try {
+      if (!fs.lstatSync(full).isFile()) return false;
+      if (fs.readFileSync(full, "utf8") === text) return false;
+    } catch (error) {
+      if (error?.code !== "ENOENT") return false;
+    }
+    const temp = `${full}.tmp`;
+    fs.writeFileSync(temp, text, "utf8");
+    fs.renameSync(temp, full);
+    return true;
+  } catch {
+    return false; /* an unwritable root is reported by verifyRoot */
+  }
 }
 
 /**
@@ -338,15 +382,15 @@ function isCheckoutShaped(target) {
   }
 }
 
+/** Never renamed in a folder with source code: `kernel` and `src` are older names of these two. */
 const CHECKOUT_SOURCE_NAMES = new Set(["backend", "frontend"]);
 
 /**
- * In FRIDAY's own source checkout used as the folder (package.json named `friday`, next to `src/` and
- * `kernel/`), only the folders the running app writes into are created. Every other name is either a source
- * tree of the checkout (agents, skills, tools, docs, installer, ...) or an empty folder nothing needs yet; the
- * rest appear when something is first written there. `ensureStructure` returns what it skipped.
+ * The only names an older name may be RENAMED to in a folder that also holds FRIDAY's source code. The list is closed: in
+ * such a folder `tests`, `tmp` or `data/tasks` may be anything of his, so a folder that is made there newer than this list
+ * is made beside them or uses them as they are (ensureStructure), and nothing is renamed for it.
  */
-const CHECKOUT_DATA_NAMES = new Set([
+const CHECKOUT_RENAMES = new Set([
   "config",
   "database",
   "memory",
@@ -360,7 +404,6 @@ const CHECKOUT_DATA_NAMES = new Set([
   "backups",
   "updates",
   "security",
-  // Git-ignored data the Install Manager fills (library/items, knowledge/{documents,embeddings,indexes}).
   "library",
   "knowledge",
   "sandbox",
@@ -555,12 +598,32 @@ function isSourceFrontend(dir) {
   }
 }
 
+/** Folders nothing reads any more: a folder of another name (`src`, `server`, `tests`) is never FRIDAY's older one of these. */
+const UNREAD_NAMES = new Set(["backend", "frontend", "docs", "testing"]);
+
+/**
+ * An older name that is an everyday word (`tests`, `server`, `tmp`, `db`) is mostly a folder of the owner's, who may choose any
+ * folder as the FRIDAY folder. It is FRIDAY's only with her mark: a database of hers in `db`, the records of an older FRIDAY
+ * beside `temp`. His is not renamed, not used and never swept.
+ */
+function isHisOwnFolder(dir, canonicalName) {
+  const word = path.basename(dir).toLowerCase();
+  if (word === canonicalName) return false;
+  if (UNREAD_NAMES.has(canonicalName)) return true;
+  if (word === "db")
+    return !["friday.sqlite3", "friday.db"].some((one) => fs.existsSync(path.join(dir, one)));
+  if (word !== "temp" && word !== "tmp") return false;
+  const top = path.dirname(dir);
+  return isFridayCheckout(top) || !fs.existsSync(path.join(top, "workspace.json"));
+}
+
 /**
  * Data-folder aliases (`backend` ← `kernel`, `frontend` ← `src`) must never
- * steal the Git checkout. A selected FRIDAY folder that is also the clone
+ * steal the Git checkout, nor a folder of the owner's. A selected FRIDAY folder that is also the clone
  * used to rename kernel/ → backend/ and src/ → frontend/.
  */
 function isProtectedSourceDir(dir, canonicalName) {
+  if (isHisOwnFolder(dir, canonicalName)) return true;
   if (canonicalName === "backend") return isSourceKernel(dir);
   if (canonicalName === "frontend") return isSourceFrontend(dir);
   return false;
@@ -643,8 +706,7 @@ function migrateLegacy(target = rootPath) {
   const dataOnly = isFridayCheckout(target);
   for (const name of NAMES) {
     if (checkout && CHECKOUT_SOURCE_NAMES.has(name)) continue;
-    // A source checkout never has a folder renamed into a data name.
-    if (dataOnly && !CHECKOUT_DATA_NAMES.has(name)) continue;
+    if (dataOnly && !CHECKOUT_RENAMES.has(name)) continue;
     const candidates = DIRS[name];
     const canonicalRel = candidates[0];
     const canonical = path.join(target, ...canonicalRel.split("/"));
@@ -731,6 +793,16 @@ function foldersOutside(resolved) {
   return found.sort();
 }
 
+/** True when the folder holds at least one file at any depth (a placeholder is none); empty folders are no data. */
+function holdsAFile(folder) {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (holdsAFile(path.join(folder, entry.name))) return true;
+    } else if (!PLACEHOLDERS.has(entry.name)) return true;
+  }
+  return false;
+}
+
 /** What FRIDAY data already lives in a folder (drives migrate/reuse choices). */
 function describeExisting(target) {
   const found = [];
@@ -743,7 +815,7 @@ function describeExisting(target) {
       .map((candidate) => path.join(target, ...candidate.split("/")))
       .find((full) => {
         try {
-          return fs.readdirSync(full).length > 0;
+          return holdsAFile(full);
         } catch {
           return false;
         }
@@ -874,6 +946,9 @@ const discoveryCacheFile = () => file("cache", "model-discovery.json");
 const stateFile = (namespace) => file("state", `${namespace}.json`);
 const storageIdentityFile = () => file("config", "friday-storage.json");
 
+const sameRoot = (a, b) =>
+  process.platform === "win32" ? sameFolder(a, b) : path.resolve(String(a || "")) === b;
+
 /**
  * Identity of the store the renderer is allowed to cache.
  *
@@ -894,9 +969,8 @@ function storageIdentity({ create = false } = {}) {
   } catch {
     record = null;
   }
-  if (record && record.id && (!current || path.resolve(record.root || "") === current)) {
-    return record;
-  }
+  // `C:\FRIDAY` and `c:\friday` are one folder on Windows: the same folder keeps its id however it was typed.
+  if (record && record.id && (!current || sameRoot(record.root, current))) return record;
   const next = {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
     root: current,
@@ -919,15 +993,7 @@ function describe() {
   return out;
 }
 
-/**
- * Write a file ONLY when its content really differs.
- *
- * Several parts of FRIDAY republish the same derived data (the companion
- * feature registry above all) whenever anything upstream notifies. Rewriting
- * an identical file still changes its mtime, which wakes the workspace watcher
- * and shows the owner a "config reloaded" toast for a change that never
- * happened. Returns true only when a real write took place.
- */
+/** Whether the FRIDAY folder is the source folder too, with the plain words Settings shows about it. */
 function checkoutGuard(dir) {
   if (!dir) return { checkout: false, message: "" };
   const resolved = path.resolve(String(dir));
@@ -943,65 +1009,19 @@ function checkoutGuard(dir) {
   return {
     checkout: true,
     message:
-      "This FRIDAY folder is the source checkout. Choose a separate folder such as D:\\FRIDAY-AI-ASSISTANT or %USERPROFILE%\\FRIDAY-AI-ASSISTANT. Copy my data copies, checks, and switches. The checkout is not deleted.",
+      "FRIDAY's source code, the installed app and your data are together in this folder. An update replaces only FRIDAY's own files; yours are not changed and not deleted.",
   };
 }
 
-async function copyVerified(source, target) {
-  await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  await fs.promises.cp(source, target, { recursive: true, force: false, errorOnExist: false });
-  const sourceCount = countFiles(source);
-  const targetCount = countFiles(target);
-  // A matching count is not proof: a file of the source that is absent from the target (while the target holds an
-  // extra file of its own) would pass it. Every source file must exist in the target.
-  const missing = missingFiles(source, target);
-  return {
-    ok: targetCount >= sourceCount && missing.length === 0,
-    sourceCount,
-    targetCount,
-    missing: missing.length,
-    firstMissing: missing[0] || null,
-  };
-}
-
-/** Source files (relative paths) that have no counterpart in the target. */
-function missingFiles(source, target) {
-  const out = [];
-  const walk = (relative) => {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(path.join(source, relative), { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const next = path.join(relative, entry.name);
-      if (entry.isDirectory()) walk(next);
-      else if (!fs.existsSync(path.join(target, next))) out.push(next);
-    }
-  };
-  walk("");
-  return out;
-}
-
-function countFiles(dir) {
-  let count = 0;
-  const walk = (current) => {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory()) walk(path.join(current, entry.name));
-      else count += 1;
-    }
-  };
-  walk(dir);
-  return count;
-}
-
+/**
+ * Write a file ONLY when its content really differs.
+ *
+ * Several parts of FRIDAY republish the same derived data (the companion
+ * feature registry above all) whenever anything upstream notifies. Rewriting
+ * an identical file still changes its mtime, which wakes the workspace watcher
+ * and shows the owner a "config reloaded" toast for a change that never
+ * happened. Returns true only when a real write took place.
+ */
 function writeIfChanged(target, body) {
   let existing = null;
   try {
@@ -1103,10 +1123,14 @@ module.exports = {
   profile,
   SHARED_NAMES,
   isSharedName,
+  layoutBase,
+  rootEnv,
   dir,
   ensureDir,
   file,
   ensureStructure,
+  madeFolders,
+  folderGuide,
   writeIfChanged,
   checkoutGuard,
   isFridayCheckout,
@@ -1118,8 +1142,6 @@ module.exports = {
   parseSetupPending,
   setupPendingKey,
   isGarbledPath,
-  countFiles,
-  copyVerified,
   programDir,
   isProgramPath,
   ownRoot,

@@ -8,6 +8,9 @@ param(
   # folder are stopped (the kernel's Python, a model server or runner, a FRIDAY started from a build in it). The owner's
   # shells, editors, Node tools and anything that merely stands in the folder are left alone.
   [string]$HelperRoot = '',
+  # Uninstall that keeps the data: the FRIDAY folder. Only programs FRIDAY runs out of its runtime, engines, training and .venv
+  # folders, and model servers that serve a file from its models folder, are stopped. Anything else of the owner's stays open.
+  [string]$ServiceRoot = '',
   [int]$GraceSeconds = 10,
   [int]$ForceSeconds = 20
 )
@@ -26,6 +29,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
       '-InstallDir', $InstallDir, '-GraceSeconds', [string]$GraceSeconds, '-ForceSeconds', [string]$ForceSeconds)
     if ($ReleaseRoot) { $again += @('-ReleaseRoot', $ReleaseRoot) }
     if ($HelperRoot) { $again += @('-HelperRoot', $HelperRoot) }
+    if ($ServiceRoot) { $again += @('-ServiceRoot', $ServiceRoot) }
     & $native @again
     exit $LASTEXITCODE
   }
@@ -42,6 +46,15 @@ $helperRoots = @()
 if ($HelperRoot) {
   $extra = [IO.Path]::GetFullPath($HelperRoot).TrimEnd('\')
   if ($extra) { $helperRoots += $extra }
+}
+$serviceRoots = @()
+$modelRoots = @()
+if ($ServiceRoot) {
+  $extra = [IO.Path]::GetFullPath($ServiceRoot).TrimEnd('\')
+  if ($extra) {
+    foreach ($name in @('runtime', 'engines', 'training', '.venv')) { $serviceRoots += "$extra\$name" }
+    $modelRoots += "$extra\models"
+  }
 }
 
 # FRIDAY Test installed in the same FRIDAY folder (<root>\TestApp) is a separate program that this uninstall keeps: it is
@@ -253,6 +266,23 @@ function Test-HelperRootProcess($Process) {
   return $false
 }
 
+# -ServiceRoot (the program leaves, the data stays): a program that runs out of FRIDAY's own installations in the folder, an
+# interpreter started on a file in them, and a model server that names one of FRIDAY's model files.
+function Test-ServiceProcess($Process) {
+  if ($serviceRoots.Count -eq 0) { return $false }
+  if ($ancestors.ContainsKey([int]$Process.ProcessId)) { return $false }
+  $base = [IO.Path]::GetFileNameWithoutExtension([string]$Process.Name).ToLowerInvariant()
+  if ($ownerNames -contains $base) { return $false }
+  if (Test-PathUnder $Process.ExecutablePath $serviceRoots) { return $true }
+  if ($workerNames -contains $base) { return (Test-CommandLineUnder $Process.CommandLine $serviceRoots) }
+  foreach ($prefix in $helperPrefixes) {
+    if ($base.StartsWith($prefix, [StringComparison]::Ordinal)) {
+      return (Test-CommandLineUnder $Process.CommandLine ($serviceRoots + $modelRoots))
+    }
+  }
+  return $false
+}
+
 function Get-FridayProcesses {
   $cwdCache.Clear()
   @(Get-CimInstance Win32_Process | Where-Object {
@@ -263,6 +293,7 @@ function Get-FridayProcesses {
     (Test-FridayWorker $_) -or
     (Test-PortableFriday $_) -or
     (Test-HelperRootProcess $_) -or
+    (Test-ServiceProcess $_) -or
     (Test-CwdHolder $_)
   })
 }

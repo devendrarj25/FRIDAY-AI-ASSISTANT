@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { observeBrain, noteObserve } from "../../src/lib/friday/brain/observe";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 type Run = {
@@ -96,9 +97,8 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-  temps.length = 0;
+afterEach(async () => {
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 const APP = process.cwd();

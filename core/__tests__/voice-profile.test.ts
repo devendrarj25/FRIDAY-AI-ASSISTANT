@@ -20,6 +20,7 @@ import {
 } from "../../src/lib/friday/voice-profile";
 import { speakerDecision } from "../../src/lib/friday/voice-session";
 import type { VoiceMatchResult } from "../../src/lib/friday/desktop";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const read = (file: string) => fs.readFileSync(path.join(ROOT, file), "utf8");
@@ -283,9 +284,7 @@ describe("the wiring", () => {
   });
 
   it("is reachable from Settings and carries every channel from the page to the main process", () => {
-    expect(read("src/components/friday/settings/VoiceSettings.tsx")).toContain(
-      "<VoiceEnrollment />",
-    );
+    expect(voiceSettingsSource()).toContain("<VoiceEnrollment />");
     const channels = [
       "status",
       "save-sample",

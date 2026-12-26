@@ -9,6 +9,7 @@ const { clock, label, dayLabel, dayStart, dueOf, withoutWhen, hintsOf } = requir
 const { planDay } = require("./plan.cjs");
 const { toIcs } = require("./ics.cjs");
 const { askRows } = require("./model-rows.cjs");
+const READY_LISTS = require("./ready-lists.json");
 
 const NO_DESK = {
   ok: false,
@@ -29,7 +30,10 @@ function create(deps = {}) {
   const line = (task) =>
     `${task.done ? "[x]" : "[ ]"} ${task.title}` +
     `${task.dueAt == null ? "" : ` (${!task.done && task.dueAt < now() ? "overdue since" : "due"} ${label(task.dueAt)})`}` +
-    `${task.priority === "high" ? " [high]" : ""}${task.list ? ` #${task.list}` : ""}`;
+    `${task.priority === "high" ? " [high]" : ""}${task.list ? ` #${task.list}` : ""}` +
+    `${task.project ? ` +${task.project}` : ""}${task.waitingOn ? `, waiting for ${task.waitingOn}` : ""}` +
+    `${task.repeats && !task.done ? `, ${task.repeats}` : ""}` +
+    `${task.steps?.length ? `, ${task.steps.filter((s) => s.done).length} of ${task.steps.length} steps` : ""}`;
 
   const all = async () => {
     const got = await desk.list({ includeDone: true, limit: 2000 });
@@ -59,6 +63,8 @@ function create(deps = {}) {
       today: (t) => !t.done && t.dueAt != null && t.dueAt < tomorrow,
       overdue: (t) => !t.done && t.dueAt != null && t.dueAt < now(),
       week: (t) => !t.done && t.dueAt != null && t.dueAt < dayStart(now(), 7),
+      waiting: (t) => !t.done && Boolean(t.waitingOn),
+      undated: (t) => !t.done && t.dueAt == null,
       done: (t) => t.done,
       all: () => true,
     }[filter];
@@ -70,10 +76,16 @@ function create(deps = {}) {
       .replace(/^#/, "")
       .trim()
       .toLowerCase();
+    const project = String(input.project || "")
+      .replace(/^\+/, "")
+      .trim()
+      .toLowerCase();
     let rows = got.tasks.filter(
       (t) =>
         passes(t) &&
-        (!words || `${t.title} ${t.note || ""}`.toLowerCase().includes(words)) &&
+        (!words ||
+          `${t.title} ${t.note || ""} ${t.waitingOn || ""}`.toLowerCase().includes(words)) &&
+        (!project || String(t.project || "").toLowerCase() === project) &&
         (!list || String(t.list || "").toLowerCase() === list) &&
         (!input.priority || (t.priority || "normal") === input.priority),
     );
@@ -86,6 +98,8 @@ function create(deps = {}) {
       today: "for today",
       overdue: "overdue",
       week: "due within a week",
+      waiting: "waiting for somebody",
+      undated: "without a date",
       done: "finished",
       all: "in all",
     };
@@ -95,6 +109,7 @@ function create(deps = {}) {
       count,
       tasks: shown.map(shape),
       lists: got.lists || [],
+      projects: got.projects || [],
       dueToday: got.tasks.filter((t) => !t.done && t.dueAt >= today && t.dueAt < tomorrow).length,
       overdue: got.tasks.filter((t) => !t.done && t.dueAt != null && t.dueAt < now()).length,
       answer: count
@@ -102,7 +117,7 @@ function create(deps = {}) {
             `${count} task${count === 1 ? "" : "s"} ${names[filter]}${count > limit ? `, the first ${limit}` : ""}:`,
             ...shown.map(line),
           ].join("\n")
-        : words || list || input.priority
+        : words || list || project || input.priority
           ? "No task matches that."
           : filter === "open" || filter === "all"
             ? "The to-do list is empty."
@@ -129,6 +144,14 @@ function create(deps = {}) {
         .trim(),
       estimateMin: input.estimateMin || hints.estimateMin || null,
       note: String(input.note || "").trim(),
+      project: String(input.project || hints.project || "")
+        .replace(/^\+/, "")
+        .trim(),
+      waitingOn: String(input.waitingOn || hints.waitingOn || "").trim(),
+      // The desk reads the words of a repeat itself, by the one rule of the to-do list.
+      ...(input.repeat || due.repeat
+        ? { repeat: String(input.repeat || input.dueAt || hints.text).slice(0, 120) }
+        : {}),
     };
     const steps = (Array.isArray(input.steps) ? input.steps : [])
       .map((s) => String(s || "").trim())
@@ -150,17 +173,14 @@ function create(deps = {}) {
         });
       added.push(got.task);
     }
-    const repeats = due.repeat
-      ? " A task is due once; for something that comes back, add a reminder."
-      : "";
     return {
       ok: true,
       task: shape(added[0]),
       ...(added.length > 1 ? { tasks: added.map(shape) } : {}),
       answer:
-        (added.length > 1
+        added.length > 1
           ? `Added ${added.length} tasks to the list “${added[0].list}”.`
-          : `Added: ${line(added[0]).slice(4)}.`) + repeats,
+          : `Added: ${line(added[0]).slice(4)}.`,
     };
   }
 
@@ -192,8 +212,14 @@ function create(deps = {}) {
     if (input.list != null) patch.list = String(input.list).replace(/^#/, "").trim();
     if (input.estimateMin) patch.estimateMin = input.estimateMin;
     if (input.note != null) patch.note = String(input.note).trim();
+    if (input.project != null) patch.project = String(input.project).replace(/^\+/, "").trim();
+    if (input.waitingOn != null) patch.waitingOn = String(input.waitingOn).trim();
+    if (input.noRepeat) patch.repeat = null;
+    else if (input.repeat) patch.repeat = String(input.repeat).slice(0, 120);
     if (!Object.keys(patch).length)
-      return fail("Say what to change: the title, due time, priority, list, length or note.");
+      return fail(
+        "Say what to change: the title, due time, repeat, priority, list, project, length, note or who it waits for.",
+      );
     if (input.probe) return { ok: true, probe: true, would: "edit", task: shape(hit.row), patch };
     const got = await desk.edit(hit.row.id, patch);
     if (!got || !got.ok) return fail(String((got && got.error) || "The task was not changed."));
@@ -202,6 +228,167 @@ function create(deps = {}) {
       task: shape(got.task),
       before: got.before ? shape(got.before) : shape(hit.row),
       answer: `Changed: ${line(got.task).slice(4)}.`,
+    };
+  }
+
+  /** Moves one task, or everything overdue, to another time. */
+  async function postpone(input) {
+    const due = dueOf(input.to || "tomorrow", now(), { required: true });
+    if (due.error) return fail(due.error, { needsTime: true });
+    let rows;
+    if (input.overdue || !String(input.task || "").trim()) {
+      const got = await all();
+      if (!got.ok) return got;
+      if (!input.overdue) return fail("Say which task, or that you mean everything overdue.");
+      rows = got.tasks.filter((t) => !t.done && t.dueAt != null && t.dueAt < now());
+      if (!rows.length) return { ok: true, moved: [], answer: "Nothing is overdue." };
+    } else {
+      const hit = await one(input.task, "open");
+      if (hit.answer) return hit.answer;
+      rows = [hit.row];
+    }
+    if (input.probe)
+      return {
+        ok: true,
+        probe: true,
+        would: "postpone",
+        tasks: rows.map(shape),
+        to: label(due.at),
+      };
+    const moved = [];
+    for (const row of rows) {
+      const got = await desk.edit(row.id, { dueAt: due.at });
+      if (!got || !got.ok)
+        return fail(String((got && got.error) || "The task was not moved."), {
+          moved: moved.map(shape),
+        });
+      moved.push(got.task);
+    }
+    return {
+      ok: true,
+      moved: moved.map(shape),
+      answer:
+        moved.length === 1
+          ? `Moved: ${line(moved[0]).slice(4)}.`
+          : `Moved ${moved.length} tasks to ${label(due.at)}.`,
+    };
+  }
+
+  /** Ticks, unticks or adds one step inside a task. */
+  async function step(input) {
+    const title = String(input.step || "").trim();
+    if (!title) return fail("Say which step.");
+    const hit = await one(input.task, "open");
+    if (hit.answer) return hit.answer;
+    if (input.probe) return { ok: true, probe: true, would: "step", task: shape(hit.row), title };
+    const got = await desk.step(hit.row.id, {
+      title,
+      done: input.done !== false,
+      add: input.add === true,
+    });
+    if (!got || !got.ok) return fail(String((got && got.error) || "The step was not changed."));
+    const rows = got.task.steps;
+    return {
+      ok: true,
+      task: shape(got.task),
+      answer: [
+        `${got.task.title}: ${rows.filter((s) => s.done).length} of ${rows.length} steps done.`,
+        ...rows.map((s) => `${s.done ? "[x]" : "[ ]"} ${s.title}`),
+      ].join("\n"),
+    };
+  }
+
+  const listed = (entry) => ({
+    id: entry.id,
+    name: entry.name,
+    about: entry.about,
+    list: entry.list,
+    tasks: entry.items.map((item) => item.title),
+  });
+
+  async function readyLists() {
+    return {
+      ok: true,
+      lists: READY_LISTS.map(listed),
+      answer: [
+        `${READY_LISTS.length} ready lists:`,
+        ...READY_LISTS.map((l) => `- ${l.name} (${l.items.length})`),
+        "Say “use the tender checklist” to put one on your list.",
+      ].join("\n"),
+    };
+  }
+
+  /** Puts the tasks of a ready list on the to-do list; what stands there already under the same name is left alone. */
+  async function startList(input) {
+    const wanted = String(input.name || "")
+      .trim()
+      .toLowerCase();
+    if (!wanted) return fail("Say which ready list.");
+    const hits = READY_LISTS.filter((l) => l.id === wanted || l.name.toLowerCase() === wanted);
+    const near = hits.length
+      ? hits
+      : READY_LISTS.filter(
+          (l) =>
+            l.name.toLowerCase().includes(wanted) ||
+            l.also.some((word) => wanted.includes(word) || word.includes(wanted)),
+        );
+    if (near.length !== 1)
+      return near.length
+        ? {
+            ok: false,
+            needsChoice: true,
+            choices: near.map((l) => ({ id: l.id, name: l.name })),
+            error: `Which one: ${near.map((l) => l.name).join(", ")}?`,
+          }
+        : fail(`There is no ready list like “${input.name}”. Ask for the ready lists.`);
+    const [entry] = near;
+    const got = await all();
+    if (!got.ok) return got;
+    const have = new Set(
+      got.tasks.filter((t) => !t.done && t.list === entry.list).map((t) => t.title),
+    );
+    const items = entry.items.filter((item) => !have.has(item.title));
+    if (input.probe)
+      return {
+        ok: true,
+        probe: true,
+        would: "start_list",
+        list: listed(entry),
+        adds: items.length,
+      };
+    if (!items.length)
+      return {
+        ok: true,
+        added: 0,
+        answer: `Everything of “${entry.name}” is on your list already.`,
+      };
+    const added = [];
+    for (const item of [...items].reverse()) {
+      const due = item.when ? dueOf(item.when, now()) : { at: null };
+      const put = await desk.add({
+        title: item.title,
+        list: entry.list,
+        dueAt: due.at ?? null,
+        ...(due.repeat ? { repeat: item.when } : {}),
+        priority: item.priority || "normal",
+        estimateMin: item.estimateMin || null,
+        steps: item.steps || [],
+      });
+      if (!put || !put.ok)
+        return fail(String((put && put.error) || "The list was not added."), {
+          added: added.length,
+        });
+      added.unshift(put.task);
+    }
+    return {
+      ok: true,
+      added: added.length,
+      tasks: added.map(shape),
+      answer: [
+        `Added ${added.length} task${added.length === 1 ? "" : "s"} of “${entry.name}”:`,
+        ...added.map(line),
+        entry.about,
+      ].join("\n"),
     };
   }
 
@@ -420,6 +607,10 @@ function create(deps = {}) {
       changed ? `Open again: ${line(t).slice(4)}.` : `“${t.title}” is already open.`,
     ),
     edit,
+    postpone,
+    step,
+    ready_lists: readyLists,
+    start_list: startList,
     remove: change("remove", "open", "remove", (t) => `Removed: ${line(t).slice(4)}.`),
     plan_day: planTheDay,
     week_review: weekReview,
@@ -427,7 +618,8 @@ function create(deps = {}) {
     export_ics: exportIcs,
   };
   for (const [name, fn] of Object.entries(impl))
-    if (name !== "break_down" && !desk) impl[name] = async () => ({ ...NO_DESK });
+    if (!["break_down", "ready_lists"].includes(name) && !desk)
+      impl[name] = async () => ({ ...NO_DESK });
     else impl[name] = fn;
   return impl;
 }

@@ -1,6 +1,6 @@
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
@@ -18,7 +18,6 @@ import {
 } from "@/lib/friday/models-voice";
 import { cn } from "@/lib/utils";
 import { ModelChipPill } from "./ModelChipPill";
-import { ModelPanel } from "./ModelPanel";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 import { ChangeEarPopover, ChangeVoicePopover } from "./voice/ChangePopover";
@@ -125,7 +124,7 @@ export function VoicePipeline() {
   });
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Voice pipeline"
       hint="Ear, Brain, Voice: who hears you, who thinks, who speaks"
     >
@@ -222,7 +221,7 @@ export function VoicePipeline() {
           {MIC_RULE_LINE}
         </p>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }
 

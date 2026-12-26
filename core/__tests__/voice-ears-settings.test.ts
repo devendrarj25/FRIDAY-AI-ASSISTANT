@@ -15,6 +15,7 @@ import {
 } from "../../src/lib/friday/preferences";
 import { bargeInRow, earsRows, type EarsStats } from "../../src/lib/friday/voice-diagnostics-rows";
 import { earsDoctorRows, voiceLayerChecks } from "../../src/lib/friday/voice-doctor";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 const store = new Map<string, string>();
@@ -304,16 +305,22 @@ describe("the page is wired", () => {
   const page = read("src/components/friday/settings/VoiceEarsSettings.tsx");
 
   it("is mounted in Settings > Voice", () => {
-    const voice = read("src/components/friday/settings/VoiceSettings.tsx");
+    const voice = voiceSettingsSource();
     expect(voice).toContain("import { VoiceEarsSettings }");
     expect(voice).toContain("<VoiceEarsSettings readStats={readEarsStats} />");
   });
 
   it("gives every stored key a control that writes it", () => {
-    // The early-draft switch has two stored copies; its row writes both through the shared patch.
-    expect(page).toContain("eagerTurnPatch(!ears.eagerTurn, ears)");
+    // The early-draft switch has two stored copies; its one row (Turn taking) writes both through the shared patch.
+    expect(voiceSettingsSource()).toContain(
+      "eagerTurnPatch(prefs.voice.eagerTurn !== true, prefs.voice.ears)",
+    );
+    // How long she waits has one row too: "How long she waits after you stop".
+    expect(read("src/components/friday/settings/VoiceTimingCard.tsx")).toContain(
+      "ears: { ...voice.ears, eagerness: patch.eagerness }",
+    );
     for (const key of Object.keys(DEFAULT_VOICE_EARS).filter(
-      (k) => k !== "v" && k !== "eagerTurn",
+      (k) => k !== "v" && k !== "eagerTurn" && k !== "eagerness",
     )) {
       expect(page, key).toMatch(
         new RegExp(`set\\(\\{ ${key}[ :}]|\\(${key}\\) => set\\(\\{ ${key} \\}\\)`),

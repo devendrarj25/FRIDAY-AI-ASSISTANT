@@ -19,8 +19,15 @@ function handlerSource(channel: string): string {
   return main.slice(start, next < 0 ? undefined : next);
 }
 
-describe("workspace:set runs the boot data steps for the new root", () => {
-  const handler = handlerSource("workspace:set");
+describe("a chosen folder gets the boot data steps", () => {
+  const start = main.indexOf("async function changeFridayFolder(");
+  const handler = main.slice(start, main.indexOf("\n}\n", start));
+
+  it("is what workspace:set and a copy that goes on both use", () => {
+    expect(start).toBeGreaterThan(0);
+    expect(handlerSource("workspace:set")).toContain("return changeFridayFolder(resolvedRoot, {");
+    expect(main).toContain("await changeFridayFolder(cut.to, {");
+  });
 
   it("runs them after the canonical config and before the kernel restarts", () => {
     const config = handler.indexOf("ensureCanonicalConfig(resolvedRoot);");

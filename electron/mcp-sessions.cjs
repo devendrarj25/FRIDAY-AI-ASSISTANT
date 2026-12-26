@@ -526,12 +526,62 @@ function createMcpSessions({
     }
   }
 
+  /**
+   * One piece of work with a server that is no tool call (its prompts, its resources): the server is started when it is
+   * stopped and goes back to its idle time after. `work({ session, server, info })`.
+   */
+  async function withSession(serverId, work) {
+    const server = serverOf(serverId);
+    if (!server) return fail("That MCP server is not in the list.");
+    if (server.enabled === false) return fail("That MCP server is turned off.");
+    if (server.transport === "http") {
+      const refused = client.refuseRemote(server.url, server.ownerApprovedRemote);
+      if (refused) return fail(refused);
+      const session = openHttp(
+        server.url,
+        registryStore.resolveBearer(rootNow(), server, creds),
+        fetchImpl || undefined,
+      );
+      try {
+        const info = await client.handshake(session, { timeoutMs: server.startupTimeoutMs });
+        return await work({ session, server, info });
+      } catch (error) {
+        return fail(error);
+      } finally {
+        await session.close();
+      }
+    }
+    let lease;
+    try {
+      lease = await hostNow().ensure(recordId(server.id), { reason: "extras", priority: "app" });
+    } catch (error) {
+      return fail(error, { code: error?.code });
+    }
+    try {
+      const handle = live.get(recordId(server.id));
+      if (!handle) return fail("The server closed before it was read.");
+      return await work({ session: handle.session, server, info: handle.info });
+    } catch (error) {
+      return fail(error);
+    } finally {
+      lease.release();
+    }
+  }
+
   /* ------------------------------------------------------- tool exposure */
 
   /** What the model sees of the owner's servers for this request (see mcp-tool-index `exposure`). Never starts a server. */
   function exposeTools({ query = "", topK = 8, contextTokens = 8192 } = {}) {
     const servers = registryStore.list(rootNow(), { legacy }).filter((s) => s.enabled !== false);
-    const catalogs = servers.map((s) => catalogOf(s.id)).filter(Boolean);
+    // A tool the owner switched off is not shown either.
+    const catalogs = servers.flatMap((server) => {
+      const catalog = catalogOf(server.id);
+      if (!catalog) return [];
+      if (!Array.isArray(server.allow)) return [catalog];
+      const allow = new Set(server.allow.map(String));
+      const tools = catalog.tools.filter((t) => allow.has(t.rawName) || allow.has(t.name));
+      return [{ ...catalog, tools }];
+    });
     return index.exposure({ servers, catalogs, query, topK, contextTokens });
   }
 
@@ -578,6 +628,7 @@ function createMcpSessions({
     ensureHost: hostNow,
     sweep: (...args) => (capHost ? capHost.sweep(...args) : Promise.resolve([])),
     callTool,
+    withSession,
     refreshCatalog,
     seedCatalog,
     catalogOf,

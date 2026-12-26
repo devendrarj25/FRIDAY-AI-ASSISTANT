@@ -1,0 +1,203 @@
+{
+  "schema": 2,
+  "id": "fraud-first-hour",
+  "name": "Paisa kat gaya: first hour",
+  "version": "2.0.0",
+  "summary": "Money was taken from you by fraud: what to do in the first hour, a folder for the proof and a complaint text ready to paste.",
+  "description": "Money was taken from you by fraud: what to do in the first hour, a folder for the proof and a complaint text ready to paste.",
+  "category": "safety",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["cyber fraud", "money stolen", "1930", "online fraud"],
+  "phrases": [
+    "money was stolen from my account by fraud",
+    "i was scammed, what do i do now",
+    "someone took money from my upi by fraud",
+    "mere account se paisa kat gaya fraud hua",
+    "mere saath online fraud ho gaya kya karu",
+    "upi se paise ud gaye help karo",
+    "मेरे खाते से पैसा कट गया फ्रॉड हुआ",
+    "मेरे साथ ऑनलाइन ठगी हो गई क्या करूं",
+    "यूपीआई से पैसे उड़ गए मदद करो"
+  ],
+  "example": "Call 1930 now, block the account, then the complaint text is on your clipboard.",
+  "inputs": [],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "now",
+      "label": "What to do now",
+      "kind": "notify",
+      "title": "Call 1930 now",
+      "text": "1. Call 1930, the national cyber fraud helpline: the first hour counts.\n2. Call your bank on the number on your card and block card, UPI and net banking.\n3. Write the complaint on cybercrime.gov.in.\n4. Delete nothing: messages and screenshots are proof.\nTell nobody your OTP or PIN, also not a caller who says he is from the bank. (Checked 2026-12-26.)",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "facts",
+      "label": "What happened",
+      "kind": "ask",
+      "question": "Answer what you know; no PIN, OTP or password.",
+      "fields": [
+        {
+          "name": "amount",
+          "label": "Amount in rupees",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "when",
+          "label": "When",
+          "type": "text",
+          "required": true,
+          "default": "{{now.date}} {{now.time}}"
+        },
+        {
+          "name": "how",
+          "label": "How it happened",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "bank",
+          "label": "Your bank",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "ref",
+          "label": "Transaction number (UTR), when you see it",
+          "type": "text"
+        }
+      ],
+      "expiresMinutes": 240,
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "folder",
+      "label": "Make a folder for the proof",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "mkdir",
+      "args": {
+        "path": "Fraud proof {{now.date}}"
+      },
+      "risk": "write",
+      "undo": "Delete the folder.",
+      "onError": "stop"
+    },
+    {
+      "id": "letter",
+      "label": "Write the complaint",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Fraud proof {{now.date}}/Complaint.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Complaint about an unauthorised transaction",
+          "blocks": [
+            {
+              "type": "paragraph",
+              "text": "To: The Branch Manager, {{steps.facts.bank}}; Cyber Crime Cell"
+            },
+            {
+              "type": "paragraph",
+              "text": "Date: {{now.date}}"
+            },
+            {
+              "type": "paragraph",
+              "text": "On {{steps.facts.when}} an amount of ₹{{steps.facts.amount}} was taken from my account at {{steps.facts.bank}} without my consent. Transaction number: {{steps.facts.ref || \"not known yet\"}}."
+            },
+            {
+              "type": "paragraph",
+              "text": "What happened: {{steps.facts.how}}"
+            },
+            {
+              "type": "paragraph",
+              "text": "I ask you to block the account, to hold the amount at the receiving bank, to reverse the transaction and to give me a complaint number in writing."
+            },
+            {
+              "type": "paragraph",
+              "text": "Proof (messages, screenshots, statement) is attached."
+            },
+            {
+              "type": "paragraph",
+              "text": "Name, account number (last four digits) and signature:"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "copy",
+      "label": "Put the text on the clipboard",
+      "kind": "tool",
+      "ref": "tools/automation/clipboard-manager",
+      "action": "write",
+      "args": {
+        "text": "On {{steps.facts.when}} an amount of ₹{{steps.facts.amount}} was taken from my account at {{steps.facts.bank}} without my consent. Transaction number: {{steps.facts.ref || \"not known yet\"}}. What happened: {{steps.facts.how}}. Please block the account, hold the amount at the receiving bank, reverse the transaction and give me a complaint number."
+      },
+      "risk": "write",
+      "undo": "Copy something else.",
+      "onError": "continue"
+    },
+    {
+      "id": "again",
+      "label": "Follow up in a day",
+      "kind": "tool",
+      "ref": "tools/time/reminders",
+      "action": "add",
+      "args": {
+        "text": "Fraud complaint: ask the bank and 1930 for the state, get the numbers in writing",
+        "dueAt": "{{now.tomorrow}}T10:00"
+      },
+      "risk": "write",
+      "undo": "Remove the reminder.",
+      "undoStep": {
+        "ref": "tools/time/reminders",
+        "action": "remove",
+        "args": {
+          "id": "{{result.item.id}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say what is ready",
+      "kind": "notify",
+      "title": "The complaint is ready",
+      "text": "It is on your clipboard and in the folder “Fraud proof {{now.date}}”. Put the screenshots there. FRIDAY sent nothing.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Paisa kat gaya: first hour did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

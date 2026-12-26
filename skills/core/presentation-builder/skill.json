@@ -1,0 +1,81 @@
+{
+  "id": "presentation-builder",
+  "kind": "instructions",
+  "name": "Presentation builder",
+  "summary": "Builds a deck from the story up: one claim a slide, notes, and a check before it is made",
+  "description": "Builds a PowerPoint deck from a goal and an audience: the story first, one claim a slide with its proof, what to say, a check of length and room, then the file through Slides Studio. Use when the owner asks to make a PPT, a deck, a pitch or slides from notes.",
+  "category": "work",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "minutes", "slides", "wordsPerMinute"],
+  "compute": "scripts/check-outline.mjs",
+  "allowedTools": [
+    "tools/documents/slides-studio#make_deck",
+    "tools/documents/slides-studio#read_deck",
+    "tools/data/charts#chart"
+  ],
+  "triggers": ["presentation builder", "pitch deck", "ppt banao", "presentation banao"],
+  "phrases": [
+    "build a presentation on {topic}",
+    "make a pitch deck for {audience}",
+    "turn these notes into slides",
+    "{topic} par ppt banao",
+    "{topic} ki presentation taiyar karo",
+    "in notes ke slides banao",
+    "{topic} पर पीपीटी बनाओ",
+    "{topic} की प्रेजेंटेशन तैयार करो",
+    "इन नोट्स की स्लाइड बनाओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The topic and who will see it, or an outline pasted under the request."
+      },
+      "minutes": {
+        "type": "number",
+        "description": "How long you may speak."
+      },
+      "slides": {
+        "type": "array",
+        "description": "Rows {title, bullets, notes}: the outline to check."
+      },
+      "wordsPerMinute": {
+        "type": "integer",
+        "description": "How fast you speak; 130 when left out."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "minutes": 2,
+        "slides": [
+          {
+            "title": "Sales grew 18% in the south",
+            "bullets": ["Three new dealers", "Same price"],
+            "notes": "We grew in the south because three dealers joined us in April and the price stayed the same."
+          },
+          {
+            "title": "Results",
+            "notes": "We ask for two more dealers in the east by June."
+          },
+          {
+            "title": "Approve two dealers by Friday",
+            "notes": "The decision we need today is the approval of two dealers."
+          }
+        ]
+      },
+      "expect": {
+        "ready": false
+      }
+    }
+  ]
+}

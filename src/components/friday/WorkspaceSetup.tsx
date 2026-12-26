@@ -120,7 +120,7 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
               value={path}
               onChange={(e) => setPath(e.target.value)}
               className="bg-surface font-mono text-xs"
-              placeholder="D:\FRIDAY-AI-ASSISTANT"
+              placeholder="Example: D:\FRIDAY-AI-ASSISTANT"
               disabled={busy}
             />
             <Button variant="outline" size="sm" onClick={browse} className="shrink-0">
@@ -131,20 +131,23 @@ export function WorkspaceSetup({ onDone }: { onDone?: (root: string) => void }) 
           {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
 
           <ul className="mt-4 space-y-1.5 text-meta text-muted-foreground">
-            <li>· an existing FRIDAY folder is reused — never duplicated or overwritten</li>
-            <li>
-              · a source checkout should stay separate. Copy my data copies and checks, and does not
-              delete the old folder
-            </li>
-            <li>· missing parts of the layout are created, then everything is scanned</li>
-            <li>· indexes into local memory and watches for edits — nothing leaves this PC</li>
+            <li>· an existing FRIDAY folder is used again: nothing in it is overwritten</li>
+            <li>· keep a copy of FRIDAY&apos;s source code in another folder</li>
+            <li>· the folders FRIDAY needs are made in it, then everything is read</li>
+            <li>· what she reads stays in her memory on this PC</li>
           </ul>
 
           <div className="mt-6 flex items-center justify-between gap-3">
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <ShieldCheck className="size-3.5" /> Reads only. Writes and shell still need approval.
+              <ShieldCheck className="size-3.5" /> Your own files are only read. Changes and
+              commands still ask you.
             </p>
-            <Button size="sm" onClick={confirm} disabled={busy || !path.trim()}>
+            <Button
+              size="sm"
+              onClick={confirm}
+              disabled={busy || !path.trim()}
+              title={path.trim() ? undefined : "Choose or type a folder first"}
+            >
               {busy ? <Loader2 className="size-4 animate-spin" /> : null}
               Scan &amp; continue
             </Button>

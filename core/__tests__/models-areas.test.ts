@@ -24,7 +24,7 @@ const SECTION_FILE: Record<ModelSection, string> = {
   cloud: `${MODELS}/CloudSection.tsx`,
   limits: `${MODELS}/LimitsSection.tsx`,
 };
-const ROUTE = "src/routes/models.tsx";
+const ROUTE = `${MODELS}/ModelsPage.tsx`;
 
 /** The block ids a tab file maps to components: the keys of its blocks={{ ... }} object. */
 function mappedBlockIds(section: ModelSection): string[] {
@@ -72,7 +72,16 @@ describe("models areas: every block lives in exactly one tab", () => {
       const source = read(file).replace(/<SectionBody[\s\S]*?blocks=\{\{/, "");
       for (const hit of source.matchAll(/<([A-Z][A-Za-z]+)\b([^>]*?)\/?>/g)) {
         const name = hit[1]!;
-        if (["SectionBody", "AppShell", "ModelsPageProvider", "ModelsPageView"].includes(name))
+        if (
+          [
+            "SectionBody",
+            "AppShell",
+            "ModelsPageProvider",
+            "ModelsPageView",
+            "SectionPageTabs",
+            "SectionPanel",
+          ].includes(name)
+        )
           continue;
         const variant = /\b(?:scope|group|section)="([a-z]+)"/.exec(hit[2] ?? "")?.[1] ?? "";
         const key = `${name}:${variant}`;
@@ -135,12 +144,10 @@ describe("models areas: every block lives in exactly one tab", () => {
   });
 
   it("registers one tab row with five tabs and the saved last tab", () => {
-    const tabs = read(`${MODELS}/ModelsTabs.tsx`);
-    expect(tabs).toContain("<SectionTabs");
-    expect(tabs).toContain("MODEL_SECTIONS");
+    expect(read(ROUTE).match(/<SectionPageTabs/g)).toHaveLength(1);
+    expect(read(ROUTE)).toContain("address={MODELS_TABS}");
     const state = read(`${MODELS}/use-models-page.ts`);
     expect(state).toContain("writeSavedSection");
-    expect(state).toContain("writeSavedOpen");
   });
 });
 
@@ -169,7 +176,7 @@ const HOMES: [string, string, string | null, ModelSection | "page", string][] = 
   ["Uninstall help", `${MODELS}/LocalRunners.tsx`, null, "local", "engines"],
   ["Curated library", `${MODELS}/LocalRunners.tsx`, null, "local", "engines"],
   ["Local model status", `${MODELS}/LocalRunners.tsx`, null, "local", "engines"],
-  ["Local providers", `${MODELS}/blocks/ProviderGroup.tsx`, null, "local", "engines"],
+  ["Local providers", `${MODELS}/blocks/ProviderGroup.tsx`, null, "local", "servers"],
   ["Check ComfyUI", `${MODELS}/ComfyPanel.tsx`, null, "local", "comfy"],
   ["Run workflow", `${MODELS}/ComfyPanel.tsx`, null, "local", "comfy"],
   ["Add your own model", `${MODELS}/ImportPanel.tsx`, null, "local", "import"],
@@ -194,7 +201,7 @@ const HOMES: [string, string, string | null, ModelSection | "page", string][] = 
   ["Official source", "src/lib/friday/model-row-data.ts", "CatalogPanel", "local", "get"],
   ["Master catalog", `${MODELS}/blocks/CatalogPanel.tsx`, null, "cloud", "browse"],
   ["Installed models", `${MODELS}/local/InstalledModels.tsx`, null, "local", "installed"],
-  ['<InstallerFitPanel scope="models" />', `${MODELS}/LocalSection.tsx`, null, "local", "get"],
+  ['<InstallerFitPanel scope="models" />', `${MODELS}/LocalSection.tsx`, null, "local", "fit"],
   ["Task routing", `${MODELS}/blocks/TaskRouting.tsx`, null, "chat", "jobs"],
   ["Parallel execution", `${MODELS}/blocks/MultiModelMode.tsx`, null, "chat", "multi"],
   ["Local answer strategy", `${MODELS}/blocks/MultiModelMode.tsx`, null, "chat", "multi"],

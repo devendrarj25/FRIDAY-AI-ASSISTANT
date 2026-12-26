@@ -348,13 +348,23 @@ describe("import engine honesty", () => {
   });
 });
 
+/** The route and every part of its page. */
+const importPageSource = () => {
+  const dir = path.resolve(process.cwd(), "src/components/friday/imports");
+  return fs
+    .readdirSync(dir)
+    .map((file) => fs.readFileSync(path.join(dir, file), "utf8"))
+    .concat(fs.readFileSync(path.resolve(process.cwd(), "src/routes/import.tsx"), "utf8"))
+    .join("\n");
+};
+
 describe("Import & Build page is intake, not a duplicate market", () => {
   it("adds URL, clipboard, drop, and chat without a second Skills market", () => {
-    const page = fs.readFileSync(path.resolve(process.cwd(), "src/routes/import.tsx"), "utf8");
+    const page = importPageSource();
     expect(page).toContain("onDrop");
     expect(page).toContain("importClipboard");
     expect(page).toContain("importUrl");
-    expect(page).toContain("ImportChat");
+    expect(page).toContain("handleImportIntent(text, imports.list())");
     expect(page).toContain("verifyPacks");
     expect(page).not.toMatch(/CapabilityMarket/);
     expect(page).not.toMatch(/marketplace\.ts/);
@@ -363,12 +373,12 @@ describe("Import & Build page is intake, not a duplicate market", () => {
       "utf8",
     );
     expect(engine).toContain("this.remove(id)");
-    expect(engine).toContain("governance.submit");
+    expect(engine).toContain("submitGate({");
     expect(engine).toContain("verifyImportPacks");
   });
 
   it("is a local factory: FRIDAY vs other, keep/install, no Hub repo push chrome", () => {
-    const page = fs.readFileSync(path.resolve(process.cwd(), "src/routes/import.tsx"), "utf8");
+    const page = importPageSource();
     expect(page).toContain("FRIDAY's own app");
     expect(page).toContain("Other app / project");
     expect(page).toContain("downloads/kept-builds");

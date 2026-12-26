@@ -17,11 +17,12 @@ from __future__ import annotations
 import gzip
 import json
 import math
-import os
 import re
 import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import paths
 
 if TYPE_CHECKING:  # numpy loads inside the functions that compute, so importing this module stays light
     import numpy as np
@@ -44,8 +45,7 @@ class LekhaniDataError(Exception):
 
 def model_dir() -> Path | None:
     """The folder with all four data files, or None. This does not read them."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    folder = (Path(root) if root else Path.home() / ".friday") / "models" / MODEL_DIR
+    folder = paths.place("models", MODEL_DIR)
     try:
         return folder if all((folder / name).is_file() for name in FILES) else None
     except OSError:

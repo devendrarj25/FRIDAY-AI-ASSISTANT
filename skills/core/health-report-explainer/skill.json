@@ -1,0 +1,58 @@
+{
+  "id": "health-report-explainer",
+  "kind": "instructions",
+  "name": "Health report explainer",
+  "summary": "Explains a lab report by its own ranges and prepares questions for the doctor",
+  "description": "Explains a blood test or lab report in plain words: each value beside the range printed on that report, what the test looks at, and questions for the doctor. No diagnosis and no medicine advice; the report stays on this PC. Use when the owner asks what a lab report, a blood test or one value in it means.",
+  "category": "health",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "text"],
+  "private": true,
+  "compute": "scripts/read-values.mjs",
+  "allowedTools": ["tools/documents/pdf-studio#page_text", "tools/documents/pdf-studio#ocr"],
+  "triggers": ["health report explainer", "blood report", "lab report", "blood test report"],
+  "phrases": [
+    "explain my blood test report",
+    "which values are high in my lab report",
+    "are my blood test values out of range",
+    "meri blood report samjhao",
+    "lab report me kya galat hai batao",
+    "is blood test ka matlab batao",
+    "मेरी ब्लड रिपोर्ट समझाओ",
+    "लैब रिपोर्ट में क्या गड़बड़ है बताओ",
+    "इस ब्लड टेस्ट का मतलब बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "Your question, with the lines of the report pasted under it."
+      },
+      "text": {
+        "type": "string",
+        "description": "The lines of the report: name, value, unit and range."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "Hemoglobin (Hb)   10.2 g/dL   13.0 - 17.0\nPlatelet Count: 1,20,000 /cumm (1,50,000 - 4,50,000)\nT3 1.2 ng/mL 0.8 to 2.0\nVitamin B12 210 pg/mL"
+      },
+      "expect": {
+        "private": true,
+        "outside": ["Hemoglobin (Hb)", "Platelet Count"],
+        "notJudged": ["Vitamin B12"],
+        "unread": []
+      }
+    }
+  ]
+}

@@ -28,6 +28,7 @@ import {
   ackPrewarmLines,
   isYesLike,
 } from "../../src/lib/friday/voice-engine/instant-ack";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 vi.mock("../../src/lib/friday/kernel-api", () => ({
   kernelApi: { status: vi.fn(async () => ({ connected: true })) },
@@ -553,7 +554,7 @@ describe("wiring of the warm-up (source-pinned; the live path cannot run here)",
   it("the setting defaults on and has one toggle row and a flow registry entry", () => {
     expect(source("src/lib/friday/preferences.ts")).toMatch(/prewarm: true,/);
     expect(source("src/lib/friday/flow-registry.gen.ts")).toContain('"voice.prewarm"');
-    const ui = source("src/components/friday/settings/VoiceSettings.tsx");
+    const ui = voiceSettingsSource();
     expect(ui.match(/prefs\.voice\.prewarm !== false/g)).toHaveLength(1);
     expect(ui).toContain("preferences.setVoice({ prewarm:");
   });

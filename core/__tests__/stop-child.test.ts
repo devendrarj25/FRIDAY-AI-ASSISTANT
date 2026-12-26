@@ -84,7 +84,6 @@ describe("the places that start a program on the owner's behalf", () => {
   it.each([
     "terminal.cjs",
     "mcp-client.cjs",
-    "modules.cjs",
     "finetune.cjs",
     "hf-hub-download.cjs",
     "kernel-deps.cjs",
@@ -97,5 +96,19 @@ describe("the places that start a program on the owner's behalf", () => {
       .filter((line) => /\bchild\.kill\(/.test(line) && !/^\s*(\*|\/\/)/.test(line));
     // terminal.cjs keeps its explicit POSIX SIGTERM then SIGKILL pair inside cancelRun.
     expect(bare.filter((line) => !/SIGTERM|SIGKILL/.test(line))).toEqual([]);
+  });
+
+  it("a module starts no program itself: it runs in the sandbox, which ends the whole tree on Windows", () => {
+    const read = (file: string) => readFileSync(path.join(root, "electron", file), "utf8");
+    for (const file of ["modules.cjs", "module-runner.cjs"]) {
+      expect(read(file), file).not.toMatch(/child_process|\bspawn\(|\.kill\(/);
+      expect(read(file), file).toContain("runPack");
+    }
+    const sandbox = read("sandbox.cjs").replace(/\s+/g, " ");
+    const ends =
+      sandbox.match(/if \(WIN\) killProcessTree\(child\.pid\); else child\.kill\(/g) ?? [];
+    expect(ends.length).toBeGreaterThan(0);
+    // No other place ends a sandboxed program, so none is left with its children alive.
+    expect(sandbox.match(/child\.kill\(/g)).toHaveLength(ends.length);
   });
 });

@@ -1,0 +1,216 @@
+{
+  "id": "privacy-guard",
+  "name": "Privacy Guard",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "security",
+  "summary": "Notices when you copy or send a password, card, Aadhaar, PAN or UPI ID",
+  "description": "Tells you when you copied a password, key or identity number and offers to clear the clipboard, stops a tool that would send a key out of this PC, and remembers which program used the microphone in calls. It never keeps the values, only the kind and the time.",
+  "keywords": ["privacy", "aadhaar", "pan", "card", "otp", "clipboard", "microphone"],
+  "permissions": ["notify", "tools", "tools.guard", "senses.clipboard", "senses.window"],
+  "uses": ["tools/automation/clipboard-manager#write"],
+  "hooks": [
+    {
+      "hook": "on-before-tool",
+      "when": {
+        "match": { "id": ["http-client", "browser-pilot", "/github", "/contacts", "/shell"] }
+      }
+    },
+    "on-clipboard",
+    {
+      "hook": "on-window",
+      "when": {
+        "match": {
+          "title": [
+            "whatsapp",
+            "telegram",
+            "discord",
+            "slack",
+            "messenger",
+            "instagram",
+            "facebook",
+            "reddit",
+            "twitter",
+            "gmail",
+            "outlook",
+            "pastebin",
+            "forum",
+            "chat",
+            "teams",
+            "meet"
+          ]
+        }
+      }
+    },
+    "on-meeting-start",
+    "on-meeting-end"
+  ],
+  "tools": [
+    {
+      "name": "check_text",
+      "label": "Check a text",
+      "summary": "Says whether a text holds a password, card, Aadhaar, PAN, UPI ID or one-time code",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string", "description": "The text to look at", "maxLength": 20000 }
+        }
+      },
+      "example": { "text": "Meet me at 5 near the station" },
+      "phrases": [
+        "is it safe to share this: {text}",
+        "does this have private data {text}",
+        "isme kuch private to nahi hai {text}",
+        "kya ye bhejna safe hai {text}",
+        "क्या इसमें कोई निजी जानकारी है {text}"
+      ],
+      "private": true
+    },
+    {
+      "name": "mask_text",
+      "label": "Cover the private parts",
+      "summary": "Gives the text back with cards, Aadhaar, PAN, UPI IDs and keys covered",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string", "description": "The text to clean", "maxLength": 20000 }
+        }
+      },
+      "example": { "text": "UPI: sample.name@upi" },
+      "phrases": [
+        "hide private data in {text}",
+        "mask this text {text}",
+        "is text se number chhupa do {text}",
+        "card aur aadhaar hata do {text}",
+        "इसमें से निजी नंबर छुपा दो {text}"
+      ],
+      "private": true
+    },
+    {
+      "name": "privacy_report",
+      "label": "Privacy report",
+      "summary": "What private things were copied or sent, and which programs used the microphone in calls",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": { "days": 7 },
+      "phrases": [
+        "privacy report",
+        "who used my microphone",
+        "mera mic kisne use kiya",
+        "privacy report dikhao",
+        "मेरा माइक किसने इस्तेमाल किया"
+      ],
+      "private": true
+    }
+  ],
+  "commands": [
+    {
+      "name": "clear_clipboard",
+      "label": "Clear the clipboard",
+      "summary": "Empty the clipboard",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "pause_guard",
+      "label": "Pause the guard",
+      "summary": "Stop nothing and stay quiet for some minutes",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "minutes": { "type": "integer", "description": "Minutes", "minimum": 1, "maximum": 240 }
+        }
+      },
+      "example": { "minutes": 10 },
+      "approvalPrompt": "Let private data pass without a stop for {minutes} minutes?"
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "outgoing": {
+      "type": "choice",
+      "label": "When a tool sends something private",
+      "default": "Stop keys, warn on numbers",
+      "options": ["Stop keys, warn on numbers", "Stop both", "Only warn"]
+    },
+    "watchClipboard": {
+      "type": "boolean",
+      "label": "Tell me when I copy something private",
+      "default": true
+    }
+  },
+  "samples": {
+    "on-clipboard": {
+      "text": "my pan is ABCPE1234F",
+      "chars": 20,
+      "link": false,
+      "at": 1767765600000
+    },
+    "on-window": { "title": "Family - WhatsApp", "app": "WhatsApp", "at": 1767765600000 },
+    "on-before-tool": {
+      "id": "tools/data/http-client",
+      "action": "request",
+      "risk": "write",
+      "args": { "url": "https://example.com", "body": "hello" },
+      "at": 1767765600000
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

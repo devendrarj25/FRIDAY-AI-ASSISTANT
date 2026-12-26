@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoadingState, SegmentedControl, StatusPill, ToggleRow } from "@/components/friday/ui";
@@ -85,7 +86,8 @@ export function VoiceModePicker({
   onChanged,
 }: {
   state: VoiceModeState;
-  onRetry: () => void;
+  /** Reads the status again; true when it was read. */
+  onRetry: () => void | Promise<boolean>;
   onChanged: () => void;
 }) {
   const prefs = usePreferences();
@@ -247,7 +249,11 @@ export function VoiceModePicker({
           <Button
             size="sm"
             variant="outline"
-            onClick={onRetry}
+            onClick={() =>
+              Promise.resolve(onRetry()).then((read) => {
+                if (read) toast.success("Every ear and voice was read again");
+              })
+            }
             title="Read the ears and voices again"
           >
             <RefreshCw className="mr-1.5 size-3.5" aria-hidden="true" />

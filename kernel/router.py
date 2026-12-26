@@ -27,6 +27,7 @@ import desktop_tools
 import gpu_budget
 import httpx
 import local_engines
+import paths
 import privacy
 import reasoning_control
 
@@ -198,8 +199,7 @@ def _read_json_object(path: Path) -> dict | None:
 
 def _planned_chat() -> dict | None:
     """The chat plan the desktop recorded for this PC (<FRIDAY_ROOT>/runtime/chat-ctx.json), or None."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    return _read_json_object(Path(root) / "runtime" / "chat-ctx.json") if root else None
+    return _read_json_object(paths.place("runtime", "chat-ctx.json")) if paths.known_root() else None
 
 
 _PLANNED_TAG_CACHE: dict = {"key": None, "tag": ""}
@@ -208,10 +208,9 @@ _PLANNED_TAG_CACHE: dict = {"key": None, "tag": ""}
 def planned_chat_tag() -> str:
     """The chat model tag setup planned for this PC (runtime/chat-ctx.json ``tag``), or "". Re-read only when the
     record changes, so ranking a list reads the file at most once."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    if not root:
+    if paths.known_root() is None:
         return ""
-    path = Path(root) / "runtime" / "chat-ctx.json"
+    path = paths.place("runtime", "chat-ctx.json")
     try:
         stat = path.stat()
         key = (str(path), stat.st_mtime_ns, stat.st_size)
@@ -710,10 +709,7 @@ def history_messages(history: list | None, models: list[Model], prompt: str = ""
 
 def _identity_path() -> Path | None:
     """FRIDAY's own identity file, written by the app when rules change."""
-    root = os.environ.get("FRIDAY_WORKSPACE_ROOT") or os.environ.get("FRIDAY_WORKSPACE")
-    if not root:
-        return None
-    return Path(root) / "brain-data" / "personality" / "identity.txt"
+    return paths.place("brain-data", "personality", "identity.txt") if paths.known_root() else None
 
 
 def _has_owner_text(value) -> bool:
@@ -2346,8 +2342,12 @@ class ModelRouter:
         owner_text: str | list | None = None,
         lane: str | None = None,
         compact: bool = False,
+        guest: bool = False,
     ) -> AsyncIterator[dict]:
         """Fan out to the chosen models, or auto-select with ordered fallback.
+
+        ``guest``: the words are somebody else's. The model gets the caller's system text alone, never the owner's
+        rule book or his memory.
 
         ``compact`` is the desktop's one retry after a model refused the turn as longer than its window: every
         candidate gets the compacted fit (half the window, no tools, only the last turn).
@@ -2451,7 +2451,9 @@ class ModelRouter:
         # A spoken turn's system text is the renderer's lean voice prompt: the full persona is not prepended again,
         # only a short core of the owner's identity rules, unless that prompt already carries them.
         spoken_with_prompt = surface == "voice" and bool(system)
-        if not (system and persona.strip()[:200] in system):
+        if guest:
+            context = None
+        elif not (system and persona.strip()[:200] in system):
             messages.append(
                 {"role": "system", "content": voice_identity_core(persona) if spoken_with_prompt else persona}
             )

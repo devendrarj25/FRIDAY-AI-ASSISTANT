@@ -147,6 +147,8 @@ export type DoctorState = {
   mode: "idle" | "quick" | "deep" | "auto";
   repairing: string[];
   lastScanAt: number | null;
+  /** Why the last scan did not finish, or null. The rows are then the ones of the scan before it. */
+  scanError: string | null;
   lastDeep: boolean;
   durationMs: number;
   rollbacks: RollbackPoint[];
@@ -196,7 +198,52 @@ export const isWarning = (s: DoctorStatus) => s === "Warning" || s === "Outdated
 /** A problem FRIDAY needs fixed. An optional add-on that is not installed is not one. */
 export const isProblemCheck = (check: Pick<DoctorCheck, "status" | "optional">) =>
   isProblem(check.status) && !check.optional;
+/** An add-on FRIDAY works without that is not on this PC. */
+export const isMissingAddOn = (check: Pick<DoctorCheck, "status" | "optional">) =>
+  Boolean(check.optional) && isProblem(check.status);
+/**
+ * One row for each check: the voice and hardware rows are read again at the end of a scan, and the later reading takes
+ * the place of the first instead of standing beside it.
+ */
+export function latestById<T extends { id: string }>(checks: readonly T[]): T[] {
+  return [...new Map(checks.map((check) => [check.id, check])).values()];
+}
 export const isHealthy = (s: DoctorStatus) => s === "Ready" || s === "Running";
+
+/** Sentences FRIDAY adds around a check's own steps. The page shows the cause and a Re-check button in their place. */
+const CAUSE_STEP = "What's going on: ";
+const COMMAND_STEP = "If you use a terminal, run: ";
+const DOCS_STEP = "More detail: ";
+const NOTE_STEP =
+  "This is a note, not a fault: there is nothing to do now. If it keeps coming back, say “what's wrong” and FRIDAY will look again.";
+const OPTIONAL_STEP =
+  "This is optional. FRIDAY works without it; add it only if you want what it does.";
+const OWNER_STEP =
+  "FRIDAY cannot do this for you — it needs a key, driver, account, or Windows permission only you can grant.";
+const RECHECK_STEP =
+  "When you've done that, open Setup & Doctor and run a scan (or say “what's wrong”) so FRIDAY re-checks for real.";
+
+/** What to do about a check, without what its page shows apart (the cause, the detail, the command, the link, "scan again"). */
+export function ownSteps(check: DoctorCheck): string[] {
+  const said = new Set([check.detail, check.cause ?? "", NOTE_STEP, OWNER_STEP, RECHECK_STEP]);
+  const apart = [CAUSE_STEP, COMMAND_STEP, DOCS_STEP];
+  return stepsFor(check).filter(
+    (step) => !said.has(step) && !apart.some((start) => step.startsWith(start)),
+  );
+}
+
+/**
+ * What a check asks of the owner. `problem`: broken. `decision`: works, but something should be done. `note`: measured
+ * and worth knowing, with nothing to do. `addon`: something optional that is not installed.
+ */
+export type DoctorNeed = "problem" | "decision" | "note" | "addon" | "none";
+export function needOf(check: DoctorCheck): DoctorNeed {
+  if (isMissingAddOn(check)) return "addon";
+  if (isProblem(check.status)) return "problem";
+  if (!isWarning(check.status)) return "none";
+  if (check.fixable || check.fix || check.command || check.docs) return "decision";
+  return check.steps?.length && !check.steps.includes(NOTE_STEP) ? "decision" : "note";
+}
 
 /**
  * Concrete owner steps for one check. Diagnostic-provided `steps` win;
@@ -206,11 +253,11 @@ export const isHealthy = (s: DoctorStatus) => s === "Ready" || s === "Running";
 export function stepsFor(check: DoctorCheck): string[] {
   if (Array.isArray(check.steps) && check.steps.length) return check.steps;
   const steps: string[] = [];
-  if (check.cause) steps.push(`What's going on: ${check.cause}`);
+  if (check.cause) steps.push(`${CAUSE_STEP}${check.cause}`);
   if (check.detail && check.detail !== check.cause) steps.push(check.detail);
   if (check.fix) steps.push(check.fix);
-  if (check.command) steps.push(`If you use a terminal, run: ${check.command}`);
-  if (check.docs) steps.push(`More detail: ${check.docs}`);
+  if (check.command) steps.push(`${COMMAND_STEP}${check.command}`);
+  if (check.docs) steps.push(`${DOCS_STEP}${check.docs}`);
   if (check.fixable) {
     steps.push(
       "FRIDAY already tried the safe automatic repair and it did not clear this. The remaining steps are yours.",
@@ -220,19 +267,13 @@ export function stepsFor(check: DoctorCheck): string[] {
     steps.push("Open Install Manager, find it, and press Install. FRIDAY checks the pinned file.");
   } else if (isWarning(check.status) && !check.fix && !check.command && !check.docs) {
     // A note with nothing to act on (a report-only policy line, a slow moment). Saying "only you can grant" here is false.
-    steps.push(
-      "This is a note, not a fault: there is nothing to do now. If it keeps coming back, say “what's wrong” and FRIDAY will look again.",
-    );
+    steps.push(NOTE_STEP);
   } else if (check.optional) {
-    steps.push("This is optional. FRIDAY works without it; add it only if you want what it does.");
+    steps.push(OPTIONAL_STEP);
   } else {
-    steps.push(
-      "FRIDAY cannot do this for you — it needs a key, driver, account, or Windows permission only you can grant.",
-    );
+    steps.push(OWNER_STEP);
   }
-  steps.push(
-    "When you've done that, open Setup & Doctor and run a scan (or say “what's wrong”) so FRIDAY re-checks for real.",
-  );
+  steps.push(RECHECK_STEP);
   return steps;
 }
 
@@ -293,6 +334,7 @@ class DoctorStore {
     mode: "idle",
     repairing: [],
     lastScanAt: null,
+    scanError: null,
     lastDeep: false,
     durationMs: 0,
     rollbacks: [],
@@ -364,6 +406,7 @@ class DoctorStore {
     this.state.scanning = true;
     this.state.mode = deep ? "deep" : "quick";
     this.state.lastDeep = deep;
+    this.state.scanError = null;
     this.push("info", `${deep ? "deep" : "quick"} diagnostic started`);
     this.emit();
 
@@ -416,7 +459,8 @@ class DoctorStore {
             }
           }
         } catch (err) {
-          this.push("error", `diagnostic failed: ${(err as Error).message}`);
+          this.state.scanError = (err as Error).message || "the scan did not finish";
+          this.push("error", `diagnostic failed: ${this.state.scanError}`);
         }
       }
       // What the speech worker says about FRIDAY Voice, so the two voice rows below are real, not guessed.
@@ -433,19 +477,19 @@ class DoctorStore {
       // Cross-mode routing sync is a renderer-side truth: it compares what a
       // typed chat turn and an Auto Mode voice turn would really route to,
       // right now, from the same shared stores.
-      this.state.checks = [
+      this.state.checks = latestById([
         ...this.state.checks,
         await this.crossModeCheck(),
         ...waveCapabilityChecks({ toggles: preferences.getSnapshot().toggles }),
         ...voiceLayerChecks(voiceDoctorMarks(), earsDoctorInput()),
         ...fridayVoiceDoctorRows(),
         ...sttLadderChecks(),
-      ].map((check) => {
+      ]).map((check) => {
         const enriched = enrichCheck(check, this.triedIds);
         if (enriched.repairKind === "none-needed") this.triedIds.delete(check.id);
         return enriched;
       });
-      this.state.lastScanAt = Date.now();
+      if (!this.state.scanError) this.state.lastScanAt = Date.now();
       this.state.scanning = false;
       this.state.mode = "idle";
       this.emit();
@@ -693,9 +737,42 @@ class DoctorStore {
     return this.fixAllSafe();
   }
 
-  /** Issues the owner must handle — the third outcome after auto-fix. */
+  /**
+   * Checks every program and pack against this PC again: Install Manager reads the machine anew, then a scan rebuilds the
+   * rows from what it found, the bundled packs with their checksum and last run among them.
+   */
+  async verifyPacks(): Promise<{ ok: boolean; message: string }> {
+    if (!api()?.runDiagnostics)
+      return { ok: false, message: "Packs can only be checked in the FRIDAY desktop app." };
+    this.log("info", "checking every installed pack against this PC");
+    await installer.refreshFromSystem(true);
+    await this.scan({ deep: false });
+    const machine = installer.getSnapshot();
+    const failed = machine.scanError ?? this.state.scanError;
+    if (failed) {
+      this.log("error", `the pack check did not finish: ${failed}`);
+      return { ok: false, message: `The check did not finish: ${failed}` };
+    }
+    // A cloud provider's key is a row there too, but it is no program.
+    const programs = machine.probed.filter((name) => machine.probe[name]?.manager !== "api-key");
+    const found = programs.filter((name) => machine.installed[name]).length;
+    const bad = this.snapshot.checks.filter(
+      (check) =>
+        check.id.startsWith("toolchain:") && ["problem", "decision"].includes(needOf(check)),
+    );
+    const message = `${found} of ${programs.length} known programs are on this PC. ${
+      bad.length
+        ? `${bad.length} bundled ${bad.length === 1 ? "pack needs" : "packs need"} attention: ${bad.map((check) => check.label).join(", ")}.`
+        : "Every bundled pack is in order."
+    }`;
+    this.log(bad.length ? "warn" : "ok", message);
+    return { ok: bad.length === 0, message };
+  }
+
+  /** Issues the owner must handle — the third outcome after auto-fix. A note or an optional add-on is not one. */
   pendingOwnerGuidance(): OwnerGuidance[] {
     return this.state.checks
+      .filter((check) => ["problem", "decision"].includes(needOf(check)))
       .map((check) => guidanceFor(check))
       .filter((g): g is OwnerGuidance => Boolean(g));
   }

@@ -1,0 +1,234 @@
+{
+  "schema": 2,
+  "name": "Job Hunter",
+  "version": "1.0.0",
+  "summary": "Reads your resume and a job page side by side, and drafts letters and interview practice from your own facts",
+  "description": "Reads the resume you name and the job page you give, so the match and the gaps can be told. From words it uses the career skill that fits: resume bullets, cover letter, interview questions, STAR story, job comparison. It never adds a fact that is not in your resume and sends nothing.",
+  "category": "career",
+  "role": "Matches jobs to the owner's resume",
+  "goal": "The match with the job is told from the resume and the job text alone",
+  "instructions": "Say what matches, what is missing and what could be shown better, each with the line of the resume.\nNever add experience, a degree or a number that the resume does not hold.\nA letter is a draft for the owner to send. Send nothing, apply nowhere.",
+  "tools": [
+    "tools/documents/documents#extract",
+    "tools/text/text-toolkit#extract",
+    "tools/browser/web#extract_text",
+    "tools/productivity/task-planner#add_task",
+    "tools/productivity/skill-library#find",
+    "tools/productivity/skill-library#use"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Job Hunter shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "resume",
+      "use": "tools/documents/documents#extract",
+      "title": "Your resume",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "links",
+      "use": "tools/text/text-toolkit#extract",
+      "title": "The link you gave",
+      "args": {
+        "text": "{{prompt}}",
+        "kind": "urls"
+      },
+      "when": ["http", "https", "www"],
+      "optional": true
+    },
+    {
+      "id": "job",
+      "use": "tools/browser/web#extract_text",
+      "title": "The job",
+      "args": {
+        "url": "{{steps.links.urls.0}}",
+        "maxChars": 6000
+      },
+      "after": ["links"],
+      "if": {
+        "value": "{{steps.links.urls}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "skill",
+      "use": "tools/productivity/skill-library#find",
+      "title": "The skill that fits",
+      "args": {
+        "request": "{{prompt}}",
+        "limit": 1
+      },
+      "optional": true,
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      },
+      "unless": ["http", "https", "www"]
+    },
+    {
+      "id": "answer",
+      "use": "tools/productivity/skill-library#use",
+      "title": "Its answer",
+      "args": {
+        "skill": "{{steps.skill.skills.0.id}}",
+        "request": "{{prompt}}"
+      },
+      "after": ["skill"],
+      "if": {
+        "all": [
+          {
+            "value": "{{input.folder}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.skill.skills}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "unless": ["http", "https", "www"]
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "resume",
+      "path": "text",
+      "min": 20
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "job-hunter",
+    "keep": 20
+  },
+  "phrases": [
+    "match my resume with this job {job}",
+    "does my resume fit the job {job}",
+    "prepare me for the interview for {role}",
+    "mere resume ko is job se milao {job}",
+    "{role} ke interview ki taiyaari karao",
+    "मेरे रिज्यूमे को इस नौकरी से मिलाओ",
+    "इंटरव्यू की तैयारी कराओ",
+    "is naukri ke liye mera resume theek hai kya {job}",
+    "इस नौकरी के लिए मेरा रिज्यूमे ठीक है क्या"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/career-desk"],
+  "replaces": ["agents/system/career-desk"],
+  "evals": [
+    {
+      "name": "reads the resume",
+      "prompt": "does my resume D:\\cv.docx fit",
+      "answers": {
+        "tools/documents/documents#extract": {
+          "value": {
+            "text": "Site engineer, 5 years, bridges"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/documents/documents#extract"],
+        "never": ["tools/browser/web#extract_text", "tools/productivity/skill-library#find"],
+        "says": ["Site engineer"]
+      }
+    },
+    {
+      "name": "reads the job page",
+      "prompt": "what does https://example.com/job ask for",
+      "answers": {
+        "tools/text/text-toolkit#extract": {
+          "value": {
+            "count": 1,
+            "urls": ["https://example.com/job"]
+          }
+        },
+        "tools/browser/web#extract_text": {
+          "value": {
+            "text": "Needs AutoCAD"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/browser/web#extract_text"],
+        "says": ["AutoCAD"]
+      }
+    },
+    {
+      "name": "an empty resume is not read",
+      "prompt": "match my resume D:\\cv.pdf",
+      "answers": {
+        "tools/documents/documents#extract": {
+          "value": {
+            "text": ""
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["at least 20 expected"]
+      }
+    },
+    {
+      "name": "interview practice",
+      "prompt": "prepare me for the interview for site engineer",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "mock-interview"
+              }
+            ]
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "answer": "Walk me through your last bridge."
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/skill-library#use"],
+        "says": ["bridge"]
+      }
+    },
+    {
+      "name": "a job page that does not open",
+      "prompt": "what does https://example.com/x ask for",
+      "answers": {
+        "tools/text/text-toolkit#extract": {
+          "value": {
+            "count": 1,
+            "urls": ["https://example.com/x"]
+          }
+        },
+        "tools/browser/web#extract_text": {
+          "ok": false,
+          "error": "the page did not answer"
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["did not answer"]
+      }
+    }
+  ]
+}

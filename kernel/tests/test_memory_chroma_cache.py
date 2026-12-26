@@ -7,7 +7,9 @@ import types
 from pathlib import Path
 from typing import Any
 
-import memory
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import memory  # noqa: E402
 
 _memory: Any = memory
 
@@ -53,7 +55,10 @@ def test_without_the_variable_chroma_keeps_its_own_folder(monkeypatch, tmp_path)
 
 def test_a_chroma_without_the_class_is_left_alone(monkeypatch):
     monkeypatch.setenv("CHROMA_CACHE_DIR", "C:/FRIDAY/cache/chroma")
-    monkeypatch.setitem(sys.modules, "chromadb", None)  # import raises
+    # Import raises. The module itself is blocked as well: when an earlier test had loaded the real one, it was found
+    # there, and every later test of the run downloaded the model into a folder called "C:" in the repository.
+    for name in ("chromadb", "chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2"):
+        monkeypatch.setitem(sys.modules, name, None)
     _memory._point_chroma_model_cache()  # must not raise
 
 

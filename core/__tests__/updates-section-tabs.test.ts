@@ -23,6 +23,7 @@ import { UpdateProgress } from "../../src/components/friday/settings/updates/Upd
 import { UpdatesProvider } from "../../src/components/friday/settings/updates/UpdatesContext";
 import { RootTab } from "../../src/components/friday/settings/updates/RootTab";
 import { UpdateAlerts } from "../../src/components/friday/settings/updates/UpdateAlerts";
+import { SETTINGS_TABS } from "../../src/lib/friday/settings-sections";
 import { updatesFiles, updatesSource } from "./helpers/updates-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
@@ -31,10 +32,9 @@ describe("the Updates section is split into focused files", () => {
   it("keeps the old import path and no file grows past about 500 lines", () => {
     expect(read("src/components/friday/settings/GithubUpdates.tsx")).toContain("UpdatesSection");
     // Rendered once in the Updates section; a deep link (?section=updates&tab=root) opens it on the tab it names.
-    expect(read("src/routes/settings.tsx")).toMatch(
-      /<GithubUpdates\s+key=\{updatesTab \?\? ""\}\s+\{\.\.\.\(updatesTab \? \{ initialTab: updatesTab \} : \{\}\)\}\s*\/>/,
-    );
-    expect(read("src/routes/settings.tsx").match(/<GithubUpdates\b/g)).toHaveLength(1);
+    const page = read("src/components/friday/settings/SettingsPage.tsx");
+    expect(page.match(/<GithubUpdates\b/g)).toHaveLength(1);
+    expect(page).toContain("place.tab ? { tab: place.tab as UpdatesTab } : {}");
     for (const file of updatesFiles()) {
       const lines = read(`src/components/friday/settings/${file}`).split("\n").length;
       expect(lines, file).toBeLessThanOrEqual(520);
@@ -53,18 +53,17 @@ describe("the Updates section is split into focused files", () => {
     );
   });
 
-  it("offers the six tabs through the shared FilterTabs, and only the shared tokens", () => {
+  it("offers the six tabs through the shared page tabs, and only the shared tokens", () => {
     const section = read("src/components/friday/settings/updates/UpdatesSection.tsx");
-    for (const label of [
-      '"Overview"',
-      '"Check"',
+    expect(SETTINGS_TABS.updates.map((tab) => tab.label)).toEqual([
+      "Overview",
+      "Check",
       "Download and install",
       "Update the folder",
-      '"Repository and token"',
-      '"History and safety"',
-    ])
-      expect(section).toContain(label);
-    expect(section).toContain("<FilterTabs");
+      "Repository and token",
+      "History and safety",
+    ]);
+    expect(section).toContain("<SectionPageTabs");
     expect(section).toContain("<UpdateAlerts />");
     // no new always-on timer in the section
     expect(updatesSource()).not.toMatch(/setInterval|requestAnimationFrame/);

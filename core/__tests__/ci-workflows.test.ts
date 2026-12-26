@@ -1760,7 +1760,10 @@ describe("safe merge flow", () => {
     for (const line of [
       "public or private",
       "Main Protection",
-      "does not require a review or a status check",
+      // Read from the repository's rulesets: a pull request and the one green status, no approving review.
+      "a pull request for every change",
+      "the status `PR Validation` from GitHub Actions green",
+      "asks for no approving review",
       "private free personal repository",
       "Required Code Owner review is not enforced",
       "non-main development branch",
@@ -1821,20 +1824,14 @@ describe("single application update path", () => {
     expect(main).not.toContain("FRIDAY_UPDATE_FEED");
   });
 
-  it("describes both uninstall modes in the uninstall contract", () => {
-    const src = fs.readFileSync(
-      path.resolve(__dirname, "../../installer/uninstall/index.ts"),
-      "utf8",
-    );
-    expect(src).toContain("KEEP_DATA_PLAN");
-    expect(src).toContain("DELETE_EVERYTHING_PLAN");
+  it("offers both uninstall modes on the uninstall page", () => {
     const nsh = fs.readFileSync(
       path.resolve(__dirname, "../../installer/build/installer.nsh"),
       "utf8",
     );
     // The real label of the box on the uninstall page.
     expect(nsh).toContain(
-      "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)",
+      "Delete all FRIDAY data too - complete removal of $FridayUnShown (cannot be undone)",
     );
     expect(nsh).toContain('StrCpy $FridayUnMode "delete"');
   });
@@ -2009,7 +2006,8 @@ describe("automatic-health workflows", () => {
     const src = read("health-weekly.yml");
     expect(src).toContain("scripts/resume.cjs --ci");
     const resume = fs.readFileSync(path.resolve(DIR, "..", "..", "scripts/resume.cjs"), "utf8");
-    expect(resume).toContain('.venv", "bin", "python3"');
+    // The environment every script uses: the FRIDAY folder's, else the checkout's .venv.
+    expect(resume).toContain('require("./python-runtime.cjs").resolveVenvPython()');
     expect(resume).toContain("return fallback");
     expect(resume).toContain("scripts/advisory-audit.cjs");
     expect(resume).toContain("--report-only");

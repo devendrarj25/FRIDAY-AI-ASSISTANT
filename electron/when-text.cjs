@@ -250,6 +250,7 @@ function normalise(text) {
     .toLowerCase()
     .replace(/[०-९]/g, (digit) => String(digit.charCodeAt(0) - 0x0966))
     .replace(/[\u0900-\u097f]+/g, (word) => HINDI.get(word) || word)
+    .replace(/\b(?:maheen[aei]|mahiney)\b/g, "mahine")
     .replace(/\ba\.m\./g, "am")
     .replace(/\bp\.m\./g, "pm")
     .replace(/\s+/g, " ")

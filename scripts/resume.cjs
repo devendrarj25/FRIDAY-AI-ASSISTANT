@@ -86,10 +86,8 @@ step(
   cmd("npm", ["run", "verify:version", "--silent"], "run: npm run release:heal"),
 );
 function kernelPython() {
-  const venv =
-    process.platform === "win32"
-      ? path.join(ROOT, ".venv", "Scripts", "python.exe")
-      : path.join(ROOT, ".venv", "bin", "python3");
+  // The environment every script uses (scripts/python-runtime.cjs): the FRIDAY folder's, else this checkout's.
+  const venv = require("./python-runtime.cjs").resolveVenvPython();
   const fallback = process.platform === "win32" ? "python" : "python3";
   if (fs.existsSync(venv) && run(venv, ["-c", "import pytest"]).status === 0) return venv;
   return fallback;

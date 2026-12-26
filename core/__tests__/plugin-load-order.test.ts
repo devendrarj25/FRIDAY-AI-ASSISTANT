@@ -4,23 +4,20 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pluginId, writePlugins } from "./helpers/workspace-plugins";
 
 const require_ = createRequire(import.meta.url);
 const plugins = require_(path.resolve("electron/plugins.cjs"));
 
 const root = mkdtempSync(path.join(tmpdir(), "friday-plugin-order-"));
 const ids = Array.from({ length: 11 }, (_, i) => `plugin-${String(i).padStart(2, "0")}`);
-for (const id of ids) {
-  const dir = path.join(root, "plugins", id);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "manifest.json"),
-    JSON.stringify({ id, name: id, version: "1.0.0" }),
-  );
-}
+writePlugins(
+  root,
+  ids.map((slug) => ({ slug })),
+);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const services = {
@@ -34,19 +31,20 @@ const services = {
 describe("loading every enabled plugin", () => {
   it("returns one result per plugin, in plugin order, however many there are", async () => {
     const results = await plugins.loadEnabled(root, services);
-    expect(results.map((r: { id: string }) => r.id)).toEqual(ids);
-    for (const r of results) expect(r).toHaveProperty("ok");
+    expect(results.map((r: { id: string }) => r.id)).toEqual(ids.map(pluginId));
+    for (const r of results) expect(r).toHaveProperty("ok", true);
   });
 
-  it("runs four loads at once and reports a load that throws instead of dropping it", () => {
+  it("runs four loads at once and reports one that fails instead of dropping it", async () => {
     const source = readFileSync(path.resolve("electron/plugins.cjs"), "utf8");
     expect(source).toContain("const LOAD_CONCURRENCY = 4;");
-    const fn = source.slice(
-      source.indexOf("async function loadEnabled"),
-      source.indexOf("/* ----", source.indexOf("async function loadEnabled")),
+    rmSync(path.join(root, "plugins", "installed", ids[4]!, "index.cjs"));
+    writePlugins(root, []);
+    const results = await plugins.loadEnabled(root, services);
+    // Its files changed, so the owner's yes no longer covers it; the others are all there, in order.
+    expect(results.map((r: { id: string }) => r.id)).toEqual(
+      ids.filter((_, i) => i !== 4).map(pluginId),
     );
-    expect(fn).toContain("Promise.all");
-    expect(fn).toContain("results[at] = { id: plugin.id, ...outcome }");
-    expect(fn).toMatch(/catch \(error\)[\s\S]*ok: false/);
+    expect(plugins.register(root, { id: "gone", path: path.join(root, "nowhere") }).ok).toBe(false);
   });
 });

@@ -1,8 +1,9 @@
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Slider } from "@/components/ui/slider";
 import { HudPanel, ToggleRow } from "@/components/friday/ui";
 import { Row } from "@/components/friday/settings/fields";
 import { preferences } from "@/lib/friday/preferences";
@@ -11,7 +12,6 @@ import { desktopApi, revealWorkspaceFolder, useWorkspaceRootState } from "@/lib/
 import { useKernelStatus } from "@/lib/friday/use-kernel-status";
 import { useAppVersion } from "@/lib/friday/version";
 import { doctor } from "@/lib/friday/doctor-engine";
-import { attentionWindowSeconds, clampAttentionSeconds } from "@/lib/friday/attention-window";
 
 type AdvancedBridge = {
   confirmRestart?: (message: string) => Promise<unknown>;
@@ -75,25 +75,6 @@ export function AdvancedSettings() {
         />
         {checkoutNote ? <p className="text-meta text-muted-foreground">{checkoutNote}</p> : null}
       </div>
-      <div className="mt-4 space-y-1">
-        <div className="flex items-center justify-between">
-          <p className="label-xs text-muted-foreground">Voice attention window</p>
-          <span className="text-meta text-primary">{attentionWindowSeconds()} s</span>
-        </div>
-        <Slider
-          min={10}
-          max={300}
-          step={5}
-          value={[attentionWindowSeconds()]}
-          onValueChange={(next) =>
-            preferences.setField(
-              "attentionWindow",
-              String(clampAttentionSeconds(Number(next[0] ?? 45))),
-            )
-          }
-          onValueCommit={() => void preferences.flush()}
-        />
-      </div>
       <ToggleRow
         label="Keep the main window always on top"
         on={isOn("alwaysOnTop")}
@@ -105,13 +86,6 @@ export function AdvancedSettings() {
         }}
       />
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => window.dispatchEvent(new Event("friday.session-lock"))}
-        >
-          Lock now
-        </Button>
         <Button
           size="sm"
           variant="outline"
@@ -149,22 +123,6 @@ export function AdvancedSettings() {
           size="sm"
           variant="outline"
           onClick={() => {
-            const blob = new Blob([preferences.exportJson()], { type: "application/json" });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `friday-preferences-${new Date().toISOString().slice(0, 10)}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
-            toast.success("Preferences exported");
-          }}
-        >
-          Export settings JSON
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
             const api = desktopApi() as AdvancedBridge | null;
             if (!api?.openDevTools) {
               toast.error("Developer tools open in the FRIDAY desktop app");
@@ -178,14 +136,14 @@ export function AdvancedSettings() {
         <Button
           size="sm"
           variant="outline"
-          onClick={() => {
-            if (
-              !window.confirm(
-                "Reset every Settings preference to shipped defaults? Memory, models and credentials stay.",
-              )
-            ) {
-              return;
-            }
+          onClick={async () => {
+            const yes = await askConfirm({
+              title: "Reset every Settings preference to shipped defaults?",
+              lines: ["Memory, models and credentials stay."],
+              confirmLabel: "Reset",
+              destructive: true,
+            });
+            if (!yes) return;
             preferences.reset();
             toast.success("Settings restored to shipped defaults");
           }}
@@ -195,24 +153,37 @@ export function AdvancedSettings() {
         <Button
           size="sm"
           variant="outline"
-          onClick={() => {
+          onClick={async () => {
             const api = desktopApi() as AdvancedBridge | null;
             if (!api?.quitApp) {
               toast.error("Quitting is only available in the desktop app");
               return;
             }
-            if (
-              window.confirm(
-                "Quit FRIDAY completely? The wake word and background work will stop until you start her again.",
-              )
-            ) {
-              void api.quitApp();
-            }
+            const yes = await askConfirm({
+              title: "Quit FRIDAY completely?",
+              lines: ["The wake word and background work will stop until you start her again."],
+              confirmLabel: "Quit",
+              destructive: true,
+            });
+            if (yes) void api.quitApp();
           }}
         >
           Quit FRIDAY
         </Button>
       </div>
+      <SettingLinks
+        lead="In their own place:"
+        items={[
+          { label: "Lock now", section: "security", setting: "Lock now" },
+          { label: "Export settings", section: "backup", setting: "Export preferences" },
+          {
+            label: "Voice attention window",
+            section: "voice",
+            tab: "turns",
+            setting: "Attention window after wake",
+          },
+        ]}
+      />
     </HudPanel>
   );
 }

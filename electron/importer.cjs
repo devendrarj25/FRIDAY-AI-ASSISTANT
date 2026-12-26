@@ -15,7 +15,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { execFile } = require("child_process");
-const { OWNERSHIP, isOwnerData } = require("./friday-contract.cjs");
+const { OWNERSHIP, isOwnerData, shippedIdOf } = require("./friday-contract.cjs");
 const {
   AREAS,
   HOT_AREAS,
@@ -334,6 +334,9 @@ async function extractInto(archive, work) {
     return { ok: true, via: "archive-safe" };
   } catch (error) {
     const message = String(error.message || error);
+    // No other tool finds more room, and one of them waits for an answer nobody can give.
+    if (["ENOSPC", "EDQUOT"].includes(error.code) || /\bENOSPC\b/.test(message))
+      return { ok: false, error: "the disk is full, there is no room to unpack it" };
     if (
       /unsafe archive entry|expands past|truncated archive|more than \d+ entries|above the cap/i.test(
         message,
@@ -892,6 +895,8 @@ async function scanImport({
     ...(layout ? { layout } : {}),
     label: info.label,
     packageName: info.packageName,
+    ...(info.manifestKind ? { manifestKind: info.manifestKind } : {}),
+    ...(info.manifestName ? { manifestName: info.manifestName } : {}),
     version,
     stack: [...stack],
     areas: [...areas.values()].sort((a, b) => b.files - a.files),
@@ -917,37 +922,6 @@ async function scanImport({
       restartRequired: [...areas.values()].some((a) => !a.hot && (a.added || a.changed)),
     },
   };
-}
-
-/** Canonical folders FRIDAY keeps in place so the tree stays organised. */
-const CANONICAL = [
-  "agents/custom",
-  "backups",
-  "brain-data/knowledge",
-  "config",
-  "database/backups",
-  "memory/permanent",
-  "memory/semantic",
-  "models/local",
-  "models/manifests",
-  "modules/custom",
-  "plugins/installed",
-  "resources/assets",
-  "resources/fonts",
-  "resources/icons",
-  "resources/sounds",
-  "skills/custom",
-  "tools/custom",
-  "updates/unsorted",
-  "voices",
-  "memory/imports/chats",
-  "config/connector-imports",
-  "workflows/saved",
-  "workspace/projects",
-];
-
-function ensureLayout(root) {
-  for (const dir of CANONICAL) fs.mkdirSync(path.join(root, dir), { recursive: true });
 }
 
 /** Provenance a manifest carries once Update content placed it. */
@@ -1239,11 +1213,14 @@ function planContentUpdate({ root, contentRoot, files, builtins }) {
     }
     if (!decided.has(hit.rel)) {
       const { item, rel } = hit;
-      const built = shipped.get(String(item.id).toLowerCase());
+      const same = shipped.get(String(item.id).toLowerCase());
+      // An older release has it in the owner's folder; the installer ships it in `core`, and nothing of hers lands there.
+      const moved = same ? null : shipped.get(shippedIdOf(String(item.id).toLowerCase()));
+      const built = same || moved;
       const names = capabilities.TREES[item.tree]?.names || [];
       const workspaceDir = path.join(root, ...rel.split("/"));
       let verdict = "land";
-      if (built && alreadyShipped(item, built)) {
+      if (moved || (built && alreadyShipped(item, built))) {
         verdict = "shipped";
         alreadyInRelease.push({
           id: item.id,
@@ -1320,6 +1297,68 @@ function markReleaseContent({ target, manifestFile }) {
   fs.renameSync(temp, manifestFile);
 }
 
+/** The capability id of a placed item (`<tree>/<segment>/<name>`, or a flat manifest), or "" for anything else. */
+function placedId(root, target) {
+  const id = path
+    .relative(root, target)
+    .replace(/\\/g, "/")
+    .replace(/\.json$/i, "");
+  return !id.startsWith("..") && require("./capability-kinds.cjs").treeOf(id) ? id : "";
+}
+
+/** Did a staged scan come from FRIDAY's own repository, with nothing in it changed since? */
+function isOfficialContent(scan) {
+  const official = require("./github-sync.cjs").officialRepo().toLowerCase();
+  return Boolean(official) && String(scan.repo || "").toLowerCase() === official && !scan.edited;
+}
+
+/**
+ * What a release placed may run as it was placed: FRIDAY's own trust record (never the pack) names its exact bytes. A file
+ * changed by hand afterwards waits for a test like any other.
+ */
+function trustReleaseContent(root, items) {
+  const trust = require("./capability-trust.cjs");
+  const { loadPack } = require("./tool-lifecycle.cjs");
+  const { treeOf } = require("./capability-kinds.cjs");
+  const rows = items
+    .map(({ target }) => ({ id: placedId(root, target), target }))
+    .filter((row) => row.id)
+    .map(({ id, target }) => [id, loadPack(target, treeOf(id), id)])
+    .filter(([, pack]) => pack.ok);
+  if (!rows.length) return;
+  trust.edit(root, (known) => {
+    for (const [id, pack] of rows)
+      known[id] = { status: "release", sha256: pack.sha256, risk: pack.derived, at: Date.now() };
+  });
+}
+
+/**
+ * The capability ids an import placed that FRIDAY has not checked in the form they have now: they stay off, and the caller
+ * tests them the way an import on their own page does.
+ */
+function waitingCapabilities(root, dests) {
+  const kinds = require("./capability-kinds.cjs");
+  const { diskState, addedDir } = require("./tool-lifecycle.cjs");
+  const ids = new Set(dests.map((dest) => String(dest).split("/").slice(0, 3).join("/")));
+  return [...ids].filter((id) => {
+    if (!kinds.isPackId(id) || id.split("/").length !== 3) return false;
+    const dir = addedDir({ workspaceRoot: root }, id);
+    if (!dir || !kinds.manifestIn(dir, kinds.treeOf(id)).manifest) return false;
+    return Boolean(diskState(dir, { id, workspaceRoot: root }).problem);
+  });
+}
+
+/** The trust rows of the items a content merge is about to place, kept with its backup so a rollback gives them back. */
+function trustBefore(root, items) {
+  const { trustOf } = require("./capability-trust.cjs");
+  const out = {};
+  for (const { target } of items) {
+    const id = placedId(root, target);
+    if (id) out[id] = trustOf(root, id);
+  }
+  return out;
+}
+
 /**
  * Copy a scanned import into the workspace after backing up every top-level
  * folder it touches. Returns { ok, backup, applied, restartRequired, areas }.
@@ -1346,18 +1385,7 @@ async function applyImport({
     return { ok: false, error: "This import is no longer staged — scan it again." };
   }
 
-  ensureLayout(root);
-  const info = {
-    mode: scan.mode,
-    packageName: scan.packageName,
-    manifestKind: scan.manifestKind,
-    manifestName: scan.manifestName,
-    ...(scan.layout ? { layout: scan.layout } : {}),
-    // The scan travels over IPC, so the recognised packages are re-derived here
-    // from the same staged tree — apply must place files exactly where the
-    // preview said it would.
-    packages: scan.mode === "loose" ? discoverPackages(contentRoot) : undefined,
-  };
+  const info = placementInfo(scan, contentRoot);
 
   const allowed = Array.isArray(areas) && areas.length ? new Set(areas.map(String)) : null;
   let preserved = 0;
@@ -1455,7 +1483,11 @@ async function applyImport({
     root,
     prefix: "import",
     files: backupFiles,
-    details: { mode: scan.mode, files: files.map((f) => f.dest) },
+    details: {
+      mode: scan.mode,
+      files: files.map((f) => f.dest),
+      ...(plan?.landing.length ? { trustBefore: trustBefore(root, plan.landing) } : {}),
+    },
   });
   // The caller journals the backup before the first file is copied, so a crash from here on can roll back.
   if (typeof onBackup === "function") onBackup(backup);
@@ -1483,7 +1515,11 @@ async function applyImport({
       const { extendedPath } = require("./windows-path-limit.cjs");
       const target = extendedPath(path.join(root, file.dest));
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      copyFileWithRetry(extendedPath(file.full), target);
+      if (file.dest === "scripts/update-root.cjs") {
+        // What puts a cut update right again: whole or untouched, never half written.
+        copyFileWithRetry(extendedPath(file.full), `${target}.partial`);
+        require("./safe-write.cjs").renameWithRetry(`${target}.partial`, target);
+      } else copyFileWithRetry(extendedPath(file.full), target);
       if (/\.json$/i.test(target)) scrubForgedMark(target);
       if (file.extract) extractJobs.push({ target, source: file.full });
       touched.add(file.area);
@@ -1494,6 +1530,8 @@ async function applyImport({
     // Content that came with a release is marked, so it is never mistaken for
     // something the owner made (and a rollback of this apply removes the mark).
     for (const item of plan ? plan.landing : []) markReleaseContent(item);
+    // Only what FRIDAY's own repository holds, as it came. Another one the owner follows is tested like any import.
+    if (plan && isOfficialContent(scan)) trustReleaseContent(root, plan.landing);
   } catch (error) {
     // Put everything back exactly as it was before this import started.
     const restored = transaction.restoreBackup({ root, backup });
@@ -1558,6 +1596,10 @@ async function applyImport({
   return {
     ok: true,
     applied,
+    capabilities: waitingCapabilities(
+      root,
+      files.map((f) => f.dest),
+    ),
     backup: keepBackup ? backup : null,
     areas: [...touched],
     placed: [...placed.entries()].map(([dir, count]) => ({ dir, files: count })),
@@ -1575,8 +1617,75 @@ async function applyImport({
 }
 
 /** Restore a backup produced by applyImport. */
-function rollbackImport({ root, backup }) {
-  return transaction.restoreBackup({ root, backup });
+function rollbackImport({ root, backup, keepCurrent = false }) {
+  let before = null;
+  try {
+    before = JSON.parse(
+      fs.readFileSync(path.join(String(backup), "import-manifest.json"), "utf8"),
+    ).trustBefore;
+  } catch {
+    /* an older backup: what it puts back is tested again */
+  }
+  const done = transaction.restoreBackup({ root, backup, keepCurrent });
+  if (done.ok && before && typeof before === "object")
+    require("./capability-trust.cjs").edit(root, (rows) => {
+      for (const [id, row] of Object.entries(before)) {
+        if (row) rows[id] = row;
+        else delete rows[id];
+      }
+    });
+  return done;
+}
+
+/**
+ * What decides where the files of a staged import go. A scan travels over IPC and is kept on disk without all of it, so
+ * the rest (the kind and name a manifest declares, the packages in a mixed drop) is read again from the same staged
+ * files: apply places every file exactly where the preview said, a skill under skills/ and never under modules/.
+ */
+function placementInfo(scan, contentRoot) {
+  const said = {
+    mode: scan.mode,
+    packageName: scan.packageName,
+    manifestKind: scan.manifestKind,
+    manifestName: scan.manifestName,
+    layout: scan.layout || undefined,
+  };
+  const info = { ...inspectPackage(contentRoot, scan.packageName || path.basename(contentRoot)) };
+  for (const [key, value] of Object.entries(said)) if (value !== undefined) info[key] = value;
+  return { ...info, packages: scan.mode === "loose" ? discoverPackages(contentRoot) : undefined };
+}
+
+/**
+ * A scan after its staged files were edited or repaired: a manifest that reads now makes a pack of what was loose files,
+ * so what it is, and with it where every file goes, is worked out again. The id stays.
+ */
+function refreshScan(scan) {
+  const contentRoot = scan?.contentRoot;
+  if (!contentRoot || !fs.existsSync(contentRoot)) return scan;
+  if (scan.layout) return { ...scan, edited: true };
+  const info = inspectPackage(contentRoot, scan.packageName || path.basename(contentRoot));
+  const { manifestKind: _kind, manifestName: _name, ...rest } = scan;
+  return {
+    ...rest,
+    mode: info.mode,
+    label: info.label,
+    ...(info.manifestKind ? { manifestKind: info.manifestKind } : {}),
+    ...(info.manifestName ? { manifestName: info.manifestName } : {}),
+  };
+}
+
+/**
+ * Every file of a staged import with the place it would go to, worked out the way applyImport does it. `hot` files are
+ * content; the others are FRIDAY's own code and settings.
+ */
+function stagedPlacements(scan) {
+  const contentRoot = scan?.contentRoot;
+  if (!contentRoot || !fs.existsSync(contentRoot)) return [];
+  const info = placementInfo(scan, contentRoot);
+  return walk(contentRoot).map((file) => {
+    const verdict = classify(file.path, { ...info, full: file.full });
+    return { ...file, dest: verdict.dest, area: verdict.area, hot: verdict.hot };
+  });
 }
 
 /** How many documents are read at once after an import: each one may hold a worker thread and an OCR process. */
@@ -1631,7 +1740,7 @@ const KIND_TREE = {
  * the *-forge.ts sandboxVerify path uses). Packs without a runnable tree are
  * skipped honestly instead of faking a pass.
  */
-async function verifyStagedPacks({ root, scan }) {
+async function verifyStagedPacks({ root, scan, roots }) {
   const contentRoot = scan?.contentRoot;
   if (!root || !contentRoot || !fs.existsSync(contentRoot)) {
     return { ok: false, error: "This import is no longer staged — scan it again.", packs: [] };
@@ -1687,7 +1796,7 @@ async function verifyStagedPacks({ root, scan }) {
       }
     }
     const result = await capabilityVerify.verifyCapability(
-      { root },
+      { root, roots },
       { id: `${tree}/${item.name}`, tree: shaped.tree || tree, dir },
       { allowInstall: false },
     );
@@ -1711,7 +1820,6 @@ module.exports = {
   isUserData,
   classify,
   inspectPackage,
-  ensureLayout,
   scanImport,
   applyImport,
   extractDocumentBeside,
@@ -1721,6 +1829,9 @@ module.exports = {
   versionNewer,
   rollbackImport,
   verifyStagedPacks,
+  waitingCapabilities,
+  stagedPlacements,
+  refreshScan,
   filenameFromDownload,
   stageBytes,
   stageFile,
@@ -1731,7 +1842,6 @@ module.exports = {
   globRegex,
   patternLines,
   gitignoreMatcher,
-  CANONICAL,
   extractZip,
   extractZipDetailed,
   unlikeItsList,

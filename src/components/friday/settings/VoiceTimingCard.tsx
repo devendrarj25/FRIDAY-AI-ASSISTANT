@@ -1,3 +1,5 @@
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
+import { Clock } from "lucide-react";
 import { useState } from "react";
 import { HudPanel, ToggleRow } from "@/components/friday/ui";
 import { EditField, SELECT_CLASS, TuneRow } from "@/components/friday/settings/fields";
@@ -30,6 +32,7 @@ import {
 } from "@/components/friday/settings/voice-timing-model";
 import { desktopApi } from "@/lib/friday/desktop";
 import { preferences, sanitizeIdleAutoEndSec } from "@/lib/friday/preferences";
+import { ownerTimeZone } from "@/lib/friday/settings-runtime";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { VOICE_LEXICON_FIX_PICKS } from "@/lib/friday/preferences";
 
@@ -62,6 +65,7 @@ export function VoiceTimingCard() {
       end: prefs.fields["quietEnd"] || "07:00",
     },
     openedAt,
+    ownerTimeZone(),
   );
   const api = desktopApi();
   const capability = { duck: Boolean(api?.duckAudio), pause: false };
@@ -70,7 +74,7 @@ export function VoiceTimingCard() {
   const idleKnown = IDLE_AUTO_END_OPTIONS.some((row) => row.sec === idle);
 
   return (
-    <HudPanel title="Listening and timing" hint="wake, follow-ups, pauses, quiet hours">
+    <HudPanel title="Listening and timing" icon={Clock} hint="wake, follow-ups, pauses">
       <div className="space-y-3" data-testid="voice-timing-card">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
@@ -240,28 +244,10 @@ export function VoiceTimingCard() {
           </label>
         </div>
 
-        <div className="space-y-2">
-          <ToggleRow
-            label="Quiet hours"
-            hint={quiet.line}
-            on={quietOn}
-            onToggle={() => preferences.setToggle("quietHours", !quietOn)}
-          />
-          {quietOn ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <EditField
-                label="Quiet from (24-hour, for example 22:00)"
-                value={prefs.fields["quietStart"] || "22:00"}
-                onChange={(value) => preferences.setField("quietStart", value)}
-              />
-              <EditField
-                label="Quiet until (for example 07:00)"
-                value={prefs.fields["quietEnd"] || "07:00"}
-                onChange={(value) => preferences.setField("quietEnd", value)}
-              />
-            </div>
-          ) : null}
-        </div>
+        <SettingLinks
+          lead={quiet.line}
+          items={[{ label: "Quiet hours", section: "notifications", setting: "Quiet hours" }]}
+        />
 
         <div className="space-y-2">
           <ToggleRow

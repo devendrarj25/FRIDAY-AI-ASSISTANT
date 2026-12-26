@@ -1,0 +1,119 @@
+{
+  "schema": 2,
+  "id": "backup-restore-test",
+  "name": "Backup restore test",
+  "version": "2.0.0",
+  "summary": "Opens files from your last backup and compares them with the originals, so you know it can be trusted.",
+  "description": "Opens files from your last backup and compares them with the originals, so you know it can be trusted.",
+  "category": "files",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["restore test", "backup check"],
+  "phrases": [
+    "can my backup really be restored",
+    "check that my backup works",
+    "prove my backup is good",
+    "mera backup sahi hai kya check karo",
+    "backup khulta hai ya nahi dekho",
+    "backup test kar lo",
+    "मेरा बैकअप सही है क्या देखो",
+    "बैकअप खुलता है या नहीं जांचो",
+    "मेरा बैकअप चेक कर लो"
+  ],
+  "aliases": ["workflows/saved/backup-verify-chain", "workflows/saved/archive-checksum-gap"],
+  "example": "20 files of the backup of 24 Dec opened, all the same.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 2nd at 11am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "runs",
+      "label": "The last backups",
+      "kind": "tool",
+      "ref": "tools/filesystem/backup-sync",
+      "action": "history",
+      "args": {
+        "limit": 5
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "never",
+      "label": "Was there one?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.runs.runs}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "none",
+          "label": "No backup",
+          "kind": "stop",
+          "message": "FRIDAY has made no backup yet, so there is nothing to test. Say: back up my documents to the drive.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "open",
+      "label": "Open the copies",
+      "kind": "tool",
+      "ref": "tools/filesystem/backup-sync",
+      "action": "verify",
+      "args": {
+        "source": "{{steps.runs.runs.0.source}}",
+        "dest": "{{steps.runs.runs.0.dest}}",
+        "sample": 20
+      },
+      "risk": "safe",
+      "expect": {
+        "all": [
+          {
+            "value": "{{result.checked}}",
+            "op": "greater",
+            "than": 0
+          },
+          {
+            "value": "{{result.verified}}",
+            "op": "yes"
+          }
+        ]
+      },
+      "postcondition": "some copies are missing or differ from the originals",
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it can be trusted",
+      "kind": "notify",
+      "title": "Your backup is good",
+      "text": "{{steps.open.checked}} file(s) from {{steps.runs.runs.0.dest}} were opened and match the originals. Backup of {{steps.runs.runs.0.at}}.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Backup restore test did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

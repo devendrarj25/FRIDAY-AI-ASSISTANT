@@ -1,0 +1,496 @@
+{
+  "schema": 2,
+  "name": "Document Maker",
+  "version": "1.0.0",
+  "summary": "Turns your notes or a file into a deck, a PDF, a Word file, a letter or a clean text, and reads the result back",
+  "description": "Takes a file you name and makes a presentation, PDF or Word file of it after your yes, then opens the new file and reads it back. From words alone it writes a letter or mail draft, a summary or a corrected text, or uses the writing or office skill that fits. Nothing is sent.",
+  "category": "documents",
+  "role": "Turns notes into finished documents",
+  "goal": "The document is made from what the owner gave, and the finished file was opened and read back",
+  "instructions": "Use only the owner's facts. Leave a gap in brackets where one is missing, and ask for it.\nNever write over a file; the new one gets a name of its own.\nSay where the file is and what is in it.",
+  "tools": [
+    "tools/documents/documents#extract",
+    "tools/documents/format-convert#to_markdown",
+    "tools/documents/slides-studio#outline",
+    "tools/documents/slides-studio#make_deck",
+    "tools/documents/slides-studio#read_deck",
+    "tools/documents/format-convert#document",
+    "tools/productivity/language-studio#summarize",
+    "tools/productivity/language-studio#proofread",
+    "tools/productivity/language-studio#rewrite",
+    "tools/productivity/language-studio#email",
+    "tools/productivity/language-studio#letter",
+    "tools/productivity/skill-library#find",
+    "tools/productivity/skill-library#use"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Document Maker shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "read",
+      "use": "tools/documents/documents#extract",
+      "title": "Your notes",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "outline",
+      "use": "tools/documents/slides-studio#outline",
+      "title": "The slides",
+      "args": {
+        "file": "{{input.folder}}"
+      },
+      "when": ["presentation", "deck", "slides", "ppt", "powerpoint", "प्रेजेंटेशन", "स्लाइड"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "deck",
+      "use": "tools/documents/slides-studio#make_deck",
+      "title": "Make the presentation",
+      "args": {
+        "file": "{{input.folder}}"
+      },
+      "after": ["outline"],
+      "when": ["presentation", "deck", "slides", "ppt", "powerpoint", "प्रेजेंटेशन", "स्लाइड"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "deckback",
+      "use": "tools/documents/slides-studio#read_deck",
+      "title": "Read it back",
+      "args": {
+        "path": "{{steps.deck.file}}"
+      },
+      "after": ["deck"],
+      "when": ["presentation", "deck", "slides", "ppt", "powerpoint", "प्रेजेंटेशन", "स्लाइड"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "topic",
+      "use": "tools/documents/slides-studio#outline",
+      "title": "The slides",
+      "args": {
+        "topic": "{{prompt}}"
+      },
+      "when": ["presentation", "deck", "slides", "ppt", "powerpoint", "प्रेजेंटेशन", "स्लाइड"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "pdf",
+      "use": "tools/documents/format-convert#document",
+      "title": "Make the PDF",
+      "args": {
+        "path": "{{input.folder}}",
+        "to": "pdf"
+      },
+      "after": ["read"],
+      "when": ["to pdf", "as pdf", "pdf banao", "pdf bana do", "pdf me", "पीडीएफ बनाओ", "पीडीएफ में"],
+      "unless": ["presentation", "deck", "slides", "ppt", "powerpoint", "प्रेजेंटेशन", "स्लाइड"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "pdfback",
+      "use": "tools/documents/documents#extract",
+      "title": "Read it back",
+      "args": {
+        "path": "{{steps.pdf.file}}"
+      },
+      "after": ["pdf"],
+      "when": ["to pdf", "as pdf", "pdf banao", "pdf bana do", "pdf me", "पीडीएफ बनाओ", "पीडीएफ में"],
+      "unless": ["presentation", "deck", "slides", "ppt", "powerpoint", "प्रेजेंटेशन", "स्लाइड"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "word",
+      "use": "tools/documents/format-convert#document",
+      "title": "Make the Word file",
+      "args": {
+        "path": "{{input.folder}}",
+        "to": "docx"
+      },
+      "after": ["read"],
+      "when": ["to word", "as word", "docx", "word file", "word me", "वर्ड में"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "wordback",
+      "use": "tools/documents/documents#extract",
+      "title": "Read it back",
+      "args": {
+        "path": "{{steps.word.file}}"
+      },
+      "after": ["word"],
+      "when": ["to word", "as word", "docx", "word file", "word me", "वर्ड में"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "short",
+      "use": "tools/productivity/language-studio#summarize",
+      "title": "The summary",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "when": [
+        "summarise",
+        "summarize",
+        "summary",
+        "short version",
+        "saar",
+        "saransh",
+        "सारांश",
+        "सार"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "proof",
+      "use": "tools/productivity/language-studio#proofread",
+      "title": "The corrected text",
+      "args": {
+        "text": "{{steps.read.text || prompt}}"
+      },
+      "when": [
+        "proofread",
+        "correct this",
+        "grammar",
+        "spelling",
+        "galti theek",
+        "शुद्ध करो",
+        "व्याकरण"
+      ],
+      "after": []
+    },
+    {
+      "id": "mail",
+      "use": "tools/productivity/language-studio#email",
+      "title": "The mail draft",
+      "args": {
+        "points": ["{{prompt}}"]
+      },
+      "when": ["email", "e-mail", "mail", "reply", "ईमेल", "मेल"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "letter",
+      "use": "tools/productivity/language-studio#letter",
+      "title": "The letter",
+      "args": {
+        "kind": "application",
+        "details": {
+          "request": "{{prompt}}"
+        }
+      },
+      "when": ["letter", "application", "leave", "chitthi", "patra", "पत्र", "चिट्ठी"],
+      "unless": ["email", "e-mail", "mail", "reply", "ईमेल", "मेल"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "skill",
+      "use": "tools/productivity/skill-library#find",
+      "title": "The skill that fits",
+      "args": {
+        "request": "{{prompt}}",
+        "limit": 1
+      },
+      "unless": [
+        "presentation",
+        "deck",
+        "slides",
+        "ppt",
+        "powerpoint",
+        "email",
+        "e-mail",
+        "mail",
+        "reply",
+        "letter",
+        "application",
+        "leave",
+        "chitthi",
+        "patra",
+        "proofread",
+        "correct this",
+        "grammar"
+      ],
+      "optional": true,
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "answer",
+      "use": "tools/productivity/skill-library#use",
+      "title": "Its answer",
+      "args": {
+        "skill": "{{steps.skill.skills.0.id}}",
+        "request": "{{prompt}}"
+      },
+      "after": ["skill"],
+      "unless": [
+        "presentation",
+        "deck",
+        "slides",
+        "ppt",
+        "powerpoint",
+        "email",
+        "e-mail",
+        "mail",
+        "reply",
+        "letter",
+        "application",
+        "leave",
+        "chitthi",
+        "patra",
+        "proofread",
+        "correct this",
+        "grammar"
+      ],
+      "if": {
+        "all": [
+          {
+            "value": "{{input.folder}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.skill.skills}}",
+            "op": "not-empty"
+          }
+        ]
+      }
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "deckback",
+      "path": "slides"
+    },
+    {
+      "type": "has",
+      "step": "pdfback",
+      "path": "text"
+    },
+    {
+      "type": "has",
+      "step": "wordback",
+      "path": "text"
+    }
+  ],
+  "budget": {
+    "steps": 10,
+    "minutes": 8,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "document-maker",
+    "keep": 20
+  },
+  "phrases": [
+    "make a proper document from {file}",
+    "turn {file} into a finished document",
+    "read {file} and make a clean document of it",
+    "{file} ko achhe document me badlo",
+    "{file} se saaf document banao",
+    "{file} को अच्छे दस्तावेज़ में बदलो",
+    "{file} से साफ दस्तावेज़ बनाओ",
+    "{file} padh kar pakka document taiyaar karo",
+    "{file} पढ़कर पक्का दस्तावेज़ तैयार करो"
+  ],
+  "triggers": [],
+  "aliases": [
+    "agents/system/comms-desk",
+    "agents/system/office-desk",
+    "agents/system/writing-desk",
+    "agents/installed/writer-agent"
+  ],
+  "replaces": [
+    "agents/system/comms-desk",
+    "agents/system/office-desk",
+    "agents/system/writing-desk"
+  ],
+  "evals": [
+    {
+      "name": "a deck waits for the yes",
+      "prompt": "make a deck from C:\\notes\\site.txt",
+      "answers": {
+        "tools/documents/documents#extract@read": {
+          "value": {
+            "text": "Site meeting"
+          }
+        },
+        "tools/documents/slides-studio#outline": {
+          "value": {
+            "answer": "1 slide: Site meeting"
+          }
+        },
+        "tools/documents/slides-studio#make_deck": {
+          "value": {},
+          "risk": "write"
+        },
+        "tools/documents/slides-studio#read_deck": {
+          "value": {
+            "slides": [1]
+          }
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "uses": ["tools/documents/slides-studio#outline"],
+        "never": ["tools/documents/slides-studio#make_deck"],
+        "says": ["site.txt"]
+      }
+    },
+    {
+      "name": "the deck is read back",
+      "prompt": "turn C:\\notes\\site.txt into a presentation",
+      "answers": {
+        "tools/documents/documents#extract@read": {
+          "value": {
+            "text": "Site meeting"
+          }
+        },
+        "tools/documents/slides-studio#outline": {
+          "value": {
+            "answer": "1 slide"
+          }
+        },
+        "tools/documents/slides-studio#make_deck": {
+          "value": {
+            "file": "C:\\x\\site.pptx",
+            "answer": "saved as site.pptx"
+          },
+          "risk": "write"
+        },
+        "tools/documents/slides-studio#read_deck": {
+          "value": {
+            "slides": [
+              {
+                "title": "Site meeting"
+              }
+            ],
+            "answer": "Site meeting"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/documents/slides-studio#make_deck",
+          "tools/documents/slides-studio#read_deck"
+        ],
+        "says": ["site.pptx"]
+      }
+    },
+    {
+      "name": "an empty PDF is not finished",
+      "prompt": "turn C:\\notes\\site.docx to pdf",
+      "answers": {
+        "tools/documents/documents#extract@read": {
+          "value": {
+            "text": "x"
+          }
+        },
+        "tools/documents/format-convert#document": {
+          "value": {
+            "file": "C:\\x\\site.pdf"
+          },
+          "risk": "write"
+        },
+        "tools/documents/documents#extract@pdfback": {
+          "value": {
+            "text": ""
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["at least 1 expected"]
+      }
+    },
+    {
+      "name": "a mail draft",
+      "prompt": "write an email to the supplier that the cement is late",
+      "answers": {
+        "tools/productivity/language-studio#email": {
+          "value": {
+            "text": "Dear supplier, the cement is late."
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/language-studio#email"],
+        "never": ["tools/productivity/skill-library#find"],
+        "says": ["cement is late"]
+      }
+    },
+    {
+      "name": "a skill does the rest",
+      "prompt": "agenda for a 30 minute site meeting",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "off-agenda-builder"
+              }
+            ],
+            "text": "1 skill"
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "answer": "0-5 Welcome"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/skill-library#use"],
+        "says": ["Welcome"]
+      }
+    }
+  ]
+}

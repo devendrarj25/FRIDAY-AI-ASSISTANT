@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { Check, Loader2, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { Check, ListTree, Loader2, Pause, Play, PlusCircle, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
@@ -135,6 +135,8 @@ function ServerRow({
   working,
   run,
   onRemove,
+  onOpen,
+  onConnector,
 }: {
   server: McpServer;
   busy: boolean;
@@ -142,6 +144,9 @@ function ServerRow({
   working: boolean;
   run: (work: () => Promise<{ ok: boolean; error?: string }>, done: string) => void;
   onRemove: () => void;
+  /** Opens its tools, prompts and resources. */
+  onOpen?: ((id: string) => void) | undefined;
+  onConnector?: (() => void) | undefined;
 }) {
   const catalog = server.catalog;
   const own = server.source !== "connector";
@@ -157,6 +162,18 @@ function ServerRow({
             : "Tools not read yet"}
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-1">
+          {onOpen ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className={SMALL}
+              data-service={`mcp:${server.id}`}
+              aria-label={`Open ${server.name}`}
+              onClick={() => onOpen(server.id)}
+            >
+              <ListTree className="size-3" /> Open
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant="outline"
@@ -205,6 +222,10 @@ function ServerRow({
                 <Trash2 className="size-3" /> Remove
               </Button>
             </>
+          ) : onConnector ? (
+            <Button size="sm" variant="outline" className={SMALL} onClick={onConnector}>
+              Change or disconnect
+            </Button>
           ) : null}
         </span>
       </div>
@@ -220,7 +241,17 @@ function ServerRow({
 const keyOf = (row: McpPendingTool) => `${row.serverId}:${row.tool}:${row.seen}`;
 
 /** The outside MCP servers FRIDAY uses, and the tools of them that wait for the owner. */
-export function McpServersPanel() {
+export function McpServersPanel({
+  onOpen,
+  onAdd,
+  onConnector,
+}: {
+  onOpen?: (id: string) => void;
+  /** Shows the servers that are ready to add. */
+  onAdd?: () => void;
+  /** Opens the old single MCP server connector, where its command is changed. */
+  onConnector?: () => void;
+} = {}) {
   const { supported, data, error, refresh } = useMcpServers();
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<{ key: string; error: string } | null>(null);
@@ -315,7 +346,16 @@ export function McpServersPanel() {
       ) : !data.servers.length ? (
         <EmptyState
           title="No outside MCP server is connected"
-          hint="Connect one with the MCP server card below."
+          hint="An MCP server gives FRIDAY more tools: a folder, a browser, your notes, a database."
+          {...(onAdd
+            ? {
+                action: (
+                  <Button size="sm" onClick={onAdd}>
+                    <PlusCircle className="size-4" /> Choose a ready one
+                  </Button>
+                ),
+              }
+            : {})}
         />
       ) : (
         <div ref={box} tabIndex={-1} className="space-y-4 focus:outline-none">
@@ -328,6 +368,8 @@ export function McpServersPanel() {
                 working={busy === `server:${server.id}`}
                 run={(work, done) => void change(`server:${server.id}`, work, done)}
                 onRemove={() => askRemove(server)}
+                onOpen={onOpen}
+                onConnector={onConnector}
               />
             ))}
           </ul>

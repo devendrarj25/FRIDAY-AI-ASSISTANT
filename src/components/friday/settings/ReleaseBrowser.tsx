@@ -10,6 +10,7 @@
  * ReleaseListView is plain props in, markup out, so every state and every button is tested without a window.
  * ReleaseBrowser owns the loading, the paging and the downloads.
  */
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Download, FolderOpen, PackageCheck, X } from "lucide-react";
 import { toast } from "sonner";
@@ -470,9 +471,14 @@ export function ReleaseBrowser({
 
   const applySource = async (release: ReleaseRow, asset: ReleaseAssetRow) => {
     if (
-      !window.confirm(
-        `Apply the source of ${release.tag}? FRIDAY checks the zip, backs up what it replaces, swaps the new files in and records a journal so it can be undone. Your data, installs and downloads are not touched.`,
-      )
+      !(await askConfirm({
+        title: `Apply the source of ${release.tag}?`,
+        lines: [
+          "FRIDAY checks the zip, backs up what it replaces, swaps the new files in and records a journal so it can be undone.",
+          "Your data, installs and downloads are not touched.",
+        ],
+        confirmLabel: "Apply",
+      }))
     )
       return;
     const key = assetKey(release.tag, asset.name);

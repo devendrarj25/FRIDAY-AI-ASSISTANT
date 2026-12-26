@@ -183,7 +183,7 @@ describe("GitHub sibling skill.mjs attach", () => {
     ];
     skillPack.attachSiblingSkillCode(packs, [
       {
-        path: "skills/custom/meeting-notes/skill.json",
+        path: "skills/core/meeting-notes/skill.json",
         code: "export async function run(){ return 'meeting'; }",
       },
     ]);

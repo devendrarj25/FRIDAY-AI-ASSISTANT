@@ -1,0 +1,76 @@
+{
+  "about": "What the owner says to reach the shelf of skills when he names none of them, and lines about skill that must pick nothing.",
+  "requests": [
+    {
+      "say": "which skill can help with a stair layout",
+      "lang": "en",
+      "pick": "tools/productivity/skill-library#find",
+      "args": {
+        "request": "stair layout"
+      }
+    },
+    {
+      "say": "is there a skill for meeting minutes",
+      "lang": "en",
+      "pick": "tools/productivity/skill-library#find",
+      "args": {
+        "request": "meeting minutes"
+      }
+    },
+    {
+      "say": "bread baking ke liye kaun si skill hai",
+      "lang": "hinglish",
+      "pick": "tools/productivity/skill-library#find",
+      "args": {
+        "request": "bread baking"
+      }
+    },
+    {
+      "say": "meeting notes ke liye koi skill hai kya",
+      "lang": "hinglish",
+      "pick": "tools/productivity/skill-library#find",
+      "args": {
+        "request": "meeting notes"
+      }
+    },
+    {
+      "say": "किराया बांटने के लिए कौन सी स्किल है",
+      "lang": "hi",
+      "pick": "tools/productivity/skill-library#find",
+      "args": {
+        "request": "किराया बांटने"
+      }
+    },
+    {
+      "say": "what inputs does the cal-date-time skill take",
+      "lang": "en",
+      "pick": "tools/productivity/skill-library#open",
+      "args": {
+        "skill": "cal-date-time"
+      }
+    },
+    {
+      "say": "open the method of the weekly-report skill",
+      "lang": "en",
+      "pick": "tools/productivity/skill-library#open",
+      "args": {
+        "skill": "weekly-report"
+      }
+    },
+    {
+      "say": "weekly-report skill ka tarika dikhao",
+      "lang": "hinglish",
+      "pick": "tools/productivity/skill-library#open",
+      "args": {
+        "skill": "weekly-report"
+      }
+    }
+  ],
+  "talk": [
+    "my cooking skills are getting better",
+    "she has real people skills",
+    "skill matters more than luck",
+    "usme bahut skill hai",
+    "हुनर सीखने में समय लगता है"
+  ]
+}

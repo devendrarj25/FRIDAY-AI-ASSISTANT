@@ -1,0 +1,77 @@
+{
+  "id": "digital-safety-check",
+  "kind": "instructions",
+  "name": "Digital safety check",
+  "summary": "Makes phone, PC and accounts safe in the right order: codes, locks, updates, sharing",
+  "description": "Goes through the safety of phone, PC and accounts in the order that matters: two-step sign-in, passwords, recovery codes, screen lock and disk encryption, updates, app permissions, public Wi-Fi and shared links, one doable step at a time. Use when the owner asks how to secure his accounts, phone, PC, Wi-Fi or a shared link.",
+  "category": "security",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt"],
+  "allowedTools": ["tools/system/file-safety#protection_status"],
+  "triggers": [
+    "digital safety check",
+    "2fa rollout",
+    "password hygiene",
+    "device lock checklist",
+    "app permission questions",
+    "public wi fi checklist",
+    "recovery code storage",
+    "sharing link review",
+    "update cadence table",
+    "secure my accounts"
+  ],
+  "phrases": [
+    "how do i secure my accounts",
+    "make my phone safe from hackers",
+    "is public wifi safe to use",
+    "mere accounts secure kaise karu",
+    "phone ko hack se kaise bachau",
+    "public wifi use karna safe hai kya",
+    "मेरे अकाउंट सुरक्षित कैसे करूं",
+    "फोन को हैक से कैसे बचाऊं",
+    "पब्लिक वाईफाई सुरक्षित है क्या"
+  ],
+  "aliases": [
+    "skills/custom/sec-2fa-plan",
+    "skills/custom/sec-device-lock",
+    "skills/custom/sec-password-hygiene",
+    "skills/custom/sec-permission-review",
+    "skills/custom/sec-public-wifi",
+    "skills/custom/sec-recovery-codes",
+    "skills/custom/sec-share-link",
+    "skills/custom/sec-update-cadence"
+  ],
+  "replaces": [
+    "skills/custom/sec-2fa-plan",
+    "skills/custom/sec-device-lock",
+    "skills/custom/sec-password-hygiene",
+    "skills/custom/sec-permission-review",
+    "skills/custom/sec-public-wifi",
+    "skills/custom/sec-recovery-codes",
+    "skills/custom/sec-share-link",
+    "skills/custom/sec-update-cadence"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want to make safe."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "how do I secure my accounts"
+      }
+    }
+  ]
+}

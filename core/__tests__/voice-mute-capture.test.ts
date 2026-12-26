@@ -16,6 +16,7 @@ import { autonomy } from "../../src/lib/friday/self/autonomy";
 import { brain } from "../../src/lib/friday/brain-engine";
 import { voiceGate } from "../../src/lib/friday/voice-audio";
 import { SpeechArbiter } from "../../src/lib/friday/voice-engine/speech-arbiter";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 type Driver = {
   state: Record<string, unknown> & {
@@ -231,7 +232,7 @@ describe("the tray pause and Stop everything keep their meaning", () => {
   });
 
   it("the settings Mute microphone row still drives the tray pause, and the strip Mute drives setMuted", () => {
-    const settings = readFileSync("src/components/friday/settings/VoiceSettings.tsx", "utf8");
+    const settings = voiceSettingsSource();
     expect(settings).toContain("assistantMode.setPaused(!voice.paused)");
     const auto = readFileSync("src/components/friday/AutoMode.tsx", "utf8");
     expect(auto.match(/assistantMode\.toggleMuted\(\)/g)?.length).toBeGreaterThanOrEqual(2);

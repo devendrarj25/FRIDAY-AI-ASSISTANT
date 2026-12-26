@@ -13,7 +13,6 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
-import { appliedMigrations, runMigrations } from "../../installer/migration";
 
 const require = createRequire(import.meta.url);
 const safety = require(path.resolve(process.cwd(), "electron/update-safety.cjs"));
@@ -1081,7 +1080,28 @@ describe("backup, health check and rollback", () => {
     const backup = safety.backupState({ root, version: "2.0.0" });
     safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
     expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(true);
-    expect(fs.readdirSync(root).filter((name) => name.endsWith(".restoring"))).toEqual([]);
+    for (const dir of [root, path.join(root, "config")])
+      expect(fs.readdirSync(dir).filter((name) => name.endsWith(".restoring"))).toEqual([]);
+  });
+
+  it("half a copy that a cut rollback left never stands for the whole one of the backup", async () => {
+    const chats = path.join(root, "state", "notes.txt");
+    fs.mkdirSync(path.dirname(chats), { recursive: true });
+    fs.writeFileSync(chats, "all of it");
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    for (const run of [safety.rollback, safety.rollbackAsync]) {
+      safety.beginInstall({
+        root,
+        version: "2.0.0",
+        currentVersion: "1.9.0",
+        backup: backup.backup,
+      });
+      fs.rmSync(chats);
+      fs.writeFileSync(`${chats}.restoring`, "all");
+      expect((await run({ root, backup: backup.backup })).ok).toBe(true);
+      expect(fs.readFileSync(chats, "utf8")).toBe("all of it");
+      expect(fs.existsSync(`${chats}.restoring`)).toBe(false);
+    }
   });
 
   it("keeps what the owner made after the update: the replaced folder is moved aside, not deleted", () => {
@@ -1110,7 +1130,7 @@ describe("backup, health check and rollback", () => {
     const flaky = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (
         String(to).endsWith(".restoring") === false &&
-        String(from).endsWith(`${path.sep}config`) &&
+        String(from).endsWith(`${path.sep}config${path.sep}settings.json`) &&
         failed < 1
       ) {
         failed += 1;
@@ -1139,7 +1159,8 @@ describe("backup, health check and rollback", () => {
       stuck.mockRestore();
     }
     expect(fs.readFileSync(path.join(root, "config", "settings.json"), "utf8")).toContain("newer");
-    expect(fs.readdirSync(root).filter((name) => name.endsWith(".restoring"))).toEqual([]);
+    for (const dir of [root, path.join(root, "config")])
+      expect(fs.readdirSync(dir).filter((name) => name.endsWith(".restoring"))).toEqual([]);
   });
 
   it("keeps the current folder whole when the restore copy fails halfway", () => {
@@ -1158,9 +1179,103 @@ describe("backup, health check and rollback", () => {
     }
     // The folder that was running is untouched, and nothing half-restored is left beside it.
     expect(fs.readFileSync(path.join(root, "config", "settings.json"), "utf8")).toContain("newer");
-    expect(fs.readdirSync(root).filter((name) => name.endsWith(".restoring"))).toEqual([]);
+    for (const dir of [root, path.join(root, "config")])
+      expect(fs.readdirSync(dir).filter((name) => name.endsWith(".restoring"))).toEqual([]);
     // The pending record stays, so the owner can try the rollback again.
     expect(safety.pendingUpdate(root)?.state).toBe("installing");
+  });
+
+  const put = (rel: string, text: string, at = root) => {
+    const file = path.join(at, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  const text = (rel: string, at = root) => {
+    try {
+      return fs.readFileSync(path.join(at, ...rel.split("/")), "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const HERS = [
+    "config/friday-version.json",
+    "skills/core/lists/skill.json",
+    "agents/system/x/manifest.json",
+    "plugins/core/p/plugin.json",
+  ];
+
+  it("copies by class: his settings, chats, items and tools, never a shipped file or a store too big to copy", () => {
+    const his = [
+      "state/friday.chat.a.v1.json",
+      "preferences/voice.json",
+      "glossary/words.json",
+      "data/modules/m/d.json",
+      "tools/custom/mine/tool.json",
+      "plugins/data/core__p/kv.json",
+      "skills/custom/mine/skill.json",
+      "config/github.json",
+      "config/a-name-nobody-listed.json",
+    ];
+    const big = ["voices/me.onnx", "library/items/film.mp4", "projects/p/x.txt", "browser/c/x"];
+    for (const rel of [...his, ...HERS, ...big]) put(rel, "{}");
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    for (const rel of his) expect(text(rel, backup.backup), rel).toBe("{}");
+    for (const rel of [...HERS, ...big]) expect(text(rel, backup.backup), rel).toBeNull();
+    expect(backup).toMatchObject({ ok: true, complete: true });
+    expect(backup.copied).toEqual(expect.arrayContaining(["state", "tools", "glossary", "data"]));
+    expect(backup.keptInPlace).toEqual(expect.arrayContaining(["voices", "library", "projects"]));
+  });
+
+  for (const how of ["rollback", "rollbackAsync"] as const)
+    it(`${how} reads the whole-folder backup of an older FRIDAY by class: shipped files, newer chats and newer items stay`, async () => {
+      for (const rel of HERS) put(rel, "new version");
+      put("config/github.json", "new choice");
+      put("config/made-later.json", "later");
+      put("state/friday.chat.a.v1.json", '{"chat":"newer"}');
+      put("state/friday.chat.b.v1.json", "");
+      put("state/friday.chat.c.v1.json", '{"cut":');
+      put("agents/custom/later/manifest.json", "made later");
+      put("agents/custom/mine/manifest.json", "changed");
+      put("agents/custom/mine/extra.md", "of the changed one");
+      const backup = path.join(root, "backup", "releases", "1.3.5.7-old");
+      put("backup.json", JSON.stringify({ product: "production", version: "1.3.5.7" }), backup);
+      for (const rel of HERS) put(rel, "old version", backup);
+      put("config/github.json", "old choice", backup);
+      put("agents/custom/mine/manifest.json", "as it was", backup);
+      for (const id of "abcd") put(`state/friday.chat.${id}.v1.json`, '{"chat":"older"}', backup);
+      const rolled = await safety[how]({ root, backup });
+      expect(rolled.ok, rolled.error).toBe(true);
+      for (const rel of HERS) expect(text(rel), rel).toBe("new version");
+      expect(text("config/github.json")).toBe("old choice");
+      expect(text("config/made-later.json")).toBeNull();
+      expect(text("config/made-later.json", rolled.keptCurrent)).toBe("later");
+      expect(text("state/friday.chat.a.v1.json")).toBe('{"chat":"newer"}');
+      for (const id of "bcd")
+        expect(text(`state/friday.chat.${id}.v1.json`), id).toBe('{"chat":"older"}');
+      expect(text("state/friday.chat.c.v1.json", rolled.keptCurrent)).toBe('{"cut":');
+      expect(text("agents/custom/later/manifest.json")).toBe("made later");
+      expect(text("agents/custom/mine/manifest.json")).toBe("as it was");
+      expect(text("agents/custom/mine/extra.md")).toBeNull();
+      expect(text("agents/custom/mine/extra.md", rolled.keptCurrent)).toBe("of the changed one");
+    });
+
+  it("a module's database comes back only with the working files of the same moment", () => {
+    const good = `SQLite format 3\0${"x".repeat(50)}`;
+    put("data/modules/m/a.sqlite3", good);
+    put("data/modules/m/a.sqlite3-wal", "wal then");
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    put("data/modules/m/a.sqlite3", "damaged by a power cut");
+    put("data/modules/m/a.sqlite3-wal", "wal of another moment");
+    put("data/modules/m/a.sqlite3-shm", "shm of another moment");
+    const rolled = safety.rollback({ root, backup: backup.backup });
+    expect(rolled.ok, rolled.error).toBe(true);
+    expect(text("data/modules/m/a.sqlite3")).toBe(good);
+    expect(text("data/modules/m/a.sqlite3-wal")).toBe("wal then");
+    expect(text("data/modules/m/a.sqlite3-shm")).toBeNull();
+    // A healthy one with a newer working file is left alone.
+    put("data/modules/m/a.sqlite3-wal", "newer work");
+    expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(true);
+    expect(text("data/modules/m/a.sqlite3-wal")).toBe("newer work");
   });
 
   it("never copies models into the per-update backup and never lists them as deletable", () => {
@@ -1251,28 +1366,37 @@ describe("installer pruning keeps the rollback target", () => {
 });
 
 describe("migration ledger records the app version", () => {
+  const migrations = require("../../electron/data-migrations.cjs") as {
+    run: (root: string, version?: string) => { applied: string[] };
+    appliedMigrations: (root: string) => { id: string; appVersion?: string }[];
+  };
+
   it("stamps each newly applied migration with the version that applied it", () => {
-    const applied = runMigrations(root, "1.2.5.8");
+    const { applied } = migrations.run(root, "1.2.5.8");
     expect(applied.length).toBeGreaterThan(0);
-    for (const record of applied) expect(record.appVersion).toBe("1.2.5.8");
-    expect(appliedMigrations(root)).toEqual(applied);
+    const rows = migrations.appliedMigrations(root);
+    expect(rows.map((row) => row.id)).toEqual(applied);
+    for (const row of rows) expect(row.appVersion).toBe("1.2.5.8");
   });
 
   it("is idempotent: a later run never re-applies or re-stamps a recorded migration", () => {
-    const first = runMigrations(root, "1.2.5.8");
-    const second = runMigrations(root, "1.2.5.9");
-    expect(second).toEqual(first);
+    migrations.run(root, "1.2.5.8");
+    const first = migrations.appliedMigrations(root);
+    expect(migrations.run(root, "1.2.5.9").applied).toEqual([]);
+    expect(migrations.appliedMigrations(root)).toEqual(first);
   });
 
   it("keeps an old ledger row without appVersion as it is and still reads it", () => {
     fs.mkdirSync(path.join(root, "database"), { recursive: true });
-    const old = [{ id: "0001-config-capabilities", appliedAt: 5 }];
-    fs.writeFileSync(path.join(root, "database", "migrations.json"), JSON.stringify(old));
-    expect(runMigrations(root, "1.2.5.8")).toEqual(old);
+    const old = { id: "0001-config-capabilities", appliedAt: 5 };
+    fs.writeFileSync(path.join(root, "database", "migrations.json"), JSON.stringify([old]));
+    expect(migrations.run(root, "1.2.5.8").applied).not.toContain(old.id);
+    expect(migrations.appliedMigrations(root)[0]).toEqual(old);
   });
 
   it("omits the field when no version is given", () => {
-    const applied = runMigrations(root);
-    for (const record of applied) expect(record).not.toHaveProperty("appVersion");
+    migrations.run(root);
+    for (const record of migrations.appliedMigrations(root))
+      expect(record).not.toHaveProperty("appVersion");
   });
 });

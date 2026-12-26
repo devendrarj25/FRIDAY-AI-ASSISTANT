@@ -1,0 +1,77 @@
+{
+  "id": "off-agenda-builder",
+  "name": "Meeting agenda",
+  "summary": "Shares the minutes of a meeting among its topics, decisions first",
+  "category": "office",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["prompt", "text", "minutes", "start"],
+  "version": 2,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "triggers": ["meeting agenda", "agenda builder", "decision focused agenda"],
+  "aliases": ["skills/custom/rsn-decision-agenda"],
+  "replaces": ["skills/custom/rsn-decision-agenda"],
+  "phrases": [
+    "make a {minutes} minute meeting agenda",
+    "agenda for a meeting on {topics}",
+    "split the meeting time between these topics",
+    "{minutes} minute ki meeting ka agenda banao",
+    "{topics} ki meeting ka agenda bana do",
+    "meeting ka time in topics me baanto",
+    "{minutes} मिनट की मीटिंग का एजेंडा बनाओ",
+    "{topics} की मीटिंग का एजेंडा बना दो",
+    "मीटिंग का समय इन टॉपिक में बाँटो"
+  ],
+  "description": "Builds an agenda that fits: topics that need a decision come first and get more time, news gets little, the last minutes are for who does what. A topic can carry its own minutes. It says when the time is too short, and when no decision is needed at all.",
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The length and the topics, like 30 minute agenda: approve budget, sales update."
+      },
+      "text": {
+        "type": "string",
+        "description": "The topics, one a line; (10 min) behind a topic fixes its time."
+      },
+      "minutes": {
+        "type": "number",
+        "description": "How long the meeting is."
+      },
+      "start": {
+        "type": "string",
+        "description": "When it starts, like 11:00."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "minutes": 30,
+        "start": "11:00",
+        "text": "sales update\napprove budget\noffice move"
+      },
+      "expect": {
+        "decisions": 1,
+        "rows": [
+          {
+            "topic": "approve budget",
+            "from": "11:00"
+          },
+          {
+            "topic": "office move"
+          },
+          {
+            "topic": "sales update"
+          },
+          {
+            "to": "11:30"
+          }
+        ]
+      }
+    }
+  ]
+}

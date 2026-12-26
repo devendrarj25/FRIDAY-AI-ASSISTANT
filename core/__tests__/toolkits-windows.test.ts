@@ -1714,7 +1714,7 @@ describe("Windows toolkits: honest answers", () => {
     const example = JSON.parse(
       fs.readFileSync(path.join(ROOT, TOOLKITS.sched, "tool.json"), "utf8"),
     ).actions.create.example.target as string;
-    expect(fs.existsSync(path.join(ROOT, "workflows", "saved", example))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, "workflows", "core", example))).toBe(true);
   });
 
   it("lists and places a window by the same visible frame", () => {

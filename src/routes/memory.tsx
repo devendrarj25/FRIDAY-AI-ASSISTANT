@@ -1,6 +1,7 @@
+/** Memory. The page is components/friday/memory/MemoryPage.tsx; the records live in lib/friday/self/memory-engine.ts. */
 import { createFileRoute } from "@tanstack/react-router";
-import { AppShell } from "@/components/friday/AppShell";
-import { MemoryConsole } from "@/components/friday/MemoryConsole";
+import { MemoryPage } from "@/components/friday/memory/MemoryPage";
+import { MEMORY_ADDRESS } from "@/lib/friday/memory-sections";
 
 export const Route = createFileRoute("/memory")({
   head: () => ({
@@ -9,7 +10,7 @@ export const Route = createFileRoute("/memory")({
       {
         name: "description",
         content:
-          "FRIDAY's six-tier memory, brain recall records, vector index and teach/export tools.",
+          "Everything FRIDAY remembers in one list, with teaching, the search index, privacy, backup and files.",
       },
       { property: "og:title", content: "Memory — FRIDAY Console" },
       {
@@ -18,16 +19,6 @@ export const Route = createFileRoute("/memory")({
       },
     ],
   }),
+  validateSearch: MEMORY_ADDRESS.parse,
   component: MemoryPage,
 });
-
-function MemoryPage() {
-  return (
-    <AppShell
-      title="Memory"
-      subtitle="Six-tier store, brain recall, vector index — one operational console"
-    >
-      <MemoryConsole />
-    </AppShell>
-  );
-}

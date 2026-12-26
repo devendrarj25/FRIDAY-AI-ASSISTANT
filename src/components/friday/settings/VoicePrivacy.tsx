@@ -120,6 +120,13 @@ export function VoicePrivacy({
           size="sm"
           variant="outline"
           disabled={!desktop || busy || (privacy !== null && !holdsData && !result)}
+          title={
+            !desktop
+              ? "Works in the desktop app"
+              : privacy !== null && !holdsData && !result
+                ? "Nothing of your voice is kept"
+                : undefined
+          }
           onClick={() => remove()}
         >
           <Trash2 className="mr-1 h-3 w-3" />

@@ -9,7 +9,8 @@ async function run({ root } = {}) {
   const dir = root || contract.rootFromEnv();
   if (!dir) return { ok: false, error: "No FRIDAY folder is selected." };
   const skills = require(path.join(ELECTRON, "skills.cjs"));
-  return skills.invoke(dir, "project.summarise", {});
+  // This action has its own switch in Tools; the skill of the same work has another.
+  return skills.invoke(dir, "project.summarise", {}, { allowDisabled: true });
 }
 
 module.exports = { run };

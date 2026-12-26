@@ -62,9 +62,10 @@ describe("the capability host rides the governor tick and boot starts nothing", 
     expect(main).toContain("plugins.bootOptions(scheduler.policy())");
   });
 
-  it("the kernel gets the enabled module set once per kernel instance", () => {
+  it("the kernel gets the whole module list, the owner's own too, at its start and after a change", () => {
     expect(main).toContain("void syncKernelModules();");
-    expect(main).toContain('kernelRequest("module.sync", { enabled: names }, 8000)');
+    expect(main).toContain('kernelRequest("module.sync", { enabled: names, modules: rows }, 8000)');
+    expect(main).toContain("if (kernelReady) void syncKernelModules();");
   });
 
   it("the quiet-time model warm is an idle task decided by the tier's table", () => {

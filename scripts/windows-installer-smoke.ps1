@@ -531,16 +531,26 @@ function Get-InstalledVersion {
   return $version
 }
 
-function Stop-InstalledApp {
-  $deadline = (Get-Date).AddSeconds(8)
+# Ends every process of this install and answers with the ones that are still there after $Seconds. All of them go in one
+# call, the parent of a tree first: ended one by one, a browser process starts a new child for each one it loses, and on a
+# busy machine the round then takes longer than the whole time given.
+function Stop-OwnedProcesses([int]$Seconds) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
   do {
     $hits = @(Get-OwnedProcesses)
     if ($hits.Count -eq 0) { return }
-    foreach ($hit in $hits) {
-      try { & "$env:SystemRoot\System32\taskkill.exe" /PID $hit.ProcessId /T /F 2>&1 | Out-Null } catch {}
-    }
-    Start-Sleep -Milliseconds 200
+    $ids = @($hits | ForEach-Object { [int]$_.ProcessId })
+    $first = @($hits | Where-Object { $ids -notcontains [int]$_.ParentProcessId } | ForEach-Object { [int]$_.ProcessId })
+    $list = @("/F", "/T")
+    foreach ($id in @($first + $ids | Select-Object -Unique)) { $list += @("/PID", "$id") }
+    try { & "$env:SystemRoot\System32\taskkill.exe" @list 2>&1 | Out-Null } catch {}
+    Start-Sleep -Milliseconds 400
   } while ((Get-Date) -lt $deadline)
+  Get-OwnedProcesses
+}
+
+function Stop-InstalledApp {
+  Stop-OwnedProcesses 30 | Out-Null
 }
 
 function Verify-Boot {
@@ -598,21 +608,12 @@ function Verify-Boot {
 
 function Assert-NoInstallOrphans {
   # A child can still be exiting when the parent has already reported success.
-  # Give that teardown a few seconds, and close any install-directory process
+  # Give that teardown time, and close any install-directory process
   # that is still there. A process with no readable path is not this install.
-  $deadline = (Get-Date).AddSeconds(8)
-  do {
-    $hits = @(Get-OwnedProcesses)
-    if ($hits.Count -eq 0) { return }
-    foreach ($hit in $hits) {
-      try { & "$env:SystemRoot\System32\taskkill.exe" /PID $hit.ProcessId /T /F 2>&1 | Out-Null } catch {}
-    }
-    Start-Sleep -Milliseconds 400
-  } while ((Get-Date) -lt $deadline)
-  $left = @(Get-OwnedProcesses)
+  $left = @(Stop-OwnedProcesses 30)
   if ($left.Count -gt 0) {
-    $detail = ($left | ForEach-Object { "$($_.ProcessId) $($_.Name) $($_.ExecutablePath)" }) -join "; "
-    throw "Orphan is still running after the boot self-test: $detail"
+    $detail = ($left | ForEach-Object { "$($_.ProcessId) (parent $($_.ParentProcessId), started $($_.CreationDate)) $($_.Name) $($_.ExecutablePath)" }) -join "; "
+    throw "Orphan is still running at stage '$($script:smokeStage)': $detail"
   }
 }
 

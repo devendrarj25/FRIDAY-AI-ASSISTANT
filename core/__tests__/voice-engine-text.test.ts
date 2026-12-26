@@ -165,7 +165,7 @@ describe("pronunciation entries", () => {
     expect(mode).toContain("const voice = preferences.getSnapshot().voice;");
     expect(mode).toContain("prepareForSpeech(spoken, voice.pronunciations, {");
     expect(
-      readFileSync("src/components/friday/settings/VoiceEngineSettings.tsx", "utf8"),
+      readFileSync("src/components/friday/settings/voice/VoiceLibraryTab.tsx", "utf8"),
     ).toContain("<PronunciationSettings />");
   });
 });

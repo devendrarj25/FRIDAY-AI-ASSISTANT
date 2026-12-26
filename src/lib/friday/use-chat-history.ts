@@ -5,7 +5,8 @@ import {
   type ChatHistory,
   type ChatHistoryView,
 } from "./chat-history-controller";
-import { readLocalState, writeState } from "./persist";
+import { SESSION_KEY, type Session } from "./chat-history";
+import { readDiskState, readLocalState, writeState } from "./persist";
 
 /** How long the open chat rests before it is saved (a reply that is still streaming is never saved half-way). */
 const AUTOSAVE_MS = 600;
@@ -29,11 +30,16 @@ export function useChatHistory(
           getMessages: () => brain.getSnapshot().messages,
           clear: () => brain.clearChat(),
           load: (list) => brain.loadConversation(list),
+          forget: (list) => brain.forgetConversation(list),
         },
       }),
     [],
   );
   const view = useSyncExternalStore(history.subscribe, history.getView, history.getView);
+
+  useEffect(() => {
+    void readDiskState<Session[]>(SESSION_KEY).then((stored) => history.takeStored(stored));
+  }, [history]);
 
   useEffect(() => {
     if (busy) return;

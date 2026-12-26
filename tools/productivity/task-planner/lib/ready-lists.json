@@ -1,0 +1,354 @@
+[
+  {
+    "id": "gst-month",
+    "name": "GST and tax, every month",
+    "also": ["gst", "tax", "gst return", "tds", "जीएसटी", "टैक्स"],
+    "about": "For a business that files monthly. Check the dates with your CA: a quarterly filer has others.",
+    "list": "Tax",
+    "items": [
+      {
+        "title": "Pay last month's TDS",
+        "when": "every month on the 7th 11 am",
+        "priority": "high",
+        "estimateMin": 30
+      },
+      {
+        "title": "File GSTR-1 (sales)",
+        "when": "every month on the 10th 11 am",
+        "priority": "high",
+        "estimateMin": 60,
+        "steps": [
+          "Match every sales bill",
+          "Check GSTIN of each customer",
+          "File and save the receipt"
+        ]
+      },
+      {
+        "title": "Match purchases with GSTR-2B",
+        "when": "every month on the 15th 11 am",
+        "estimateMin": 60
+      },
+      {
+        "title": "Pay PF and ESI",
+        "when": "every month on the 14th 11 am",
+        "priority": "high",
+        "estimateMin": 30
+      },
+      {
+        "title": "File GSTR-3B and pay the tax",
+        "when": "every month on the 19th 11 am",
+        "priority": "high",
+        "estimateMin": 60,
+        "steps": ["Check input credit", "Pay the tax", "File and save the receipt"]
+      }
+    ]
+  },
+  {
+    "id": "home-bills",
+    "name": "Home bills, every month",
+    "also": ["ghar ke bill", "bills", "bijli bill", "rent", "घर के बिल", "बिजली"],
+    "about": "The payments a house has each month. Change the dates to yours.",
+    "list": "Home",
+    "items": [
+      {
+        "title": "Pay the rent",
+        "when": "every month on the 5th 10 am",
+        "priority": "high",
+        "estimateMin": 10
+      },
+      {
+        "title": "Pay the electricity bill",
+        "when": "every month on the 10th 10 am",
+        "priority": "high",
+        "estimateMin": 10
+      },
+      { "title": "Pay the water bill", "when": "every month on the 12th 10 am", "estimateMin": 10 },
+      {
+        "title": "Recharge internet and phone",
+        "when": "every month on the 15th 10 am",
+        "estimateMin": 10
+      },
+      {
+        "title": "Book the gas cylinder",
+        "when": "every month on the 20th 10 am",
+        "estimateMin": 5
+      },
+      {
+        "title": "Pay the credit card in full",
+        "when": "every month on the 25th 10 am",
+        "priority": "high",
+        "estimateMin": 10
+      }
+    ]
+  },
+  {
+    "id": "tender",
+    "name": "Tender, from notice to submission",
+    "also": ["tender", "bid", "tender bharna", "टेंडर"],
+    "about": "Every step of a bid, in order. Set the due time of the last one to the closing date.",
+    "list": "Tender",
+    "items": [
+      {
+        "title": "Read the tender notice and note the dates",
+        "when": "today 6 pm",
+        "priority": "high",
+        "estimateMin": 60,
+        "steps": ["Closing date and time", "Opening date", "EMD and tender fee", "Eligibility"]
+      },
+      {
+        "title": "Decide: bid or leave it",
+        "when": "tomorrow 11 am",
+        "priority": "high",
+        "estimateMin": 30
+      },
+      { "title": "Ask questions in the pre-bid meeting", "estimateMin": 60 },
+      {
+        "title": "Collect the papers",
+        "estimateMin": 120,
+        "steps": [
+          "PAN and GST certificate",
+          "Turnover certificate from the CA",
+          "Work orders and completion certificates",
+          "Solvency or bank papers",
+          "Affidavits"
+        ]
+      },
+      { "title": "Arrange the EMD", "priority": "high", "estimateMin": 60 },
+      { "title": "Work out the rates", "priority": "high", "estimateMin": 180 },
+      { "title": "Check every page, sign and seal", "priority": "high", "estimateMin": 90 },
+      { "title": "Upload and submit, one day early", "priority": "high", "estimateMin": 60 },
+      { "title": "Save the receipt and the bid copy", "estimateMin": 10 }
+    ]
+  },
+  {
+    "id": "week-review",
+    "name": "Weekly review",
+    "also": ["review", "hafte ka hisab", "weekly", "साप्ताहिक"],
+    "about": "Half an hour that keeps the list honest.",
+    "list": "Review",
+    "items": [
+      {
+        "title": "Weekly review",
+        "when": "every saturday 5 pm",
+        "estimateMin": 30,
+        "steps": [
+          "Close or move everything overdue",
+          "Give a date to what has none",
+          "Ask those you wait for",
+          "Look at the next seven days",
+          "Choose three things for Monday"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "morning-evening",
+    "name": "Start and end of the working day",
+    "also": ["daily", "roz ka kaam", "routine", "दिनचर्या"],
+    "about": "Two short checks on every working day.",
+    "list": "Office",
+    "items": [
+      {
+        "title": "Start the day: choose today's three",
+        "when": "every weekday 9:30 am",
+        "estimateMin": 10
+      },
+      {
+        "title": "End the day: clear the desk and note tomorrow",
+        "when": "every weekday 6 pm",
+        "estimateMin": 10,
+        "steps": ["Answer what cannot wait", "Move what was not done", "Back up today's work"]
+      }
+    ]
+  },
+  {
+    "id": "salary",
+    "name": "Salary day",
+    "also": ["salary", "vetan", "tankhwah", "payroll", "वेतन"],
+    "about": "Paying a small team on time, every month.",
+    "list": "Office",
+    "items": [
+      {
+        "title": "Collect attendance and leave",
+        "when": "every month on the 28th 11 am",
+        "estimateMin": 45
+      },
+      {
+        "title": "Work out salaries and advances",
+        "when": "every month on the last day 11 am",
+        "priority": "high",
+        "estimateMin": 90,
+        "steps": ["Attendance", "Overtime", "Advances to cut", "PF and ESI"]
+      },
+      {
+        "title": "Pay the salaries and send slips",
+        "when": "every month on the 1st 11 am",
+        "priority": "high",
+        "estimateMin": 60
+      }
+    ]
+  },
+  {
+    "id": "payments",
+    "name": "Follow up money that is due",
+    "also": ["udhaar", "vasooli", "payment follow up", "outstanding", "उधार"],
+    "about": "Asking on fixed days gets paid sooner.",
+    "list": "Money",
+    "items": [
+      {
+        "title": "List who owes and since when",
+        "when": "every monday 11 am",
+        "priority": "high",
+        "estimateMin": 20
+      },
+      {
+        "title": "Call the three oldest",
+        "when": "every tuesday 11 am",
+        "priority": "high",
+        "estimateMin": 45
+      },
+      { "title": "Send reminders to the rest", "when": "every thursday 11 am", "estimateMin": 30 }
+    ]
+  },
+  {
+    "id": "travel",
+    "name": "Before a trip",
+    "also": ["travel", "yatra", "safar", "packing", "यात्रा"],
+    "about": "Tickets, papers, packing and the house.",
+    "list": "Travel",
+    "items": [
+      { "title": "Tickets and stay booked", "estimateMin": 60 },
+      {
+        "title": "Papers ready",
+        "estimateMin": 20,
+        "steps": [
+          "Aadhaar or passport",
+          "Tickets on the phone and on paper",
+          "Insurance",
+          "Cash and cards"
+        ]
+      },
+      {
+        "title": "Pack",
+        "estimateMin": 60,
+        "steps": [
+          "Clothes for each day",
+          "Medicines",
+          "Chargers and power bank",
+          "Glasses",
+          "Water and snacks"
+        ]
+      },
+      {
+        "title": "Leave the house safe",
+        "estimateMin": 20,
+        "steps": [
+          "Gas and water off",
+          "Doors and windows",
+          "Tell a neighbour",
+          "Bills due while away"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "meeting",
+    "name": "An important meeting",
+    "also": ["meeting", "baithak", "मीटिंग"],
+    "about": "Before, during and after, so that something comes out of it.",
+    "list": "Office",
+    "items": [
+      { "title": "Write what must be decided", "estimateMin": 15 },
+      { "title": "Send the agenda and papers", "estimateMin": 20 },
+      { "title": "Keep the numbers ready", "estimateMin": 30 },
+      {
+        "title": "Send notes and who does what, the same day",
+        "priority": "high",
+        "estimateMin": 20
+      }
+    ]
+  },
+  {
+    "id": "new-client",
+    "name": "A new client",
+    "also": ["client", "grahak", "customer", "onboarding", "ग्राहक"],
+    "about": "From the first yes to the first bill.",
+    "list": "Clients",
+    "items": [
+      { "title": "Write down the scope and the price", "priority": "high", "estimateMin": 60 },
+      { "title": "Get the agreement signed", "priority": "high", "estimateMin": 30 },
+      { "title": "Take GST, PAN and address for billing", "estimateMin": 15 },
+      { "title": "Get the advance", "priority": "high", "estimateMin": 15 },
+      { "title": "Make the folder and fix the dates", "estimateMin": 20 },
+      {
+        "title": "Send the first update after a week",
+        "when": "next week 11 am",
+        "estimateMin": 15
+      }
+    ]
+  },
+  {
+    "id": "pc-care",
+    "name": "Care of this PC, every month",
+    "also": ["pc", "computer", "laptop", "backup", "कंप्यूटर"],
+    "about": "A clean, safe PC in under an hour a month.",
+    "list": "PC",
+    "items": [
+      {
+        "title": "Check that the backup opens",
+        "when": "every month on the 2nd 5 pm",
+        "priority": "high",
+        "estimateMin": 15
+      },
+      {
+        "title": "Install Windows updates and restart",
+        "when": "every month on the 3rd 5 pm",
+        "estimateMin": 30
+      },
+      {
+        "title": "Clear Downloads and the recycle bin",
+        "when": "every month on the 4th 5 pm",
+        "estimateMin": 15
+      }
+    ]
+  },
+  {
+    "id": "papers-renewal",
+    "name": "Papers and renewals, every year",
+    "also": ["insurance", "licence", "renewal", "bima", "बीमा", "नवीनीकरण"],
+    "about": "What costs a fine when it is forgotten. Set each date to the one on your paper.",
+    "list": "Papers",
+    "items": [
+      {
+        "title": "Renew the vehicle insurance",
+        "when": "every year on 1 april 11 am",
+        "priority": "high",
+        "estimateMin": 30
+      },
+      {
+        "title": "Renew the health insurance",
+        "when": "every year on 1 may 11 am",
+        "priority": "high",
+        "estimateMin": 30
+      },
+      {
+        "title": "Vehicle pollution certificate",
+        "when": "every year on 1 june 11 am",
+        "estimateMin": 30
+      },
+      {
+        "title": "File the income tax return",
+        "when": "every year on 1 july 11 am",
+        "priority": "high",
+        "estimateMin": 120,
+        "steps": ["Form 16 and 26AS", "Interest certificates", "Deductions", "File and verify"]
+      },
+      {
+        "title": "Renew shop and trade licences",
+        "when": "every year on 1 march 11 am",
+        "priority": "high",
+        "estimateMin": 60
+      }
+    ]
+  }
+]

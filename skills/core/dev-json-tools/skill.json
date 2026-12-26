@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "json", "indent", "prompt", "path"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -17,7 +17,8 @@
     "json path",
     "jq",
     "json repair",
-    "json path query"
+    "json path query",
+    "json keys"
   ],
   "parts": [
     {
@@ -27,7 +28,61 @@
     {
       "id": "dev-json-query",
       "name": "JSON path query"
+    },
+    {
+      "id": "dat-json-keys",
+      "name": "JSON keys"
     }
   ],
-  "description": "Repairs damaged JSON and reads or describes JSON documents. It holds 2 tools and picks the right one from what you ask. JSON repair: Turns almost-JSON into valid, formatted JSON: strips code fences, comments and trailing commas, quotes bare keys, converts single quotes and smart quotes, replaces True, None, NaN and undefined, escapes raw line breaks in strings and closes missing brackets. Lists every fix it made and refuses, with the parser's reason, when it cannot repair the text. JSON path query: Pulls one value out of a JSON document with a simple path such as user.items[0].name, or describes the document (type, keys, array length) when no path is given. When a step is missing it names what is available there instead of failing silently."
+  "description": "Repairs damaged JSON and reads or describes JSON documents. It holds 3 tools and picks the right one from what you ask. JSON repair: Turns almost-JSON into valid, formatted JSON: strips code fences, comments and trailing commas, quotes bare keys, converts single quotes and smart quotes, replaces True, None, NaN and undefined, escapes raw line breaks in strings and closes missing brackets. Lists every fix it made and refuses, with the parser's reason, when it cannot repair the text. JSON path query: Pulls one value out of a JSON document with a simple path such as user.items[0].name, or describes the document (type, keys, array length) when no path is given. When a step is missing it names what is available there instead of failing silently. It also does: JSON keys.",
+  "aliases": ["skills/custom/dat-json-keys"],
+  "replaces": ["skills/custom/dat-json-keys"],
+  "phrases": [
+    "repair this broken json",
+    "get {path} from this json",
+    "list all keys of this json",
+    "ye toota hua json theek karo",
+    "is json se {path} nikalo",
+    "is json ki saari keys batao",
+    "यह टूटा हुआ जेसन ठीक करो",
+    "इस जेसन से {path} निकालो",
+    "इस जेसन की सारी कीज़ बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["dev-json-repair", "dev-json-query", "dat-json-keys"]
+      },
+      "json": {
+        "description": "The JSON."
+      },
+      "indent": {
+        "type": "number",
+        "description": "Spaces for each level."
+      },
+      "path": {
+        "type": "string",
+        "description": "The path."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "part": "dat-json-keys",
+        "json": "{\"a\":{\"b\":[{\"c\":1}]}}"
+      },
+      "expect": {
+        "paths": ["a.b[].c"]
+      }
+    }
+  ]
 }

@@ -1,0 +1,128 @@
+{
+  "id": "youtube-video-kit",
+  "kind": "instructions",
+  "name": "YouTube video kit",
+  "summary": "Topic to hook, timed script, shots, five titles, description, tags and chapters",
+  "description": "Prepares a YouTube video: the promise and the hook, a script timed to the length, a shot list, five titles, a thumbnail idea, description, tags and chapters, checked against YouTube's limits. It uploads nothing. Use when the owner wants a video script, titles, a description or chapters for YouTube.",
+  "category": "creator",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": [
+    "prompt",
+    "script",
+    "minutes",
+    "wordsPerMinute",
+    "titles",
+    "description",
+    "tags",
+    "chapters",
+    "lengthSeconds"
+  ],
+  "compute": "scripts/check-kit.mjs",
+  "allowedTools": [
+    "tools/media/creator-kit#chapters",
+    "tools/media/creator-kit#captions_style",
+    "tools/media/creator-kit#upload_check"
+  ],
+  "triggers": ["youtube video kit", "youtube script", "youtube titles", "youtube description"],
+  "phrases": [
+    "write a youtube video script on {topic}",
+    "give me youtube titles for {topic}",
+    "make chapters for my youtube video",
+    "{topic} par youtube video ka script likho",
+    "{topic} ke youtube titles do",
+    "youtube video ke chapters banao",
+    "{topic} पर यूट्यूब वीडियो की स्क्रिप्ट लिखो",
+    "{topic} के यूट्यूब टाइटल दो",
+    "यूट्यूब वीडियो के चैप्टर बनाओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The topic and the length, or a text to check pasted under it."
+      },
+      "script": {
+        "type": "string",
+        "description": "The spoken text; shots stand in [brackets]."
+      },
+      "minutes": {
+        "type": "number",
+        "description": "How long the video should be."
+      },
+      "wordsPerMinute": {
+        "type": "integer",
+        "description": "How fast you speak; 140 when left out."
+      },
+      "titles": {
+        "type": "array",
+        "description": "Titles to check."
+      },
+      "description": {
+        "type": "string",
+        "description": "The description to check."
+      },
+      "tags": {
+        "type": "array",
+        "description": "Tags to check."
+      },
+      "chapters": {
+        "type": "array",
+        "description": "Rows {at, title}, like {\"at\":\"1:30\",\"title\":\"The mistake\"}."
+      },
+      "lengthSeconds": {
+        "type": "integer",
+        "description": "The length of the finished video."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "chapters": [
+          {
+            "at": "0:00",
+            "title": "Why"
+          },
+          {
+            "at": "0:40",
+            "title": "How"
+          },
+          {
+            "at": "2:10",
+            "title": "Result"
+          }
+        ],
+        "lengthSeconds": 180
+      },
+      "expect": {
+        "ready": true,
+        "chapters": "00:00 Why\n00:40 How\n02:10 Result"
+      }
+    },
+    {
+      "input": {
+        "chapters": [
+          {
+            "at": "0:00",
+            "title": "Why"
+          },
+          {
+            "at": "0:05",
+            "title": "How"
+          }
+        ]
+      },
+      "expect": {
+        "ready": false
+      }
+    }
+  ]
+}

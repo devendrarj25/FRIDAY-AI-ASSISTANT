@@ -174,6 +174,15 @@ async function save(root, input, { secrets = {}, credentials, refuseRemote } = {
   return { ok: true, server };
 }
 
+/** Which tools of a server may run (their own names). A server without a list runs all of its tools. */
+function setAllow(root, id, allow) {
+  const data = readFile(root);
+  const row = data.servers.find((item) => item.id === id);
+  if (!row) return false;
+  row.allow = allow;
+  return writeFile(root, data);
+}
+
 async function remove(root, id, { credentials } = {}) {
   const wanted = text(id).trim().toLowerCase();
   const data = readFile(root);
@@ -307,6 +316,7 @@ module.exports = {
   list,
   get,
   save,
+  setAllow,
   remove,
   resolveEnv,
   resolveBearer,

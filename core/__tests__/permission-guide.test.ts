@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TEMP_RM_OPTIONS } from "./helpers/temp-dir";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -207,11 +208,9 @@ describe("the page: states, controls and places", () => {
     }
   });
   it("is on Setup & Doctor, at first run after boot, and in the voice settings as an in-context prompt", () => {
-    expect(read("src/routes/doctor.tsx")).toContain("<PermissionsPanel />");
+    expect(read("src/components/friday/doctor/DoctorPage.tsx")).toContain("<PermissionsPanel />");
     expect(read("src/components/friday/AppShell.tsx")).toContain("<PermissionsFirstRun />");
-    expect(read("src/components/friday/settings/VoiceSettings.tsx")).toContain(
-      '<PermissionPrompt id="microphone" />',
-    );
+    expect(voiceSettingsSource()).toContain('<PermissionPrompt id="microphone" />');
   });
   it("microphone links no longer rely on an http-only open", () => {
     expect(read("electron/main.cjs")).toMatch(/settingsPage/);

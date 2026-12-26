@@ -37,6 +37,8 @@ import {
   updateBadges,
   updateOutcome,
   windowRows,
+  fitKindOf,
+  shortVersion,
 } from "../../src/lib/friday/installer-fit";
 import { isModelFileTool, isModelOwnedTool } from "../../src/lib/friday/catalog";
 import {
@@ -784,5 +786,20 @@ describe("models and their runners live only on the Models page (Doctor rows and
         .viaText,
     ).toBe("cache");
     expect(rowView(fakeRow({ id: "rg", source: null }), new Map(), FIXED_NOW).viaText).toBe(null);
+  });
+});
+
+describe("the kind filter and the versions of the Models list", () => {
+  const row = (id: string, kind: "tool" | "engine" | "voice-model" | "model") => ({ id, kind });
+  it("sorts every row into chat, voice or engine", () => {
+    expect(fitKindOf(row("qwen", "model"))).toBe("chat");
+    expect(fitKindOf(row("friday-ear-hindi", "voice-model"))).toBe("voice");
+    expect(fitKindOf(row("ggml-base", "tool"))).toBe("voice");
+    expect(fitKindOf(row("Jan", "tool"))).toBe("engine");
+  });
+  it("shortens a commit and leaves a real version alone", () => {
+    expect(shortVersion("8960b861faf5b8c375d442d52907360176410c8b")).toBe("8960b861fa");
+    expect(shortVersion("14.2.0")).toBe("14.2.0");
+    expect(shortVersion("20261203")).toBe("20261203");
   });
 });

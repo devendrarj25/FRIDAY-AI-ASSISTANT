@@ -1,0 +1,201 @@
+{
+  "schema": 2,
+  "id": "month-end-hisab-close",
+  "name": "Month-end hisab",
+  "version": "2.0.0",
+  "summary": "Income, spending, udhaar, late invoices and missed budgets of the month in one file, with the entries as CSV.",
+  "description": "Income, spending, udhaar, late invoices and missed budgets of the month in one file, with the entries as CSV.",
+  "category": "money",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["month end", "hisab", "monthly accounts"],
+  "phrases": [
+    "close the month in my books",
+    "make my month end accounts",
+    "month end hisab report",
+    "mahine ka hisab bana do",
+    "month end hisab nikalo",
+    "is mahine ka poora hisab do",
+    "महीने का हिसाब बना दो",
+    "इस महीने का खर्च और बजट मिलाकर रिपोर्ट दो",
+    "इस महीने का हिसाब बंद करो"
+  ],
+  "aliases": ["workflows/saved/hisab-weekly-rollup"],
+  "example": "Spent 38,450, received 60,000, food over budget by 1,150.",
+  "inputs": [
+    {
+      "name": "period",
+      "label": "Which month",
+      "type": "choice",
+      "options": ["month", "last-month"],
+      "default": "month",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "last day of the month 8pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "sum",
+      "label": "The month",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "summary",
+      "args": {
+        "period": "{{input.period}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "postcondition": "your books hold no entry for this month",
+      "onError": "stop"
+    },
+    {
+      "id": "udhaar",
+      "label": "Udhaar",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "udhaar_balance",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "budget",
+      "label": "Budgets",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "budget_status",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "late",
+      "label": "Late invoices",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "invoice_list",
+      "args": {
+        "status": "overdue"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "csv",
+      "label": "Save the entries as CSV",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "export_csv",
+      "args": {
+        "what": "entries",
+        "period": "{{input.period}}",
+        "out": "exports/hisab-{{steps.sum.from}}.csv",
+        "overwrite": true
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "exports/hisab-{{steps.sum.from}}.csv"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "sheet",
+      "label": "Write the month sheet",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "exports/Hisab {{steps.sum.from}} to {{steps.sum.to}}.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Hisab {{steps.sum.from}} to {{steps.sum.to}}",
+          "blocks": [
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Income and spending"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.sum.answer}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Budgets"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.budget.answer || \"No budget is set.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Udhaar"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.udhaar.answer}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Late invoices"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.late.answer || \"None.\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say where it is",
+      "kind": "notify",
+      "title": "Month-end hisab is ready",
+      "text": "{{steps.sum.answer}}\nSaved in the exports folder.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Month-end hisab did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

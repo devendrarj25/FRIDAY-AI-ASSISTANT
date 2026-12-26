@@ -1,0 +1,137 @@
+{
+  "id": "site-watch",
+  "name": "Site Watch",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "developer",
+  "summary": "Tells you when your website is down, slow or its certificate ends",
+  "description": "Looks at your own websites every half hour while this PC is on: whether they answer, how fast, and how long the certificate is valid. A site counts as down only after two failed looks and only when this PC itself is online. It keeps ninety days of uptime.",
+  "keywords": ["website", "uptime", "down", "ssl", "certificate", "monitor"],
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/network/network-doctor#http_head",
+    "tools/network/network-doctor#tls",
+    "tools/network/network-doctor#snapshot"
+  ],
+  "hooks": ["on-schedule"],
+  "schedule": [{ "id": "round", "everyMinutes": 30 }],
+  "tools": [
+    {
+      "name": "watch_site",
+      "label": "Watch a site",
+      "summary": "Watch one of your own websites",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": { "type": "string", "description": "Its address", "maxLength": 500 }
+        }
+      },
+      "example": { "url": "example.in" },
+      "phrases": [
+        "watch my website {url}",
+        "tell me when {url} is down",
+        "meri website {url} pe nazar rakho",
+        "{url} band ho to batana",
+        "मेरी वेबसाइट {url} पर नजर रखो"
+      ]
+    },
+    {
+      "name": "site_status",
+      "label": "Site status",
+      "summary": "Up or down, speed, certificate and uptime of the watched sites",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "Uptime over days",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "is my website up",
+        "how is my site doing",
+        "meri website chal rahi hai kya",
+        "मेरी वेबसाइट चल रही है क्या"
+      ]
+    },
+    {
+      "name": "check_sites",
+      "label": "Look now",
+      "summary": "Look at every watched site now",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["check my websites now", "meri site abhi check karo", "मेरी साइट अभी जांचो"]
+    },
+    {
+      "name": "unwatch_site",
+      "label": "Stop watching a site",
+      "summary": "Take a site off the list",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": { "type": "string", "description": "Its address", "maxLength": 500 }
+        }
+      },
+      "example": { "url": "example.in" },
+      "phrases": [
+        "stop watching the site {url}",
+        "{url} pe nazar rakhna band karo",
+        "{url} पर नजर रखना बंद करो"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} },
+  "timeoutMs": 90000
+}

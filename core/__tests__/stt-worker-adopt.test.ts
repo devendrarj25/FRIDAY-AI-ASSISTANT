@@ -11,7 +11,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installFakeWorker, settle, STATUS_OK, type Msg } from "./helpers/fake-stt-worker";
+import {
+  installFakeWorker,
+  settle,
+  settleUntil,
+  STATUS_OK,
+  type Msg,
+} from "./helpers/fake-stt-worker";
 
 const req = createRequire(import.meta.url);
 const stt = req("../../electron/stt.cjs");
@@ -222,7 +228,7 @@ describe("status never queues a ping behind a busy turn (H1)", () => {
       return { id: msg.id, ok: true };
     };
     const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
-    await settle();
+    await settleUntil(() => hold !== null);
     expect(hold).not.toBeNull();
     const statusPingsBefore = r.sent("status").length;
     const value = await stt.status(true, { localOnly: true });

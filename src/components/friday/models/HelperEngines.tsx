@@ -1,13 +1,12 @@
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { helperGroups } from "@/lib/friday/models-voice";
 import { ModelChipPill } from "./ModelChipPill";
-import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
 
 /**
- * Voice > Manage > Helper engines: the small engines around the ear (voice activity, turn end, noise removal,
+ * Voice > Helper engines: the small engines around the ear (voice activity, turn end, noise removal,
  * punctuation, language id), each with what is in use now and the registry's rows with their real state. Read-only:
  * the picks are made in Settings > Voice, and a helper that is only a candidate says "Not wired yet".
  */
@@ -16,7 +15,7 @@ export function HelperEngines() {
   const openSettings = useOpenVoiceSettings();
   const groups = helperGroups(facts);
   return (
-    <ModelPanel
+    <HudPanel
       title="Helper engines"
       hint="Voice activity, turn end, noise removal, punctuation and language id"
     >
@@ -64,6 +63,6 @@ export function HelperEngines() {
           </Button>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

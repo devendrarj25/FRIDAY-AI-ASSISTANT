@@ -744,18 +744,25 @@ export function importMermaid(text: string): { graph: FlowGraph; issues: FlowIss
   for (const match of source.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*"?([^\]"]+)"?\s*\]/g)) {
     labels.set(match[1]!, match[2]!.trim());
   }
-  const links: Array<{ from: string; to: string }> = [];
+  // A decision is drawn with braces: `B{Is it paid?}`.
+  const decisions = new Set<string>();
+  for (const match of source.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\{\s*"?([^}"]+)"?\s*\}/g)) {
+    labels.set(match[1]!, match[2]!.trim());
+    decisions.add(match[1]!);
+  }
+  const links: Array<{ from: string; to: string; label: string }> = [];
   for (const match of source.matchAll(
-    /([A-Za-z_][A-Za-z0-9_]*)\s*-+>+\s*([A-Za-z_][A-Za-z0-9_]*)/g,
+    /([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]\n]*\]|\s*\{[^}\n]*\})?\s*(?:--\s*([^->|\n]{1,60}?)\s*)?-+>+\s*(?:\|\s*"?([^|"\n]{1,60}?)"?\s*\|\s*)?(?=([A-Za-z_][A-Za-z0-9_]*))/g,
   )) {
-    links.push({ from: match[1]!, to: match[2]! });
-    if (!labels.has(match[1]!)) labels.set(match[1]!, match[1]!);
-    if (!labels.has(match[2]!)) labels.set(match[2]!, match[2]!);
+    const [from, to] = [match[1]!, match[4]!];
+    links.push({ from, to, label: (match[3] ?? match[2] ?? "").trim() });
+    if (!labels.has(from)) labels.set(from, from);
+    if (!labels.has(to)) labels.set(to, to);
   }
   const nodes = [...labels.entries()].map(([id, label]) =>
     nodeOf({
       id: `m_${id}`.slice(0, 80),
-      kind: "note",
+      kind: decisions.has(id) ? "condition" : "note",
       label: label.slice(0, 200),
       status: "disabled",
       enabled: false,
@@ -769,6 +776,7 @@ export function importMermaid(text: string): { graph: FlowGraph; issues: FlowIss
     source: idOf(link.from),
     target: idOf(link.to),
     kind: "control",
+    ...(link.label ? { label: link.label } : {}),
   }));
   const graph: FlowGraph = {
     version: 1,

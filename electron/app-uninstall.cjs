@@ -6,12 +6,16 @@
  * the ownership marks it reads itself (installer/build/installer.nsh), what its two modes remove.
  *
  *   keep   `/S`              program only; data, installations, downloads and the pointer stay, a reinstall continues there.
- *   erase  `/S /DELETEDATA` the WHOLE folder when FRIDAY made it (OwnedRoot), else the named data folders of a folder FRIDAY cannot prove.
+ *   erase  `/S /DELETEDATA` everything of FRIDAY's in the folder, and the folder, when FRIDAY made it (OwnedRoot), else the named
+ *          data folders of a folder FRIDAY cannot prove.
  *          `/S /DELETEDATA /DELETEROOT` the WHOLE folder of a PROVEN install: Setup adopted the folder (AdoptedRoot) and put its own
  *          files in it first, so the folder is never "empty" and never marked, yet it is FRIDAY's install folder (the pointer,
  *          the registry record and the parent of App are one folder). The confirmation below names it, and the uninstaller
  *          proves it again from the registry before it deletes anything: a folder that is a drive, a shell folder, or reached
- *          through a link is refused there. A source checkout keeps its code (only its data goes) on this silent route.
+ *          through a link is refused there.
+ *          `/DELETESOURCE` the source code too, when the folder is also FRIDAY's source folder: a question of its own.
+ *          `/DELETEOTHERS` the files and folders no class of the contract knows (foreignNames): they are named, and a question of
+ *          their own decides. Without these two switches the uninstaller keeps the code, or his files and the folder they lie in.
  *
  * The uninstaller refuses to run (exit code 2, nothing removed) while FRIDAY is open, so FRIDAY asks once in a native
  * dialog, then a hidden helper waits for this process to exit and starts it. The path and the switches travel in the
@@ -23,6 +27,8 @@
  * Pure: the registry, the file system and the process spawner are injected, so tests run it anywhere.
  */
 const path = require("node:path");
+const fs = require("node:fs");
+const { COPY_SUFFIX, PATHS, isOnlyMade } = require("./friday-contract.cjs");
 
 const PRODUCT_KEY = "HKCU\\Software\\FRIDAY";
 const MODES = ["keep", "erase"];
@@ -32,6 +38,115 @@ const same = (a, b) =>
   !!b &&
   path.win32.normalize(String(a)).replace(/\\+$/, "").toLowerCase() ===
     path.win32.normalize(String(b)).replace(/\\+$/, "").toLowerCase();
+
+// Made by setup and the build in the source folder. In a folder without FRIDAY's source such a name is not hers.
+const MADE_IN_SOURCE = [
+  ".env*",
+  ".git",
+  ".output",
+  ".ruff_cache",
+  ".tanstack",
+  ".venv",
+  "dist",
+  "dist-desktop",
+  "node_modules",
+  "release",
+  "release-notes.md",
+];
+// Source folders of today whose names an earlier FRIDAY also made in every data folder.
+const MADE_BEFORE = ["core", "docs", "installer", "testing"];
+// The program folders and FRIDAY Test's data have rules of their own.
+const APART = ["App", "TestApp", "profiles"];
+
+/**
+ * The names at the top of the FRIDAY folder that "Erase all data" may take, from the one table of the contract:
+ * { own: in every FRIDAY folder, source: only where the folder is also the source folder, apart: rules of their own }.
+ * The lists in installer/build/installer.nsh (FridayUnNames, FridayUnSourceNames) are held equal to these by a test.
+ */
+function uninstallNames() {
+  const names = { own: [], source: [], apart: [...APART] };
+  for (const { path: at, kind } of PATHS) {
+    const top = at.replace(/\/$/, "");
+    if (top.includes("/") || APART.includes(top)) continue;
+    if (MADE_BEFORE.includes(top) || (kind !== "source" && !MADE_IN_SOURCE.includes(top)))
+      names.own.push(top);
+    else names.source.push(top);
+  }
+  return names;
+}
+
+/**
+ * Of these names, the folders an older FRIDAY made and never put anything in: hers only while no file is in them.
+ * `data`: only where the folder holds no source (there they are the project's own). Held equal to installer.nsh by a test.
+ */
+function emptyNames() {
+  return {
+    always: PATHS.filter((one) => isOnlyMade(one) && !one.path.slice(0, -1).includes("/")).map(
+      (one) => one.path.slice(0, -1),
+    ),
+    data: [...MADE_BEFORE.filter((name) => name !== "installer"), "releases"],
+  };
+}
+
+/** Does anything but folders and Git's placeholders lie in it? A folder that cannot be read counts as one that holds something. */
+function holdsSomething(dir) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .some((entry) =>
+        entry.isDirectory()
+          ? holdsSomething(path.join(dir, entry.name))
+          : ![".gitkeep", ".gitignore"].includes(entry.name),
+      );
+  } catch (error) {
+    return error?.code !== "ENOENT";
+  }
+}
+
+// What FRIDAY herself writes at the root under a name anybody could use: hers only when the first line is hers.
+const FIRST_LINES = {
+  "readme.md": "# FRIDAY Workspace",
+  "changelog.md": "# FRIDAY workspace changelog",
+  ".gitignore": "cache/",
+};
+
+/** The names in the root that no class of the contract knows: his, named to him, and gone only after a yes of their own. */
+function foreignNames(root, { source = false, list, firstLine, holds = holdsSomething } = {}) {
+  const read = list || ((dir) => fs.readdirSync(dir));
+  const line =
+    firstLine ||
+    ((file) => {
+      try {
+        return fs.readFileSync(file, "utf8").split(/\r?\n/, 1)[0];
+      } catch {
+        return "";
+      }
+    });
+  const names = uninstallNames();
+  const known = new Set(
+    [...names.own, ...names.apart, ...(source ? names.source : [])].map((n) => n.toLowerCase()),
+  );
+  const isKnown = (name) =>
+    known.has(name) ||
+    (source && name.startsWith(".env")) ||
+    // A half-written or set-aside copy belongs to the file it is a copy of.
+    known.has(name.replace(COPY_SUFFIX, ""));
+  const empty = emptyNames();
+  const onlyMade = new Set([...empty.always, ...(source ? [] : empty.data)]);
+  let entries;
+  try {
+    entries = read(root);
+  } catch {
+    return [];
+  }
+  return entries.filter((entry) => {
+    const name = String(entry).toLowerCase();
+    if (onlyMade.has(name)) return holds(path.join(root, entry));
+    if (isKnown(name)) return false;
+    const hers = FIRST_LINES[name];
+    return !(hers && line(path.join(root, entry)) === hers);
+  });
+}
 
 /**
  * What the in-app entry can do on this install.
@@ -103,25 +218,42 @@ function describe(deps = {}) {
     uninstaller,
     appDir,
     root,
+    // He moved his data to another folder in Settings: the program still lies here, and an erase does not reach there.
+    dataFolder: workspace && !same(workspace, root) ? workspace : root,
     owned,
     proven,
     wholeFolder: owned || proven,
     source,
+    foreign:
+      owned || proven
+        ? foreignNames(root, {
+            source,
+            list: deps.list,
+            firstLine: deps.firstLine,
+            holds: deps.holds,
+          })
+        : [],
     eraseAvailable: product === "FRIDAY",
   };
 }
 
 /** The native confirmation for one mode: what the uninstaller will remove, said as plainly as the uninstaller says it. */
 function confirmation(info, mode) {
+  const isElsewhere = Boolean(info.dataFolder) && !same(info.dataFolder, info.root);
   if (mode === "erase") {
-    let what = `FRIDAY's own data folders in ${info.root} go (only the ones FRIDAY added). The folder and your other files stay.`;
-    if (info.owned || info.proven) {
-      what = `The WHOLE folder ${info.root} goes, with everything in it: chats, memory, settings, credentials, models, runtimes, voices, downloads, installations and any file of yours inside it.`;
-      if (info.proven && info.source)
-        what = `FRIDAY's own data in ${info.root} goes (chats, memory, settings, credentials, models, runtimes, voices). This folder is a source checkout: your source code, Git history and build output stay.`;
-      else if (info.proven)
-        what += ` FRIDAY made some of what is in it (setup and build output) and not everything: it stops every program using the folder first, then removes it, and keeps retrying after it closes until the folder is gone.`;
-    }
+    let what = isElsewhere
+      ? `Only FRIDAY's program folder ${info.appDir} goes. Your data is in another folder, ${info.dataFolder}, and what you had before is still in ${info.root}: FRIDAY erases neither of them from here, so delete them yourself when you want them gone.`
+      : `FRIDAY's own data folders in ${info.root} go (only the ones FRIDAY added). The folder and your other files stay.`;
+    if (info.owned || info.proven)
+      what =
+        `FRIDAY's folder ${info.root} goes, with everything of FRIDAY's in it: chats, memory, settings, keys, projects, your agents and skills, models, downloads, installations and safety copies.` +
+        (info.source
+          ? " It is also the folder of FRIDAY's source code: FRIDAY asks about the code next."
+          : "") +
+        (info.foreign?.length
+          ? " It also holds files FRIDAY did not make: FRIDAY names them and asks about them next."
+          : "") +
+        "\n\nEvery program, service, scheduled task and start-up entry of FRIDAY is stopped first. What a program still holds is named and removed at your next sign-in. Programs installed elsewhere on this PC, such as Python or Ollama, stay.";
     return {
       message: "Uninstall FRIDAY and erase all data?",
       detail: `${what}\n\nFRIDAY closes first. This cannot be undone.`,
@@ -130,8 +262,28 @@ function confirmation(info, mode) {
   }
   return {
     message: "Uninstall FRIDAY and keep my data?",
-    detail: `FRIDAY's program folder ${info.appDir} is removed. Your data, installations and downloads in ${info.root} stay, and installing FRIDAY again continues from them.\n\nFRIDAY closes first.`,
+    detail: `FRIDAY's program folder ${info.appDir}, her caches and her start-up entries are removed. Your chats, memory, settings, keys, projects, models, downloads and installations in ${info.dataFolder || info.root} stay, and FRIDAY installed into this folder again finds them.\n\nFRIDAY closes first.`,
     buttons: ["Uninstall and keep my data", "Cancel"],
+  };
+}
+
+/** The source folder's own question. The second button (and Escape) keeps the code. */
+function sourceConfirmation(info) {
+  return {
+    message: "Erase FRIDAY's source code too?",
+    detail: `${info.root} is also the folder of FRIDAY's source code (package.json, src, electron, kernel, scripts), with its Git history and build output. If the code goes too, the whole folder goes. If you keep it, only FRIDAY's data and her program go.`,
+    buttons: ["Erase the source code too", "Keep the source code"],
+  };
+}
+
+/** The question about what no class of the contract knows. The second button (and Escape) keeps it. */
+function foreignConfirmation(info) {
+  const shown = info.foreign.slice(0, 20).join("\n");
+  const more = info.foreign.length > 20 ? `\nand ${info.foreign.length - 20} more` : "";
+  return {
+    message: "Delete the files FRIDAY did not make too?",
+    detail: `These are in ${info.root}, and FRIDAY did not make them:\n\n${shown}${more}\n\nIf you keep them, they stay where they are, and so does the folder around them. Everything of FRIDAY's goes.`,
+    buttons: ["Delete them too", "Keep them"],
   };
 }
 
@@ -154,6 +306,8 @@ function launchPlan(
     pid = process.pid,
     systemRoot = process.env.SystemRoot || "C:\\Windows",
     platform = process.platform,
+    eraseSource = false,
+    eraseOthers = false,
   } = {},
 ) {
   if (platform !== "win32" || !info?.supported || !MODES.includes(mode)) return null;
@@ -217,7 +371,12 @@ function launchPlan(
         ...process.env,
         FRIDAY_UNINSTALL_EXE: info.uninstaller,
         FRIDAY_UNINSTALL_ARGS:
-          mode === "erase" ? (info.proven ? "/S /DELETEDATA /DELETEROOT" : "/S /DELETEDATA") : "/S",
+          mode === "erase"
+            ? "/S /DELETEDATA" +
+              (info.proven ? " /DELETEROOT" : "") +
+              (eraseSource && info.wholeFolder && info.source ? " /DELETESOURCE" : "") +
+              (eraseOthers && info.wholeFolder ? " /DELETEOTHERS" : "")
+            : "/S",
         FRIDAY_UNINSTALL_APPDIR: info.appDir,
         FRIDAY_UNINSTALL_PID: String(pid),
         FRIDAY_UNINSTALL_ROOT: info.root || "",
@@ -243,14 +402,25 @@ async function run(mode, deps = {}) {
       error: "FRIDAY Test never erases data. Use FRIDAY's own uninstaller for that.",
     };
   }
-  const plan = launchPlan(info, mode, {
-    pid: deps.pid,
-    systemRoot: deps.systemRoot,
-    platform: deps.platform,
-  });
-  if (!plan) return { ok: false, error: "The uninstaller could not be prepared on this PC." };
+  const prepare = (answers) =>
+    launchPlan(info, mode, {
+      pid: deps.pid,
+      systemRoot: deps.systemRoot,
+      platform: deps.platform,
+      ...answers,
+    });
+  if (!prepare()) return { ok: false, error: "The uninstaller could not be prepared on this PC." };
   const approved = await deps.confirm(confirmation(info, mode));
   if (!approved) return { ok: false, declined: true };
+  const whole = mode === "erase" && info.wholeFolder;
+  const eraseSource =
+    whole && info.source ? (await deps.confirm(sourceConfirmation(info))) === true : false;
+  // A kept source folder keeps every other file as well: only her data goes from it, so there is nothing to ask.
+  const eraseOthers =
+    whole && info.foreign.length > 0 && (!info.source || eraseSource)
+      ? (await deps.confirm(foreignConfirmation(info))) === true
+      : false;
+  const plan = prepare({ eraseSource, eraseOthers });
   try {
     const child = deps.spawn(plan.command, plan.args, plan.options);
     child?.unref?.();
@@ -265,7 +435,21 @@ async function run(mode, deps = {}) {
     root: info.root,
     owned: info.owned,
     wholeFolder: info.wholeFolder,
+    eraseSource,
+    eraseOthers,
   };
 }
 
-module.exports = { describe, confirmation, failureMessage, launchPlan, run, MODES };
+module.exports = {
+  describe,
+  confirmation,
+  sourceConfirmation,
+  foreignConfirmation,
+  foreignNames,
+  uninstallNames,
+  emptyNames,
+  failureMessage,
+  launchPlan,
+  run,
+  MODES,
+};

@@ -93,6 +93,7 @@ export async function run(input = {}) {
   if (!fg)
     return {
       ok: false,
+      needsInput: ["foreground"],
       error:
         "Give a colour such as #1a2b3c, rgb(26, 43, 60), hsl(210, 40%, 17%) or a name, and a second colour to get a contrast ratio.",
     };

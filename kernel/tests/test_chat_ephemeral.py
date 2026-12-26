@@ -84,6 +84,29 @@ async def test_ephemeral_turn_writes_nothing(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "asked"), [(True, 0), ("true", 1), (1, 1), (None, 1)])
+async def test_the_owners_memory_is_not_looked_through_for_a_guest(monkeypatch, value, asked):
+    spy = Spy(monkeypatch)
+    recalls: list[str] = []
+    turns: list[dict] = []
+
+    async def recall(prompt, **kwargs):
+        recalls.append(prompt)
+        return [{"kind": "note", "title": "home", "snippet": "12 Lake Road"}]
+
+    async def stream(**kwargs):
+        turns.append(kwargs)
+        yield {"modelId": "local-fake", "done": True}
+
+    monkeypatch.setattr(main.memory, "recall", recall)
+    monkeypatch.setattr(main.router, "stream", stream)
+    await _chat(spy, ephemeral=True, guest=value)
+    assert len(recalls) == asked
+    assert bool(turns[0]["context"]) is bool(asked)
+    assert turns[0].get("guest", False) is (value is True)
+
+
+@pytest.mark.asyncio
 async def test_normal_turn_still_writes_everything(monkeypatch):
     spy = Spy(monkeypatch)
     result = await _chat(spy)

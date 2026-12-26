@@ -126,7 +126,7 @@ async function brandWindows(context) {
     return;
   }
 
-  const icon = path.resolve(context.packager.projectDir, "installer", "build", "icon.ico");
+  const icon = path.resolve(context.packager.projectDir, "resources", "icons", "friday.ico");
   const engine = require("./release-engine.cjs");
   const identity = engine.readCanonicalIdentity({
     root: context.packager.projectDir,

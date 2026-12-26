@@ -2,6 +2,7 @@
  * History and safety: every applied update with the way back to the data saved before it, the folder record and its
  * snapshots, what an update never touches, the log of this session, and Repair and remove.
  */
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { Copy, GitBranch, History, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
@@ -107,9 +108,13 @@ export function HistoryTab() {
                     variant="outline"
                     disabled={!desktop || locked || snap.undone || !snap.finished}
                     title={snap.undone ? "Already taken back." : snap.finished ? undefined : "This run did not finish."}
-                    onClick={() => {
-                      if (window.confirm("Take this folder update back? Your own files are kept."))
-                        void root.undo(snap.name);
+                    onClick={async () => {
+                      const yes = await askConfirm({
+                        title: "Take this folder update back?",
+                        lines: ["Your own files are kept."],
+                        confirmLabel: "Take back",
+                      });
+                      if (yes) void root.undo(snap.name);
                     }}
                   >
                     <RotateCcw className="size-4" /> Take back
@@ -118,9 +123,14 @@ export function HistoryTab() {
                     size="sm"
                     variant="ghost"
                     disabled={!desktop || locked}
-                    onClick={() => {
-                      if (window.confirm(`Delete the snapshot ${snap.name}? It cannot be undone.`))
-                        void root.removeSnapshot(snap.name);
+                    onClick={async () => {
+                      const yes = await askConfirm({
+                        title: "Delete this snapshot?",
+                        lines: [snap.name, "It cannot be undone."],
+                        confirmLabel: "Delete",
+                        destructive: true,
+                      });
+                      if (yes) void root.removeSnapshot(snap.name);
                     }}
                   >
                     <Trash2 className="size-4" /> Delete snapshot
@@ -138,7 +148,7 @@ export function HistoryTab() {
       </HudPanel>
 
       <HudPanel
-        title="Saved copies"
+        title="Saved copies" icon={History}
         hint="Every kind of copy an update leaves, with the command that restores it from CMD (close FRIDAY first)."
       >
         {!root.available ? (

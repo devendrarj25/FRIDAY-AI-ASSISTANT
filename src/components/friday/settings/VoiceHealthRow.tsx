@@ -85,7 +85,9 @@ export function VoiceHealthRow() {
                 <p className="label-xs text-muted-foreground">{row.label}</p>
                 <p className="text-meta-sm text-foreground">{row.line}</p>
               </div>
-              <StatusPill label={TONE_WORD[row.tone]} tone={TONE[row.tone]} />
+              <span className="shrink-0 whitespace-nowrap">
+                <StatusPill label={TONE_WORD[row.tone]} tone={TONE[row.tone]} />
+              </span>
             </li>
           ))}
         </ul>
@@ -94,6 +96,7 @@ export function VoiceHealthRow() {
             size="sm"
             variant="outline"
             disabled={fix.disabled}
+            title={fix.disabled ? fix.hint : undefined}
             aria-label="Fix everything"
             onClick={() => assistantMode.fixVoice()}
           >

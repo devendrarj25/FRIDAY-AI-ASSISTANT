@@ -34,6 +34,37 @@ describe("composer capabilities", () => {
     expect(skills?.items.every((i) => i.live)).toBe(true);
   });
 
+  it("offers what the pages list and is on, never the names of folders", () => {
+    const folders = { ...(scan as object), skills: [{ id: "core", name: "core", version: null }] };
+    const item = (tree: string, name: string, over = {}) => ({
+      id: `${tree}/core/${name.toLowerCase()}`,
+      tree,
+      name,
+      version: "1.0.0",
+      enabled: true,
+      ...over,
+    });
+    const listed = [
+      item("skills", "Weather Watch"),
+      item("skills", "Android Help"),
+      item("skills", "Switched off", { enabled: false }),
+      item("skills", "An alias", { hidden: true }),
+      item("agents", "Researcher"),
+      item("workflows", "Tidy downloads", { enabled: false }),
+    ] as never;
+    const groups = buildCapabilityGroups(null, folders as never, listed);
+    const names = (kind: string) =>
+      groups.find((g) => g.kind === kind)?.items.map((one) => one.name) ?? [];
+    expect(names("skills")).toEqual(["Android Help", "Weather Watch"]);
+    expect(names("agents")).toEqual(["Researcher"]);
+    // Its switch is for the clock and events: asked for, it runs all the same.
+    expect(names("workflows")).toEqual(["Tidy downloads"]);
+    // A short word inside a name is not the name: "the" is not Weather, "and" is not Android.
+    const said = (text: string) => suggestCapabilities(text, groups, []).map((one) => one.name);
+    expect(said("the milk and bread")).toEqual([]);
+    expect(said("weather for tomorrow")).toEqual(["Weather Watch"]);
+  });
+
   it("never produces duplicate capability ids", () => {
     const all = flatten(buildCapabilityGroups(null, scan));
     expect(new Set(all.map((c) => c.id)).size).toBe(all.length);

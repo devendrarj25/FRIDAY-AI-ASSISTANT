@@ -35,7 +35,7 @@ import { currentPolicy } from "./brain/cost-policy";
 import { actionNeedsApproval } from "./brain/action-risk";
 import { chooseSkill } from "./brain/skill-router";
 import { chooseTools } from "./brain/tool-router";
-import { chooseModules } from "./brain/module-router";
+import { routeModules } from "./brain/module-router";
 import { chooseConnectors } from "./brain/connector-router";
 import { chooseWorkflows } from "./brain/workflow-router";
 import { dispatchPluginHook } from "./plugin-hooks";
@@ -534,7 +534,7 @@ export const FLOW_CHART: FlowLayer[] = [
         "Module routing",
         "src/lib/friday/brain/module-router.ts",
         "Picks enabled+safe catalog modules that match the request and can actually run.",
-        () => chooseModules,
+        () => routeModules,
       ),
       node(
         "agents.connectors",

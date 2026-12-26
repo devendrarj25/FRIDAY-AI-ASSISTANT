@@ -702,6 +702,87 @@ export type ToolkitCondition = {
   updatedAt?: number;
 };
 
+/** The parts of a listed item (any kind) that say how it stands; read defensively. */
+export type ListedCondition = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  origin?: string;
+  risk?: string;
+  updatedAt?: number;
+  runnable?: boolean;
+  draft?: boolean;
+  changedOnDisk?: boolean;
+  changedReason?: string;
+  needs?: unknown;
+  verification?: { ok?: boolean } | null;
+  lastRun?: unknown;
+};
+
+/** Why an item of any kind is held back and what it waits for, from its own listed fields. */
+export function itemConditionOf(item: ListedCondition): ToolkitCondition {
+  const needs = (Array.isArray(item.needs) ? item.needs : [])
+    .map((need) => {
+      if (typeof need === "string") return need;
+      const row = (need ?? {}) as Record<string, unknown>;
+      return String(row["label"] ?? row["name"] ?? row["id"] ?? row["ref"] ?? "");
+    })
+    .filter(Boolean);
+  const blocked = item.draft
+    ? "it has no code yet"
+    : item.changedOnDisk
+      ? "its files changed since it was tested"
+      : item.verification?.ok === false
+        ? "it failed its test"
+        : "";
+  return {
+    ...(needs.length ? { needs } : {}),
+    ...(blocked ? { blocked } : {}),
+    ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+  };
+}
+
+/** One kind at a glance: what is on, what is off, what waits, what was added, what failed last. */
+export type KindPicture = {
+  total: number;
+  on: number;
+  asks: number;
+  off: string[];
+  setup: { name: string; needs: string[] }[];
+  blocked: { name: string; why: string }[];
+  added: string[];
+  /** Whose last run failed (the reason stays in the run log: it can hold what a private run read). */
+  failed: string[];
+  lastRun: { name: string; at: number } | null;
+};
+
+export function kindPictureOf(items: readonly ListedCondition[]): KindPicture {
+  const on = items.filter((item) => item.enabled);
+  const state = items.map((item) => ({ item, condition: itemConditionOf(item) }));
+  const runs = items.flatMap((item) => {
+    const run = item.lastRun as { at?: unknown; ok?: unknown } | number | null | undefined;
+    const at = typeof run === "number" ? run : Number(run?.at ?? 0);
+    return at > 0
+      ? [{ name: item.name, at, ok: typeof run === "object" ? run?.ok !== false : true }]
+      : [];
+  });
+  return {
+    total: items.length,
+    on: on.length,
+    asks: on.filter((item) => item.risk && item.risk !== "safe").length,
+    off: items.filter((item) => !item.enabled).map((item) => item.name),
+    setup: state
+      .filter((row) => row.condition.needs)
+      .map((row) => ({ name: row.item.name, needs: row.condition.needs! })),
+    blocked: state
+      .filter((row) => row.condition.blocked)
+      .map((row) => ({ name: row.item.name, why: row.condition.blocked! })),
+    added: items.filter((item) => item.origin === "workspace").map((item) => item.name),
+    failed: runs.filter((run) => !run.ok).map((run) => run.name),
+    lastRun: runs.sort((a, b) => b.at - a.at).map(({ name, at }) => ({ name, at }))[0] ?? null,
+  };
+}
+
 /** The catalogue at a glance, for "what do you know about your tools". */
 export type ToolPicture = {
   toolkits: number;

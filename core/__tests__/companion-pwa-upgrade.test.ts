@@ -72,17 +72,23 @@ describe("companion permissions honesty", () => {
 });
 
 describe("off-LAN control on the Devices Phone companion panel", () => {
-  it("calls the existing companionRemote IPC and keeps pairing/revoke", () => {
-    const devices = read("src/routes/devices.tsx");
-    expect(devices).toContain("companionRemote");
-    expect(devices).toContain("setCompanionRemote");
-    expect(devices).toContain('from "@/lib/friday/desktop"');
-    expect(devices).toContain("Off-LAN is off (LAN pairing only).");
-    expect(devices).toContain("Off-LAN is on, but Tailscale is not ready — no URL.");
-    expect(devices).toContain("Tailscale URL:");
-    expect(devices).toContain("New pairing code");
-    expect(devices).toContain("store.revoke");
-    expect(devices).toContain("No phone paired yet.");
+  // The buttons themselves (code, revoke, off-network switch) are pressed in devices-page.test.ts.
+  it("says the same off-network lines on the phone and on the Devices page", async () => {
+    const { offLanStatusLine } =
+      await import("../../src/components/friday/devices/CompanionSection");
+    const line = (over: object) =>
+      offLanStatusLine({
+        enabled: false,
+        available: false,
+        url: null,
+        detail: "",
+        ...over,
+      } as never);
+    expect(line({})).toBe("Off-LAN is off (LAN pairing only).");
+    expect(line({ enabled: true })).toBe("Off-LAN is on, but Tailscale is not ready — no URL.");
+    expect(line({ enabled: true, url: "https://pc.ts.net" })).toBe(
+      "Tailscale URL: https://pc.ts.net",
+    );
     expect(companion).toContain("Off-LAN is off (LAN pairing only).");
     expect(companion).toContain("Tailscale URL:");
   });

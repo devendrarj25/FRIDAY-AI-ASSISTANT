@@ -9,8 +9,14 @@
 const fs = require("fs");
 const path = require("path");
 const secretBox = require("./secret-box.cjs");
+const paths = require("./friday-paths.cjs");
+
+const FILE_NAME = "voiceprint.json";
 
 let userData = "";
+
+/** Tests: the user data folder of Windows. */
+const useForTests = ({ userData: folder = "" } = {}) => void (userData = folder);
 
 function userDataDir() {
   if (userData) return userData;
@@ -26,14 +32,32 @@ function userDataDir() {
   return userData;
 }
 
-function storePath() {
-  const root = process.env.FRIDAY_ROOT || userDataDir();
-  return root ? path.join(root, "voiceprint.json") : "";
+/** Its one place: <root>/security. Without a FRIDAY folder nothing is saved. */
+const storePath = (root = paths.root()) =>
+  root ? path.join(paths.layoutBase(root, "security"), "security", FILE_NAME) : "";
+
+/** Where an older FRIDAY kept it: the user data of Windows, and the FRIDAY folder itself. */
+const formerPaths = (root = paths.root()) =>
+  [userDataDir(), root].filter(Boolean).map((folder) => path.join(folder, FILE_NAME));
+
+/** The file to read: the one in its place, else an older one that is not carried over yet. "" when there is none. */
+const savedPath = (root = paths.root()) =>
+  [storePath(root), ...formerPaths(root)].find((file) => file && fs.existsSync(file)) || "";
+
+/**
+ * Carries a voiceprint an older FRIDAY saved to its place. The older file stays, so going back to that version finds it.
+ * False when it could not be copied now: it is read where it is, and tried again at the next start.
+ */
+function adoptFormer(root = paths.root()) {
+  const target = storePath(root);
+  if (!target) return false;
+  if (fs.existsSync(target)) return true;
+  const source = savedPath(root);
+  return !source || require("./data-migrations.cjs").copyChecked(source, target);
 }
 
 function status() {
-  const file = storePath();
-  const enrolled = Boolean(file && fs.existsSync(file));
+  const enrolled = Boolean(savedPath());
   return {
     ok: true,
     enrolled,
@@ -65,7 +89,7 @@ async function save(vector) {
 
 /** The saved embedding, or null when none is saved or this PC cannot open it. */
 async function load() {
-  const file = storePath();
+  const file = savedPath();
   if (!file || !(await secretBox.available())) return null;
   const raw = secretBox.readRaw(file);
   if (typeof raw.enc !== "string") return null;
@@ -105,10 +129,21 @@ async function loadOwnerEmbedding() {
   }
 }
 
+/** Removes it from every place it was ever kept in; throws when a file stayed. */
 function clear() {
-  const file = storePath();
-  if (file && fs.existsSync(file)) fs.unlinkSync(file);
-  return { ok: true, enrolled: false };
+  const kept = [];
+  let bytes = 0;
+  for (const file of new Set([storePath(), ...formerPaths()].filter(Boolean)))
+    for (const one of [file, `${file}.bak`, `${file}.partial`])
+      try {
+        const stat = fs.lstatSync(one);
+        fs.unlinkSync(one);
+        bytes += stat.size;
+      } catch (error) {
+        if (error?.code !== "ENOENT") kept.push(one);
+      }
+  if (kept.length) throw new Error(`the voiceprint could not be removed: ${kept.join(", ")}`);
+  return { ok: true, enrolled: false, bytes };
 }
 
 function cosine(left, right) {
@@ -167,4 +202,16 @@ function forget() {
   return clear();
 }
 
-module.exports = { status, save, load, loadOwnerEmbedding, clear, score, enrol, forget, cosine };
+module.exports = {
+  status,
+  save,
+  load,
+  loadOwnerEmbedding,
+  adoptFormer,
+  useForTests,
+  clear,
+  score,
+  enrol,
+  forget,
+  cosine,
+};

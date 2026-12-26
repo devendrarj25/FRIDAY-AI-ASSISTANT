@@ -1,0 +1,135 @@
+{
+  "id": "folder-watch",
+  "name": "Folder Watch",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "files",
+  "summary": "What changed in the FRIDAY folder, a word when many files change at once, and what clutters it.",
+  "description": "Counts what changes in the FRIDAY folder, says so when thirty files change within a minute, and on request looks for files that are there twice, leftovers, very large files, screenshots, empty folders and loose files at the top. It reads names, sizes and dates only and never moves or deletes a file.",
+  "permissions": ["fs.read", "notify"],
+  "insight": true,
+  "hooks": ["on-file-change", "on-idle"],
+  "keywords": ["folder", "files changed", "clutter", "duplicates"],
+  "phrases": [
+    "what changed in the friday folder",
+    "friday folder me kya badla",
+    "फ्राइडे फोल्डर में क्या बदला"
+  ],
+  "settings": {
+    "notices": {
+      "type": "boolean",
+      "label": "Tell me when many files change at once",
+      "default": true
+    },
+    "daily_look": {
+      "type": "boolean",
+      "label": "Look through the folder once a day",
+      "default": false
+    }
+  },
+  "tools": [
+    {
+      "name": "folder_changes",
+      "label": "What changed",
+      "summary": "List the files that changed in the FRIDAY folder",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "hours": {
+            "type": "integer",
+            "description": "How many hours back.",
+            "minimum": 1,
+            "maximum": 720
+          }
+        }
+      },
+      "example": {
+        "hours": 24
+      },
+      "phrases": [
+        "what changed in the friday folder today",
+        "friday folder me aaj kya badla",
+        "फ्राइडे फोल्डर में आज क्या बदला"
+      ],
+      "keywords": ["changed files"]
+    },
+    {
+      "name": "folder_check",
+      "label": "Look through it",
+      "summary": "Look for doubles, leftovers, large files and loose files in the FRIDAY folder",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "is my friday folder messy",
+        "friday folder me kachra dhundo",
+        "फ्राइडे फोल्डर में कचरा ढूँढो"
+      ],
+      "keywords": ["clutter", "leftover files"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Folder Watch has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Folder Watch has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Folder Watch” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  },
+  "aliases": [
+    "plugins/installed/file-change-counter",
+    "plugins/installed/file-change-hotspots",
+    "plugins/installed/file-change-journal",
+    "plugins/installed/burst-change-alert",
+    "plugins/installed/daily-activity-rollup",
+    "plugins/installed/large-change-stat",
+    "plugins/installed/path-depth-watch",
+    "plugins/installed/binary-ext-watch",
+    "plugins/installed/folder-clutter-radar",
+    "plugins/installed/duplicate-basename-idle",
+    "plugins/installed/empty-dir-idle",
+    "plugins/installed/ds-store-idle",
+    "plugins/installed/huge-file-idle",
+    "plugins/installed/extension-histogram-idle",
+    "plugins/installed/recent-mtime-idle",
+    "plugins/installed/symlink-idle",
+    "plugins/installed/log-file-idle",
+    "plugins/installed/screenshot-name-idle",
+    "plugins/installed/tmp-folder-idle",
+    "plugins/installed/idle-temp-census",
+    "plugins/installed/workspace-top-idle"
+  ],
+  "replaces": ["plugins/installed/file-change-hotspots", "plugins/installed/burst-change-alert"]
+}

@@ -65,6 +65,7 @@ export function InstallTab() {
           ) : (
             <Button
               disabled={!desktop || locked || !check?.updateAvailable}
+              title={check?.updateAvailable ? undefined : check?.ok ? "You have the newest version" : "Check for updates first"}
               onClick={() => c.applySource()}
             >
               <Download className="size-4" /> Download & apply

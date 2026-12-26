@@ -6,7 +6,7 @@ import { PrivacyFirewall } from "./PrivacyFirewall";
 import { SectionBody } from "./SectionBody";
 import { UsageSpend } from "./UsageSpend";
 
-/** Limits: the privacy firewall and billing safety (Daily), then free proof, decisions, cost policy and usage (Manage). */
+/** Limits: the privacy firewall, paid access and cost, the proof that a model is free, and usage. */
 export function LimitsSection() {
   return (
     <SectionBody

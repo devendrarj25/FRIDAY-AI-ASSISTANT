@@ -102,7 +102,8 @@ describe("ipc budget table", () => {
     expect(handles).toContain("capabilities:reset-builtin");
     expect(ipc.timeoutMs("capabilities:reset-builtin")).toBe(ipc.QUICK_MS);
     expect(table.CHANNEL_CLASS["chat:parallel"]).toBe("stream");
-    expect(table.CHANNEL_CLASS["agents:run"]).toBe("stream");
+    // It waits for the owner's answer and sends no event meanwhile, so no silence may end it.
+    expect(table.CHANNEL_CLASS["agents:run"]).toBe("long-job");
     expect(table.CHANNEL_CLASS["doctor:run"]).toBe("long-job");
     expect(table.CHANNEL_CLASS["models:pull"]).toBe("long-job");
     expect(table.CHANNEL_CLASS["models:download"]).toBe("long-job");
@@ -242,7 +243,7 @@ describe("the self channels", () => {
       expect(ipc.timeoutMs(channel)).toBe(ipc.QUICK_MS);
     }
     // A scan, an apply (a backup, a sandbox check, maybe a build) and a verify run for minutes.
-    for (const channel of ["self:scan", "self:apply", "self:verify"]) {
+    for (const channel of ["self:scan", "self:apply", "self:verify", "self:folder"]) {
       expect(table.CHANNEL_CLASS[channel]).toBe("long-job");
       expect(ipc.budgetFor(channel).class).toBe("long-job");
       expect(ipc.timeoutMs(channel)).toBe(0);

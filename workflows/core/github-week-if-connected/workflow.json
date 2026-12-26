@@ -1,0 +1,128 @@
+{
+  "schema": 2,
+  "id": "github-week-if-connected",
+  "name": "GitHub week",
+  "version": "2.0.0",
+  "summary": "Open issues, pull requests, the last runs and the newest release of one repository, with what needs you.",
+  "description": "Open issues, pull requests, the last runs and the newest release of one repository, with what needs you.",
+  "category": "code",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["github week", "github issues", "pull requests"],
+  "phrases": [
+    "sum up my github week",
+    "what is open in my github repository",
+    "github issues and pull requests this week",
+    "github pe is hafte kya hua",
+    "meri github repo me kya khula hai",
+    "github issues aur pr ka haal batao",
+    "गिटहब पर इस हफ्ते क्या हुआ",
+    "मेरी गिटहब रिपो में क्या खुला है",
+    "गिटहब का साप्ताहिक हाल बताओ"
+  ],
+  "aliases": [
+    "workflows/saved/github-issue-triage-if-connected",
+    "workflows/saved/github-notifications-if-connected"
+  ],
+  "example": "4 open issues, 1 pull request waits for you, last run failed.",
+  "inputs": [
+    {
+      "name": "repo",
+      "label": "Repository, owner/name",
+      "type": "text",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every monday 9am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "issues",
+      "label": "Open issues",
+      "kind": "tool",
+      "ref": "tools/developer/github",
+      "action": "issues",
+      "args": {
+        "repo": "{{input.repo}}",
+        "state": "open",
+        "limit": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "prs",
+      "label": "Open pull requests",
+      "kind": "tool",
+      "ref": "tools/developer/github",
+      "action": "prs",
+      "args": {
+        "repo": "{{input.repo}}",
+        "state": "open"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "runs",
+      "label": "The last runs",
+      "kind": "tool",
+      "ref": "tools/developer/github",
+      "action": "runs",
+      "args": {
+        "repo": "{{input.repo}}",
+        "limit": 5
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "releases",
+      "label": "Releases",
+      "kind": "tool",
+      "ref": "tools/developer/github",
+      "action": "releases",
+      "args": {
+        "repo": "{{input.repo}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "card",
+      "label": "Say what needs you",
+      "kind": "brain",
+      "prompt": "Say in at most eight short lines what happened and what needs the owner first. Use only what is in the data. Leave out a part that has nothing.",
+      "data": "Issues: {{steps.issues.answer || steps.issues}}\nPull requests: {{steps.prs.answer || steps.prs || \"not read\"}}\nRuns: {{steps.runs.answer || steps.runs || \"not read\"}}\nReleases: {{steps.releases.answer || steps.releases || \"not read\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "GitHub: {{input.repo}}",
+      "text": "{{steps.card.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "GitHub week did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

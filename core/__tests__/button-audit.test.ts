@@ -129,7 +129,10 @@ function auditFile(file: string) {
         if (!name && tag === "button") {
           problems.push(`${where} has no accessible name. Add text, aria-label, or title.`);
         }
-        if (isAsyncHandler(click) && !hasDisabled(node, source)) {
+        // The shared Button locks itself while the promise of its handler runs (pending-action.test.ts); a plain button
+        // and a Button whose child owns the click do not.
+        const locksItself = tag === "Button" && !attr(node, source, "asChild");
+        if (isAsyncHandler(click) && !locksItself && !hasDisabled(node, source)) {
           problems.push(
             `${where} starts an async action with no disabled state. Disable the control while it runs so a second click cannot start it again.`,
           );

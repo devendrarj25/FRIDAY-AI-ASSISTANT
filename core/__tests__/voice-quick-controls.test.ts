@@ -28,6 +28,7 @@ import {
 import { HudButton } from "../../src/components/friday/VoiceControlBar";
 import { SpeakQuickControls } from "../../src/components/friday/VoiceQuickControls";
 import { sanitizeEngineMode } from "../../src/lib/friday/voice-engine/voice-mode";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (file: string) => readFileSync(resolve(process.cwd(), file), "utf8");
 
@@ -122,7 +123,7 @@ describe("language quick switch", () => {
     const odd = languageRows("ta-IN");
     expect(odd.at(-1)).toEqual({ value: "ta-IN", label: "ta-IN" });
     expect(languageRows("")).toBe(QUICK_LANGUAGES);
-    const settings = read("src/components/friday/settings/VoiceSettings.tsx");
+    const settings = voiceSettingsSource();
     for (const row of QUICK_LANGUAGES) expect(settings).toContain(`value: "${row.value}"`);
   });
 });

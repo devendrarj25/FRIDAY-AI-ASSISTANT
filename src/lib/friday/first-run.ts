@@ -1,7 +1,7 @@
 /**
  * FRIDAY · first-run bootstrap (renderer side).
  *
- * `installer/first-run/index.ts` only ever tracked a completed/not-completed
+ * An older FRIDAY only tracked a completed/not-completed
  * flag; nothing was actually set up, so a fresh install had no local model, no
  * transcriber and no voice output until the owner configured all of it by
  * hand. This module performs the REAL setup, and it does it entirely through

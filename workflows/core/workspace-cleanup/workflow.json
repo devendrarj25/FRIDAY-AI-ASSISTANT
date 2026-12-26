@@ -1,0 +1,196 @@
+{
+  "schema": 2,
+  "id": "workspace-cleanup",
+  "name": "Folder tidy-up",
+  "version": "2.0.0",
+  "summary": "One messy folder: loose files go into folders by kind, empty folders and old files are named. Moves after your yes.",
+  "description": "One messy folder: loose files go into folders by kind, empty folders and old files are named. Moves after your yes.",
+  "category": "files",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["tidy folder", "organise files", "messy folder"],
+  "phrases": [
+    "tidy up my downloads folder by kind",
+    "clean up this messy folder",
+    "put the loose files into folders",
+    "folder ko saaf karke jama do",
+    "bikhri files ko folder me rakho",
+    "desktop pe bikhri files jama do",
+    "फोल्डर को साफ करके जमा दो",
+    "बिखरी फाइलों को फोल्डर में रखो",
+    "डेस्कटॉप की बिखरी फाइलें जमा दो"
+  ],
+  "aliases": [
+    "workflows/saved/desktop-clutter-pass",
+    "workflows/saved/empty-folder-pass",
+    "workflows/saved/desk-hygiene-weekly",
+    "workflows/templates/workspace-cleanup"
+  ],
+  "example": "Desktop: 31 loose files into 4 folders.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "The folder",
+      "type": "folder",
+      "default": "downloads",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every sunday 10am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "loose",
+      "label": "What lies in it",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "list",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "types",
+      "label": "Count by kind",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "by_type",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "empty",
+      "label": "Empty folders",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "empty_folders",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "old",
+      "label": "Not changed for half a year",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "old_files",
+      "args": {
+        "path": "{{input.folder}}",
+        "days": 180,
+        "top": 5
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "fine",
+      "label": "Is nothing loose?",
+      "kind": "branch",
+      "if": {
+        "value": "In it: {{steps.loose.entries}}",
+        "op": "not-contains",
+        "than": "\"kind\": \"file\""
+      },
+      "then": [
+        {
+          "id": "fine_end",
+          "label": "Nothing to do",
+          "kind": "stop",
+          "message": "No loose file in {{input.folder}}. Empty folders: {{steps.empty.count || \"0\"}}.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "show",
+      "label": "Show what is there",
+      "kind": "notify",
+      "title": "{{input.folder}}: {{steps.loose.count}} things lie in it",
+      "text": "Most: {{steps.types.types.0.type}} ({{steps.types.types.0.files}}, {{steps.types.types.0.size}})\nEmpty folders: {{steps.empty.count || \"0\"}}\nOld files: {{steps.old.matched || \"0\"}} ({{steps.old.total || \"0 B\"}})",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Move them",
+      "kind": "ask",
+      "question": "Move the loose files of {{input.folder}} into folders by kind (documents, images, videos, archives)? Nothing is deleted.",
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "yes",
+      "label": "Did you say yes?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.answer}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "do",
+          "label": "Move them",
+          "kind": "tool",
+          "ref": "tools/filesystem/files",
+          "action": "organize",
+          "args": {
+            "folder": "{{input.folder}}",
+            "dryRun": false
+          },
+          "risk": "write",
+          "undo": "The run lists each move; drag a file back from its folder.",
+          "onError": "stop"
+        },
+        {
+          "id": "tell",
+          "label": "Say it is done",
+          "kind": "notify",
+          "title": "{{input.folder}} is tidy",
+          "text": "{{steps.do.moved.length}} file(s) are in their folders. Nothing was deleted.",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "no",
+          "label": "Left as it is",
+          "kind": "stop",
+          "message": "Nothing was moved.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Folder tidy-up did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

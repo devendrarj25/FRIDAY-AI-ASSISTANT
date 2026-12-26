@@ -52,7 +52,7 @@ const LINES: Record<Register, Record<SocialKind, string[]>> = {
       "Of course.",
       "That's what I'm here for.",
     ],
-    ack: ["Got it.", "Okay.", "On it.", "Sure.", "Right."],
+    ack: ["Got it.", "Okay.", "Sure.", "Right.", "Alright."],
     howareyou: [
       "I'm good.",
       "Doing fine.",
@@ -87,7 +87,7 @@ const LINES: Record<Register, Record<SocialKind, string[]>> = {
       "Phir milte hain.",
     ],
     thanks: ["Koi baat nahi.", "Khushi hui.", "Zaroor.", "Madad karke achha laga."],
-    ack: ["Theek hai.", "Haan.", "Samajh gayi.", "Done, dekhti hoon."],
+    ack: ["Theek hai.", "Haan.", "Samajh gayi.", "Ji."],
     howareyou: [
       "Main theek hoon.",
       "Sab theek hai.",

@@ -5,7 +5,6 @@ import { ChatDock } from "@/components/friday/ChatDock";
 import { NeuralCircuit } from "@/components/friday/NeuralCircuit";
 import { Stage } from "@/components/friday/Stage";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
-import { backgroundTasks } from "@/lib/friday/self/background-tasks";
 import { useChatLevel } from "@/lib/friday/chat-level";
 import { lazy, Suspense, useEffect } from "react";
 
@@ -74,9 +73,7 @@ function preloadAutoMode(): void {
 function MainWindow() {
   const mode = useAssistantSlice((state) => state.mode);
   const chatSize = useChatLevel();
-  // FRIDAY keeps working in the background while the window is open.
   useEffect(() => {
-    backgroundTasks.start();
     preloadAutoMode();
   }, []);
   return (

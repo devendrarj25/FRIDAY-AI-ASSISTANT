@@ -1,0 +1,195 @@
+{
+  "id": "salary-slip-explainer",
+  "kind": "instructions",
+  "name": "Salary slip explainer",
+  "summary": "Explains an Indian payslip or CTC in plain words.",
+  "category": "finance",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "ctc",
+    "variable",
+    "basicPercent",
+    "pfOnFull",
+    "basic",
+    "da",
+    "hra",
+    "special",
+    "conveyance",
+    "medical",
+    "bonus",
+    "pf",
+    "professionalTax",
+    "tds",
+    "esi",
+    "net",
+    "month"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/slip.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "ctc": {
+        "type": "number",
+        "description": "Yearly cost to company",
+        "minimum": 0
+      },
+      "variable": {
+        "type": "number",
+        "description": "Yearly variable part of the CTC",
+        "minimum": 0
+      },
+      "basicPercent": {
+        "type": "number",
+        "description": "Basic as percent of the fixed pay",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "pfOnFull": {
+        "type": "boolean",
+        "description": "PF is cut on the full basic"
+      },
+      "basic": {
+        "type": "number",
+        "description": "Basic of the month",
+        "minimum": 0
+      },
+      "da": {
+        "type": "number",
+        "description": "Dearness allowance",
+        "minimum": 0
+      },
+      "hra": {
+        "type": "number",
+        "description": "HRA of the month",
+        "minimum": 0
+      },
+      "special": {
+        "type": "number",
+        "description": "Special allowance",
+        "minimum": 0
+      },
+      "conveyance": {
+        "type": "number",
+        "description": "Conveyance",
+        "minimum": 0
+      },
+      "medical": {
+        "type": "number",
+        "description": "Medical allowance",
+        "minimum": 0
+      },
+      "bonus": {
+        "type": "number",
+        "description": "Bonus in this month",
+        "minimum": 0
+      },
+      "pf": {
+        "type": "number",
+        "description": "PF cut",
+        "minimum": 0
+      },
+      "professionalTax": {
+        "type": "number",
+        "description": "Professional tax cut",
+        "minimum": 0
+      },
+      "tds": {
+        "type": "number",
+        "description": "Income tax cut",
+        "minimum": 0
+      },
+      "esi": {
+        "type": "number",
+        "description": "ESI cut",
+        "minimum": 0
+      },
+      "net": {
+        "type": "number",
+        "description": "Net pay on the slip",
+        "minimum": 0
+      },
+      "month": {
+        "type": "string",
+        "description": "Month of the slip, like 2026-10"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "basic": 40000,
+        "hra": 16000,
+        "special": 34000,
+        "pf": 1800,
+        "professionalTax": 200,
+        "tds": 3500,
+        "net": 84500,
+        "month": "2026-08",
+        "today": "2026-10-01"
+      },
+      "expect": {
+        "gross": 90000,
+        "inHand": 84500,
+        "wagesForPf": 45000
+      }
+    },
+    {
+      "input": {
+        "ctc": 1200000,
+        "today": "2026-10-01"
+      },
+      "expect": {
+        "ownPf": 36000,
+        "inHandMonth": 91387
+      }
+    }
+  ],
+  "phrases": [
+    "explain my salary slip",
+    "salary slip samjhao",
+    "मेरी सैलरी स्लिप समझाओ",
+    "explain this payslip",
+    "{ctc} ctc me in hand kitna milega",
+    "{ctc} सीटीसी में हाथ में कितना आएगा",
+    "{ctc} ctc in hand salary",
+    "pf kitna kat raha hai",
+    "सैलरी से कितना पीएफ कटता है",
+    "why did my in hand salary change"
+  ],
+  "triggers": [
+    "salary slip",
+    "payslip",
+    "pay slip",
+    "in hand salary",
+    "ctc breakup",
+    "ctc in hand",
+    "in hand kitna",
+    "in hand salary kitni",
+    "सैलरी स्लिप",
+    "सीटीसी"
+  ],
+  "evals": [
+    {
+      "ask": "12 lakh ctc me in hand kitna",
+      "expect": ["about 91,387 a month", "says what is assumed"]
+    },
+    {
+      "ask": "old slip pf 1800 new slip pf 3000",
+      "expect": ["ceiling 25,000 from 17 September 2026"]
+    },
+    {
+      "ask": "explain my slip",
+      "expect": ["asks for the lines or the CTC"]
+    }
+  ],
+  "description": "Explains an Indian payslip or CTC in plain words. Turns CTC into the money in hand, adds up the slip, checks PF against the wage ceiling and the half-of-pay wage rule, and compares an old slip with a new one. Use for salary slip, payslip, in-hand salary, CTC breakup, PF deduction, why did my salary change.",
+  "allowedTools": ["tools/documents/documents#pdf_text", "tools/documents/pdf-studio#ocr"],
+  "private": true
+}

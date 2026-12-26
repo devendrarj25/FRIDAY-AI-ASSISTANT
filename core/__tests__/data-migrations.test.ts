@@ -1,17 +1,14 @@
 /**
  * FRIDAY · data migrations at boot
  *
- * electron/data-migrations.cjs is the CommonJS runner Electron main loads. It works on the same ledger
- * (database/migrations.json) and the same migration ids as installer/migration/index.ts, so the two lists
- * must never drift. The updater entry point passes the new version through to the ledger.
+ * electron/data-migrations.cjs is the one runner and the one list. Electron main loads it before the kernel starts; the
+ * ledger is database/migrations.json and holds the version that applied each step.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { MIGRATIONS as TS_MIGRATIONS, runMigrations } from "../../installer/migration";
-import { migrateAfterUpdate } from "../../updater/migration";
 
 const require = createRequire(import.meta.url);
 const repo = path.resolve(__dirname, "../..");
@@ -42,9 +39,10 @@ afterEach(() => {
 describe("boot data migrations", () => {
   it("applies the unapplied migrations once and stamps the app version", () => {
     const result = runner.run(root, "1.2.5.8", { now: () => 42 });
-    expect(result).toEqual({ applied: ["0001-config-capabilities"] });
+    expect(result).toEqual({ applied: ["0001-config-capabilities", "0002-voiceprint-home"] });
     expect(readLedger()).toEqual([
       { id: "0001-config-capabilities", appliedAt: 42, appVersion: "1.2.5.8" },
+      { id: "0002-voiceprint-home", appliedAt: 42, appVersion: "1.2.5.8" },
     ]);
     expect(
       JSON.parse(fs.readFileSync(path.join(root, "config", "capabilities.json"), "utf8")),
@@ -61,7 +59,10 @@ describe("boot data migrations", () => {
   it("keeps an old ledger row with no version and an existing capabilities record", () => {
     fs.mkdirSync(path.join(root, "database"), { recursive: true });
     fs.mkdirSync(path.join(root, "config"), { recursive: true });
-    const old = [{ id: "0001-config-capabilities", appliedAt: 5 }];
+    const old = [
+      { id: "0001-config-capabilities", appliedAt: 5 },
+      { id: "0002-voiceprint-home", appliedAt: 6 },
+    ];
     fs.writeFileSync(runner.ledgerFile(root), JSON.stringify(old));
     fs.writeFileSync(path.join(root, "config", "capabilities.json"), '{"keep":true}');
     expect(runner.run(root, "1.2.5.8")).toEqual({ applied: [] });
@@ -131,46 +132,108 @@ describe("boot data migrations", () => {
   });
 });
 
-describe("the CommonJS runner and installer/migration share one list", () => {
-  it("declares exactly the migration ids that installer/migration/index.ts declares", () => {
-    const source = fs.readFileSync(path.join(repo, "installer/migration/index.ts"), "utf8");
-    const declared = [...source.matchAll(/^\s*id:\s*"(\d{4}-[^"]+)"/gm)].map((m) => m[1]);
-    expect(declared.length).toBeGreaterThan(0);
-    expect(runner.MIGRATIONS.map((m) => m.id)).toEqual(declared);
-    expect(TS_MIGRATIONS.map((m) => m.id)).toEqual(declared);
+describe("0002: the voiceprint goes to the FRIDAY folder", () => {
+  const voiceprint = require(path.join(repo, "electron/voiceprint.cjs"));
+  const paths = require(path.join(repo, "electron/friday-paths.cjs"));
+  const ID = "0002-voiceprint-home";
+  let appData = "";
+  const old = () => path.join(appData, "voiceprint.json");
+  const home = () => path.join(root, "security", "voiceprint.json");
+  beforeEach(() => {
+    appData = path.join(root, "AppData of मेरा PC");
+    fs.mkdirSync(appData);
+    fs.writeFileSync(old(), '{"enc":"old"}');
+    voiceprint.useForTests({ userData: appData });
+    paths.setRoot(root);
+  });
+  afterEach(() => {
+    voiceprint.useForTests();
+    paths.setRoot(null);
   });
 
-  it("leaves the same ledger ids and the same files as the TypeScript runner", () => {
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), "friday-data-migrations-ts-"));
+  it("copies it once, whole, and leaves the old one for the older version", () => {
+    fs.mkdirSync(path.dirname(home()), { recursive: true });
+    fs.writeFileSync(`${home()}.partial`, "half, from a power cut");
+    expect(runner.run(root).applied).toContain(ID);
+    expect(fs.readFileSync(home(), "utf8")).toBe('{"enc":"old"}');
+    expect(fs.readFileSync(old(), "utf8")).toBe('{"enc":"old"}');
+    expect(fs.existsSync(`${home()}.partial`)).toBe(false);
+    expect(runner.run(root)).toEqual({ applied: [] });
+  });
+
+  it("never writes over one that is already there", () => {
+    fs.mkdirSync(path.dirname(home()), { recursive: true });
+    fs.writeFileSync(home(), '{"enc":"newer"}');
+    expect(runner.run(root).applied).toContain(ID);
+    expect(fs.readFileSync(home(), "utf8")).toBe('{"enc":"newer"}');
+  });
+
+  it("waits when it cannot be written, is read from the old place meanwhile, and is no failed update", () => {
+    fs.writeFileSync(path.join(root, "security"), "a file where the folder should be");
+    const first = runner.run(root) as { applied: string[]; waiting?: string[]; error?: string };
+    expect(first).toEqual({ applied: ["0001-config-capabilities"], waiting: [ID] });
+    expect(voiceprint.status().enrolled).toBe(true);
+    fs.rmSync(path.join(root, "security"));
+    expect(runner.run(root)).toEqual({ applied: [ID] });
+  });
+
+  it("is gone from every place when the owner deletes it", () => {
+    runner.run(root);
+    fs.writeFileSync(path.join(root, "voiceprint.json"), "{}");
+    expect(voiceprint.clear().enrolled).toBe(false);
+    for (const file of [old(), home(), path.join(root, "voiceprint.json")])
+      expect(fs.existsSync(file)).toBe(false);
+    expect(voiceprint.status().enrolled).toBe(false);
+  });
+
+  it("FRIDAY Test keeps its own copy and its own ledger", () => {
+    paths.setProfile("test");
     try {
-      runner.run(root, "3.0.0");
-      runMigrations(other, "3.0.0");
-      const ids = (dir: string) =>
-        JSON.parse(fs.readFileSync(path.join(dir, "database", "migrations.json"), "utf8")).map(
-          (row: { id: string; appVersion?: string }) => [row.id, row.appVersion],
-        );
-      expect(ids(root)).toEqual(ids(other));
-      expect(fs.readFileSync(path.join(root, "config", "capabilities.json"), "utf8")).toBe(
-        fs.readFileSync(path.join(other, "config", "capabilities.json"), "utf8"),
-      );
+      expect(runner.run(root).applied).toContain(ID);
+      expect(
+        fs.existsSync(path.join(root, "profiles", "test", "security", "voiceprint.json")),
+      ).toBe(true);
+      expect(fs.existsSync(home())).toBe(false);
     } finally {
-      fs.rmSync(other, { recursive: true, force: true });
+      paths.setProfile("production");
     }
+    expect(runner.run(root).applied).toContain(ID);
+    expect(fs.existsSync(home())).toBe(true);
   });
 });
 
-describe("updater/migration passes the new version to the ledger", () => {
-  it("stamps every newly applied migration with the version it updated to", () => {
-    const report = migrateAfterUpdate("1.2.5.7", "1.2.5.8", root);
-    expect(report.from).toBe("1.2.5.7");
-    expect(report.to).toBe("1.2.5.8");
-    expect(report.applied.length).toBeGreaterThan(0);
-    for (const record of report.applied) expect(record.appVersion).toBe("1.2.5.8");
+describe("a step of one item", () => {
+  it("is recorded beside the others and only once", () => {
+    const api = require(path.join(repo, "electron/data-migrations.cjs"));
+    runner.run(root, "1.3.5.8");
+    const id = "0003-plugin-data/plugins/marketplace/x";
+    expect(api.isApplied(root, id)).toBe(false);
+    expect(api.record(root, id)).toBe(true);
+    expect(api.record(root, id)).toBe(true);
+    expect(api.isApplied(root, id)).toBe(true);
+    expect(readLedger()).toHaveLength(3);
+    fs.writeFileSync(runner.ledgerFile(root), "{");
+    fs.rmSync(`${runner.ledgerFile(root)}.bak`);
+    expect(api.record(root, id)).toBe(false);
+  });
+});
+
+describe("the one list", () => {
+  it("numbers its steps in order and names none twice", () => {
+    const ids = runner.MIGRATIONS.map((m) => m.id);
+    expect(ids.length).toBeGreaterThan(0);
+    for (const id of ids) expect(id).toMatch(/^\d{4}-[a-z0-9-]+$/);
+    expect([...new Set(ids)].sort()).toEqual(ids);
   });
 
-  it("stamps nothing when the target version is unknown", () => {
-    const report = migrateAfterUpdate("1.2.5.7", null, root);
-    for (const record of report.applied) expect(record).not.toHaveProperty("appVersion");
+  it("stamps every newly applied step with the version, and nothing when the version is unknown", () => {
+    const applied = runner.run(root, "1.2.5.8").applied;
+    expect(applied.length).toBeGreaterThan(0);
+    for (const row of readLedger()) expect(row.appVersion).toBe("1.2.5.8");
+    fs.rmSync(path.join(root, "database"), { recursive: true });
+    runner.run(root, null);
+    expect(readLedger()).toHaveLength(applied.length);
+    for (const row of readLedger()) expect(row).not.toHaveProperty("appVersion");
   });
 });
 
@@ -223,72 +286,32 @@ describe("the ledger backup is never overwritten by a damaged file", () => {
   });
 });
 
-describe("both runners treat a damaged ledger the same way", () => {
+describe("a damaged ledger", () => {
   const damagedFixtures: [string, string, string | null][] = [
     ["main is not JSON and there is no backup", "{not json", null],
     ["main is JSON but not a list and there is no backup", '{"id":"x"}', null],
     ["main and backup are both damaged", "{not json", "[oops"],
   ];
+  const put = (main: string, bak: string | null) => {
+    fs.mkdirSync(path.join(root, "database"), { recursive: true });
+    fs.writeFileSync(runner.ledgerFile(root), main);
+    if (bak !== null) fs.writeFileSync(`${runner.ledgerFile(root)}.bak`, bak);
+  };
   for (const [name, main, bak] of damagedFixtures) {
-    it(`refuses and changes nothing when ${name}`, () => {
-      const other = fs.mkdtempSync(path.join(os.tmpdir(), "friday-data-migrations-ts-"));
-      try {
-        for (const dir of [root, other]) {
-          fs.mkdirSync(path.join(dir, "database"), { recursive: true });
-          fs.writeFileSync(path.join(dir, "database", "migrations.json"), main);
-          if (bak !== null)
-            fs.writeFileSync(path.join(dir, "database", "migrations.json.bak"), bak);
-        }
-        const cjs = runner.run(root, "3.0.0");
-        migrateAfterUpdate("2.0.0", "3.0.0", other);
-        expect(cjs.applied).toEqual([]);
-        for (const dir of [root, other]) {
-          expect(fs.readFileSync(path.join(dir, "database", "migrations.json"), "utf8")).toBe(main);
-          expect(fs.existsSync(path.join(dir, "config", "capabilities.json"))).toBe(false);
-        }
-      } finally {
-        fs.rmSync(other, { recursive: true, force: true });
-      }
+    it(`runs nothing and changes nothing when ${name}`, () => {
+      put(main, bak);
+      expect(runner.run(root, "3.0.0").applied).toEqual([]);
+      expect(fs.readFileSync(runner.ledgerFile(root), "utf8")).toBe(main);
+      expect(fs.existsSync(path.join(root, "config", "capabilities.json"))).toBe(false);
     });
   }
 
-  it("both recover the same rows from a good backup when the main file is damaged", () => {
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), "friday-data-migrations-ts-"));
-    try {
-      for (const dir of [root, other]) {
-        fs.mkdirSync(path.join(dir, "database"), { recursive: true });
-        fs.writeFileSync(path.join(dir, "database", "migrations.json"), "{not json");
-        fs.writeFileSync(
-          path.join(dir, "database", "migrations.json.bak"),
-          JSON.stringify([{ id: "0000-old", appliedAt: 1 }]),
-        );
-      }
-      runner.run(root, "3.0.0");
-      migrateAfterUpdate("2.0.0", "3.0.0", other);
-      const ids = (dir: string) =>
-        JSON.parse(fs.readFileSync(path.join(dir, "database", "migrations.json"), "utf8")).map(
-          (row: { id: string }) => row.id,
-        );
-      expect(ids(root)).toEqual(["0000-old", "0001-config-capabilities"]);
-      expect(ids(other)).toEqual(ids(root));
-    } finally {
-      fs.rmSync(other, { recursive: true, force: true });
-    }
-  });
-
-  it("states in the updater module that the CommonJS runner exists too", () => {
-    const source = fs.readFileSync(path.join(repo, "updater/migration/index.ts"), "utf8");
-    expect(source).not.toContain("exactly one place");
-  });
-});
-
-describe("the ledger reading rule exists once", () => {
-  it("installer/migration reads and settles the ledger through the CommonJS runner", () => {
-    const source = fs.readFileSync(path.join(repo, "installer/migration/index.ts"), "utf8");
-    expect(source).toContain("electron/data-migrations.cjs");
-    expect(source).toMatch(/bootRunner\.readLedger\(/);
-    expect(source).toMatch(/bootRunner\.settleLedger\(/);
-    expect(source).not.toMatch(/JSON\.parse/);
-    expect(source).not.toContain("copyFileSync");
+  it("recovers the rows from a good backup when the main file is damaged", () => {
+    put("{not json", JSON.stringify([{ id: "0000-old", appliedAt: 1 }]));
+    runner.run(root, "3.0.0");
+    expect(readLedger().map((row: { id: string }) => row.id)).toEqual([
+      "0000-old",
+      ...runner.MIGRATIONS.map((m) => m.id),
+    ]);
   });
 });

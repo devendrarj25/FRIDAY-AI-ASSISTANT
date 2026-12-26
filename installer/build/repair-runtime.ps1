@@ -4,6 +4,13 @@
 # clean install, upgrade, reinstall, or interrupted installation: a healthy
 # runtime is reused; only an invalid .venv is rebuilt. Failure is returned to
 # NSIS without rolling back the installed app or its uninstaller.
+#
+# What a broken .venv goes through, cheapest first; its packages (GPU libraries and
+# voice engines, several GB) are never given up before a replacement stands:
+#   1. its base Python moved with the FRIDAY folder: the path in pyvenv.cfg is put right;
+#   2. it starts but packages are missing: they are added to it;
+#   3. a Python is found or installed, the old .venv is set aside, a new one is built and
+#      checked, and only then is the old one removed. Any failure puts the old one back.
 
 param(
   [Parameter(Mandatory = $true)]
@@ -17,6 +24,8 @@ $runtimeDir = Join-Path $InstallDir 'runtime'
 $venvDir = Join-Path $runtimeDir '.venv'
 $venvPython = Join-Path $venvDir 'Scripts\python.exe'
 $requirements = Join-Path $InstallDir 'resources\kernel\requirements.txt'
+# The Python helper that adds what is missing and never puts the CPU ONNX Runtime over a GPU build.
+$fillHelper = Join-Path $InstallDir 'resources\kernel\runtime_fill.py'
 $pythonHelper = Join-Path $InstallDir 'resources\installer\build\install-python.ps1'
 $pythonPathFile = Join-Path $env:TEMP "friday-python-$PID.txt"
 # The Setup EXE carries the pinned Windows wheels of kernel\requirements.txt for each Python series it supports
@@ -56,13 +65,29 @@ if ((Split-Path -Leaf $InstallDir) -ieq 'App') {
   $venvPython = Join-Path $rootVenv 'Scripts\python.exe'
 }
 
+# The environment that was set aside while its replacement is built, or $null.
+$script:asideVenv = $null
+
 function Finish([string]$Status, [int]$Code) {
+  # A replacement that did not come about: what was there comes back, with every package it held.
+  if ($Code -ne 0 -and $script:asideVenv -and (Test-Path -LiteralPath $script:asideVenv)) {
+    Remove-Item -LiteralPath $venvDir -Recurse -Force -ErrorAction SilentlyContinue
+    Rename-Item -LiteralPath $script:asideVenv -NewName (Split-Path -Leaf $venvDir) -ErrorAction SilentlyContinue
+  }
   Set-Content -LiteralPath $StatusFile -Value $Status -Encoding ASCII
   Remove-Item -LiteralPath $pythonPathFile -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $wheelhouseDir -Recurse -Force -ErrorAction SilentlyContinue
   if ($script:pipLogDir) { Remove-Item -LiteralPath $script:pipLogDir -Recurse -Force -ErrorAction SilentlyContinue }
   exit $Code
 }
+
+# The floor of config\toolchain-versions.json (pythonMinimum) as a Python tuple, so the two checks below never carry a number
+# of their own; the value here only stands in for a config that cannot be read.
+$pythonFloor = '(3,12,10)'
+try {
+  $shipped = Get-Content -LiteralPath (Join-Path $InstallDir 'resources\config\toolchain-versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ("$($shipped.pythonMinimum)" -match '^\d+\.\d+\.\d+$') { $pythonFloor = '(' + ("$($shipped.pythonMinimum)" -replace '\.', ',') + ')' }
+} catch { }
 
 # install-python.ps1 writes the interpreter path as UTF-8 without a BOM, so a profile folder with non-ASCII letters
 # survives; the same encoding reads it back (Get-Content's default in Windows PowerShell 5.1 is the ANSI code page).
@@ -72,7 +97,54 @@ function Read-PathFile([string]$path) {
 
 function Test-Runtime {
   if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) { return $false }
-  & $venvPython -c "import sys,sqlite3;assert sys.version_info[:3]>=(3,12,10);import fastapi,uvicorn,httpx,pydantic,yaml;c=sqlite3.connect(':memory:');c.execute('create table t(a)');c.execute('insert into t values(1)');assert c.execute('select a from t').fetchone()[0]==1;c.close()" 2>$null
+  & $venvPython -c "import sys,sqlite3;assert sys.version_info[:3]>=$pythonFloor;import fastapi,uvicorn,httpx,pydantic,yaml;c=sqlite3.connect(':memory:');c.execute('create table t(a)');c.execute('insert into t values(1)');assert c.execute('select a from t').fetchone()[0]==1;c.close()" 2>$null
+  return ($LASTEXITCODE -eq 0)
+}
+
+# True when the interpreter of the environment starts at all (its packages are not asked). An environment whose base Python
+# is gone keeps its python.exe: that starter answers with an error.
+function Test-EnvironmentStarts {
+  if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) { return $false }
+  & $venvPython -c "import sys,sysconfig;assert sys.version_info[:3]>=$pythonFloor;assert sysconfig.get_platform()=='win-amd64'" 2>$null
+  return ($LASTEXITCODE -eq 0)
+}
+
+# The FRIDAY folder was renamed, moved or copied and the base Python lies in it (runtime\FRIDAY_Python*, runtime\python-uv\*):
+# pyvenv.cfg still names the old folder. The same Python is here, so its path is written in, and the environment must
+# then really start, else the old file is put back. The same rule as electron/python-places.cjs baseForEnvironment.
+function Repair-MovedHome {
+  $config = Join-Path $venvDir 'pyvenv.cfg'
+  if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return $false }
+  $utf8 = New-Object Text.UTF8Encoding($false)
+  try {
+    $before = [IO.File]::ReadAllText($config, $utf8)
+    $named = [regex]::Match($before, '(?im)^\s*home\s*=\s*(.+?)\s*$')
+    if (-not $named.Success) { return $false }
+    $tail = [regex]::Match($named.Groups[1].Value, '(?i)^.*[\\/]runtime[\\/]((?:FRIDAY_Python\d*|python-uv)(?:[\\/].*)?)$')
+    if (-not $tail.Success) { return $false }
+    # FRIDAY's own Pythons lie in the runtime folder of the FRIDAY folder, for FRIDAY Test's environment too.
+    $base = Join-Path (Join-Path (Split-Path -Parent $InstallDir) 'runtime') $tail.Groups[1].Value
+    if ($base -ieq $named.Groups[1].Value) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $base 'python.exe') -PathType Leaf)) { return $false }
+    $lines = $before -split "`r?`n" | ForEach-Object {
+      if ($_ -match '^\s*home\s*=') { "home = $base" }
+      elseif ($_ -match '^\s*executable\s*=') { "executable = $(Join-Path $base 'python.exe')" }
+      else { $_ }
+    }
+    [IO.File]::WriteAllText($config, ($lines -join "`r`n"), $utf8)
+    if (Test-EnvironmentStarts) {
+      Write-Host 'FRIDAY: the FRIDAY folder moved - the path of Python was put right'
+      return $true
+    }
+    [IO.File]::WriteAllText($config, $before, $utf8)
+  } catch { }
+  return $false
+}
+
+# True when a GPU or DirectML build of ONNX Runtime is installed: it IS onnxruntime, and pip does not know that.
+function Test-GpuOnnx {
+  if (-not (Test-Path -LiteralPath $fillHelper -PathType Leaf)) { return $false }
+  & $venvPython $fillHelper --has-gpu-build 2>$null | Out-Null
   return ($LASTEXITCODE -eq 0)
 }
 
@@ -88,21 +160,15 @@ function Test-PipHashMismatch([string]$Log, [string]$Output = '') {
 
 # Memory / devices / OCR / Windows control extras. Best-effort: a missing
 # wheel must not abort Setup. A healthy core venv is reused, but extras are
-# still tried so an upgrade from an older install can fill them.
+# still tried so an upgrade from an older install can fill them. The helper asks
+# the network only for what is really missing (an update without the net changes
+# nothing) and keeps a GPU build of ONNX Runtime.
 function Install-CapabilityExtras {
   $capReq = Join-Path $InstallDir 'resources\kernel\requirements-capabilities.txt'
   if (-not (Test-Path -LiteralPath $capReq -PathType Leaf)) { return }
   if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) { return }
-  $capMethods = @(
-    @('--disable-pip-version-check', '--only-binary=:all:', '-r', $capReq),
-    @('--disable-pip-version-check', '--prefer-binary', '-r', $capReq),
-    @('--disable-pip-version-check', '--prefer-binary', '--no-cache-dir', '-r', $capReq),
-    @('--disable-pip-version-check', '--prefer-binary', '--index-url', 'https://pypi.org/simple', '-r', $capReq)
-  )
-  foreach ($method in $capMethods) {
-    & $venvPython -m pip install @method
-    if ($LASTEXITCODE -eq 0) { break }
-  }
+  if (-not (Test-Path -LiteralPath $fillHelper -PathType Leaf)) { return }
+  & $venvPython $fillHelper --requirements $capReq | Out-Host
 }
 
 # faster-whisper (speech), PyAV (decodes the audio for it) and edge-tts (the online voice) are in requirements.txt.
@@ -288,6 +354,12 @@ function Install-FromWheelhouse([string]$Requirements) {
       $script:wheelhouseMismatch = $true
       return $false
     }
+    # A GPU build of ONNX Runtime stays: the helper installs the same hashed pins without the plain wheel.
+    if (Test-GpuOnnx) {
+      & $venvPython $fillHelper --pins $hashed --find-links $house | Out-Host
+      if ($LASTEXITCODE -eq 11) { $script:wheelhouseMismatch = $true }
+      return ($LASTEXITCODE -eq 0)
+    }
     $pipOut = $null
     & $venvPython -m pip install --disable-pip-version-check --no-index --find-links $house --require-hashes --log $log -r $hashed 2>&1 | Tee-Object -Variable pipOut | Out-Host
     if ($LASTEXITCODE -eq 0) { return $true }
@@ -311,6 +383,10 @@ function Install-VoiceCore {
   if (-not (Test-Path -LiteralPath $requirements -PathType Leaf)) { return }
   if (Install-FromWheelhouse $requirements) { return }
   if ($script:wheelhouseMismatch) { return }
+  if (Test-GpuOnnx) {
+    & $venvPython $fillHelper --requirements $requirements | Out-Host
+    return
+  }
   $voiceMethods = @(
     @('--disable-pip-version-check', '--only-binary=:all:', '-r', $requirements),
     @('--disable-pip-version-check', '--prefer-binary', '-r', $requirements),
@@ -324,12 +400,15 @@ function Install-VoiceCore {
 }
 
 # One failed import is not proof that the environment is broken: a virus scanner or the indexer can hold a file for
-# a moment. The environment is deleted and downloaded again only when the check fails twice.
+# a moment. The environment is built again only when the check fails twice.
 function Test-RuntimeTwice {
   if (Test-Runtime) { return $true }
   Start-Sleep -Seconds 3
   return (Test-Runtime)
 }
+
+# 1. The folder moved: the path is put right first, also for a copied folder that would go on using the old one's Python.
+[void](Repair-MovedHome)
 
 if (Test-RuntimeTwice) {
   Install-VoiceCore
@@ -342,7 +421,23 @@ if (-not (Test-Path -LiteralPath $requirements -PathType Leaf)) { Finish 'requir
 if (-not (Test-Path -LiteralPath $pythonHelper -PathType Leaf)) { Finish 'python-helper-missing' 3 }
 
 New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
-Remove-Item -LiteralPath $venvDir -Recurse -Force -ErrorAction SilentlyContinue
+
+# 2. It starts, but packages of the kernel are missing (an install that was cut): they are added to it.
+if (Test-EnvironmentStarts) {
+  Write-Host 'FRIDAY: the Python environment starts but packages are missing - adding them'
+  & $venvPython -m pip --version 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { & $venvPython -m ensurepip --upgrade | Out-Host }
+  $filled = Install-FromWheelhouse $requirements
+  if ($script:wheelhouseMismatch) { Finish 'wheelhouse-hash-mismatch' 11 }
+  if (-not $filled -and (Test-Path -LiteralPath $fillHelper -PathType Leaf)) {
+    & $venvPython $fillHelper --requirements $requirements | Out-Host
+  }
+  if (Test-Runtime) {
+    Install-CapabilityExtras
+    if (-not (Test-VoiceCore)) { Finish 'voice-packages-failed' 10 }
+    Finish 'ready' 0
+  }
+}
 
 # The canonical helper first reuses any supported installed CPython and only
 # then tries official python.org installers. It returns the verified real path.
@@ -357,6 +452,18 @@ if (-not $basePython -or -not (Test-Path -LiteralPath $basePython -PathType Leaf
   Finish 'python-invalid' 5
 }
 
+# 3. Only now, with a Python in hand, the old environment is set aside (a rename, nothing is removed). It is put back by
+# Finish on every failure below and removed only when the new one passed its check.
+if (Test-Path -LiteralPath $venvDir) {
+  $aside = "$venvDir.old-" + (Get-Date -Format 'yyyyMMddHHmmss')
+  try {
+    Rename-Item -LiteralPath $venvDir -NewName (Split-Path -Leaf $aside) -ErrorAction Stop
+    $script:asideVenv = $aside
+  } catch {
+    # A file of it is held by a running program: it cannot be replaced now, and it is not half deleted either.
+    Finish 'venv-in-use' 12
+  }
+}
 & $basePython -m venv $venvDir
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPython)) {
   Finish 'venv-failed' 6
@@ -446,6 +553,12 @@ if (-not $installed) {
 }
 if (-not $installed) { Finish 'requirements-failed' 8 }
 if (-not (Test-Runtime)) { Finish 'verification-failed' 9 }
+
+# The new environment stands: the one this run set aside is no longer needed.
+if ($script:asideVenv) {
+  Remove-Item -LiteralPath $script:asideVenv -Recurse -Force -ErrorAction SilentlyContinue
+  $script:asideVenv = $null
+}
 
 Install-CapabilityExtras
 if (-not (Test-VoiceCore)) { Finish 'voice-packages-failed' 10 }

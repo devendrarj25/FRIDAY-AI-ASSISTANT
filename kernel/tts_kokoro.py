@@ -40,6 +40,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import paths
 import win_console
 
 # Pinned files (bytes from PLAN_PINS; the Install Manager checks the SHA-256, a size check here finds a partial copy).
@@ -75,8 +76,7 @@ _probes: dict[str, dict] = {}  # model key -> {"state", "detail"}: the probe res
 
 
 def _root() -> Path:
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    return Path(root) if root else Path.home() / ".friday"
+    return paths.root()
 
 
 def model_dir() -> tuple[Path, str] | None:

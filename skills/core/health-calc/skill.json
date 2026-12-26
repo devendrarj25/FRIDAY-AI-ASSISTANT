@@ -5,8 +5,8 @@
   "category": "health",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "weight", "age"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -24,7 +24,8 @@
     "marathon",
     "water intake",
     "how much water",
-    "heart-rate zones"
+    "heart-rate zones",
+    "बीएमआई"
   ],
   "parts": [
     {
@@ -48,5 +49,49 @@
       "name": "Water intake"
     }
   ],
-  "description": "Fitness arithmetic with the formulas shown, as guidance and never as medical advice. It holds 5 tools and picks the right one from what you ask. BMI: Body mass index with WHO and Asia-Pacific bands and the healthy weight range. Calories: Basal rate (Mifflin-St Jeor), daily needs by activity and a protein range. Heart-rate zones: Zones from age (Tanaka) or from a measured maximum, with Karvonen when resting pulse is given. Running pace: Pace and speed from distance and time, and race-time predictions (Riegel). Water intake: A daily water guide from weight, exercise and heat."
+  "description": "Fitness arithmetic with the formulas shown, as guidance and never as medical advice. It holds 5 tools and picks the right one from what you ask. BMI: Body mass index with WHO and Asia-Pacific bands and the healthy weight range. Calories: Basal rate (Mifflin-St Jeor), daily needs by activity and a protein range. Heart-rate zones: Zones from age (Tanaka) or from a measured maximum, with Karvonen when resting pulse is given. Running pace: Pace and speed from distance and time, and race-time predictions (Riegel). Water intake: A daily water guide from weight, exercise and heat.",
+  "phrases": [
+    "what is my bmi {weight} kg {height} cm",
+    "how many calories do i need a day",
+    "my heart rate zones at age {age}",
+    "mera bmi batao {weight} kg {height} cm",
+    "mujhe roz kitni calories chahiye",
+    "{age} saal me heart rate zones batao",
+    "मेरा बीएमआई बताओ {weight} किलो {height} सेमी",
+    "मुझे रोज़ कितनी कैलोरी चाहिए",
+    "रोज़ कितना पानी पीना चाहिए बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["bmi", "calories", "hr-zones", "pace-calc", "water-intake"]
+      },
+      "weight": {
+        "type": "string",
+        "description": "Your weight, height, age and sex, like 70 kg 175 cm 30 years male."
+      },
+      "age": {
+        "type": "number",
+        "description": "Your age in years."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "bmi 70 kg 175 cm"
+      },
+      "expect": {
+        "bmi": 22.9
+      }
+    }
+  ]
 }

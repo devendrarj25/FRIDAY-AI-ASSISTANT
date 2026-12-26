@@ -297,54 +297,29 @@ for (const check of checks) {
   }
 }
 
-// The owner's own settings, keys and tool list must never be inside the installer, even when the build ran from a
-// folder that is also the FRIDAY folder (electron-builder.yml filters the same names).
+// Nothing of the owner's may be inside the installer, even when the build ran from a folder that is also the FRIDAY
+// folder: no setting, key or tool list, no item, picture or voice of his. Every file beside app.asar is traced back to the
+// place it came from, and only what the one table of folders calls FRIDAY's own (PATHS in electron/friday-contract.cjs) or
+// what the build itself makes may be there (scripts/pack-plan.cjs, which also leaves such files out before the pack).
 {
-  const packedConfig = path.join(release, "win-unpacked", "resources", "config");
-  // The same names as the /config/ lines of .gitignore and the config filter of electron-builder.yml
-  // (core/__tests__/packaged-config-load.test.ts keeps the three equal).
-  const privateFiles = [
-    "build-root.json",
-    "capabilities.json",
-    "connectors.json",
-    "dev-changesets.json",
-    "first-run.json",
-    "friday-camera.json",
-    "friday-preferences.json",
-    "friday-screen-vision.json",
-    "friday-settings.json",
-    "friday-storage.json",
-    "github.json",
-    "install-extensions.user.json",
-    "provider-access.json",
-    "provider-endpoints.json",
-    "provider-keys.json",
-    ".seed-state.json",
-    "companion-features.json",
-    "companion.json",
-    "builtins-last.json",
-    "services.json",
-    "friday.json",
-    "models.json",
-    "paths.json",
-    "permissions.json",
-    "providers.json",
-  ];
-  const leaked = privateFiles.filter((name) => fs.existsSync(path.join(packedConfig, name)));
-  // A backup beside a settings file (*.bak) is the owner's copy of it.
-  if (fs.existsSync(packedConfig))
-    for (const name of fs.readdirSync(packedConfig)) if (/\.bak$/i.test(name)) leaked.push(name);
-  for (const name of ["user", "security"]) {
-    const dir = path.join(packedConfig, name);
-    if (fs.existsSync(dir)) leaked.push(`${name}/`);
-  }
-  if (leaked.length) {
-    printError(
-      `[FRIDAY] PRIVATE  the installer carries the owner's own files in resources/config: ${leaked.join(", ")}`,
-    );
-    failed += leaked.length;
-  } else if (fs.existsSync(packedConfig)) {
-    pass("[FRIDAY] ok       No owner settings, keys or tool list inside resources/config");
+  const packedApp = path.join(release, "win-unpacked", "resources");
+  if (fs.existsSync(packedApp)) {
+    const names = fs
+      .readdirSync(packedApp, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) =>
+        path.relative(packedApp, path.join(entry.parentPath, entry.name)).replace(/\\/g, "/"),
+      );
+    const leaked = require("./pack-plan.cjs").strangers(names);
+    if (leaked.length) {
+      printError(
+        `[FRIDAY] PRIVATE  the installer carries files that are not FRIDAY's: ${leaked.slice(0, 20).join(", ")}${leaked.length > 20 ? ` (+${leaked.length - 20} more)` : ""}`,
+      );
+      failed += leaked.length;
+    } else
+      pass(
+        `[FRIDAY] ok       Nothing of yours is inside the installer (${countText(names.length, "file")})`,
+      );
   }
 }
 

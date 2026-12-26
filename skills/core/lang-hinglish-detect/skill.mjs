@@ -216,8 +216,21 @@ const ENGLISH = new Set(
 );
 
 export async function run(input = {}) {
-  const text = String(input?.text ?? input?.prompt ?? "");
-  if (!text.trim()) return { ok: false, error: "Give the sentence or transcript to check." };
+  const said = String(input?.prompt ?? "");
+  // "Which language is this: vanakkam" speaks about what follows; "which language is this text" alone gives none.
+  const asks =
+    /language|bhasha|\bzuba?an\b|भाषा|(?:hindi|हिंदी|हिन्दी).*(?:\bor\b|\bya\b|या).*(?:english|hinglish|अंग्रेज़ी|अंग्रेजी|हिंग्लिश)/i.exec(
+      said.split(/[\n:：]/)[0],
+    );
+  const quoted = /["“]([^"”]+)["”]/.exec(said)?.[1];
+  const under = /[\n:：]\s*([\s\S]+)$/.exec(said)?.[1];
+  const text = String(input?.text ?? (asks ? (quoted ?? under ?? "") : said));
+  if (!text.trim())
+    return {
+      ok: false,
+      needsInput: ["text"],
+      error: "Give the sentence or transcript to check.",
+    };
   const devanagari = (text.match(/[\u0900-\u097f]/g) ?? []).length;
   const latin = (text.match(/[A-Za-z]/g) ?? []).length;
   const tokens = text.toLowerCase().match(/[a-z]+/g) ?? [];

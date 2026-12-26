@@ -5,11 +5,57 @@
   "category": "developer",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["foreground", "background"],
-  "version": 1,
+  "inputs": ["foreground", "background", "prompt"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
-  "triggers": ["contrast", "wcag", "color contrast", "colour contrast"],
-  "description": "Computes the WCAG 2.x contrast ratio of two colours (hex, rgb, hsl or a colour name), the AA and AAA verdicts for normal text, large text and interface parts, and, when normal-text AA fails, the nearest lightness of the same hue that passes. With one colour it converts between hex, rgb and hsl."
+  "triggers": [
+    "contrast",
+    "wcag",
+    "color contrast",
+    "colour contrast",
+    "कंट्रास्ट रेशियो",
+    "color contrast check"
+  ],
+  "description": "Computes the WCAG 2.x contrast ratio of two colours (hex, rgb, hsl or a colour name), the AA and AAA verdicts for normal text, large text and interface parts, and, when normal-text AA fails, the nearest lightness of the same hue that passes. With one colour it converts between hex, rgb and hsl.",
+  "phrases": [
+    "contrast ratio of {fg} on {bg}",
+    "is this text colour readable on this background",
+    "check the wcag contrast of two colours",
+    "{fg} aur {bg} ka contrast ratio batao",
+    "ye text color is background par padhne layak hai kya",
+    "wcag contrast check karo",
+    "{fg} और {bg} का कंट्रास्ट रेशियो बताओ",
+    "यह टेक्स्ट कलर बैकग्राउंड पर पढ़ने लायक है क्या",
+    "दो रंगों का कंट्रास्ट चेक करो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "foreground": {
+        "type": "string",
+        "description": "The text colour, like #777777."
+      },
+      "background": {
+        "type": "string",
+        "description": "The background colour, like #ffffff."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "#777777 on #ffffff"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

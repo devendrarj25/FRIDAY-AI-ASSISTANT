@@ -1,0 +1,282 @@
+{
+  "id": "bill-radar",
+  "name": "Bill and Renewal Radar",
+  "version": "2.0.0",
+  "recommended": true,
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "money",
+  "summary": "EMI, rent, recharge, insurance, domains and subscriptions: a word 7, 3 and 1 day before, and what they cost a year.",
+  "description": "Knows the next day of every bill and subscription you tell it, in any rhythm, and gives one notice a day for all that is due: seven, three and one day before, on the day, and once when it is late. It adds up what they cost a month and a year. It pays nothing.",
+  "permissions": ["notify"],
+  "insight": true,
+  "hooks": ["on-schedule", "on-return", "on-app-start"],
+  "schedule": [
+    {
+      "id": "daily",
+      "at": "09:30"
+    }
+  ],
+  "keywords": ["bill", "emi", "recharge", "renewal", "subscription", "due"],
+  "phrases": ["which bills are due", "kaun se bill dene hain", "कौन से बिल देने हैं"],
+  "settings": {
+    "time": {
+      "type": "text",
+      "label": "Remind me at",
+      "default": "09:30"
+    },
+    "seven": {
+      "type": "boolean",
+      "label": "Already seven days before",
+      "default": true
+    },
+    "notices": {
+      "type": "boolean",
+      "label": "Notices",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "add_bill",
+      "label": "Watch a bill",
+      "summary": "Watch a bill, EMI, recharge or subscription",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "due"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "What it is.",
+            "maxLength": 80
+          },
+          "amount": {
+            "type": "number",
+            "description": "How much, in rupees.",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "due": {
+            "type": "string",
+            "description": "The next day: 5 Jan, 2027-01-05, “5 tarikh”.",
+            "maxLength": 40
+          },
+          "every": {
+            "type": "string",
+            "enum": ["once", "week", "month", "quarter", "half_year", "year"],
+            "description": "How often."
+          },
+          "kind": {
+            "type": "string",
+            "description": "What kind, like loan or insurance.",
+            "maxLength": 30
+          },
+          "autopay": {
+            "type": "boolean",
+            "description": "true when it is paid by itself."
+          }
+        }
+      },
+      "example": {
+        "name": "Electricity",
+        "amount": 1800,
+        "due": "5",
+        "every": "month"
+      },
+      "phrases": [
+        "remind me of the {name} bill on {due} every month",
+        "watch my {name} subscription, due {due}",
+        "{name} ka bill har mahine {due} ko yaad dilana",
+        "{name} ki EMI {due} ko hai yaad rakhna",
+        "{name} का बिल हर महीने {due} को याद दिलाना"
+      ],
+      "keywords": ["add bill", "emi", "renewal", "subscription"]
+    },
+    {
+      "name": "bills_due",
+      "label": "What is due",
+      "summary": "List the bills of the coming days",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days ahead.",
+            "minimum": 0,
+            "maximum": 400
+          }
+        }
+      },
+      "example": {
+        "days": 30
+      },
+      "phrases": [
+        "which bills are due this month",
+        "what renewals are coming up",
+        "is mahine kaun se bill dene hain",
+        "कौन से बिल आने वाले हैं",
+        "इस महीने कौन से बिल देने हैं",
+        "show my bills",
+        "mere bills dikhao",
+        "मेरे बिल दिखाओ"
+      ],
+      "keywords": ["due bills", "upcoming renewals"]
+    },
+    {
+      "name": "bill_paid",
+      "label": "It is paid",
+      "summary": "Note that a bill was paid and move it to its next day",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Which bill.",
+            "maxLength": 80
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the bill.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "amount": {
+            "type": "number",
+            "description": "What was paid.",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "day": {
+            "type": "string",
+            "description": "When: today, kal, 5 Jan.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "name": "Electricity"
+      },
+      "phrases": ["I paid the {name} bill", "{name} ka bill bhar diya", "{name} का बिल भर दिया"]
+    },
+    {
+      "name": "bill_history",
+      "label": "Payments of a bill",
+      "summary": "Show when a bill was paid",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Which bill.",
+            "maxLength": 80
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the bill.",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {
+        "name": "Electricity"
+      },
+      "phrases": [
+        "when did I last pay the {name} bill",
+        "{name} ka bill pichhli baar kab bhara tha",
+        "{name} का बिल पिछली बार कब भरा था"
+      ]
+    },
+    {
+      "name": "bill_costs",
+      "label": "What they cost",
+      "summary": "Add up what all bills and subscriptions cost a month and a year",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "how much do my subscriptions cost a year",
+        "saare subscription ka saal ka kharcha batao",
+        "सारे सब्सक्रिप्शन का साल का खर्च बताओ"
+      ],
+      "keywords": ["subscription cost"]
+    },
+    {
+      "name": "remove_bill",
+      "label": "No longer watch it",
+      "summary": "Stop watching a bill or subscription",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Which bill.",
+            "maxLength": 80
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the bill.",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {
+        "name": "Electricity"
+      },
+      "phrases": [
+        "take the {name} bill off the radar",
+        "{name} bill ko radar se hatao",
+        "{name} बिल को रडार से हटाओ"
+      ],
+      "approvalPrompt": "Stop watching the bill “{name}” and forget its payments?"
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Bill and Renewal Radar has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Bill and Renewal Radar has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Bill and Renewal Radar” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

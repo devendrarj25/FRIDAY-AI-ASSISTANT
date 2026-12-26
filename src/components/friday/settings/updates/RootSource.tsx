@@ -145,7 +145,7 @@ export function AccessRow({ needsToken }: { needsToken: boolean }) {
         ) : null}
       </div>
       <div className="mt-1.5 flex flex-wrap gap-2">
-        <Button variant="outline" disabled={!saved || c.locked} onClick={() => c.testToken?.()}>
+        <Button variant="outline" disabled={!saved || c.locked} title={!saved ? "Save a token first" : undefined} onClick={() => c.testToken?.()}>
           <KeyRound className="size-4" /> Test the token
         </Button>
         <Button variant="ghost" onClick={() => c.goTab("repository")}>

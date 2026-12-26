@@ -1,0 +1,50 @@
+{
+  "about": "What the owner says to look through his collections without naming one of them, and lines about collections that must pick nothing.",
+  "requests": [
+    {
+      "say": "search my collections for the washing machine warranty",
+      "lang": "en",
+      "pick": "tools/knowledge/collections#search",
+      "args": {
+        "question": "washing machine warranty"
+      }
+    },
+    {
+      "say": "look in my collections for the notice period",
+      "lang": "en",
+      "pick": "tools/knowledge/collections#search",
+      "args": {
+        "question": "notice period"
+      }
+    },
+    {
+      "say": "mere collections me rent agreement dhundo",
+      "lang": "hinglish",
+      "pick": "tools/knowledge/collections#search",
+      "args": {
+        "question": "rent agreement"
+      }
+    },
+    {
+      "say": "list the sources of the Home papers collection",
+      "lang": "en",
+      "pick": "tools/knowledge/collections#sources",
+      "args": {
+        "collection": "Home papers"
+      }
+    },
+    {
+      "say": "लाइब्रेरी के कलेक्शन की सूची दो",
+      "lang": "hi",
+      "pick": "tools/knowledge/collections#list",
+      "args": {}
+    }
+  ],
+  "talk": [
+    "garbage collection in java is automatic",
+    "my stamp collection is worth nothing",
+    "tax collection rose last year",
+    "uska coin collection bahut purana hai",
+    "यह संग्रहालय सोमवार को बंद रहता है"
+  ]
+}

@@ -2969,6 +2969,9 @@ if (require.main === module) {
   const fridayRoot = require("./friday-root.cjs");
   const picked = fridayRoot.workspaceRootOrDev();
   process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;
+  require("./electron-module.cjs")
+    .load("tool-places.cjs")
+    .applyToolPlaces({ root: process.env.FRIDAY_ROOT });
   if (picked.development)
     require("./electron-module.cjs").load("staged-assets.cjs").recordStaging(picked.root);
   // A tool whose newer copy setup installed beside an older one is looked for at the copy setup chose to use

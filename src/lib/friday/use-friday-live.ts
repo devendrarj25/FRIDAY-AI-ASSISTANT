@@ -16,9 +16,9 @@ import { useCapabilities } from "./capability-trees";
 import { shallowEqual, useAssistantSlice } from "./use-assistant-mode";
 import { useBrain } from "./use-brain";
 import { useModels } from "./use-models";
-import { useOps } from "./use-ops";
+import { memoryRows } from "./memory-list";
 import { ledger, type LedgerState } from "./self/task-ledger";
-import { useLedger } from "./self/use-self";
+import { useLedger, useMemory } from "./self/use-self";
 import { largeReadoutLinesAt } from "./chat-level";
 import { setWorkInFlight } from "./perf-governor";
 import { earIntentLine } from "./voice-health";
@@ -505,9 +505,8 @@ export function useFridayLive(): FridayLive {
   const ledgerState = useLedger();
   const cueKey = useAssistantSlice((state) => voiceCueKey(state));
   const voiceState = readVoiceCue(cueKey);
-  // Real, disk-backed module registry (empty until the workspace scan fills it).
-  const moduleRegistry = useOps().modules;
   const caps = useCapabilities();
+  const durable = useMemory().items;
 
   const run = useMemo(
     () => brainState.runs.find((r) => r.id === brainState.activeRunId) ?? null,
@@ -540,7 +539,9 @@ export function useFridayLive(): FridayLive {
     const enabledAgents = Object.values(brainState.agentsEnabled).filter(Boolean).length;
     const installedModels = Object.values(modelsState.installed).filter(Boolean).length;
     const routedTasks = Object.values(modelsState.routing).filter(Boolean).length;
-    const pinnedMemories = brainState.memory.filter((m) => m.pinned).length;
+    // The rows the Memory page lists.
+    const memories = memoryRows(durable, brainState.memory);
+    const pinnedMemories = memories.filter((m) => m.pinned).length;
 
     const lastRun =
       run ?? [...brainState.runs].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
@@ -569,7 +570,11 @@ export function useFridayLive(): FridayLive {
     const pluginItems = caps.items.filter((item) => item.tree === "plugins");
     const activeSkills = skillItems.filter((s) => s.enabled).length;
     const activePlugins = pluginItems.filter((p) => p.enabled).length;
-    const enabledModules = moduleRegistry.filter((m) => m.enabled).length;
+    const moduleItems = caps.items.filter((item) => item.tree === "modules");
+    const enabledModules = moduleItems.filter((m) => m.enabled).length;
+    // The agents of the Agents page; the Brain node counts the specialists that answer inside one turn.
+    const agentItems = caps.items.filter((item) => item.tree === "agents");
+    const agentsOn = `${agentItems.filter((a) => a.enabled).length}/${agentItems.length}`;
     const intentKey = (lastRun?.intentLabel ?? "").toLowerCase();
     const intentToken = intentKey.split(" ")[0] ?? "";
     const matchedSkill =
@@ -600,13 +605,13 @@ export function useFridayLive(): FridayLive {
         sttReason: heard.sttReason || "not verified",
       }),
       planner: `${brainState.stats.requests} runs planned`,
-      agent: `${enabledAgents} enabled`,
+      agent: `${agentsOn} enabled`,
       skill: `${activeSkills}/${skillItems.length} enabled`,
       tool: `${brainState.stats.toolCalls} calls`,
       plugin: `${activePlugins}/${pluginItems.length} enabled`,
-      module: `${enabledModules}/${moduleRegistry.length} enabled`,
+      module: `${enabledModules}/${moduleItems.length} enabled`,
       model: `${installedModels} installed · ${routedTasks} routed`,
-      memory: `${brainState.memory.length} records`,
+      memory: `${memories.length} records`,
       workflow: `${enabledJobs.length} scheduled`,
       task: liveTasks.length ? `${liveTasks.length} running` : "no active task",
       result: brainState.stats.avgMs ? `avg ${brainState.stats.avgMs}ms` : "no results yet",
@@ -677,7 +682,7 @@ export function useFridayLive(): FridayLive {
           .slice(0, 2)
           .map((a) => line(`${agentMark(a.state)} ${a.name.replace(" Agent", "")}`, a.state)) ??
           []),
-        line("enabled", `${enabledAgents}/${agentSpecs.length}`),
+        line("enabled", agentsOn),
       ],
       skill: [
         line("registered", skillItems.length),
@@ -701,8 +706,8 @@ export function useFridayLive(): FridayLive {
         line("bundled", pluginItems.filter((p) => p.origin === "app").length || null),
       ],
       module: [
-        line("enabled", `${enabledModules}/${moduleRegistry.length}`),
-        line("active", moduleRegistry.find((m) => m.enabled)?.name),
+        line("enabled", `${enabledModules}/${moduleItems.length}`),
+        line("active", moduleItems.find((m) => m.enabled)?.name),
         line("bridge", modelsState.bridge),
       ],
       model: [
@@ -711,7 +716,7 @@ export function useFridayLive(): FridayLive {
         line("tokens", runTokens || null),
       ],
       memory: [
-        line("records", `${brainState.memory.length} · ${pinnedMemories} pinned`),
+        line("records", `${memories.length} · ${pinnedMemories} pinned`),
         line("tiers", memoryTiers),
         line(
           "recalled",
@@ -844,5 +849,5 @@ export function useFridayLive(): FridayLive {
       components,
       session,
     };
-  }, [brainState, modelsState, ledgerState, cueKey, moduleRegistry, caps.items, voice, run]);
+  }, [brainState, modelsState, ledgerState, cueKey, caps.items, durable, voice, run]);
 }

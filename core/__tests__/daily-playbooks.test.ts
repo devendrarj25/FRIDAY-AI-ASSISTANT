@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   checkPlaybook,
@@ -7,12 +5,70 @@ import {
   playbookMayRun,
 } from "../../src/lib/friday/brain/workflow-forge";
 
+/** Seven steps of a desk day: a move with its way back, drafts, and one send that waits for a yes. */
+const PLAYBOOK = [
+  {
+    id: "s1",
+    label: "Move Downloads and Desktop files into a dated folder",
+    kind: "note",
+    ref: "move-dated-folder",
+    risk: "write",
+    postcondition: "Each file is in the dated folder and still exists.",
+    undo: "Move the files back to the folder they came from.",
+  },
+  {
+    id: "s2",
+    label: "Summarise the folder and propose renames",
+    kind: "note",
+    ref: "summarise-folder",
+    risk: "safe",
+    postcondition: "A list of names is written and no file is removed.",
+  },
+  {
+    id: "s3",
+    label: "Prepare meeting notes from the next event",
+    kind: "note",
+    ref: "meeting-notes",
+    risk: "safe",
+    postcondition: "The note names the next event and stays local.",
+  },
+  {
+    id: "s4",
+    label: "Draft the message and do not send it",
+    kind: "note",
+    ref: "draft-message",
+    risk: "write",
+    postcondition: "A draft exists and was not sent.",
+  },
+  {
+    id: "s5",
+    label: "Send the draft after approval",
+    kind: "note",
+    ref: "send-after-approval",
+    risk: "write",
+    postcondition: "The draft was sent only after the owner approved it.",
+  },
+  {
+    id: "s6",
+    label: "Write reminders and the day plan",
+    kind: "note",
+    ref: "day-plan",
+    risk: "safe",
+    postcondition: "The plan lists the open tasks for the day.",
+  },
+  {
+    id: "s7",
+    label: "Add one hisab line from the receipt",
+    kind: "note",
+    ref: "hisab-line",
+    risk: "write",
+    postcondition: "One ledger line was added and the receipt text stays data.",
+  },
+];
+
 describe("daily desk playbooks", () => {
   it("moves with an undo, never deletes, and sends only after approval", () => {
-    const file = path.join(process.cwd(), "workflows/saved/daily-desk-playbooks/workflow.json");
-    const pack = JSON.parse(fs.readFileSync(file, "utf8")) as { enabled: boolean; steps: unknown };
-    expect(pack.enabled).toBe(false);
-    const steps = normalizeWorkflowSteps(pack.steps);
+    const steps = normalizeWorkflowSteps(PLAYBOOK);
     expect(steps.map((step) => step.id)).toEqual(["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
     expect(checkPlaybook(steps)).toEqual({ ok: true, reasons: [] });
     expect(steps[0]?.undo).toMatch(/Move the files back/);
@@ -33,9 +89,7 @@ describe("daily desk playbooks", () => {
   });
 
   it("checks every step, refuses a delete at Full, and still waits before a send", () => {
-    const file = path.join(process.cwd(), "workflows/saved/daily-desk-playbooks/workflow.json");
-    const pack = JSON.parse(fs.readFileSync(file, "utf8")) as { steps: unknown };
-    const steps = normalizeWorkflowSteps(pack.steps);
+    const steps = normalizeWorkflowSteps(PLAYBOOK);
     expect(steps.every((step) => step.postcondition && step.postcondition.length > 0)).toBe(true);
     expect(steps[0]?.postcondition).toMatch(/still exists/);
     expect(steps[1]?.postcondition).toMatch(/no file is removed/);

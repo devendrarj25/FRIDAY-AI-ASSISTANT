@@ -69,26 +69,31 @@ describe("the lock on AGENTS.md", () => {
 
   it("fails on a single changed character, a typo included", () => {
     const dir = fixture();
-    edit(dir, (t) => t.replace("It wins.", "It wins!"));
+    edit(dir, (t) => t.replace("It wins, always.", "It wins, always!"));
     expect(lock.verify("agents", dir).problems).toHaveLength(1);
   });
 
-  it("ignores line endings and exactly the two version numbers the release engine rewrites", () => {
+  it("ignores line endings and nothing else", () => {
     const dir = fixture();
     edit(dir, (t) => t.replace(/\n/g, "\r\n"));
     expect(lock.verify("agents", dir).problems).toEqual([]);
-    edit(dir, (t) =>
-      t
-        .replace(/(current public line\s*\*\*FRIDAY\s+)[\d.]+(\*\*)/, "$19.8.7.6$2")
-        .replace(/(Next public revision is\s*\*\*)[\d.]+(\*\*)/, "$19.8.7.7$2"),
-    );
-    expect(lock.verify("agents", dir).problems).toEqual([]);
-  });
-
-  it("does not ignore any other number, such as the four-part example", () => {
-    const dir = fixture();
     edit(dir, (t) => t.replace("(`1.0.0.0`)", "(`2.0.0.0`)"));
     expect(lock.verify("agents", dir).problems).toHaveLength(1);
+  });
+
+  // Nobody edits it without the owner, the release engine included: what moves with the work stands in other files.
+  it("holds nothing that ordinary work or a release would have to change", () => {
+    const text = readFileSync(path.join(root, "AGENTS.md"), "utf8");
+    const identity = JSON.parse(
+      readFileSync(path.join(root, "config/friday-version.json"), "utf8"),
+    );
+    expect(text).not.toContain(String(identity.releaseVersion));
+    expect(text).not.toMatch(/current public line|Next public revision is/);
+    expect(text, "a date is evidence and belongs in FRIDAY_STATE.md").not.toMatch(/\b20\d\d-\d\d/);
+    expect(text, "a table of files or folders belongs in ARCHITECTURE.md").not.toMatch(/^\|/m);
+    expect(text).toContain("ARCHITECTURE.md");
+    const engine = readFileSync(path.join(root, "scripts/release-engine.cjs"), "utf8");
+    expect(engine).not.toContain("AGENTS.md");
   });
 
   it("treats a missing or unreadable lock record as a failure, never as off", () => {

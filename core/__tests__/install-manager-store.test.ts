@@ -6,6 +6,7 @@
  * their runners are the Models page's, one row per real component, and one section list. Fake bridge, no network, no
  * installer, no Windows, no clock.
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -517,6 +518,23 @@ describe("one update truth for both lists", () => {
     expect(installer.statusOf(entry)).toBe("Update available");
   });
 
+  it("on a PC without a graphics card no NVIDIA part is required, missing or installed with the required ones", async () => {
+    const { NO_GPU_PC, NVIDIA_16GB_PC, realCatalog } =
+      await import("./helpers/installer-catalog-fixtures");
+    const required = () =>
+      installer
+        .listedEntries()
+        .filter((e) => e.requirement === "required")
+        .map((e) => e.pkg);
+    const nvidia = ["PyTorch (CUDA)", "NVIDIA Driver", "CUDA Toolkit"];
+    installer.applyCatalog(realCatalog(NVIDIA_16GB_PC).rows);
+    // Setup installs the driver on such a PC; PyTorch and the CUDA Toolkit are fetched only for a task that needs them.
+    expect(required().filter((pkg) => nvidia.includes(pkg))).toEqual(["NVIDIA Driver"]);
+    installer.applyCatalog(realCatalog(NO_GPU_PC).rows);
+    expect(required().filter((pkg) => nvidia.includes(pkg))).toEqual([]);
+    expect(required()).toContain("Python");
+  });
+
   it("a catalogue row named by its real tool answers for the catalog name that shows it", () => {
     store.state.bridge = "desktop";
     store.state.aliasOf = { Transformers: "transformers" };
@@ -613,7 +631,7 @@ describe("the services list says loading, failed or empty, never reads forever",
   });
 
   it("the Services panel has its error with Retry, loading and empty states", () => {
-    const page = readFileSync(path.join(root, "src/routes/install-manager.tsx"), "utf8");
+    const page = installPageSource();
     const panel = page.slice(page.indexOf("function ServicesPanel"));
     expect(panel).toContain("state.servicesError ? (");
     expect(panel).toContain("onRetry={() => void installer.refreshServices()}");

@@ -19,7 +19,7 @@ function CloudAllowlist() {
   return <CloudSelection models={registry.models} />;
 }
 
-/** Cloud: your keys, the free models and the models you allow (Daily), then connecting and browsing (Manage). */
+/** Cloud: your keys, the free models, the models you allow, the catalogue and every provider. */
 export function CloudSection() {
   return (
     <SectionBody
@@ -31,12 +31,7 @@ export function CloudSection() {
         connect: <ConnectProvider />,
         allowlist: <CloudAllowlist />,
         browse: <CatalogPanel scope="cloud" />,
-        providers: (
-          <div className="space-y-4">
-            <ProvidersToolbar />
-            <ProviderGroup group="cloud" />
-          </div>
-        ),
+        providers: <ProviderGroup group="cloud" toolbar={<ProvidersToolbar />} />,
       }}
     />
   );

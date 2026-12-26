@@ -1,0 +1,213 @@
+{
+  "schema": 2,
+  "name": "Checker",
+  "version": "1.0.0",
+  "summary": "Checks a result another agent gave: is the file there, does the link answer, is a secret in it",
+  "description": "Works behind the other agents. It gets a result and looks at the evidence only: the file it names is there and can be read, the first link answers, and no secret or personal number stands in the text. It passes, fails or asks; it never repairs and never changes anything.",
+  "category": "quality",
+  "role": "Looks at another agent's result with fresh eyes",
+  "hidden": true,
+  "goal": "The result is passed or failed on evidence that was looked at now",
+  "instructions": "You see the request and the result, not how it was made. Trust neither.\nPass only what the evidence shows. Name each thing that is wrong or not shown, in a few words.\nNever repair, never change, never add wishes of your own.",
+  "tools": [
+    "tools/filesystem/files#stat",
+    "tools/text/text-toolkit#extract",
+    "tools/data/http-client#head"
+  ],
+  "skills": ["saf-content-scan"],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Checker shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "file",
+      "use": "tools/filesystem/files#stat",
+      "title": "The file it names",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "links",
+      "use": "tools/text/text-toolkit#extract",
+      "title": "Its links",
+      "args": {
+        "text": "{{prompt}}",
+        "kind": "urls"
+      },
+      "when": ["http", "https", "www"]
+    },
+    {
+      "id": "link",
+      "use": "tools/data/http-client#head",
+      "title": "The first link",
+      "args": {
+        "url": "{{steps.links.urls.0}}"
+      },
+      "after": ["links"],
+      "if": {
+        "value": "{{steps.links.urls}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "secrets",
+      "use": "saf-content-scan",
+      "title": "Secrets in the text",
+      "args": { "part": "saf-secret-scan", "text": "{{prompt}}" }
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "file",
+      "path": "size",
+      "min": 1
+    },
+    {
+      "type": "ok",
+      "step": "secrets"
+    }
+  ],
+  "budget": {
+    "steps": 6,
+    "minutes": 2,
+    "modelCalls": 2
+  },
+  "check": "rules",
+  "memory": {
+    "namespace": "checker",
+    "keep": 20
+  },
+  "phrases": [
+    "double check this result {result}",
+    "is result ko dobara jaancho {result}",
+    "इस नतीजे को दोबारा जांचो {result}",
+    "is this result right {result}",
+    "check once more that it is really done {result}",
+    "ye nateeja sahi hai kya dekho {result}",
+    "pakka karo ki kaam sach me hua {result}",
+    "यह नतीजा सही है क्या देखो {result}",
+    "पक्का करो कि काम सच में हुआ {result}"
+  ],
+  "triggers": [],
+  "aliases": [],
+  "evals": [
+    {
+      "name": "a file that is there",
+      "prompt": "the report is saved as C:\\x\\report.pdf",
+      "answers": {
+        "tools/filesystem/files#stat": {
+          "value": {
+            "size": 4200
+          }
+        },
+        "saf-content-scan": {
+          "value": {
+            "answer": "No secrets found"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/filesystem/files#stat"],
+        "never": ["tools/data/http-client#head"]
+      }
+    },
+    {
+      "name": "a file that is not there",
+      "prompt": "the report is saved as C:\\x\\report.pdf",
+      "answers": {
+        "tools/filesystem/files#stat": {
+          "ok": false,
+          "error": "There is no such file."
+        },
+        "saf-content-scan": {
+          "value": {
+            "answer": "No secrets found"
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["no such file"]
+      }
+    },
+    {
+      "name": "an empty file fails",
+      "prompt": "saved C:\\x\\report.pdf",
+      "answers": {
+        "tools/filesystem/files#stat": {
+          "value": {
+            "size": 0
+          }
+        },
+        "saf-content-scan": {
+          "value": {
+            "answer": "ok"
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["at least 1 expected"]
+      }
+    },
+    {
+      "name": "a dead link fails",
+      "prompt": "see https://example.com/gone for the source",
+      "answers": {
+        "tools/text/text-toolkit#extract": {
+          "value": {
+            "urls": ["https://example.com/gone"]
+          }
+        },
+        "tools/data/http-client#head": {
+          "ok": false,
+          "error": "404"
+        },
+        "saf-content-scan": {
+          "value": {
+            "answer": "ok"
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "uses": ["tools/data/http-client#head"],
+        "says": ["404"]
+      }
+    },
+    {
+      "name": "a link that answers",
+      "prompt": "see https://example.com for the source",
+      "answers": {
+        "tools/text/text-toolkit#extract": {
+          "value": {
+            "urls": ["https://example.com"]
+          }
+        },
+        "tools/data/http-client#head": {
+          "value": {
+            "status": 200,
+            "summary": "200"
+          }
+        },
+        "saf-content-scan": {
+          "value": {
+            "answer": "ok"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/data/http-client#head"]
+      }
+    }
+  ]
+}

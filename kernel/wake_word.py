@@ -39,6 +39,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import friday_runtime
+import paths
 
 N_BANDS = 32
 FEATURE_DIM = N_BANDS
@@ -63,8 +64,7 @@ def emit(payload: dict) -> None:
 
 
 def wake_model_dir() -> Path:
-    root = os.environ.get("FRIDAY_ROOT")
-    base = Path(root) / "models" / "wake" if root else Path.home() / ".friday" / "models" / "wake"
+    base = paths.place("models", "wake")
     try:
         base.mkdir(parents=True, exist_ok=True)
     except Exception:  # noqa: BLE001,S110 — read-only disk is reported by the caller

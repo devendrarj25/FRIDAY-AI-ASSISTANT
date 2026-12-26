@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fromSense } from "../../src/lib/friday/self/workflow-triggers";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const feedApi = require("../../electron/sense-feed.cjs") as {
@@ -162,7 +163,8 @@ describe("sense feed", () => {
     const feed = feedApi.createSenseFeed({
       now: () => 90,
       foregroundTitle: () => "Notes\nbody",
-      readClipboard: () => "password=hunter2 lunch",
+      // Electron answers with a promise.
+      readClipboard: async () => "password=hunter2 lunch",
       noteClip: (text: string, at: number) => clips.note(root!, text, at),
       watchFolders: (list: string[]) => folders.push(list),
       schedule: (_ms: number, fn: () => void) => ticks.push(fn),
@@ -204,5 +206,55 @@ describe("sense feed", () => {
     expect(fs.readFileSync(path.join(process.cwd(), "electron", "main.cjs"), "utf8")).toContain(
       "foregroundTitle: () => readForegroundTitleAsync()",
     );
+  });
+
+  it("tells when he is back, once, and never as one more quiet moment", async () => {
+    const ticks: Array<() => unknown> = [];
+    const events: { sense: string; text: string }[] = [];
+    let idle = false;
+    const feed = feedApi.createSenseFeed({
+      now: () => 90,
+      idle: () => idle,
+      schedule: (_ms: number, fn: () => unknown) => ticks.push(fn),
+      emit: (raw: { sense: string; text: string }) => events.push(raw),
+    });
+    feed.apply({ senseIdle: true }, {});
+    for (const next of [false, true, true, false, false]) {
+      idle = next;
+      ticks[0]!();
+    }
+    feed.stop();
+    expect(events.map(({ sense, text }) => `${sense}:${text}`)).toEqual(["idle:idle", "idle:back"]);
+    expect(fromSense(events[0]!)).toBeNull();
+    expect(fromSense(events[1]!)).toMatchObject({ kind: "return" });
+  });
+
+  it("tells a finished download with its place, and nothing while the switch is off", async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-downloads-"));
+    const folder = root;
+    const events: { sense: string; text: string; path?: string }[] = [];
+    const feed = feedApi.createSenseFeed({
+      now: () => 91,
+      downloadsDir: () => folder,
+      settleMs: 20,
+      emit: (raw: (typeof events)[number]) => events.push(raw),
+    });
+    feed.apply({ senseDownloads: true }, {});
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    fs.writeFileSync(path.join(folder, "bill.pdf"), "%PDF");
+    await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 10_000 });
+    expect(events[0]).toMatchObject({ sense: "downloads", text: "bill.pdf" });
+    const event = fromSense(events[0]!)!;
+    expect(event.kind).toBe("download");
+    expect(event.data).toMatchObject({ name: "bill.pdf", folder: folder.replace(/\\/g, "/") });
+    // Deleted and downloaded a second time, it is told a second time.
+    fs.rmSync(path.join(folder, "bill.pdf"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(folder, "bill.pdf"), "%PDF again");
+    await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 10_000 });
+    feed.stop();
+    fs.writeFileSync(path.join(folder, "later.pdf"), "%PDF");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(events).toHaveLength(2);
   });
 });

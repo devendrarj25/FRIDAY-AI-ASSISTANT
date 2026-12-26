@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { TaskGraphEngine } from "../../src/lib/friday/self/task-graph";
 import { considerDesktopTask } from "../../src/lib/friday/self/task-runners";
 import { configureFlowSession, desktopFromFlow } from "../../src/lib/friday/flow-tools";
+import { baselineRespond } from "../../src/lib/friday/brain/baseline-responder";
 import {
   createFakeDesktop,
   decideExecutionLease,
@@ -453,6 +454,19 @@ describe("Hinglish and Devanagari launch verbs", () => {
       expect(plan.actions[0]?.tool).toBe("app.launch");
     }
     expect(planDesktop("notepad chalao").actions[0]?.target).toBe("notepad");
+  });
+
+  it("what the owner says not to start is no desktop step", () => {
+    for (const line of [
+      "notepad mat chalao",
+      "Focus block ko mat chalao",
+      "chrome chalu mat karo",
+      "नोटपैड मत चलाओ",
+    ])
+      expect(desktopAsk(line), line).toBe(false);
+    for (const line of ["Focus block mat chalao", "open office mat kholo"])
+      expect(baselineRespond(line).action ?? null, line).toBeNull();
+    expect(baselineRespond("focus notepad").action).toMatchObject({ tool: "app.focus" });
   });
 
   it("does not take a bare open-a-file line for a program launch", async () => {

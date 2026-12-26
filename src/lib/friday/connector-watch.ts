@@ -13,6 +13,14 @@ import { quarantine } from "./brain/quarantined-reader";
 import { runConnectorAction, type Connector } from "./connectors";
 import { prefOn } from "./settings-runtime";
 
+/** Nobody watches this read, so the owner's rule for the service holds: closed to runs without him, it is left out. */
+export const DIGEST_CALLER = {
+  kind: "friday",
+  id: "friday/digest",
+  name: "Morning and evening digest",
+  unattended: true,
+} as const;
+
 export type WatchKind = "calendar" | "mail";
 export type WatchStep = {
   connector: string;
@@ -147,13 +155,26 @@ export async function refreshWatch(
     const connector = connectors.find((item) => item.id === step.connector);
     const action = connector?.actions.find((item) => item.id === step.action);
     if (!connector || !action) continue;
-    const out = await runConnectorAction(connector, action, step.params);
+    const out = await runConnectorAction(connector, action, step.params, DIGEST_CALLER);
     if (!out.ok) continue;
     read += 1;
     (step.kind === "calendar" ? next.calendar : next.mail).push(out.lines ?? []);
   }
   if (read) snapshot = next;
   return { read, note: read ? `${read} of ${steps.length} read` : "the connectors did not answer" };
+}
+
+/** Today's events with a clock time, from the last read; empty when it is old or nothing is connected. */
+export function timedEvents(
+  now = Date.now(),
+  from: WatchSnapshot = snapshot,
+): { at: number; title: string }[] {
+  if (!from.at || now - from.at > 6 * HOUR) return [];
+  return from.calendar
+    .flat()
+    .map(parseEventLine)
+    .filter((event): event is CalendarEvent => Boolean(event) && !event!.allDay)
+    .map((event) => ({ at: event.at, title: safe(event.title) }));
 }
 
 export function resetWatchForTests(): void {

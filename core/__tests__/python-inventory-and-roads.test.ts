@@ -30,6 +30,7 @@ type Runtime = {
     deps: Record<string, unknown>,
   ) => { ok: boolean; how?: string; reason?: string };
   fridayOwnedPythons: (dir: string, deps?: Record<string, unknown>) => string[];
+  uvPythonEnv: (dir: string, env?: Record<string, string>) => Record<string, string>;
   pythonInventory: (o: Record<string, unknown>) => Array<{
     series: string;
     patch: string;
@@ -95,7 +96,14 @@ describe("the python.org installer is checked before it runs", () => {
       methods.indexOf("wingetIds"),
     );
     expect(methods.indexOf("wingetIds")).toBeLessThan(methods.indexOf("uvPython("));
-    expect(text).toContain("UV_PYTHON_INSTALL_DIR: uvPythonDir()");
+    expect(text).toContain("env: uvPythonEnv(uvPythonDir())");
+    // uv neither registers that copy in the Windows registry nor puts a starter outside the FRIDAY folder.
+    expect(runtime.uvPythonEnv("X", { KEEP: "1" })).toEqual({
+      KEEP: "1",
+      UV_PYTHON_INSTALL_DIR: "X",
+      UV_PYTHON_INSTALL_REGISTRY: "0",
+      UV_PYTHON_INSTALL_BIN: "0",
+    });
   });
 });
 

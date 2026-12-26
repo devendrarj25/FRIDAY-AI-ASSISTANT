@@ -1,0 +1,129 @@
+{
+  "id": "lesson-from-chapter",
+  "kind": "instructions",
+  "name": "Lesson from a chapter",
+  "summary": "Turns a book chapter, PDF or pasted notes into a full lesson.",
+  "category": "study",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["text", "check"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/chapter.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "text": {
+        "type": "string",
+        "description": "Text of the chapter, pages marked by a line like Page 12"
+      },
+      "check": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "Quotes with their page to check"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "Page 12\n1. Photosynthesis\nPhotosynthesis is the process by which green plants make food from carbon dioxide and water in sunlight. Chlorophyll is a green pigment that takes in light.\nPage 13\n2. Respiration\nRespiration means the release of energy from food in cells. Plants respire by day and by night, and animals do so too all the time.",
+        "check": [
+          {
+            "quote": "Chlorophyll is a green pigment",
+            "page": 12
+          }
+        ]
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ],
+  "phrases": [
+    "make notes from this chapter",
+    "teach me this chapter",
+    "यह चैप्टर पढ़ाओ",
+    "make flashcards from {source}",
+    "quiz me on this chapter",
+    "इस अध्याय के नोट्स बनाओ",
+    "ye chapter padhao",
+    "इस पाठ का क्विज़ लो",
+    "is chapter ke notes banao",
+    "mujse is chapter ka quiz lo"
+  ],
+  "triggers": [
+    "chapter padhao",
+    "chapter notes",
+    "teach me this chapter",
+    "notes from this chapter",
+    "cornell notes",
+    "concept map",
+    "mcq from",
+    "glossary from",
+    "चैप्टर पढ़ाओ",
+    "अध्याय के नोट्स"
+  ],
+  "aliases": [
+    "skills/custom/std-concept-map",
+    "skills/custom/std-cornell",
+    "skills/custom/std-flashcards",
+    "skills/custom/std-glossary",
+    "skills/custom/std-quiz-mcq"
+  ],
+  "replaces": [
+    "skills/custom/std-concept-map",
+    "skills/custom/std-cornell",
+    "skills/custom/std-flashcards",
+    "skills/custom/std-glossary",
+    "skills/custom/std-quiz-mcq"
+  ],
+  "parts": [
+    {
+      "id": "std-concept-map",
+      "name": "Text concept map"
+    },
+    {
+      "id": "std-cornell",
+      "name": "Cornell notes split"
+    },
+    {
+      "id": "std-flashcards",
+      "name": "Flashcards from pairs"
+    },
+    {
+      "id": "std-glossary",
+      "name": "Glossary builder"
+    },
+    {
+      "id": "std-quiz-mcq",
+      "name": "Quiz stubs from bullets"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "chapter text: notes banao",
+      "expect": ["page behind each note", "extra marked"]
+    },
+    {
+      "ask": "quiz me",
+      "expect": ["answers only after his"]
+    },
+    {
+      "ask": "padhao",
+      "expect": ["asks for the chapter"]
+    }
+  ],
+  "description": "Turns a book chapter, PDF or pasted notes into a full lesson. Explains it simply, makes Cornell notes, a concept map, a glossary, flashcards and a quiz, and checks that every answer stands in the text with its page. Use for explain this chapter, make notes, flashcards from PDF, quiz me, padhao, revision notes.",
+  "allowedTools": [
+    "tools/documents/pdf-studio#page_text",
+    "tools/knowledge/study-cards#make_deck",
+    "tools/knowledge/study-cards#add_card"
+  ]
+}

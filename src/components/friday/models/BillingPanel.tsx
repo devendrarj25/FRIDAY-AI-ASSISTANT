@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { billing } from "@/lib/friday/billing";
 import { budgetView, paidView, policyLabel, voicePaidView } from "@/lib/friday/models-limits";
 import { useBilling } from "@/lib/friday/use-billing";
@@ -20,7 +20,6 @@ import { usePreferences } from "@/lib/friday/use-preferences";
 import { sanitizeCloudPrefs } from "@/lib/friday/voice-engine/voice-cloud-settings";
 import { useBudget } from "./limits/use-budget";
 import { useClock } from "./limits/use-clock";
-import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 
 type Ask = "paid-access" | "grant" | null;
@@ -29,7 +28,7 @@ type Note = { tone: "ok" | "error"; text: string };
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * Limits > Daily > Billing safety. FRIDAY must never spend money on her own: paid inference is locked here and in the
+ * Limits > Billing safety. FRIDAY must never spend money on her own: paid inference is locked here and in the
  * main process, and a stored API key does not unlock it. Turning paid access on (or granting an hour of it) asks first;
  * every change is read back from the main process, and a change that did not stick says so in a sentence under the
  * controls. The page writes only through the billing handlers and never sets a paid flag of its own.
@@ -75,7 +74,7 @@ export function BillingPanel() {
     );
 
   return (
-    <ModelPanel title="Billing safety" hint={state.summary}>
+    <HudPanel title="Billing safety" hint={state.summary}>
       <div className="space-y-3" data-billing-panel="">
         {view.open ? (
           <div
@@ -283,6 +282,6 @@ export function BillingPanel() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </ModelPanel>
+    </HudPanel>
   );
 }

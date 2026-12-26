@@ -83,7 +83,18 @@ export function ImportBar({ target, className }: { target: string; className?: s
             placeholder="github.com/owner/repo"
             className="h-8 border-primary/25 bg-surface font-mono text-xs"
           />
-          <Button size="sm" onClick={() => clone()} disabled={busy || !url.trim()}>
+          <Button
+            size="sm"
+            onClick={() => clone()}
+            disabled={busy || !url.trim()}
+            title={
+              busy
+                ? "An import is running"
+                : url.trim()
+                  ? "Bring this repository in"
+                  : "Paste a GitHub address first"
+            }
+          >
             {busy ? <Loader2 className="size-4 animate-spin" /> : <Github className="size-4" />}
             Clone
           </Button>

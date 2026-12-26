@@ -16,6 +16,7 @@ ALLOWED = {
         "toolchain_gate.py",
         "ort_safe_pip_install",
     ): "stdlib-only gate run in the venv python as a hidden child of the runner; pip inherits its no-console",
+    ("runtime_fill.py", "run_pip"): "stdlib-only helper of Setup's own window; pip shows its progress there",
 }
 
 

@@ -9,7 +9,6 @@ import {
   ownerWave7Steps,
   probePlan,
   signupGuide,
-  verifyPackPlan,
 } from "../../src/lib/friday/free-board";
 
 const require_ = createRequire(import.meta.url);
@@ -229,7 +228,6 @@ describe("wave 7 routing parity", () => {
     expect(guide.find((row) => row.id === "github")?.dataUse).toMatch(/Retired/);
     expect(guide.find((row) => row.id === "fireworks")?.dataUse).toMatch(/prepaid/i);
     expect(guide.find((row) => row.id === "nebius")?.dataUse).toMatch(/card/);
-    expect(verifyPackPlan().length).toBe(3);
     expect(ownerWave7Steps().length).toBe(9);
     const assistant = readFileSync(path.join(ROOT, "src/lib/friday/assistant-mode.ts"), "utf8");
     const chat = readFileSync(path.join(ROOT, "src/components/friday/ChatDock.tsx"), "utf8");

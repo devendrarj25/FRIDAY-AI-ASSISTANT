@@ -398,7 +398,6 @@ function classifyBootstrapError(text) {
 
 function findPythonExe(root) {
   const candidates = [
-    path.join(root, "FRIDAY_Python", "python.exe"),
     path.join(root, "python-embed", "python.exe"),
     // The folder earlier installs made (their managed venv was always py312); a new venv is `py<series>` (pythonNames).
     path.join(root, "py312", "Scripts", "python.exe"),

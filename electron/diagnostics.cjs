@@ -130,6 +130,67 @@ const check = (o) => ({
   ...o,
 });
 
+/**
+ * Doctor's rows for the owner's own data, only when there is something to say:
+ *   migration  what data-migrations.cjs run() answered at the last start ({ waiting, error })
+ *   database   the service's word on friday.sqlite3 (kernel/db.py health())
+ */
+function dataRows({ migration = null, database = null } = {}) {
+  const rows = [];
+  const waiting = Array.isArray(migration?.waiting) ? migration.waiting : [];
+  if (waiting.length || migration?.error)
+    rows.push(
+      check({
+        id: "data-steps",
+        label: "Data steps of this version",
+        group: "Storage",
+        status: "Warning",
+        detail: waiting.length ? `waiting: ${waiting.join(", ")}` : String(migration.error),
+        cause: waiting.length
+          ? "A file was in use or the disk was full, so it was not copied to its new place. FRIDAY reads it from the old one."
+          : "The list of finished steps could not be read or a step failed. Nothing was removed.",
+        fix: "Free some disk space, close other programs that use the FRIDAY folder, then start FRIDAY again.",
+      }),
+    );
+  const words = {
+    restored: [
+      `restored from its copy ${database?.restoredFrom || ""}`.trim(),
+      "The database file was damaged. FRIDAY put back the newest good copy.",
+      "Check your last chats. What came after that copy is only in the damaged file, which was kept.",
+    ],
+    recreated: [
+      "made new",
+      "The database file was damaged and no good copy of it was found.",
+      "The damaged file was kept. Restore a backup of the FRIDAY folder if you have one.",
+    ],
+    unavailable: [
+      "not usable now",
+      "The database file is damaged and cannot be moved, so FRIDAY keeps this session's work in memory only.",
+      "Close programs that use the file, then start FRIDAY again.",
+    ],
+    "newer-schema": [
+      "written by a newer FRIDAY",
+      "This version is older than the one that last used the database. It reads what it knows.",
+      "Update FRIDAY to the newest version.",
+    ],
+  }[database?.state];
+  if (words)
+    rows.push(
+      check({
+        id: "database-health",
+        label: "Database of the service",
+        group: "Storage",
+        status: database.state === "unavailable" ? "Error" : "Warning",
+        detail: [words[0], database.corruptPath && `damaged file: ${database.corruptPath}`]
+          .filter(Boolean)
+          .join(" · "),
+        cause: words[1],
+        fix: words[2],
+      }),
+    );
+  return rows;
+}
+
 /** A paid/cloud key the provider refused — FRIDAY must not rotate or invent one. */
 const REJECTED_KEY = /rejected|401|403|invalid.?key|incorrect api key|unauthorized/i;
 
@@ -162,6 +223,9 @@ function kernelLogLevel(line, stream = "stderr") {
     if (level === "WARNING" || level === "WARN") return "warn";
     return "error";
   }
+  // A download's progress bar ("onnx.tar.gz: 31%|###   | 24M/79M") goes to stderr too; it reports no fault.
+  if (/\b\d{1,3}%\|[^|]*\|/.test(text) && !/\b(?:error|exception|failed)\b/i.test(text))
+    return "info";
   return stream === "stdout" ? "info" : "error";
 }
 
@@ -176,8 +240,11 @@ function isErrorLogLine(line) {
   ) {
     return false;
   }
+  // A line written at [info] or [debug] that only mentions the word ("16 used the cache or failed") reports no error.
+  if (/^\[[^\]]+\] \[(?:info|debug)\] /i.test(text))
+    return /\btraceback\b|\buncaught\b|\b\w*(?:error|exception):/i.test(text);
   // Older logs stored kernel stderr at [error] whatever its level.
-  const kernel = /\[error\]\s+kernel\s+(.*)$/i.exec(text);
+  const kernel = /\[error\]\s+kernel\s+([\s\S]*)$/i.exec(text);
   if (kernel && kernelLogLevel(kernel[1]) !== "error") return false;
   return true;
 }
@@ -836,10 +903,10 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
   // --- database -------------------------------------------------------------
   // A first run legitimately has no database yet: that is "Pending", not a
   // failure. It only becomes an error when a file exists and is not SQLite.
-  const dbCandidates = project.databaseCandidates(userData, root);
+  const dbCandidates = project.databaseCandidates(userData, root, ctx.databaseFile);
   const db = dbCandidates.find((p) => exists(p)) || null;
   let dbStatus = "Warning";
-  let dbDetail = `not created yet — will be initialised at ${project.databasePath(userData)}`;
+  let dbDetail = `not created yet — will be initialised at ${dbCandidates[0]}`;
   let dbCause = "First run: the database is created when the kernel or a repair initialises it.";
   if (db) {
     try {
@@ -932,7 +999,7 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
   const permRoot = root ? writeProbe(root) : "missing";
   checks.push(
     check({
-      id: "permissions",
+      id: "folder-permissions",
       label: "Write permissions",
       group: "Security",
       status:
@@ -1043,7 +1110,7 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
             ? `${errors.length} error line(s) in the last 400 · newest: ${errors[errors.length - 1].slice(0, 140)}`
             : "no errors in the recent log",
           cause: errors.length ? "FRIDAY recorded errors during recent runs." : null,
-          fix: errors.length ? "Open the detailed log below and address the newest entry." : null,
+          fix: errors.length ? "Open Logs and read the newest error." : null,
           meta: { lines: errors.slice(-25) },
         }),
       );
@@ -1448,7 +1515,8 @@ async function applyFix(ctx, id, helpers = {}) {
     }
 
     if (id === "database") {
-      const existing = project.databaseCandidates(userData, root).find(exists) || null;
+      const existing =
+        project.databaseCandidates(userData, root, ctx.databaseFile).find(exists) || null;
 
       // Corrupted file: back it up, remove it, then rebuild from the schema.
       if (existing && !project.isSqliteFile(existing)) {
@@ -1459,9 +1527,20 @@ async function applyFix(ctx, id, helpers = {}) {
             ok: false,
             log: [...log, "aborted — refusing to touch the file without a backup"],
           };
+        // The journals first: one that stayed would be played into the file that comes next.
+        for (const journal of [`${existing}-wal`, `${existing}-shm`].filter(exists)) {
+          if (!backupFile(root, journal))
+            return { ok: false, log: [...log, `aborted: ${journal} could not be backed up`] };
+          fs.unlinkSync(journal);
+        }
         fs.unlinkSync(existing);
         say("corrupted database removed");
-        const rebuilt = await project.ensureDatabase({ userData, root, install });
+        const rebuilt = await project.ensureDatabase({
+          userData,
+          root,
+          install,
+          databaseFile: ctx.databaseFile,
+        });
         if (typeof helpers.restartKernel === "function") helpers.restartKernel();
         return {
           ok: rebuilt.ok,
@@ -1472,7 +1551,12 @@ async function applyFix(ctx, id, helpers = {}) {
       }
 
       // Missing or incomplete: create the directory, apply the schema, verify.
-      const result = await project.ensureDatabase({ userData, root, install });
+      const result = await project.ensureDatabase({
+        userData,
+        root,
+        install,
+        databaseFile: ctx.databaseFile,
+      });
       return { ok: result.ok, log: [...log, ...result.log] };
     }
 
@@ -1560,6 +1644,7 @@ module.exports = {
   KERNEL_NOTICE_GRACE_MS,
   runDiagnostics,
   startupRow,
+  dataRows,
   applyFix,
   rollbackFix,
   ocrDoctorRow,

@@ -116,6 +116,15 @@ export const DEFAULT_AUTONOMY: AutonomySettings = {
   idleCycleMinutes: 15,
 };
 
+/** The least and the most each number may be. Settings and the Policy tab both read it, so they offer the same choice. */
+export const AUTONOMY_RANGES = {
+  maxConcurrentTasks: { min: 1, max: 8 },
+  idleCycleMinutes: { min: 5, max: 240 },
+  researchDepth: { min: 1, max: 10 },
+  maxParallelModels: { min: 1, max: 8 },
+  memoryRetentionDays: { min: 7, max: 730 },
+} as const;
+
 const STORAGE_KEY = "friday.autonomy.v1";
 
 /** What Stop everything stopped, counted per kind. */
@@ -322,8 +331,10 @@ class AutonomyStore {
     return this.snapshot;
   }
 
-  reset(): AutonomySettings {
-    this.state = { ...DEFAULT_AUTONOMY };
+  /** The choices go back to the defaults. `keepStop`: Stop everything is no choice, so it stays on until he resumes. */
+  reset({ keepStop = false }: { keepStop?: boolean } = {}): AutonomySettings {
+    this.load();
+    this.state = { ...DEFAULT_AUTONOMY, halted: keepStop && this.state.halted };
     this.emit();
     return this.snapshot;
   }

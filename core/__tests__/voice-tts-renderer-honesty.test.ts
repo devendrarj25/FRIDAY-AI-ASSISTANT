@@ -14,6 +14,7 @@ import {
 } from "../../src/lib/friday/voice-diagnostics-rows";
 import { fridayVoiceDoctorRows, noteFridayVoiceStatus } from "../../src/lib/friday/voice-doctor";
 import { localVoicePickerState } from "../../src/lib/friday/voice-engine/friday-voice-profile";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = resolve(import.meta.dirname, "../..");
 const source = (rel: string) => readFileSync(resolve(root, rel), "utf8").replace(/\r\n/g, "\n");
@@ -316,7 +317,7 @@ describe("a tag mark never outlives its line", () => {
 });
 
 describe("the Settings previews", () => {
-  const page = source("src/components/friday/settings/VoiceSettings.tsx");
+  const page = voiceSettingsSource();
   const picker = page.slice(page.indexOf("function LocalVoicePicker"));
 
   it("use the speaker icon, not the microphone", () => {

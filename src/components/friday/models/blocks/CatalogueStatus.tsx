@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { RefreshCw, ScanSearch } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { LoadingState, StatusPill } from "@/components/friday/ui";
+import { HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { desktopApi } from "@/lib/friday/desktop";
 import { modelNameOf } from "@/lib/friday/model-row-data";
@@ -9,13 +9,12 @@ import { evidenceRows, evidenceSummary, verifyTargets } from "@/lib/friday/model
 import { knowledgeStore, useKnowledgeRows } from "../limits/knowledge-store";
 import { useCatalogueRefresh } from "../limits/use-catalogue-refresh";
 import { SELECT_CLASS } from "../chat/chat-bits";
-import { ModelPanel } from "../ModelPanel";
 import { useModelsPage } from "../use-models-page";
 
 type Check = { tone: "ok" | "error" | "info"; text: string } | null;
 
 /**
- * Limits > Manage > Free proof and catalogue: which official pages prove a model is free and how old each copy is.
+ * Limits > Free proof and catalogue: which official pages prove a model is free and how old each copy is.
  * "Refresh now" re-reads those pages (never in privacy mode, keeping the last good copy when one does not parse) and
  * "Verify capabilities" sends one probe to a model that already has free proof, so it can never spend money. Results
  * stay on screen, with a loading, an offline and an error state with Retry.
@@ -61,7 +60,7 @@ export function CatalogueStatus() {
   };
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Free proof and catalogue"
       hint="official pricing pages, re-read on demand"
       actions={
@@ -194,6 +193,6 @@ export function CatalogueStatus() {
           ) : null}
         </p>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

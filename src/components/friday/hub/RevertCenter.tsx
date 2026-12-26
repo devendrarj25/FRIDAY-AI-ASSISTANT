@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { deferEffect } from "@/lib/friday/defer-effect";
-import { GitPullRequest, History, Loader2, RefreshCw, RotateCcw, Undo2 } from "lucide-react";
+import { GitPullRequest, Hammer, History, Loader2, RotateCcw, Undo2 } from "lucide-react";
 import { toast } from "sonner";
-import { Panel, StatusPill } from "@/components/friday/ui";
-import { Badge } from "@/components/ui/badge";
+import { FilterTabs, HudPanel, StatusPill } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -38,7 +38,7 @@ import {
 
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString() : "");
 
-export function RevertCenter() {
+export function RevertCenter({ turn }: { turn: number }) {
   const desktop = devAvailable();
   const [mode, setMode] = useState<"revert" | "restore">("revert");
   const [commits, setCommits] = useState<HistoryCommit[]>([]);
@@ -51,25 +51,31 @@ export function RevertCenter() {
   const [busy, setBusy] = useState<string | null>(null);
   const [prepared, setPrepared] = useState<SafetyResult | null>(null);
   const [validation, setValidation] = useState("");
+  const [validated, setValidated] = useState(false);
+  // Why a list is empty: a commit list comes from this PC, the merged pull requests from GitHub.
+  const [commitsWhy, setCommitsWhy] = useState("Reading the history…");
+  const [pullsWhy, setPullsWhy] = useState("Asking GitHub…");
 
   const refresh = useCallback(async () => {
-    const log = await devHistory(60);
+    const failed = () => ({ ok: false as const, error: "It could not be read." });
+    const log = await devHistory(60).catch(failed);
     if (log.ok) {
-      setCommits(log.commits ?? []);
-      setBase(log.base ?? "main");
-      setBaseSha(log.baseSha ?? "");
+      setCommits(("commits" in log && log.commits) || []);
+      setBase(("base" in log && log.base) || "main");
+      setBaseSha(("baseSha" in log && log.baseSha) || "");
     }
-    const merged = await devMergedPullRequests();
-    if (merged.ok) setPulls(merged.pulls ?? []);
+    setCommitsWhy(log.ok ? "No commits here yet." : log.error || "The history could not be read.");
+    const merged = await devMergedPullRequests().catch(failed);
+    if (merged.ok) setPulls(("pulls" in merged && merged.pulls) || []);
+    setPullsWhy(
+      merged.ok ? "No merged pull requests found." : merged.error || "They could not be read.",
+    );
   }, []);
 
   useEffect(() => {
     if (!desktop) return;
-    return deferEffect(() => {
-      // A failed read leaves the list empty, like a refused one.
-      refresh().catch(() => undefined);
-    });
-  }, [desktop, refresh]);
+    return deferEffect(() => void refresh());
+  }, [desktop, refresh, turn]);
 
   const run = async (id: string, fn: () => Promise<void>) => {
     setBusy(id);
@@ -87,6 +93,7 @@ export function RevertCenter() {
       setSha(next);
       setPrepared(null);
       setValidation("");
+      setValidated(false);
       if (mode === "revert") {
         const result = await devCommit(next);
         setPreview(null);
@@ -100,8 +107,17 @@ export function RevertCenter() {
       }
     });
 
-  const prepare = () =>
-    run("prepare", async () => {
+  const prepare = async () => {
+    const yes = await askConfirm({
+      title: mode === "revert" ? "Create a revert branch?" : "Create a restore branch?",
+      lines: [
+        `A new branch is made from ${base} with the ${mode === "revert" ? "opposite of this commit" : "old content"}. Nothing leaves this PC.`,
+        "The checkout must have no changed files.",
+      ],
+      confirmLabel: mode === "revert" ? "Create revert branch" : "Create restore branch",
+    });
+    if (!yes) return;
+    await run("prepare", async () => {
       const result =
         mode === "revert"
           ? await devRevertCommit(sha, detail?.commit?.subject)
@@ -111,8 +127,11 @@ export function RevertCenter() {
         return;
       }
       setPrepared(result);
-      toast.success(`Prepared ${result.branch} off ${result.base} — validating next.`);
+      setValidated(false);
+      setValidation("");
+      toast.success(`Prepared ${result.branch} from ${result.base}. Run validation next.`);
     });
+  };
 
   const validate = () =>
     run("validate", async () => {
@@ -121,12 +140,23 @@ export function RevertCenter() {
         ? result.summary || "All checks passed."
         : result.summary || result.error || "Validation failed.";
       setValidation(summary);
+      setValidated(result.ok);
       if (result.ok) toast.success(summary);
       else toast.error(summary);
     });
 
-  const openPr = () =>
-    run("pr", async () => {
+  const openPr = async () => {
+    const yes = await askConfirm({
+      title: `Push ${prepared?.branch} and open a pull request?`,
+      lines: [
+        `Title: ${prepared?.title || prepared?.branch}`,
+        ...(validated ? [] : ["Its checks have not passed yet."]),
+        `You merge it into ${base} yourself on GitHub.`,
+      ],
+      confirmLabel: "Push and open",
+    });
+    if (!yes) return;
+    await run("pr", async () => {
       if (!prepared?.branch) return;
       const push = await devPublish(prepared.title || prepared.branch);
       if (!push.ok) {
@@ -142,60 +172,44 @@ export function RevertCenter() {
         toast.error(pr.error ?? "Could not open the pull request.");
         return;
       }
-      toast.success(`Pull request #${pr.number} is open — merge it yourself when you're ready.`);
+      toast.success(`Pull request #${pr.number} is open. Merge it yourself when you are ready.`);
     });
+  };
 
-  if (!desktop) {
-    return (
-      <Panel title="Manual Revert Center" hint="desktop only">
-        <p className="text-xs text-muted-foreground">
-          Reverting a commit or restoring main to an older state needs the FRIDAY desktop app.
-        </p>
-      </Panel>
-    );
-  }
+  const choose = (next: string) => {
+    setMode(next === "restore" ? "restore" : "revert");
+    setDetail(null);
+    setPreview(null);
+    setPrepared(null);
+    setSha("");
+  };
 
   const ready = Boolean(sha) && (mode === "revert" ? detail?.ok : preview?.ok);
 
   return (
-    <Panel
+    <HudPanel
       title="Manual Revert Center"
       hint={`${base}${baseSha ? ` · ${baseSha.slice(0, 8)}` : ""}`}
     >
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant={mode === "revert" ? "default" : "outline"}
-            onClick={() => {
-              setMode("revert");
-              setDetail(null);
-              setPreview(null);
-              setPrepared(null);
-            }}
-          >
-            <Undo2 className="size-3.5" /> Revert commit / PR
-          </Button>
-          <Button
-            size="sm"
-            variant={mode === "restore" ? "default" : "outline"}
-            onClick={() => {
-              setMode("restore");
-              setDetail(null);
-              setPreview(null);
-              setPrepared(null);
-            }}
-          >
-            <RotateCcw className="size-3.5" /> Restore main to a commit
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => refresh()}>
-            <RefreshCw className="size-3.5" /> Refresh
-          </Button>
-          <StatusPill label="no recovery branch needed" tone="muted" />
-        </div>
+        <FilterTabs
+          label="What to undo"
+          value={mode}
+          onChange={choose}
+          tabs={[
+            { key: "revert", label: "Revert commit / PR" },
+            { key: "restore", label: "Restore main to a commit" },
+          ]}
+        />
+        <p className="text-xs text-muted-foreground">
+          {mode === "revert"
+            ? "Pick one commit or merged pull request: a new commit takes back exactly what it changed."
+            : `Pick a commit: ${base} gets the content it had then, as one new commit on top. Nothing is lost from the history.`}
+        </p>
 
         <div className="flex flex-wrap items-center gap-2">
           <Input
+            aria-label="Commit SHA"
             value={sha}
             onChange={(event) => setSha(event.target.value.trim())}
             placeholder="commit SHA"
@@ -205,6 +219,7 @@ export function RevertCenter() {
             size="sm"
             variant="outline"
             disabled={!sha || busy === "inspect"}
+            title={!sha ? "Choose or paste a commit first" : undefined}
             onClick={() => inspect(sha)}
           >
             {busy === "inspect" ? (
@@ -237,7 +252,7 @@ export function RevertCenter() {
                 </button>
               ))}
               {!commits.length ? (
-                <p className="text-meta-sm text-muted-foreground">No commits read yet.</p>
+                <p className="text-xs text-muted-foreground">{commitsWhy}</p>
               ) : null}
             </div>
           </div>
@@ -260,9 +275,7 @@ export function RevertCenter() {
                   </span>
                 </button>
               ))}
-              {!pulls.length ? (
-                <p className="text-meta-sm text-muted-foreground">No merged pull requests found.</p>
-              ) : null}
+              {!pulls.length ? <p className="text-xs text-muted-foreground">{pullsWhy}</p> : null}
             </div>
           </div>
         </div>
@@ -270,9 +283,7 @@ export function RevertCenter() {
         {mode === "revert" && detail?.ok && detail.commit ? (
           <div className="space-y-2 rounded-ctl border border-primary/20 bg-surface p-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="label-xs">
-                {detail.commit.short}
-              </Badge>
+              <StatusPill label={detail.commit.short} tone="primary" />
               <span className="text-meta text-muted-foreground">
                 {detail.commit.author} · {when(detail.commit.date)} · {detail.files?.length ?? 0}{" "}
                 file(s)
@@ -328,7 +339,12 @@ export function RevertCenter() {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" disabled={!ready || busy === "prepare"} onClick={() => prepare()}>
+          <Button
+            size="sm"
+            disabled={!ready || busy !== null}
+            title={ready ? undefined : "Pick a commit first"}
+            onClick={() => prepare()}
+          >
             {busy === "prepare" ? (
               <Loader2 className="size-3.5 animate-spin" />
             ) : mode === "revert" ? (
@@ -341,20 +357,22 @@ export function RevertCenter() {
           <Button
             size="sm"
             variant="outline"
-            disabled={!prepared || busy === "validate"}
+            disabled={!prepared || busy !== null}
+            title={prepared ? undefined : "Create the branch first"}
             onClick={() => validate()}
           >
             {busy === "validate" ? (
               <Loader2 className="size-3.5 animate-spin" />
             ) : (
-              <RefreshCw className="size-3.5" />
+              <Hammer className="size-3.5" />
             )}
             Run validation
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={!prepared || busy === "pr"}
+            disabled={!prepared || busy !== null}
+            title={prepared ? undefined : "Create the branch first"}
             onClick={() => openPr()}
           >
             {busy === "pr" ? (
@@ -365,7 +383,12 @@ export function RevertCenter() {
             Push &amp; open PR to {base}
           </Button>
           {prepared ? <StatusPill label={`branch: ${prepared.branch}`} tone="primary" /> : null}
-          {validation ? <StatusPill label={validation.slice(0, 60)} tone="accent" /> : null}
+          {validation ? (
+            <StatusPill
+              label={validation.slice(0, 60)}
+              tone={validated ? "accent" : "destructive"}
+            />
+          ) : null}
         </div>
 
         <p className="text-xs text-muted-foreground">
@@ -374,6 +397,6 @@ export function RevertCenter() {
           action needs a recovery branch to exist.
         </p>
       </div>
-    </Panel>
+    </HudPanel>
   );
 }

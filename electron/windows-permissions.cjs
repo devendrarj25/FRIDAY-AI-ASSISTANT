@@ -393,6 +393,7 @@ function appRows(list) {
       group: "Hardware",
       status: "Warning",
       detail: `${row.found}. ${row.fix}.`,
+      fix: row.fix,
       fixable: false,
     }));
 }

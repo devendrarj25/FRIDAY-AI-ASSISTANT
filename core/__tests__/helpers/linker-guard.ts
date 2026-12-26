@@ -5,7 +5,15 @@
  * ENOENT. `linkerGuardPath()` is a PATH entry holding stand-ins for those tools that only exit 1 and touch nothing; put it
  * first on the PATH of a test child that runs the real check-environment.cjs.
  */
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -27,6 +35,21 @@ export function linkerGuardPath(): string {
   const made = dir;
   process.once("exit", () => rmSync(made, { recursive: true, force: true }));
   return dir;
+}
+
+/**
+ * The PATH of a PC on which Git is missing, for a child that has to report an open row: on a machine that has everything the
+ * check has nothing to print. It holds the stand-ins above and Node.js. Windows keeps its own PATH (its programs need it).
+ */
+export function barePath(): string {
+  if (process.platform === "win32")
+    return `${linkerGuardPath()}${path.delimiter}${process.env["PATH"] ?? ""}`;
+  const at = linkerGuardPath();
+  const from = path.dirname(process.execPath);
+  for (const name of ["node", "npm", "npx"])
+    if (existsSync(path.join(from, name)) && !existsSync(path.join(at, name)))
+      symlinkSync(realpathSync(path.join(from, name)), path.join(at, name));
+  return at;
 }
 
 /** Remove the directory now (a test worker is killed without an exit event) and forget it; the next call makes a new one. */

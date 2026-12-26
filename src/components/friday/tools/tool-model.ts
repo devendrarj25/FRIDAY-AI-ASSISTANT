@@ -88,6 +88,8 @@ export interface ToolkitView {
   requires: string[];
   approvalPrompt: string;
   keywords: string[];
+  /** How the owner may ask for it, its own and its actions'. */
+  phrases: string[];
   /** Legacy single-purpose ids that still resolve to this toolkit. */
   aliases: string[];
   actions: ToolActionView[];
@@ -340,7 +342,10 @@ export function toolkitView(item: CapabilityItem): ToolkitView {
     requires: requiresList(extra["requires"]),
     approvalPrompt,
     keywords: strings(extra["keywords"]),
-    aliases: Object.keys(normalizeToolAliases(item.aliases)),
+    phrases: [...new Set([...strings(extra["phrases"]), ...actions.flatMap((a) => a.phrases)])],
+    aliases: Array.isArray(item.aliases)
+      ? strings(item.aliases)
+      : Object.keys(normalizeToolAliases(item.aliases)),
     actions,
     single,
     verification,
@@ -458,13 +463,15 @@ function searchIndexOf(t: ToolkitView): SearchIndex {
   const source = JSON.stringify([
     kitNames,
     t.summary,
+    t.phrases,
     t.actions.map((a) => [a.name, a.summary, a.keywords, a.phrases]),
   ]);
   const held = searchIndexes.get(t.id);
   if (held?.source === source) return held;
   const index: SearchIndex = {
     source,
-    kit: searchTextOf(kitNames, t.summary, []),
+    // An item without actions of its own is found by its phrases; a toolkit's phrases find the action they name.
+    kit: searchTextOf(kitNames, t.summary, t.single ? t.phrases : []),
     actions: new Map(
       t.actions.map((a) => [
         a.key,
@@ -614,7 +621,10 @@ export function planBulk(kind: BulkKind, toolkits: ToolkitView[]): BulkPlan {
  */
 export function builtinPlan(target: string, toolkits: ToolkitView[] | undefined): BulkPlan | null {
   const [kitId, actionName] = target.split("#");
-  const kit = toolkits?.find((t) => t.id === kitId);
+  // An item of another kind may have taken an older one over; the entry then means the one there is now.
+  const kit =
+    toolkits?.find((t) => t.id === kitId) ??
+    (kitId!.startsWith("tools/") ? undefined : toolkits?.find((t) => t.aliases.includes(kitId!)));
   if (!kit) return null;
   if (!actionName) return planBulk("on-selected", [kit]);
   const action = kit.actions.find((a) => a.name === actionName);
@@ -1049,7 +1059,7 @@ export type HealthPill = {
 export function healthPill(h: ToolHealth | undefined, online: boolean): HealthPill | null {
   if (!h) return null;
   if (!h.platformOk)
-    return { label: "Windows only", tone: "muted", hint: "This toolkit runs on Windows only." };
+    return { label: "Windows only", tone: "muted", hint: "It runs on Windows only." };
   if (h.missing.length) {
     const first = h.missing[0]!;
     const more = h.missing.length > 1 ? ` +${h.missing.length - 1}` : "";
@@ -1066,7 +1076,7 @@ export function healthPill(h: ToolHealth | undefined, online: boolean): HealthPi
       hint: `Python packages missing: ${h.python.join(", ")}. Run Setup or Doctor to repair the kernel.`,
     };
   if (h.network && !online)
-    return { label: "Offline", tone: "muted", hint: "This toolkit needs the network." };
+    return { label: "Offline", tone: "muted", hint: "It needs the network." };
   return { label: "Ready", tone: "accent", hint: "Everything it needs is on this PC." };
 }
 
@@ -1220,6 +1230,7 @@ export function attentionItems(
   toolkits: readonly ToolkitView[],
   health: Record<string, ToolHealth>,
   reliability: Record<string, ToolReliability>,
+  units = "toolkits",
 ): ToolAttentionItem[] {
   const out: ToolAttentionItem[] = [];
   const paused: ToolAttentionItem[] = [];
@@ -1287,7 +1298,7 @@ export function attentionItems(
     paused.push({
       id: `missing:${m.catalogId}`,
       toolId: "",
-      text: `${names.length === 1 ? names[0] : `${names.length} toolkits`} need${names.length === 1 ? "s" : ""} ${m.name}`,
+      text: `${names.length === 1 ? names[0] : `${names.length} ${units}`} need${names.length === 1 ? "s" : ""} ${m.name}`,
       detail: names.join(", "),
       fix: "install",
       tone: "warning",
@@ -1297,7 +1308,7 @@ export function attentionItems(
     paused.push({
       id: "python",
       toolId: "",
-      text: `${python.length === 1 ? `${python[0]} needs` : `${python.length} toolkits need`} Python packages`,
+      text: `${python.length === 1 ? `${python[0]} needs` : `${python.length} ${units} need`} Python packages`,
       detail: `${python.join(", ")}. Doctor repairs them.`,
       fix: "doctor",
       tone: "warning",
@@ -1307,12 +1318,15 @@ export function attentionItems(
 
 /** What a tool may do, in plain words, from its permissions and the tier each action is gated at. Pure. */
 export function permissionLines(tool: {
+  /** It is one thing with no actions of its own, so none is named. */
+  single?: boolean;
   permissions: readonly string[];
   actions: readonly { name: string; risk: Tier; network?: boolean; sensitive?: boolean }[];
 }): string[] {
   const names = (tier: Tier) => tool.actions.filter((a) => a.risk === tier).map((a) => a.name);
   const listed = (all: string[]) =>
     all.length > 6 ? `${all.slice(0, 6).join(", ")} and ${all.length - 6} more` : all.join(", ");
+  const what = (all: string[]) => (tool.single ? "" : `: ${listed(all)}`);
   const safe = names("safe");
   const write = names("write");
   const exec = names("exec");
@@ -1321,11 +1335,9 @@ export function permissionLines(tool: {
     tool.actions.some((a) => a.network);
   const secret = tool.actions.filter((a) => a.sensitive).map((a) => a.name);
   return [
-    ...(safe.length ? [`Reads and answers without asking: ${listed(safe)}.`] : []),
-    ...(write.length ? [`Changes files or settings, and asks first: ${listed(write)}.`] : []),
-    ...(exec.length
-      ? [`Runs programs or opens connections, and asks first: ${listed(exec)}.`]
-      : []),
+    ...(safe.length ? [`Reads and answers without asking${what(safe)}.`] : []),
+    ...(write.length ? [`Changes files or settings, and asks first${what(write)}.`] : []),
+    ...(exec.length ? [`Runs programs or opens connections, and asks first${what(exec)}.`] : []),
     network ? "Can use the network." : "Does not use the network.",
     ...(secret.length ? [`Private output, shown only to you: ${listed(secret)}.`] : []),
   ];
@@ -1370,6 +1382,33 @@ export function usageFromRuns(runs: readonly ToolRun[], now: number): ToolUsage 
   }
   const from = startOfDay(now);
   return { toolkits, today: runs.filter((run) => run.at >= from).length };
+}
+
+const DECISION_WORDS: Readonly<Record<string, string>> = {
+  allow: "allowed",
+  asked: "asked you",
+  ask: "asked you",
+  deny: "denied",
+  denied: "denied",
+};
+
+/** What the gate decided about a run, in plain words; "" when the log does not say. */
+export const decisionWords = (decision: string): string => DECISION_WORDS[decision] ?? decision;
+
+/** Who asked for a run, in plain words: another item by its name, a model, or an app connected through MCP. Pure. */
+export function askerWords(via: string, nameOf: (id: string) => string): string {
+  if (via === "model") return "asked by the model";
+  if (via === "mcp") return "asked by a connected app";
+  const name = nameOf(via) || (via.split("/").pop() ?? via).replace(/[-_]+/g, " ");
+  return `asked by ${name}`;
+}
+
+/** How long a run took: "98 ms", "4.2 s", "3 min 5 s". */
+export function tookWords(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  const seconds = Math.round(ms / 1000);
+  return seconds % 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds / 60} min`;
 }
 
 /** "just now", "5 min ago", "3 h ago", "2 d ago". Pure. */

@@ -155,29 +155,53 @@ describe("agent router matching", () => {
     ).toEqual([tender.id]);
   });
 
-  it("never auto-runs disabled or write/exec agents", () => {
+  it("never picks a disabled agent, and one that can change things only by its name", () => {
     resetAgentIndex();
     expect(
       chooseAgents("use the tender-analysis agent", [agent({ ...tender, enabled: false })]),
     ).toEqual([]);
-    expect(
-      chooseAgents("use the recon agent", [
-        agent({
-          id: "agents/installed/recon-agent",
-          name: "Recon agent",
-          risk: "exec",
-        }),
+    for (const risk of ["write", "exec"] as const) {
+      const recon = agent({
+        id: "agents/installed/recon-agent",
+        name: "Recon agent",
+        summary: "open ports exposed endpoints",
+        risk,
+      });
+      expect(chooseAgents("which open ports and exposed endpoints are there", [recon])).toEqual([]);
+      expect(chooseAgents("use the recon agent", [recon])).toEqual([recon]);
+    }
+  });
+
+  it("a named agent that can change things only looks in a chat and offers the rest", async () => {
+    const { routeAgents } = await import("../../src/lib/friday/brain/agent-router");
+    const runs: unknown[] = [];
+    setAgentInvokeHost({
+      plan: async () => ({
+        ok: true,
+        planHash: "h",
+        value: { ok: true, actionable: true, candidates: [{ name: "a.zip", path: "/x/a.zip" }] },
+      }),
+      run: async (_id, input) => {
+        runs.push(input?.["dryRun"]);
+        return { ok: true, value: null };
+      },
+    });
+    unsub.push(
+      capabilityRegistry.registerProvider(() => [
+        {
+          ...resourceFromPack(packsForTree("agents").find((pack) => pack.slug === "inbox-agent")!),
+          permission: "ask" as const,
+        },
       ]),
-    ).toEqual([]);
-    expect(
-      chooseAgents("use the pentest-report agent", [
-        agent({
-          id: "agents/installed/pentest-report-agent",
-          name: "Pentest report agent",
-          risk: "write",
-        }),
-      ]),
-    ).toEqual([]);
+    );
+    resetAgentIndex();
+    const [run] = await routeAgents("use the inbox-agent please");
+    expect(runs).toEqual([true]);
+    expect(run).toMatchObject({
+      ok: true,
+      untrusted: true,
+      offer: { label: "Do it", lines: ["/x/a.zip"] },
+    });
   });
 
   it("chains complementary agents only when considerCollaboration says so", () => {
@@ -223,7 +247,8 @@ describe("agent router index vs full catalog scan", () => {
     expect(listed.length).toBeGreaterThanOrEqual(39);
     const mapped = listed.find((item) => item.id.endsWith("tender-analysis-agent"));
     expect(mapped).toBeTruthy();
-    expect(mapped?.skills).toEqual(["tender.read", "docs.extract", "csv.parse", "text.summarise"]);
+    // Only skills that every FRIDAY has; the rest of its work is toolkits (marketplace-agents.ts).
+    expect(mapped?.skills).toEqual(["tender.read", "docs.extract"]);
     expect(mapped?.role).toBe("tender-analysis");
     expect(agentFromResource(resourceFromPack(packs[0]!)).id).toContain(packs[0]!.slug);
 
@@ -378,9 +403,12 @@ describe("agent router ledger", () => {
     });
     unsub.push(
       capabilityRegistry.registerProvider(() => [
-        resourceFromPack(
-          packsForTree("agents").find((pack) => pack.slug === "inbox-agent") as MarketPack,
-        ),
+        {
+          ...resourceFromPack(
+            packsForTree("agents").find((pack) => pack.slug === "inbox-agent") as MarketPack,
+          ),
+          skills: ["memory.digest"],
+        },
       ]),
     );
     resetAgentIndex();
@@ -443,14 +471,14 @@ describe("agent router ledger", () => {
           ...resourceFromPack(
             packsForTree("agents").find((pack) => pack.slug === "inbox-agent") as MarketPack,
           ),
-          workflows: ["workflows/saved/morning-briefing"],
+          workflows: ["workflows/core/morning-briefing"],
         },
       ]),
     );
     resetAgentIndex();
     const runs = await routeAgents("use the inbox-agent please");
     expect(runs[0]!.ok).toBe(true);
-    expect(flows).toEqual(["workflows/saved/morning-briefing"]);
+    expect(flows).toEqual(["workflows/core/morning-briefing"]);
     expect(runs[0]!.detail).toMatch(/workflow/);
   });
 

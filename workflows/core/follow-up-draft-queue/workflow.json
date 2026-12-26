@@ -1,0 +1,202 @@
+{
+  "schema": 2,
+  "id": "follow-up-draft-queue",
+  "name": "Late payment reminders",
+  "version": "2.0.0",
+  "summary": "Invoices that are past their date, and a polite reminder for each customer, opened in WhatsApp for you to send.",
+  "description": "Invoices that are past their date, and a polite reminder for each customer, opened in WhatsApp for you to send.",
+  "category": "business",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["late invoice", "payment reminder", "overdue invoice"],
+  "phrases": [
+    "remind customers about late invoices",
+    "which invoices are overdue, write reminders",
+    "follow up on unpaid invoices",
+    "jin customer ka payment baaki hai unko yaad dilao",
+    "late invoice ka reminder banao",
+    "payment follow up kar do customers se",
+    "जिन ग्राहकों का पेमेंट बाकी है उन्हें याद दिलाओ",
+    "लेट इनवॉइस का रिमाइंडर बनाओ",
+    "ग्राहकों से पेमेंट का फॉलो अप करो"
+  ],
+  "example": "INV-7, Acme, 11,800, due 20 Nov: the chat opens with the text.",
+  "inputs": [
+    {
+      "name": "language",
+      "label": "Language of the message",
+      "type": "choice",
+      "options": ["English", "Hinglish", "Hindi"],
+      "default": "English",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "weekdays 5pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "late",
+      "label": "Late invoices",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "invoice_list",
+      "args": {
+        "status": "overdue",
+        "limit": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Is none late?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.late.count}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "quiet",
+          "label": "None is late",
+          "kind": "stop",
+          "message": "No invoice in your register is past its date.",
+          "silent": true,
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show them",
+      "kind": "notify",
+      "title": "Late invoices",
+      "text": "{{steps.late.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "each",
+      "label": "Each invoice",
+      "kind": "for-each",
+      "items": "{{steps.late.invoices}}",
+      "steps": [
+        {
+          "id": "person",
+          "label": "Find the number",
+          "kind": "tool",
+          "ref": "tools/productivity/contacts",
+          "action": "find",
+          "args": {
+            "name": "{{item.customer}}",
+            "limit": 1
+          },
+          "risk": "safe"
+        },
+        {
+          "id": "known",
+          "label": "Is the number known?",
+          "kind": "branch",
+          "if": {
+            "value": "{{steps.person.contacts.0.phones}}",
+            "op": "not-empty"
+          },
+          "then": [
+            {
+              "id": "english",
+              "label": "Open the chat (English)",
+              "kind": "tool",
+              "ref": "tools/productivity/contacts",
+              "action": "draft_whatsapp",
+              "args": {
+                "name": "{{item.customer}}",
+                "message": "Hello {{item.customer}}, a small reminder: ₹{{item.total}} for invoice {{item.number}} was due on {{item.dueDate}}. If it is already paid, please share the transaction number. Thank you."
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{input.language}}",
+                "op": "equals",
+                "than": "English"
+              },
+              "undo": "Close the chat without sending."
+            },
+            {
+              "id": "hing",
+              "label": "Open the chat (Hinglish)",
+              "kind": "tool",
+              "ref": "tools/productivity/contacts",
+              "action": "draft_whatsapp",
+              "args": {
+                "name": "{{item.customer}}",
+                "message": "Namaste {{item.customer}} ji, invoice {{item.number}} ke ₹{{item.total}} {{item.dueDate}} se pending hain. Agar bhej diye hain to transaction number bata dijiye. Dhanyavaad."
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{input.language}}",
+                "op": "equals",
+                "than": "Hinglish"
+              },
+              "undo": "Close the chat without sending."
+            },
+            {
+              "id": "hindi",
+              "label": "Open the chat (Hindi)",
+              "kind": "tool",
+              "ref": "tools/productivity/contacts",
+              "action": "draft_whatsapp",
+              "args": {
+                "name": "{{item.customer}}",
+                "message": "नमस्ते {{item.customer}} जी, इनवॉइस {{item.number}} के ₹{{item.total}} {{item.dueDate}} से बाकी हैं। यदि भेज दिए हैं तो लेन-देन संख्या बता दीजिए। धन्यवाद।"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{input.language}}",
+                "op": "equals",
+                "than": "Hindi"
+              },
+              "undo": "Close the chat without sending."
+            }
+          ],
+          "else": [
+            {
+              "id": "unknown",
+              "label": "No number",
+              "kind": "notify",
+              "title": "No number for one customer",
+              "text": "Add {{item.customer}} to Contacts to send a reminder.",
+              "ref": "notify",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "limit": 5,
+      "ref": "for-each",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Late payment reminders did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

@@ -29,7 +29,7 @@ describe("run-time config tables are watched and shipped", () => {
     }
   });
 
-  it("ships config/ whole, with neither table filtered out", () => {
+  it("ships both tables: they are on the list of the packed config files", () => {
     const spec = parseYaml(fs.readFileSync(path.join(ROOT, "electron-builder.yml"), "utf8")) as {
       extraResources: ({ from: string; to?: string; filter?: string[] } | string)[];
     };
@@ -37,9 +37,11 @@ describe("run-time config tables are watched and shipped", () => {
       (item) => typeof item !== "string" && item.from === "config",
     ) as { filter?: string[] };
     expect(config).toBeTruthy();
-    const filter = config.filter || ["**/*"];
-    expect(filter).toContain("**/*");
-    for (const name of TABLES) expect(filter).not.toContain(`!${name}`);
+    const filter = config.filter ?? [];
+    for (const name of TABLES) {
+      expect(filter).toContain(name);
+      expect(filter).not.toContain(`!${name}`);
+    }
   });
 
   it("reports a missing table as a degraded row that Doctor turns into a repair hint", () => {

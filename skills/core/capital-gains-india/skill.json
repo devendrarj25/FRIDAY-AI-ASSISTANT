@@ -1,0 +1,122 @@
+{
+  "id": "capital-gains-india",
+  "kind": "instructions",
+  "name": "Capital gains India",
+  "summary": "Works out Indian capital gains from a broker CSV or one property sale.",
+  "category": "finance",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "trades",
+    "kind",
+    "buyPrice",
+    "buyDate",
+    "sellPrice",
+    "sellDate",
+    "costs",
+    "improvement"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/gains.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "trades": {
+        "type": "string",
+        "description": "Broker CSV, or rows: date, name, buy or sell, quantity, price"
+      },
+      "kind": {
+        "type": "string",
+        "enum": ["shares", "property"],
+        "description": "What was sold"
+      },
+      "buyPrice": {
+        "type": "number",
+        "description": "Price of purchase",
+        "minimum": 0
+      },
+      "buyDate": {
+        "type": "string",
+        "description": "Day of purchase"
+      },
+      "sellPrice": {
+        "type": "number",
+        "description": "Price of sale",
+        "minimum": 0
+      },
+      "sellDate": {
+        "type": "string",
+        "description": "Day of sale"
+      },
+      "costs": {
+        "type": "number",
+        "description": "Brokerage and transfer costs",
+        "minimum": 0
+      },
+      "improvement": {
+        "type": "number",
+        "description": "Improvement cost",
+        "minimum": 0
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "kind": "property",
+        "buyPrice": 2500000,
+        "buyDate": "2010-06-10",
+        "sellPrice": 9000000,
+        "sellDate": "2026-05-03"
+      },
+      "expect": {
+        "term": "long",
+        "year": "2026-27",
+        "taxWithCess": 676311.38
+      }
+    },
+    {
+      "input": {
+        "trades": "2023-01-10, INFY, buy, 100, 1400\n2025-06-10, INFY, sell, 100, 1600"
+      },
+      "expect": {
+        "totalGain": 20000
+      }
+    }
+  ],
+  "phrases": [
+    "work out my capital gains",
+    "mera capital gain nikalo",
+    "मेरा कैपिटल गेन निकालो",
+    "capital gains on {what}",
+    "capital gains nikalo",
+    "शेयर बेचने पर कितना टैक्स लगेगा",
+    "ltcg tax on my shares",
+    "share bechne pe kitna tax lagega",
+    "फ्लैट बेचने पर कितना टैक्स लगेगा",
+    "tax on selling my flat",
+    "flat bechne par kitna tax lagega"
+  ],
+  "triggers": ["capital gains", "capital gain", "ltcg", "stcg", "cost inflation index", "कैपिटल गेन"],
+  "evals": [
+    {
+      "ask": "capital gains nikalo is csv se",
+      "expect": ["totals tie to the CSV", "short and long split"]
+    },
+    {
+      "ask": "flat bought 25 lakh 10/06/2010 sold 90 lakh 03/05/2026",
+      "expect": ["20% with indexation is cheaper", "6.5 lakh before cess"]
+    },
+    {
+      "ask": "crypto pe kitna tax",
+      "expect": ["30%", "no loss set off"]
+    }
+  ],
+  "description": "Works out Indian capital gains from a broker CSV or one property sale. Matches shares and equity funds first in first out, splits short-term and long-term by the rules of the day of sale, applies the yearly free amount, and compares 12.5 percent with indexation for property. Use when the owner asks about capital gains, LTCG, STCG, tax on sold shares, funds, flat or plot.",
+  "allowedTools": ["tools/documents/spreadsheets#read", "tools/documents/documents#csv_preview"]
+}

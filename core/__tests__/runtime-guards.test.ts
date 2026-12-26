@@ -58,14 +58,22 @@ describe("no new synchronous child process on the main thread", () => {
   });
 });
 
-describe("synchronous renderer IPC stays on two reviewed channels", () => {
-  it("only state:identity (read once at load) and autonomy:halt-sync (the kill switch)", () => {
+describe("synchronous renderer IPC stays on three reviewed channels", () => {
+  it("only state:identity (read once at load), state:all (when the browser copy is not this folder's) and autonomy:halt-sync", () => {
     const channels = [
       ...code(read("electron/preload.cjs")).matchAll(/sendSync\(\s*"([^"]+)"/g),
     ].map((m) => m[1]);
-    expect(new Set(channels)).toEqual(new Set(["state:identity", "autonomy:halt-sync"]));
+    expect(new Set(channels)).toEqual(
+      new Set(["state:identity", "state:all", "autonomy:halt-sync"]),
+    );
     // The identity is read once while the bridge is built, never inside a function the page calls again.
     expect(read("electron/preload.cjs")).toContain("storageIdentity: storageIdentity(),");
+    // The whole store is read synchronously in one place only: after the check that the stamp is another folder's.
+    const persist = read("src/lib/friday/persist.ts");
+    expect(persist.match(/readAllState\?\.\(\)/g)).toHaveLength(1);
+    expect(persist.indexOf("getItem(IDENTITY_KEY) === identity.id) return")).toBeLessThan(
+      persist.indexOf("readAllState?.()"),
+    );
   });
 });
 
@@ -161,7 +169,7 @@ describe("the Status page opens its reads one after another", () => {
     off();
     for (const t of timers) t.fn();
     expect(ran).toEqual([]);
-    const page = read("src/routes/status.tsx");
+    const page = read("src/components/friday/status/StatusPage.tsx");
     expect(page).toContain("staggerEffects([");
     expect(page).not.toMatch(/useEffect\(\(\) => \{\s*void refreshCaps\(\);/);
   });

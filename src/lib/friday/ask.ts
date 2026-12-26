@@ -25,6 +25,11 @@ export type AskOptions = {
    */
   ephemeral?: boolean;
   /**
+   * The words are somebody else's (a guest of a channel): the kernel adds neither what it remembers of the owner nor
+   * his rule book. Only `true` counts.
+   */
+  guest?: boolean;
+  /**
    * A spoken ask: the routing surface and the voice lane of this one call. A quick line prefers the small fast model
    * when this PC has one next to a main model; the real turn takes the main one. Both firewalls still run first.
    */
@@ -103,6 +108,7 @@ export async function askFriday(prompt: string, options: AskOptions = {}): Promi
         ...(system ? { system } : {}),
         ...(modelIds?.length ? { modelIds } : {}),
         ...(options.ephemeral === true ? { draft: true } : {}),
+        ...(options.guest === true ? { guest: true } : {}),
         ...(options.routingSurface ? { routingSurface: options.routingSurface } : {}),
         ...(options.lane ? { lane: options.lane } : {}),
         ...(options.routeMode ? { routeMode: options.routeMode } : {}),

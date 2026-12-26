@@ -41,6 +41,17 @@ def test_docx_reads_back_with_every_block(tmp_path: Path) -> None:
         assert z.namelist()[0] == "[Content_Types].xml"
 
 
+def test_a_word_table_says_the_width_of_every_column(tmp_path: Path) -> None:
+    rows = [["Item", "Qty", "Rate"], ["Cement", 40, 380], ["Sand"]]
+    assert make(tmp_path, "t.docx", {"blocks": [{"type": "table", "rows": rows, "header": True}]})["ok"]
+    with zipfile.ZipFile(tmp_path / "t.docx") as z:
+        document = z.read("word/document.xml").decode()
+    # Writer apps draw only the first column of a table without this grid.
+    assert document.count("<w:tblGrid>") == 1
+    assert document.count("<w:gridCol ") == 3
+    assert document.index("</w:tblPr>") < document.index("<w:tblGrid>") < document.index("<w:tr>")
+
+
 def test_xlsx_keeps_numbers_and_never_evaluates_text(tmp_path: Path) -> None:
     spec = {
         "sheets": [

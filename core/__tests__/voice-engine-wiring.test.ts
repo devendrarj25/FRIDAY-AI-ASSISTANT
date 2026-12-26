@@ -10,6 +10,7 @@ import {
 } from "../../src/lib/friday/voice-engine/voice-tasks";
 import { classifyVoiceControl } from "../../src/lib/friday/voice-engine/interruption-controller";
 import type { VoiceBusy } from "../../src/lib/friday/voice-engine/task-announcer";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
@@ -97,9 +98,7 @@ describe("live wiring", () => {
   });
 
   it("the voice settings page shows the engine card", () => {
-    expect(source("src/components/friday/settings/VoiceSettings.tsx")).toContain(
-      "<VoiceEngineSettings />",
-    );
+    expect(voiceSettingsSource()).toContain("<VoiceEngineSettings />");
   });
 });
 

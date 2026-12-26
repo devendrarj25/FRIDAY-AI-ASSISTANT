@@ -22,6 +22,7 @@ import {
   seedToneBaseline,
   TONE_WARMUP,
 } from "../../src/lib/friday/voice-tone";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const neural = require("../../electron/neural-voice.cjs") as {
@@ -213,9 +214,13 @@ describe("the tone reading starts from the owner's own recordings", () => {
 
 describe("the Settings screen", () => {
   it("shows FRIDAY's voice first and keeps one set of sliders, not two", () => {
-    const page = read("src/components/friday/settings/VoiceSettings.tsx");
-    expect(page).toContain("<FridayVoice />");
-    expect(page.indexOf("<FridayVoice />")).toBeLessThan(page.indexOf('title="Voice & Wake Word"'));
+    const page = voiceSettingsSource();
+    expect(page.split("<FridayVoice />")).toHaveLength(2);
+    // First in the Speaking tab, before what is less often changed.
+    expect(page.indexOf("<FridayVoice />")).toBeLessThan(page.indexOf('title="How she speaks"'));
+    expect(page.indexOf('title="How she speaks"')).toBeLessThan(
+      page.indexOf("<VoiceIdentityCard />"),
+    );
     const panel = read("src/components/friday/settings/FridayVoice.tsx");
     for (const label of [
       "Hindi voice",

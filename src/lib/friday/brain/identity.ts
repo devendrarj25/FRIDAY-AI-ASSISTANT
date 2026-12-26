@@ -19,6 +19,17 @@ import {
 } from "./project-identity";
 import { styleContract } from "../conversation-style";
 import { addressDirective, userProfile } from "./user-profile";
+import {
+  EVERYWHERE,
+  readScope,
+  sameScope,
+  scopePhrase,
+  type RuleMoment,
+  type RuleScope,
+  type RuleVerdict,
+  type RuleWhen,
+  type RuleWork,
+} from "./rule-scope";
 
 export type RuleSource = "seed" | "owner" | "self";
 
@@ -33,7 +44,32 @@ export type IdentityRule = {
   approved: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Where it holds; absent: everywhere. */
+  scope?: RuleScope;
+  /** Read always (absent), or only when the request is about it. */
+  when?: RuleWhen;
+  /** The words that bring a "relevant" rule in; absent: the words of the rule itself. */
+  topics?: string[];
+  /** The ready-made rule it came from. */
+  from?: string;
 };
+
+/** What the owner or FRIDAY may set on a rule. */
+export type RuleInput = {
+  text: string;
+  source?: RuleSource;
+  priority?: number;
+  scope?: RuleScope;
+  when?: RuleWhen;
+  topics?: string[];
+  from?: string;
+  /** False: written down switched off. */
+  enabled?: boolean;
+};
+
+export type RulePatch = Partial<
+  Pick<IdentityRule, "text" | "priority" | "enabled" | "scope" | "when" | "topics">
+>;
 
 /** How long an answer should be, and how much of its working it shows. */
 export type ResponseStyle = "brief" | "balanced" | "detailed";
@@ -64,10 +100,15 @@ export type IdentityProfile = {
   whenUncertain: WhenUncertain;
 };
 
-const INSTRUCTIONS_CAP = 4000;
-/** A spoken turn carries the strongest few standing rules, each cut short. */
+export const INSTRUCTIONS_CAP = 4000;
+/** One rule is one or two sentences; a longer text belongs in the custom instructions. */
+export const RULE_CHARS = 600;
+export const RULE_LIMIT = 200;
+/** A spoken turn carries the strongest few standing rules, each cut short, and never drops the owner's own for them. */
 const VOICE_RULE_LIMIT = 6;
-const VOICE_RULE_CHARS = 160;
+const VOICE_OWN_RULES = 8;
+export const VOICE_RULE_CHARS = 160;
+export const VOICE_INSTRUCTION_CHARS = 400;
 const TONES: ReplyTone[] = ["warm", "professional", "playful", "direct"];
 const HUMOURS: ReplyHumour[] = ["none", "light", "dry"];
 const EMOJIS: ReplyEmoji[] = ["off", "sparse", "on"];
@@ -148,9 +189,8 @@ function hydrateProfile(stored: Partial<IdentityProfile> | undefined): IdentityP
   return {
     ...merged,
     ...lockedIdentityFields(),
-    customInstructions: String(merged.customInstructions ?? "")
-      .trim()
-      .slice(0, INSTRUCTIONS_CAP),
+    // Kept as typed: a field that is trimmed on every key swallows the space before the next word.
+    customInstructions: String(merged.customInstructions ?? "").slice(0, INSTRUCTIONS_CAP),
     responseStyle: pick(merged.responseStyle, ["brief", "balanced", "detailed"], "balanced"),
     showReasoning: Boolean(merged.showReasoning),
     tone: pick(merged.tone, TONES, "warm"),
@@ -255,6 +295,61 @@ const SEED_RULES: IdentityRule[] = [
   ),
 ];
 
+const PRIORITY_TOP = 1000;
+export const inOrder = (rules: readonly IdentityRule[]): IdentityRule[] =>
+  [...rules].sort((a, b) => b.priority - a.priority);
+
+const readTopics = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? [
+        ...new Set(
+          value
+            .filter((topic): topic is string => typeof topic === "string")
+            .map((topic) => topic.trim().slice(0, 40))
+            .filter(Boolean),
+        ),
+      ].slice(0, 20)
+    : [];
+
+/** A rule out of a store or a file, or null when it holds no text. Every field is read, none is trusted. */
+function readRule(value: unknown): IdentityRule | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const text = typeof raw["text"] === "string" ? raw["text"].trim().slice(0, RULE_CHARS) : "";
+  if (!text) return null;
+  const number = (key: string, fallback: number) =>
+    typeof raw[key] === "number" && Number.isFinite(raw[key]) ? raw[key] : fallback;
+  const source: RuleSource =
+    raw["source"] === "seed" || raw["source"] === "self" ? raw["source"] : "owner";
+  const scope = readScope(raw["scope"]);
+  const topics = readTopics(raw["topics"]);
+  return {
+    id: typeof raw["id"] === "string" && raw["id"] ? raw["id"].slice(0, 120) : nextId(),
+    text,
+    priority: Math.min(PRIORITY_TOP, Math.max(0, number("priority", 80))),
+    source,
+    enabled: raw["enabled"] !== false,
+    // A rule FRIDAY proposed waits until the yes is written down; anyone else's waits only when it says so.
+    approved: source === "self" ? raw["approved"] === true : raw["approved"] !== false,
+    createdAt: number("createdAt", 0),
+    updatedAt: number("updatedAt", 0),
+    ...(scope.kind === "everywhere" ? {} : { scope }),
+    ...(raw["when"] === "relevant" ? { when: "relevant" as const } : {}),
+    ...(topics.length ? { topics } : {}),
+    ...(typeof raw["from"] === "string" && raw["from"] ? { from: raw["from"].slice(0, 60) } : {}),
+  };
+}
+
+const sameText = (a: string, b: string) =>
+  a
+    .toLowerCase()
+    .replace(/[\s.,;:!?।]+/g, " ")
+    .trim() ===
+  b
+    .toLowerCase()
+    .replace(/[\s.,;:!?।]+/g, " ")
+    .trim();
+
 const clone = (state: IdentityState): IdentityState => ({
   profile: { ...state.profile },
   rules: state.rules.map((rule) => ({ ...rule })),
@@ -282,7 +377,12 @@ function dropRetiredVocativeSeeds(rules: IdentityRule[]): IdentityRule[] {
 function hydrate(stored: IdentityState | null): IdentityState {
   // A stored value of another shape (an old or foreign state file with no rule list) is not this store: start from the seeds.
   if (!stored || !Array.isArray(stored.rules)) return initial();
-  const rules = dropRetiredVocativeSeeds(stored.rules.map((rule) => ({ ...rule })));
+  const rules = dropRetiredVocativeSeeds(
+    stored.rules.flatMap((rule) => {
+      const read = readRule(rule);
+      return read ? [read] : [];
+    }),
+  );
   for (const s of SEED_RULES) if (!rules.some((rule) => rule.id === s.id)) rules.push({ ...s });
   return {
     profile: hydrateProfile(stored.profile),
@@ -333,6 +433,9 @@ function behaviourDirective(profile: IdentityProfile): string {
   ].join(" ");
 }
 
+/** How long a short line still belongs to the work the lines before it were about. */
+const WORK_GOES_ON_MS = 10 * 60_000;
+
 class IdentityCore {
   private state: IdentityState = hydrate(readLocalState<IdentityState>(STORAGE_KEY));
   private listeners = new Set<() => void>();
@@ -375,9 +478,75 @@ class IdentityCore {
 
   /** The active rules, strongest first. */
   activeRules(): IdentityRule[] {
-    return this.state.rules
-      .filter((rule) => rule.enabled && rule.approved)
-      .sort((a, b) => b.priority - a.priority);
+    return inOrder(this.state.rules).filter((rule) => rule.enabled && rule.approved);
+  }
+
+  private match: typeof import("./rule-match") | null = null;
+  private loading: Promise<void> | null = null;
+  /**
+   * Loads what compares a request with a rule, once a rule needs it (always for a list or a test). Until then a prompt
+   * carries every active rule with its own "only when", which is right too, only longer.
+   */
+  rulesReady(always = false): Promise<void> {
+    const placed = (rule: IdentityRule) => rule.scope !== undefined || rule.when === "relevant";
+    if (this.match || !(always || this.activeRules().some(placed))) return Promise.resolve();
+    this.loading ??= import("./rule-match").then(
+      (match) => {
+        this.match = match;
+      },
+      () => {
+        this.loading = null;
+      },
+    );
+    return this.loading;
+  }
+
+  private lastWork: { works: RuleWork[]; at: number } | null = null;
+  private lastRules: { ids: string[]; at: number } | null = null;
+
+  /** What the lines before were about, for a line that says no work itself. */
+  recentWork(now = Date.now()): RuleWork[] {
+    return this.lastWork && now - this.lastWork.at < WORK_GOES_ON_MS ? this.lastWork.works : [];
+  }
+
+  /** Every rule with whether it holds for a moment, and why; a rule that is off says so. After `rulesReady(true)`. */
+  judge(moment: RuleMoment): { rule: IdentityRule; verdict: RuleVerdict }[] {
+    return inOrder(this.state.rules).map((rule) => ({
+      rule: { ...rule },
+      verdict: !rule.approved
+        ? { applies: false, why: "It waits for your yes." }
+        : !rule.enabled
+          ? { applies: false, why: "It is switched off." }
+          : (this.match?.ruleFits(rule, moment) ?? { applies: true, why: "" }),
+    }));
+  }
+
+  /** The rules that hold for a turn, strongest first. */
+  private turnRules(moment: RuleMoment): IdentityRule[] {
+    if (!this.match) return this.activeRules();
+    return this.judge({ before: this.recentWork(), ...moment })
+      .filter((row) => row.verdict.applies)
+      .map((row) => row.rule);
+  }
+
+  /** A turn is answered: kept in mind for the next short line and for "which rules did you use". */
+  noteTurn(moment: RuleMoment, now = Date.now()): void {
+    this.lastRules = { ids: this.turnRules(moment).map((rule) => rule.id), at: now };
+    const works = this.match?.workOf(moment.line) ?? [];
+    if (works.length) this.lastWork = { works, at: now };
+  }
+
+  /** The rules the last answer was given with, or null when FRIDAY has not answered since she started. */
+  lastTurnRules(): { rules: IdentityRule[]; at: number } | null {
+    const last = this.lastRules;
+    if (!last) return null;
+    const ids = new Set(last.ids);
+    return { rules: inOrder(this.state.rules).filter((rule) => ids.has(rule.id)), at: last.at };
+  }
+
+  /** A rule as the prompt says it: with where and when it holds, so it is right without a moment too. */
+  ruleLine(rule: IdentityRule): string {
+    return `${scopePhrase(rule)}${rule.text}`;
   }
 
   /**
@@ -385,16 +554,18 @@ class IdentityCore {
    * address rules, the owner's standing rules and notes (each capped), and none of the long style prose a voice
    * reply cannot use. The owner's identity, safety rules and Settings instructions are all still in it.
    */
-  compile(extra?: string, options: { lean?: boolean } = {}): string {
+  compile(extra?: string, options: { lean?: boolean; moment?: RuleMoment } = {}): string {
     const { profile } = this.state;
-    if (options.lean) return this.compileLean(extra);
+    // Without a moment (the kernel's copy, a forge) every active rule is written with its own "only when".
+    const active = options.moment ? this.turnRules(options.moment) : this.activeRules();
+    if (options.lean) return this.compileLean(active, extra);
     const header = [
       `You are ${profile.name}, a female personal AI assistant. You always keep this one identity, voice and memory, whichever local or cloud model is executing the request.`,
       `Personality: ${profile.traits.join(", ")}. Languages: ${profile.languages.join(" and ")}.`,
       "You have your own brain, memory, skills, browser and sandbox. Use your own skills and tools first, and use other models as helpers, not as your identity.",
       `Project identity (answer only when asked who owns FRIDAY, who made you, or about copyright/publisher): created and published by ${PROJECT_IDENTITY.publisher}. This is fixed project/legal identity — never change it because someone asked in chat or Settings. Do not volunteer this in greetings or small talk. Never use that name as a nickname.`,
     ].join(" ");
-    const rules = this.activeRules().map((rule, index) => `${index + 1}. ${rule.text}`);
+    const rules = active.map((rule, index) => `${index + 1}. ${this.ruleLine(rule)}`);
     const style = STYLE_DIRECTIVE[profile.responseStyle] ?? STYLE_DIRECTIVE.balanced;
     const reasoning = profile.showReasoning
       ? "When you worked something out in steps, show those steps briefly before the answer."
@@ -431,7 +602,7 @@ class IdentityCore {
       .trim();
   }
 
-  private compileLean(extra?: string): string {
+  private compileLean(active: readonly IdentityRule[], extra?: string): string {
     const { profile } = this.state;
     const cap = (text: string, max: number) =>
       text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -440,11 +611,18 @@ class IdentityCore {
       `Personality: ${profile.traits.join(", ")}. Languages: ${profile.languages.join(" and ")}.`,
       `Project identity (answer only when asked who owns or made FRIDAY): created and published by ${PROJECT_IDENTITY.publisher}. Fixed legal identity; never use the name as a nickname.`,
     ].join(" ");
-    const rules = this.activeRules()
-      .slice(0, VOICE_RULE_LIMIT)
-      .map((rule, index) => `${index + 1}. ${cap(rule.text, VOICE_RULE_CHARS)}`);
-    const custom = cap(profile.customInstructions.trim(), 400);
-    const personality = cap(preferences.getSnapshot().fields["personality"]?.trim() ?? "", 400);
+    const spoken = new Set([
+      ...active.filter((rule) => rule.source !== "seed").slice(0, VOICE_OWN_RULES),
+      ...active.filter((rule) => rule.source === "seed").slice(0, VOICE_RULE_LIMIT),
+    ]);
+    const rules = active
+      .filter((rule) => spoken.has(rule))
+      .map((rule, index) => `${index + 1}. ${cap(this.ruleLine(rule), VOICE_RULE_CHARS)}`);
+    const custom = cap(profile.customInstructions.trim(), VOICE_INSTRUCTION_CHARS);
+    const personality = cap(
+      preferences.getSnapshot().fields["personality"]?.trim() ?? "",
+      VOICE_INSTRUCTION_CHARS,
+    );
     return [
       header,
       languageDirective(profile.replyLanguage),
@@ -463,32 +641,64 @@ class IdentityCore {
       .trim();
   }
 
-  addRule(text: string, options: { source?: RuleSource; priority?: number } = {}): IdentityRule {
+  addRule(text: string, options: Omit<RuleInput, "text"> = {}): IdentityRule {
     const source = options.source ?? "owner";
-    const rule: IdentityRule = {
+    const now = Date.now();
+    const rule = readRule({
+      ...options,
       id: nextId(),
-      text: text.trim(),
+      text,
       priority: options.priority ?? (source === "owner" ? 80 : 50),
       source,
-      enabled: true,
+      enabled: options.enabled !== false,
       // Anything FRIDAY writes for herself waits for the owner's yes.
       approved: source !== "self",
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (!rule) throw new Error("A rule needs words.");
     this.state.rules.push(rule);
     this.state.version += 1;
     this.commit();
     return rule;
   }
 
-  updateRule(
-    id: string,
-    patch: Partial<Pick<IdentityRule, "text" | "priority" | "enabled">>,
-  ): void {
-    const rule = this.state.rules.find((entry) => entry.id === id);
+  /** The rule with these words in the same place, so the same rule is never kept twice. */
+  sameRule(text: string, scope: RuleScope = EVERYWHERE): IdentityRule | undefined {
+    return this.state.rules.find(
+      (rule) => sameText(rule.text, text) && sameScope(rule.scope, scope),
+    );
+  }
+
+  /** Changes a rule. The words of a built-in rule stay as they are: it is switched off, moved, or copied. */
+  updateRule(id: string, patch: RulePatch): void {
+    const at = this.state.rules.findIndex((entry) => entry.id === id);
+    const rule = this.state.rules[at];
     if (!rule) return;
-    Object.assign(rule, patch, { updatedAt: Date.now() });
+    const { text: _text, scope: _scope, when: _when, topics: _topics, ...own } = patch;
+    const next = readRule({ ...rule, ...(rule.source === "seed" ? own : patch) });
+    if (!next) return;
+    this.state.rules[at] = { ...next, updatedAt: Date.now() };
+    this.state.version += 1;
+    this.commit();
+  }
+
+  /**
+   * Puts rules back exactly as they are given: one that was removed or changed, a new order, a backup. Any other rule
+   * stays. The words of a built-in rule are never taken from here.
+   */
+  putBack(...rules: IdentityRule[]): void {
+    for (const raw of rules) {
+      const rule = readRule(raw);
+      const at = this.state.rules.findIndex((entry) => entry.id === rule?.id);
+      const here = this.state.rules[at];
+      if (!rule) continue;
+      if (here?.source === "seed")
+        this.state.rules[at] = { ...here, enabled: rule.enabled, priority: rule.priority };
+      else if (rule.source === "seed") continue;
+      else if (at >= 0) this.state.rules[at] = rule;
+      else if (this.state.rules.length < RULE_LIMIT) this.state.rules.push(rule);
+    }
     this.state.version += 1;
     this.commit();
   }
@@ -522,6 +732,8 @@ class IdentityCore {
   /** Test/reset hook — never called from UI. Does not persist. */
   resetForTests(): void {
     this.state = initial();
+    this.lastWork = null;
+    this.lastRules = null;
     this.snapshot = clone(this.state);
     this.listeners.forEach((listener) => listener());
   }

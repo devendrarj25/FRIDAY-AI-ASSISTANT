@@ -14,6 +14,7 @@ const require_ = createRequire(import.meta.url);
 const ladder = require_("../../electron/search-ladder.cjs");
 const browser = require_("../../electron/browser.cjs");
 const engines = require_("../../electron/sandbox-engines.cjs");
+const fridayPaths = require_("../../electron/friday-paths.cjs");
 const router = require_("../../electron/model-router.cjs");
 const proto = require_("../../electron/mcp-protocol.cjs");
 const catalog = require_("../../electron/mcp-catalog.cjs");
@@ -155,12 +156,9 @@ function plantInterpreter(root: string, platform: string, runnable: boolean, rel
 }
 
 describe("bundled sandbox runtime", () => {
-  const previous = process.env["FRIDAY_RUNTIME"];
-
   afterEach(() => {
     engines.clearProbedEngine("venv");
-    if (previous === undefined) delete process.env["FRIDAY_RUNTIME"];
-    else process.env["FRIDAY_RUNTIME"] = previous;
+    fridayPaths.setRoot(null);
   });
 
   it("keeps the Windows embeddable layout and the POSIX layout apart", () => {
@@ -201,11 +199,13 @@ describe("bundled sandbox runtime", () => {
   });
 
   it("probes the bundled Python before a system installer", async () => {
+    // The runtime folder of the FRIDAY folder that is chosen, as in the app: no variable has to be set for it.
     const root = makeTemp("friday-runtime-");
     try {
-      const file = plantInterpreter(root, process.platform, true);
-      expect(engines.bundledInterpreter("venv", root)).toBe(file);
-      process.env["FRIDAY_RUNTIME"] = root;
+      const file = plantInterpreter(path.join(root, "runtime"), process.platform, true);
+      expect(engines.bundledInterpreter("venv")).toBeNull();
+      fridayPaths.setRoot(root);
+      expect(engines.bundledInterpreter("venv")).toBe(file);
       const direct = spawnSync(file, ["--version"], { encoding: "utf8" });
       expect(direct.status).toBe(0);
       const token = `${direct.stdout || ""}\n${direct.stderr || ""}`.match(/(\d+\.\d+\.\d+)/)?.[1];

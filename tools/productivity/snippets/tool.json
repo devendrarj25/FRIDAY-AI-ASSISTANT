@@ -1,10 +1,10 @@
 {
   "schema": 2,
   "name": "Snippets & Quick Links",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "productivity",
-  "summary": "Saved texts with fields and dates to fill, copied to the clipboard, and saved links or folders with a search slot.",
-  "description": "Your library of texts you type again and again, with {date}, {time}, {clipboard}, {uuid}, {field:name} and {calculator:2*3} filled in when you use one, and quick links such as a shop search with a {query} slot or a folder. Imports a Raycast export or an espanso file (shell and script parts are left out) and exports everything as JSON. What a snippet says is shown to you only. A text that looks like a password is refused: that belongs in the Secrets Vault. FRIDAY does not watch your keyboard.",
+  "summary": "Saved prompts for FRIDAY and saved texts with fields and dates to fill, and quick links with a search slot.",
+  "description": "Your library of prompts (FRIDAY comes with a set of them) and of texts you type again and again, with {date}, {time}, {clipboard}, {uuid}, {field:name} and {calculator:2*3} filled in when you use one, and quick links such as a shop search with a {query} slot or a folder. Imports a Raycast export or an espanso file (shell and script parts are left out) and exports everything as JSON. What a snippet says is shown to you only. A text that looks like a password is refused: that belongs in the Secrets Vault. FRIDAY does not watch your keyboard.",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["fs.write"],
@@ -18,7 +18,9 @@
     "quick link",
     "shortcut link",
     "boilerplate",
-    "स्निपेट"
+    "स्निपेट",
+    "prompt library",
+    "saved prompts"
   ],
   "inputs": [
     "tag",
@@ -34,7 +36,10 @@
     "kind",
     "url",
     "path",
-    "out"
+    "out",
+    "category",
+    "about",
+    "material"
   ],
   "approvalPrompt": "FRIDAY wants to use the Snippets & Quick Links toolkit. Allow this?",
   "actions": {
@@ -43,7 +48,7 @@
       "risk": "safe",
       "default": "on",
       "sensitive": false,
-      "keywords": ["my snippets", "list snippets", "saved texts"],
+      "keywords": ["my snippets", "list snippets", "saved texts", "my prompts"],
       "kernelTool": null,
       "mirrors": [],
       "params": {
@@ -53,7 +58,7 @@
         "properties": {
           "tag": {
             "type": "string",
-            "description": "Only snippets with this tag.",
+            "description": "Only those with this tag, or prompts of this category.",
             "maxLength": 40
           },
           "limit": {
@@ -61,6 +66,11 @@
             "description": "Most rows.",
             "minimum": 1,
             "maximum": 500
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["prompt", "text"],
+            "description": "“prompt” lists the prompts, those that come with FRIDAY too."
           }
         }
       },
@@ -71,7 +81,8 @@
         "list my saved snippets",
         "mere snippets dikhao",
         "saved snippets ki list dikhao",
-        "मेरे स्निपेट दिखाओ"
+        "मेरे स्निपेट दिखाओ",
+        "show my saved prompts"
       ]
     },
     "find": {
@@ -97,6 +108,11 @@
             "description": "Most rows.",
             "minimum": 1,
             "maximum": 50
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["prompt", "text"],
+            "description": "“prompt” looks in the prompts, those that come with FRIDAY too."
           }
         }
       },
@@ -128,7 +144,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The snippet: its name, keyword or id.",
+            "description": "The snippet or prompt: its name, keyword or id.",
             "maxLength": 120
           },
           "fields": {
@@ -175,7 +191,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The snippet: its name, keyword or id.",
+            "description": "The snippet or prompt: its name, keyword or id.",
             "maxLength": 120
           },
           "fields": {
@@ -242,6 +258,26 @@
           "overwrite": {
             "type": "boolean",
             "description": "Replace one that has the same name."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["prompt", "text"],
+            "description": "“prompt” for a request to FRIDAY; a text is only copied."
+          },
+          "category": {
+            "type": "string",
+            "description": "For a prompt: messages, business, money, site, study, developer, creator, daily, pc or thinking.",
+            "maxLength": 40
+          },
+          "about": {
+            "type": "string",
+            "description": "For a prompt: one line that says what it gives.",
+            "maxLength": 200
+          },
+          "material": {
+            "type": "string",
+            "enum": ["text", "maybe", "none"],
+            "description": "For a prompt: whether it works on a text or a file."
           }
         }
       },

@@ -32,10 +32,9 @@ import {
   type ReactNode,
 } from "react";
 import { BootScreen } from "@/components/friday/BootScreen";
-import { PermissionsFirstRun } from "@/components/friday/PermissionsPanel";
 import { TitleStrip } from "@/components/friday/TitleStrip";
 import { useDesktopRuntime, useWorkspaceRootState, whenBootDone } from "@/lib/friday/desktop";
-import { useNavThumb } from "@/components/friday/nav-thumb";
+import { useNavThumb, useRevealOpenRow } from "@/components/friday/nav-thumb";
 import { LiveBadge, OfflineBanner } from "@/components/friday/PageStates";
 import { WorkspaceSetup } from "@/components/friday/WorkspaceSetup";
 import { installInteractionPause } from "@/lib/friday/interaction-pause";
@@ -59,6 +58,8 @@ import { usePreferences } from "@/lib/friday/use-preferences";
 import { preferences } from "@/lib/friday/preferences";
 import { useLifeDialog } from "@/components/friday/use-life-dialog";
 import { applyLandingOnce } from "@/lib/friday/landing-once";
+import { CommandPaletteLazy } from "@/components/friday/CommandPaletteLazy";
+import { OwnerQuestionHost } from "@/components/friday/OwnerQuestionHost";
 import { WiringVisualizerLazy } from "@/components/friday/WiringVisualizerLazy";
 import { SessionLock } from "@/components/friday/settings/SessionLock";
 import { cn } from "@/lib/utils";
@@ -102,6 +103,8 @@ type AppShellProps = {
   live?: ComponentProps<typeof LiveBadge>;
   /** Main window mode: no scrolling, children own the full height. */
   fill?: boolean;
+  /** False on a page that draws the "Import into …" strip itself, where it adds things. */
+  importStrip?: boolean;
   children: ReactNode;
 };
 
@@ -111,7 +114,15 @@ function pageNav(pathname: string) {
   return ALL_ITEMS.find((item) => item.to === pathname) ?? null;
 }
 
-function AppShellPage({ title, subtitle, actions, live, fill = false, children }: AppShellProps) {
+function AppShellPage({
+  title,
+  subtitle,
+  actions,
+  live,
+  fill = false,
+  importStrip = true,
+  children,
+}: AppShellProps) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const nav = pageNav(pathname);
   return (
@@ -166,7 +177,7 @@ function AppShellPage({ title, subtitle, actions, live, fill = false, children }
           </div>
         </div>
       ) : null}
-      {importTargetLabel(pathname) ? (
+      {importStrip && importTargetLabel(pathname) ? (
         <Suspense fallback={null}>
           <ImportBar target={importTargetLabel(pathname)!} className="mb-3 shrink-0" />
         </Suspense>
@@ -243,6 +254,9 @@ function HeaderChip({
 const CharacterLinkHost = lazy(() => import("@/components/friday/CharacterLinkHost"));
 const TrayCommandHost = lazy(() => import("@/components/friday/TrayCommandHost"));
 const BackgroundStartupNote = lazy(() => import("@/components/friday/BackgroundStartupNote"));
+const PermissionsFirstRun = lazy(() =>
+  import("@/components/friday/PermissionsPanel").then((m) => ({ default: m.PermissionsFirstRun })),
+);
 
 /** Pause between two after-boot children, so their chunks and first renders do not land in one frame. */
 const AFTER_BOOT_STEP_MS = 200;
@@ -317,6 +331,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
   useEffect(() => startSystemPressure(), []);
   // First run: FRIDAY cannot work before it has a primary folder to scan.
   const workspaceRoot = useWorkspaceRootState();
+  useRevealOpenRow(navRef, [collapsed, workspaceRoot]);
   // The sidebar mounts once the workspace is chosen, so that is a re-place trigger too.
   const navThumbRef = useNavThumb(navRef, [pathname, collapsed, workspaceRoot]);
   // One version for the whole app (package.json → installed EXE version).
@@ -582,6 +597,8 @@ function AppShellChrome({ children }: { children: ReactNode }) {
           </div>
         </div>
         <WiringVisualizerLazy />
+        <CommandPaletteLazy onLife={askLife} />
+        <OwnerQuestionHost />
         <SessionLock />
         <Dialog
           open={lifeMode !== null}

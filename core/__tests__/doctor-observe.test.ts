@@ -40,6 +40,7 @@ const SAMPLE: DoctorCheck[] = [
     group: "Runtime",
     status: "Warning",
     detail: "hmm",
+    fix: "turn it on",
     repairKind: "needs-owner",
   },
   {
@@ -125,6 +126,9 @@ describe("filterChecks", () => {
     expect(filterChecks(SAMPLE, { filter: "healthy" }).map((c) => c.id)).toEqual(["c"]);
     expect(filterChecks(SAMPLE, { filter: "fixable" }).map((c) => c.id)).toEqual(["a"]);
     expect(filterChecks(SAMPLE, { filter: "owner" }).map((c) => c.id)).toEqual(["b"]);
+    // A note with nothing to do about it is not the owner's work.
+    const note = { ...SAMPLE[1]!, id: "n", fix: null };
+    expect(filterChecks([...SAMPLE, note], { filter: "owner" }).map((c) => c.id)).toEqual(["b"]);
     expect(filterChecks(SAMPLE, { filter: "all", query: "warn" }).map((c) => c.id)).toEqual(["b"]);
   });
 });

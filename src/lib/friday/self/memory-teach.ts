@@ -25,13 +25,6 @@ export function kindForLayer(layer: MemoryLayer): MemoryKind {
   return "working";
 }
 
-export function tierToLayer(tier: MemoryTier, kind?: MemoryKind): MemoryLayer {
-  if (tier === "permanent") return "long-term";
-  if (kind === "project") return "project";
-  if (tier === "semantic") return "knowledge";
-  return "conversation";
-}
-
 /** Durable six-tier write from the Memory page Teach form. */
 export function teachDurable(layer: MemoryLayer, title: string, text: string): MemoryItem {
   // The owner wrote this himself, so it is verified; admission still refuses a replay, a poisoned or empty row

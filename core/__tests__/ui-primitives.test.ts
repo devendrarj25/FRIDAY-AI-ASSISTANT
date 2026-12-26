@@ -170,14 +170,7 @@ describe("shadcn primitives carry the FRIDAY Glass hooks", () => {
     for (const file of ["input", "textarea", "select"]) {
       expect(read(`src/components/ui/${file}.tsx`)).toContain("friday-field");
     }
-    for (const file of [
-      "dropdown-menu",
-      "context-menu",
-      "menubar",
-      "popover",
-      "hover-card",
-      "select",
-    ]) {
+    for (const file of ["dropdown-menu", "popover", "select"]) {
       expect(read(`src/components/ui/${file}.tsx`)).toContain("glass-menu glass-backdrop-blur");
     }
     for (const file of ["dialog", "alert-dialog", "sheet"]) {

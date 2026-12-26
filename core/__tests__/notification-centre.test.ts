@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { notifications } from "../../src/lib/friday/notifications";
 
 describe("FRIDAY notification centre", () => {
@@ -12,6 +12,41 @@ describe("FRIDAY notification centre", () => {
     const state = notifications.getSnapshot();
     expect(state.items).toHaveLength(1);
     expect(state.unread).toBe(1);
+  });
+
+  it("tells the plugins which part of FRIDAY spoke and what became of it, never what it said", () => {
+    const heard: unknown[][] = [];
+    vi.stubGlobal("window", {
+      friday: {
+        isDesktop: true,
+        dispatchPluginHooks: async (...call: unknown[]) => void heard.push(call),
+      },
+      addEventListener: () => undefined,
+      localStorage: { getItem: () => null, setItem: () => undefined },
+    });
+    try {
+      const push = (id: string, extra: object = {}) =>
+        notifications.push({
+          id,
+          level: "warn",
+          title: `Secret plan ${id}`,
+          source: "Tasks",
+          ...extra,
+        });
+      push("n1");
+      push("n2");
+      push("n3", { quiet: true });
+      notifications.markRead("n1");
+      notifications.dismiss("n1");
+      notifications.dismiss("n2");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const told = heard.map(([hook, row]) => [hook, (row as { outcome: string }).outcome]);
+    expect(told).toEqual(
+      ["shown", "shown", "opened", "dismissed"].map((outcome) => ["on-notice", outcome]),
+    );
+    expect(JSON.stringify(heard)).not.toContain("Secret plan");
   });
 
   it("never stacks the same unchanged condition twice", () => {

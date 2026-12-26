@@ -150,13 +150,13 @@ describe("the erase-all uninstall checks the folder it is about to delete", () =
     expect(refuse).toBeGreaterThan(-1);
     for (const later of [
       "close-friday.ps1",
-      'RMDir /r "$FridayUnRoot"',
+      'RMDir /r /REBOOTOK "$FridayUnRoot"',
       "remove-source-root-data.ps1",
       '"FRIDAY_SWEEP_ROOT"',
     ])
       expect(body.indexOf(later), later).toBeGreaterThan(refuse);
     // A cleared pointer is not deleted: the delete and the helper both sit behind a non-empty test.
-    const del = body.indexOf('RMDir /r "$FridayUnRoot"');
+    const del = body.indexOf('RMDir /r /REBOOTOK "$FridayUnRoot"');
     expect(body.lastIndexOf('${If} $FridayUnRoot != ""', del)).toBeGreaterThan(
       body.lastIndexOf('${If} $FridayUnMode == "delete"', del),
     );

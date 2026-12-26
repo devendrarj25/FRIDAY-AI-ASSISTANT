@@ -12,6 +12,13 @@ import { prefOn } from "./settings-runtime";
 export type NewFile = { folder: string; name: string; new: boolean };
 
 let pending: NewFile[] = [];
+const listeners = new Set<(files: readonly NewFile[]) => void>();
+
+/** Called with the files of a look that found new ones (a workflow may wait for one). */
+export function onNewFiles(listener: (files: readonly NewFile[]) => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
 
 export function takePendingFiles(): NewFile[] {
   const out = pending;
@@ -46,6 +53,7 @@ export async function scanFolders(): Promise<{ added: number; note: string }> {
     const out = await kernelApi.watch.scan();
     const fresh = out?.files ?? [];
     pending = [...pending, ...fresh].slice(-40);
+    if (fresh.length) for (const listener of listeners) listener(fresh);
     return {
       added: fresh.length,
       note: fresh.length ? `${fresh.length} new file(s)` : "nothing new",

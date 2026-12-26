@@ -22,7 +22,25 @@ describe("route table renders without a window", () => {
     expect(PAGES.length).toBeGreaterThan(25);
   });
 
-  for (const path of PAGES.filter((p) => p !== "/character")) {
+  // An older address is no page of its own: it leads on, with the part of the page it was.
+  it("leads /workflow-visual to the builder of the Workflows page", async () => {
+    const router = createRouter({
+      routeTree,
+      context: { queryClient: new QueryClient() },
+      history: createMemoryHistory({ initialEntries: ["/workflow-visual"] }),
+    });
+    // Without a window nothing navigates; the route itself says where it leads.
+    const { beforeLoad } = router.routesById["/workflow-visual"].options;
+    let leads: unknown;
+    try {
+      await beforeLoad?.({} as never);
+    } catch (thrown) {
+      leads = (thrown as { options?: unknown }).options;
+    }
+    expect(leads).toMatchObject({ to: "/workflows", search: { section: "builder" } });
+  });
+
+  for (const path of PAGES.filter((p) => !["/character", "/workflow-visual"].includes(p))) {
     it(`renders ${path}`, async () => {
       const router = createRouter({
         routeTree,

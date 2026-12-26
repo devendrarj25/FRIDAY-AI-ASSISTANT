@@ -48,7 +48,17 @@ describe("ownership contract", () => {
   });
 
   it("is the list every update path uses", () => {
-    expect(safety.PROTECTED).toEqual(OWNERSHIP.backedUp);
+    // The app's backup covers more than a rollback puts back whole: his chats (state), voice choices, words and tools too.
+    expect(safety.PROTECTED).toEqual(
+      expect.arrayContaining([
+        ...OWNERSHIP.backedUp,
+        "state",
+        "preferences",
+        "glossary",
+        "data",
+        "tools",
+      ]),
+    );
     for (const name of OWNERSHIP.backedUp)
       expect(OWNERSHIP.data.concat(OWNERSHIP.shared)).toContain(name);
     expect([...safety.MUST_PRESERVE].sort()).toEqual([...contract.NEVER_DELETED].sort());

@@ -89,7 +89,7 @@ describe("Windows executable branding", () => {
         productVersion: "1.1.4.7",
       });
       await brand.stampExecutable(file, {
-        icon: path.join(root, "installer", "build", "icon.ico"),
+        icon: path.join(root, "resources", "icons", "friday.ico"),
         fileVersion: "1.1.4.7",
         versionString,
       });
@@ -130,7 +130,7 @@ describe("Windows executable branding", () => {
       const file = path.join(dir, "FRIDAY.exe");
       await withManifest(file, MANIFEST);
       const options = {
-        icon: path.join(root, "installer", "build", "icon.ico"),
+        icon: path.join(root, "resources", "icons", "friday.ico"),
         fileVersion: "1.0.0.0",
         versionString: IDENTITY.windowsResourceStamp({
           productName: IDENTITY.TEST_PRODUCT,

@@ -11,6 +11,7 @@ import {
   translationPrompt,
   VoiceNotesStore,
 } from "../../src/lib/friday/voice-notes";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const memory = () => {
   const data = new Map<string, string>();
@@ -211,9 +212,7 @@ describe("notes in Auto mode", () => {
     expect(readFileSync("src/components/friday/AutoMode.tsx", "utf8")).toContain(
       "<VoiceNoteBanner />",
     );
-    expect(readFileSync("src/components/friday/settings/VoiceSettings.tsx", "utf8")).toContain(
-      "<VoiceNotesList />",
-    );
+    expect(voiceSettingsSource()).toContain("<VoiceNotesList />");
     expect(readFileSync("src/lib/friday/preferences.ts", "utf8")).toContain(
       "notesRetentionDays: 30",
     );

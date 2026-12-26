@@ -6,6 +6,8 @@ Every test injects the clock, the memory reading and the engine; nothing depends
 from __future__ import annotations
 
 import ctypes
+import io
+import sys
 import threading
 
 import hindi_ear
@@ -330,6 +332,18 @@ def test_the_watch_tick_unloads_under_the_lock_and_the_thread_stops(worker, cloc
         thread.join(timeout=2)
     assert not thread.is_alive()
     assert stt._unloads == 1
+
+
+def test_the_watch_ends_with_the_request_loop_that_started_it(worker, monkeypatch, capsys):
+    """Left behind, it would go on taking the cache lock beside whatever runs next in the same process."""
+    started: list[threading.Thread] = []
+    real = stt.start_idle_watch
+    monkeypatch.setattr(stt, "start_idle_watch", lambda **k: started.append(real(**k)))
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"id": 1, "op": "shutdown"}\n'))
+    assert stt.serve() == 0
+    assert len(started) == 1
+    started[0].join(timeout=30)
+    assert not started[0].is_alive()
 
 
 def test_one_failed_tick_does_not_end_the_idle_watch(worker, clock, monkeypatch):

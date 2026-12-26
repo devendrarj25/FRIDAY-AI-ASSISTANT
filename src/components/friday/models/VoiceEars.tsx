@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, FilterTabs, LoadingState } from "@/components/friday/ui";
+import { EmptyState, FilterTabs, HudPanel, LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
@@ -13,7 +13,6 @@ import {
   isVoiceFilter,
   type VoiceFilter,
 } from "@/lib/friday/models-voice";
-import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
 import { VoiceRowGroups, VoiceRowItem } from "./voice/VoiceRows";
@@ -35,7 +34,7 @@ export function VoiceEars() {
   const filterLabel = EAR_LANG_TABS.find((t) => t.key === filter)?.label ?? "Any";
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Ears (hear you)"
       hint={`${rows.length} ear${rows.length === 1 ? "" : "s"} listed for ${filterLabel}`}
     >
@@ -98,6 +97,6 @@ export function VoiceEars() {
           </Button>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

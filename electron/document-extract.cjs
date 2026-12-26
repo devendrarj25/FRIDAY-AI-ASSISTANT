@@ -17,8 +17,7 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 const { isMainThread, Worker, parentPort, workerData } = require("node:worker_threads");
 const { execFileSync } = require("node:child_process");
-const { resolveManagedPython } = require("./python.cjs");
-const fridayPaths = require("./friday-paths.cjs");
+const { helperPython } = require("./python.cjs");
 const csvTable = require("./csv-table.cjs");
 
 // The kernel folder ships next to app.asar (extraResources), not inside it; Python cannot read a script from an
@@ -34,17 +33,9 @@ const PDF_HELPER =
 const INVENT_REFUSAL = "I will not invent the missing words.";
 
 function pythonExecutable(workspaceRoot = undefined) {
-  const named = process.env.FRIDAY_PYTHON;
-  if (named && fs.existsSync(named)) return named;
-  const selected =
-    workspaceRoot !== undefined ? workspaceRoot : fridayPaths.hasRoot() ? fridayPaths.root() : null;
-  if (selected) {
-    const workspace = resolveManagedPython(selected);
-    if (workspace.exe) return workspace.exe;
-  }
-  const app = resolveManagedPython(path.join(__dirname, ".."));
-  if (app.exe) return app.exe;
-  return process.platform === "win32" ? "python" : "python3";
+  return (
+    helperPython({ root: workspaceRoot }) || (process.platform === "win32" ? "python" : "python3")
+  );
 }
 
 function refusePdf(detail) {

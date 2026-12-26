@@ -72,9 +72,26 @@ const rgBase = (opts) => [
 
 const anyCase = (glob) => new RegExp(globToRegExp(glob).source, "i");
 
+const isFile = (target) => {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+};
+/** Where a program is started for a target: a file is no working folder. */
+const cwdOf = (target) => (isFile(target) ? path.dirname(target) : target);
+
 /** Files the Node engine reads: not hidden, not in noise folders, text, at most 10 MB, glob-matched. */
 async function nodeFiles(dir, glob, onFile, hidden = hiddenFrom(null)) {
   const re = glob ? anyCase(glob) : null;
+  // One file was named: there is no folder to walk.
+  if (isFile(dir)) {
+    const bytes = fs.statSync(dir).size;
+    if (!hidden(dir) && bytes <= MAX_FILE_BYTES)
+      await onFile({ abs: dir, rel: path.basename(dir), name: path.basename(dir), bytes });
+    return { truncated: false };
+  }
   return walk(
     dir,
     async (entry) => {
@@ -111,7 +128,7 @@ async function grep(rt, dir, base, opts) {
       "--",
       dir,
     ];
-    const res = await rt.runBin("rg", args, { cwd: dir, timeoutMs: 60000 });
+    const res = await rt.runBin("rg", args, { cwd: cwdOf(dir), timeoutMs: 60000 });
     if (res && (res.code === 0 || res.code === 1)) {
       const parsed = parseRgJson(res.stdout, { base, maxHits, context, skip: hidden });
       return {
@@ -179,7 +196,7 @@ async function matchingFiles(rt, dir, opts, max = 5000) {
     const res = await rt.runBin(
       "rg",
       ["-l", ...rgBase(opts), "-e", String(opts.pattern), "--", dir],
-      { cwd: dir, timeoutMs: 60000 },
+      { cwd: cwdOf(dir), timeoutMs: 60000 },
     );
     if (res && (res.code === 0 || res.code === 1)) {
       const listed = parseLines(res.stdout, { max });
@@ -229,7 +246,7 @@ async function count(rt, dir, base, opts) {
         "--",
         dir,
       ],
-      { cwd: dir, timeoutMs: 60000 },
+      { cwd: cwdOf(dir), timeoutMs: 60000 },
     );
     if (res && (res.code === 0 || res.code === 1))
       return { engine: "ripgrep", ...parseRgCount(res.stdout, { base, skip: hidden }) };
@@ -285,7 +302,7 @@ async function findFiles(rt, dir, base, { glob, type, maxHits = 500 }) {
       named,
       dir,
     ];
-    const res = await rt.runBin("fd", args, { cwd: dir, timeoutMs: 60000 });
+    const res = await rt.runBin("fd", args, { cwd: cwdOf(dir), timeoutMs: 60000 });
     if (res && res.code === 0)
       return { engine: "fd", ...parseLines(res.stdout, { base, max: maxHits }) };
   }

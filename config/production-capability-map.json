@@ -141,7 +141,7 @@
     },
     "X": {
       "feature": "Updater",
-      "source": ["updater/index.ts", "electron/github-sync.cjs", "electron/github-release.cjs"],
+      "source": ["updater/cli.mjs", "electron/github-sync.cjs", "electron/github-release.cjs"],
       "entry": "updates:check / github:check"
     },
     "Y": {

@@ -5,11 +5,12 @@
  * The data is the live probe result from the desktop app. A fact that was not read says so; the
  * browser preview, which has no probes, says that instead of showing a decorative "healthy".
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import {
   ActionButton,
   EmptyState,
+  FilterTabs,
   HudPanel,
   LoadingState,
   StatusPill,
@@ -43,7 +44,15 @@ const LABEL: Record<AtlasStatus, string> = {
   unknown: "not inspected",
 };
 
+type Row = { group: string; status: AtlasStatus };
+
+/** What to look at in the atlas: everything, only what needs a look, or one group of facts. */
+const keeps = (row: Row, show: string) =>
+  show === "all" ||
+  (show === "look" ? row.status === "warn" || row.status === "bad" : row.group === show);
+
 export function SelfAtlasPanels() {
+  const [show, setShow] = useState("all");
   const view = useSelfAtlas();
   const { atlas, reliability, available, loading, error, refresh } = view;
   useSecondsTick(15);
@@ -84,7 +93,7 @@ export function SelfAtlasPanels() {
   );
 
   return (
-    <div className="grid gap-4 xl:grid-cols-2" data-self-atlas>
+    <div className="grid items-start gap-4 xl:grid-cols-2" data-self-atlas>
       <HudPanel
         title="Self Atlas"
         hint={atlas ? `read ${ageText(atlas.readAt)}` : "not read yet"}
@@ -103,8 +112,27 @@ export function SelfAtlasPanels() {
         ) : (
           <div className="grid gap-3">
             <p className="text-xs text-muted-foreground">{atlas.summary}</p>
+            <FilterTabs
+              wrap
+              label="Facts to show"
+              value={show}
+              onChange={setShow}
+              tabs={[
+                { key: "all", label: "All" },
+                { key: "look", label: "Needs a look" },
+                ...ATLAS_GROUP_ORDER.filter((group) =>
+                  atlas.facts.some((fact) => fact.group === group),
+                ).map((group) => ({ key: group, label: ATLAS_GROUP_TITLES[group] ?? group })),
+              ].map((tab) => ({
+                key: tab.key,
+                label: `${tab.label} (${atlas.facts.filter((fact) => keeps(fact, tab.key)).length})`,
+              }))}
+            />
+            {atlas.facts.some((fact) => keeps(fact, show)) ? null : (
+              <EmptyState title="Nothing in the atlas needs a look." />
+            )}
             {ATLAS_GROUP_ORDER.map((group) => {
-              const rows = atlas.facts.filter((fact) => fact.group === group);
+              const rows = atlas.facts.filter((fact) => fact.group === group && keeps(fact, show));
               if (!rows.length) return null;
               return (
                 <section key={group} aria-label={ATLAS_GROUP_TITLES[group]}>

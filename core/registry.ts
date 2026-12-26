@@ -25,21 +25,8 @@ import { synchronizationModule } from "./synchronization";
 import { eventBusModule } from "./event-bus";
 import { lifecycleModule } from "./lifecycle";
 
-// Capability + platform trees. Each barrel re-exports the FridayModule that
-// owns one folder; they are collected automatically so dropping a new folder
-// module into a tree never requires editing this file by hand.
-import * as agentsTree from "../agents";
-import * as skillsTree from "../skills";
-import * as toolsTree from "../tools";
-import * as modulesTree from "../modules";
-import * as pluginsTree from "../plugins";
-import * as workflowsTree from "../workflows";
-import * as modelsTree from "../models";
-import * as systemTree from "../system";
-import * as installerTree from "../installer";
-import * as updaterTree from "../updater";
-import * as builderTree from "../builder";
-import * as testingTree from "../testing";
+// The folders of the capability trees, one module each, from the one table of the contract.
+import { CAPABILITY_FOLDERS } from "./capability-folders";
 
 const isModule = (value: unknown): value is FridayModule =>
   typeof value === "object" &&
@@ -87,11 +74,13 @@ export function resolveComponentChoice<T>(
   );
 }
 
-/** Every FridayModule exported by a barrel, de-duplicated by module id. */
-export function collectModules(...barrels: Record<string, unknown>[]): FridayModule[] {
+/** The modules of the lists, once for each module id. */
+export function collectModules(
+  ...lists: (readonly unknown[] | Record<string, unknown>)[]
+): FridayModule[] {
   const found = new Map<string, FridayModule>();
-  for (const barrel of barrels) {
-    for (const value of Object.values(barrel)) {
+  for (const list of lists) {
+    for (const value of Object.values(list)) {
       if (!isModule(value)) continue;
       const current = found.get(value.id);
       if (!current) {
@@ -124,21 +113,8 @@ export function collectModules(...barrels: Record<string, unknown>[]): FridayMod
   return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** Auto-registered folder modules — discovery, probes, installer/updater/build. */
-export const TREE_MODULES: FridayModule[] = collectModules(
-  agentsTree,
-  skillsTree,
-  toolsTree,
-  modulesTree,
-  pluginsTree,
-  workflowsTree,
-  modelsTree,
-  systemTree,
-  installerTree,
-  updaterTree,
-  builderTree,
-  testingTree,
-);
+/** The folder modules, found by the contract. */
+export const TREE_MODULES: FridayModule[] = collectModules(CAPABILITY_FOLDERS);
 
 /** Ordered pipeline stages. Each entry is one architecture folder. */
 export const PIPELINE: FridayModule[] = [
@@ -154,7 +130,7 @@ export const PIPELINE: FridayModule[] = [
   providersModule,
   modelRouterModule,
   modelManagerModule,
-  // Capability discovery and platform probes boot after the brain stages and
+  // Capability discovery boots after the brain stages and
   // before orchestration, so the orchestrator sees a populated registry.
   ...TREE_MODULES,
   orchestrationModule,

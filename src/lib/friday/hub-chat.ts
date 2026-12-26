@@ -2,11 +2,11 @@
  * Friday Hub chat — same Core Brain pipeline as Import & Build (`brain.send`),
  * grounded in the selected repo's live workspace / diff / validate / history.
  * Never invents git output. Never checks whether FRIDAY herself is out of date.
- * Proposed file writes go through `governance.submit({ kind: "code-change" })`.
+ * Proposed file writes go through the approval gate (`submitGate({ kind: "code-change" })`).
  */
 
 import { brain } from "@/lib/friday/brain-engine";
-import { governance } from "@/lib/friday/self/governance";
+import { submitGate } from "@/lib/friday/self/submit-gate";
 import {
   devCommitFiles,
   devDiff,
@@ -154,7 +154,7 @@ async function applyPendingFix(): Promise<string> {
   if (!files.length) {
     return "There is no proposed file patch to apply. FRIDAY will not invent one. Edit in the Hub file panel, then commit with confirmation.";
   }
-  const item = await governance.submit({
+  const { waiting, item } = await submitGate({
     kind: "code-change",
     title: `Hub proposed edit — ${files.map((f) => f.file).join(", ")}`.slice(0, 120),
     rationale:
@@ -185,10 +185,13 @@ async function applyPendingFix(): Promise<string> {
     },
   });
   pendingFix = [];
-  if (item.stage === "waiting-approval") {
+  if (waiting) {
     return `Proposed ${files.length} file change(s) and waiting for your approval in Self-management. Nothing has been written yet.`;
   }
-  return `Governance ${item.stage}: ${item.error || files.map((f) => f.file).join(", ")}`;
+  const names = files.map((f) => f.file).join(", ");
+  return item.stage === "completed"
+    ? `Done: ${names} is written.`
+    : `Not written (${item.error || item.stage}): ${names}`;
 }
 
 /**

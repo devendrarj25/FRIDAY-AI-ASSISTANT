@@ -14,6 +14,8 @@ import re
 import time
 from pathlib import Path
 
+import paths
+
 RUN_ID = re.compile(r"^[\w.-]{1,64}$")
 MAX_BYTES = 2_000_000
 #: Fields a caller may attach. Anything else is dropped so content can never be logged by accident.
@@ -29,7 +31,7 @@ def valid_run_id(raw: object) -> str | None:
 
 
 def trace_file() -> Path:
-    base = os.environ.get("FRIDAY_RUN_TRACE_DIR") or str(Path(os.environ.get("FRIDAY_ROOT", ".")) / "logs")
+    base = os.environ.get("FRIDAY_RUN_TRACE_DIR") or str(paths.place("logs") if paths.known_root() else Path("logs"))
     return Path(base) / "run-trace.jsonl"
 
 

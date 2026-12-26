@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { trustItem } from "./helpers/capability-trust";
 
 const require_ = createRequire(import.meta.url);
 const here = import.meta.dirname;
@@ -149,6 +150,9 @@ describe("row status", () => {
     put(appRoot, "demo", "1.0.0");
     put(workspaceRoot, "demo", "1.5.0", { summary: "edited" });
     ship("1.0.0.0");
+    // A copy that came past FRIDAY stands beside the built-in, never in its place.
+    expect(row()).toMatchObject({ origin: "app", status: "builtin", version: "1.0.0" });
+    trustItem(workspaceRoot, ID);
     expect(row().status).toBe("overridden");
   });
 });
@@ -265,6 +269,7 @@ describe("the boot sync", () => {
     put(appRoot, "third", "1.0.0");
     put(workspaceRoot, "demo", "1.5.0", { summary: "edited" });
     put(workspaceRoot, "other", "1.0.0", { summary: "old merge" });
+    trustItem(workspaceRoot, ID);
     ship("1.0.0.0");
     const report = run();
     expect(report.counts).toEqual({ builtins: 3, overridden: 1, stale: 1 });
@@ -352,16 +357,25 @@ describe("provenance on installed packs", () => {
     expect(manifestOf(capabilities.installPack({ workspaceRoot }, pack)).provenance).toBe(
       "marketplace",
     );
-    expect(manifestOf(capabilities.installPack({ workspaceRoot }, pack, "skills")).provenance).toBe(
-      "import",
-    );
+    const other = { ...pack, id: "prov-demo-2" };
     expect(
-      manifestOf(capabilities.installPack({ workspaceRoot }, { ...pack, provenance: "forge" }))
-        .provenance,
+      manifestOf(capabilities.installPack({ workspaceRoot }, other, "skills")).provenance,
+    ).toBe("import");
+    expect(
+      manifestOf(
+        capabilities.installPack(
+          { workspaceRoot },
+          { ...pack, id: "prov-demo-3", provenance: "forge" },
+        ),
+      ).provenance,
     ).toBe("forge");
     expect(
-      manifestOf(capabilities.installPack({ workspaceRoot }, { ...pack, provenance: "robot" }))
-        .provenance,
+      manifestOf(
+        capabilities.installPack(
+          { workspaceRoot },
+          { ...pack, id: "prov-demo-4", provenance: "robot" },
+        ),
+      ).provenance,
     ).toBe("marketplace");
   });
 

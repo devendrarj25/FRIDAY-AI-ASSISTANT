@@ -17,10 +17,10 @@ import { describeUserMood } from "./comfort";
 import { describeIntentMemory } from "./intent-memory";
 import { describeFridayBehaviour, identity } from "./identity";
 import { describeDisks } from "./pc-awareness";
-import { describeFromDocs, describeSelfModel, whereIs } from "./self-model";
 import { describeSelfReport, inspectSelfComplete, proposeSourceFix } from "./self-diagnosis";
 import { governance } from "../self/governance";
 import { coveringTests, parseReadRootAsk, readRootAction } from "../self/own-work";
+import { folderTopic, type FolderTopic } from "./folder-questions";
 import { searchSource } from "../self/maintenance-bridge";
 
 export type SelfTopic =
@@ -42,7 +42,8 @@ export type SelfTopic =
   | "unverified"
   | "where-is"
   | "how-works"
-  | "read-root";
+  | "read-root"
+  | FolderTopic;
 
 export type SelfAnswer = { text: string } | { resolve: () => Promise<string> };
 
@@ -57,7 +58,7 @@ const RULES: [SelfTopic, RegExp][] = [
   ],
   [
     "atlas",
-    /\b(kaun\s*si|kis|which)\s+(exe|version|build)\b|\b(tumhara|tumhari|aapka|aapki|friday\s+ka|friday\s+ki|your|friday'?s)\s+(version|build|exe|root|folder|install|installation|database|logs?|backups?|config)\b|\bwhat version (are you|is this)\b/i,
+    /\b(kaun\s*si|kis|which)\s+(exe|version|build)\b|\b(tumhara|tumhari|aapka|aapki|friday\s+ka|friday\s+ki|your|friday'?s)\s+(version|build|exe|root|folder|install|installation|database|logs?|backups?|config)\b|\bwhat version (are you|is this)\b|^\s*(?:friday\s+)?(?:ka\s+|ki\s+)?(?:kaun\s*s[aei]|kya|which)\s+version\s+(?:hai|chal\s+rah[ai]\s+hai|use\s+ho\s+rah[ai]\s+hai)\b|(?:तुम्हारा|आपका)\s*(?:फ़ोल्डर|फोल्डर)\s*(?:कहाँ|कहां|किधर)/iu,
   ],
   [
     "disk",
@@ -110,7 +111,7 @@ const MODEL_RULES: [SelfTopic, RegExp][] = [
   [
     "root-map",
     new RegExp(
-      String.raw`\b(?:folder|directory)\s+(?:map|structure|layout)\b|\bproject\s+(?:structure|layout)\b|\bwhat(?:'s| is) in ${SELF_ANCHOR}\s+(?:root|folders?|directories)\b|\b${SELF_ANCHOR}\s+folders?\s+(?:kaun|kya|list|map)\b`,
+      String.raw`\b(?:folder|directory)\s+(?:map|structure|layout)\b|\bproject\s+(?:structure|layout)\b|\bwhat(?:'s| is) in ${SELF_ANCHOR}\s+(?:root|folders?|directories)\b|\b${SELF_ANCHOR}\s+folders?\s+(?:me\s+|mein\s+)?(?:kaun|kya|list|map)\b|(?:तुम्हारे|आपके)\s*(?:फ़ोल्डर|फोल्डर)\s*में\s*क्या`,
       "iu",
     ),
   ],
@@ -153,6 +154,15 @@ export const SELF_MODEL_TOPICS: ReadonlySet<SelfTopic> = new Set<SelfTopic>([
   "unverified",
   "where-is",
   "how-works",
+  "folder-health",
+  "whose-is",
+  "what-i-added",
+  "update-changes",
+  "folder-tidy",
+  "folder-undo",
+  "folder-repair",
+  "where-mine",
+  "where-to-put",
 ]);
 
 const SELF_QUESTION_MAX = 300;
@@ -165,6 +175,9 @@ export function selfTopic(text: string): SelfTopic | null {
   if (value.length > SELF_MODEL_QUESTION_MAX) return null;
   // "let me read the folder D:\Notes": a request for read access, answered by filing one governance item.
   if (parseReadRootAsk(value)) return "read-root";
+  // Whose a file is, what is missing, what an update changed: before "your folder" is read as a question about the version.
+  const folder = value.length <= SELF_QUESTION_MAX ? folderTopic(value) : null;
+  if (folder) return folder;
   // The new, narrower topics go first so the older broad patterns ("your folder", "your version") do not take their questions.
   for (const [topic, pattern] of MODEL_RULES) if (pattern.test(value)) return topic;
   if (value.length > SELF_QUESTION_MAX) return null;
@@ -281,8 +294,11 @@ async function fixSelf(text: string): Promise<string> {
   return lines.join("\n\n");
 }
 
+/** The picture of herself is large; it loads with the first question that needs it. */
+const selfModel = () => import("./self-model");
+
 async function describeWhere(text: string): Promise<string> {
-  const rows = await whereIs(text);
+  const rows = await (await selfModel()).whereIs(text);
   if (!rows.length) {
     return pick(
       text,
@@ -292,6 +308,20 @@ async function describeWhere(text: string): Promise<string> {
   }
   return ["Found in my own project (read-only):", ...rows.map((row) => `• ${row}`)].join("\n");
 }
+
+type FolderAnswers = typeof import("../folder-health");
+const FOLDER_ANSWERS: Record<FolderTopic, (from: FolderAnswers, text: string) => Promise<string>> =
+  {
+    "folder-health": (from, text) => from.describeFolderHealth(text),
+    "whose-is": (from, text) => from.describeWhose(text),
+    "what-i-added": (from, text) => from.describeAdded(text),
+    "update-changes": (from, text) => from.describeUpdateChanges(text),
+    "folder-tidy": (from, text) => from.describeTidy(text),
+    "folder-undo": (from, text) => from.undoTidying(text),
+    "folder-repair": (from, text) => from.describeRepair(text),
+    "where-mine": (from, text) => from.describeWhereMine(text),
+    "where-to-put": (from, text) => from.describeWhereToPut(text),
+  };
 
 /** The answer for a topic: plain text, or one live read that resolves to text. */
 export function answerSelf(topic: SelfTopic, text: string): SelfAnswer {
@@ -321,18 +351,25 @@ export function answerSelf(topic: SelfTopic, text: string): SelfAnswer {
     case "about":
       return { text: describeAbout(text) };
     case "components":
-      return { resolve: () => describeSelfModel("components capabilities") };
+      return {
+        resolve: async () => (await selfModel()).describeSelfModel("components capabilities"),
+      };
     case "root-map":
-      return { resolve: () => describeSelfModel("folders structure") };
+      return { resolve: async () => (await selfModel()).describeSelfModel("folders structure") };
     case "last-actions":
-      return { resolve: () => describeSelfModel("last actions") };
+      return { resolve: async () => (await selfModel()).describeSelfModel("last actions") };
     case "unverified":
-      return { resolve: () => describeFromDocs("unverified known gaps next priorities") };
+      return {
+        resolve: async () =>
+          (await selfModel()).describeFromDocs("unverified known gaps next priorities"),
+      };
     case "where-is":
       return { resolve: () => describeWhere(text) };
     case "how-works":
-      return { resolve: () => describeFromDocs(text) };
+      return { resolve: async () => (await selfModel()).describeFromDocs(text) };
     case "read-root":
       return { resolve: () => askReadRoot(text) };
+    default:
+      return { resolve: async () => FOLDER_ANSWERS[topic](await import("../folder-health"), text) };
   }
 }

@@ -5,8 +5,8 @@
   "category": "dev",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "text"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -24,7 +24,10 @@
     "spell out number",
     "ordinal",
     "text encoder",
-    "number words"
+    "number words",
+    "ko base64",
+    "बेस64",
+    "यूआरएल एनकोड"
   ],
   "parts": [
     {
@@ -40,5 +43,53 @@
       "name": "Number words"
     }
   ],
-  "description": "Encoders and numeral systems in both directions. It holds 3 tools and picks the right one from what you ask. Text encoder: URL escapes, HTML entities, Base64, hex and \\u escapes, both directions. Roman numerals: Whole numbers 1 to 3999 to Roman numerals and back. Number words: English words for a number, its ordinal, and words back to a number."
+  "description": "Encoders and numeral systems in both directions. It holds 3 tools and picks the right one from what you ask. Text encoder: URL escapes, HTML entities, Base64, hex and \\u escapes, both directions. Roman numerals: Whole numbers 1 to 3999 to Roman numerals and back. Number words: English words for a number, its ordinal, and words back to a number.",
+  "phrases": [
+    "base64 encode {text}",
+    "url encode {text}",
+    "write {n} as a roman numeral",
+    "{text} ko base64 karo",
+    "{text} ko url encode karo",
+    "{n} ko roman numeral me likho",
+    "{text} को बेस64 में बदलो",
+    "{text} को यूआरएल एनकोड करो",
+    "{n} को रोमन अंक में लिखो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["encode-text", "roman-numeral", "number-words"]
+      },
+      "text": {
+        "type": "string",
+        "description": "The text or the number to turn into the other form."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "base64 encode hello world"
+      },
+      "expect": {
+        "result": "aGVsbG8gd29ybGQ="
+      }
+    },
+    {
+      "input": {
+        "prompt": "2026 to roman"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

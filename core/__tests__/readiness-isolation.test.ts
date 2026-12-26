@@ -113,7 +113,9 @@ describe("readiness isolation", () => {
   it("warns when the folder is this checkout and ignores runtime data", () => {
     const checkout = paths.checkoutGuard(root);
     expect(checkout.checkout).toBe(true);
-    expect(checkout.message).toContain("not deleted");
+    // The folder he runs CMD in is the FRIDAY folder: never told to choose another one.
+    expect(checkout.message).toContain("not changed and not deleted");
+    expect(checkout.message).not.toMatch(/choose|[A-Z]:\\/i);
     const other = mkdtempSync(path.join(tmpdir(), "friday-plain-"));
     expect(paths.checkoutGuard(other).checkout).toBe(false);
     for (const name of fridayRoot.RUNTIME_FOLDERS) {
@@ -135,23 +137,12 @@ describe("readiness isolation", () => {
       cwd: root,
       stdio: "ignore",
     });
+    // What ships is never passed by.
     expect(() =>
-      execFileSync("git", ["check-ignore", "-q", "models/index.ts"], {
+      execFileSync("git", ["check-ignore", "-q", "config/kernel.yaml"], {
         cwd: root,
         stdio: "ignore",
       }),
     ).toThrow();
-  });
-
-  it("copies runtime data and leaves the source in place", async () => {
-    const from = mkdtempSync(path.join(tmpdir(), "friday-from-"));
-    const to = mkdtempSync(path.join(tmpdir(), "friday-to-"));
-    mkdirSync(path.join(from, "data"), { recursive: true });
-    writeFileSync(path.join(from, "data", "note.txt"), "keep");
-    const copied = await paths.copyVerified(path.join(from, "data"), path.join(to, "data"));
-    expect(copied.ok).toBe(true);
-    expect(copied.sourceCount).toBe(1);
-    expect(copied.targetCount).toBe(1);
-    expect(readFileSync(path.join(from, "data", "note.txt"), "utf8")).toBe("keep");
   });
 });

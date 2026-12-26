@@ -1,5 +1,6 @@
 /**
- * Registers one handler per provider. A new provider is a new file listed here.
+ * Registers one handler per provider. A new provider is a new file listed here, and the other
+ * places named in docs/FRIDAY_PROVIDERS_AND_SECRETS.md, section 2.
  */
 "use strict";
 

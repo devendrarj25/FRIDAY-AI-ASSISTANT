@@ -16,6 +16,7 @@ import {
   streamEarHint,
   streamWanted,
 } from "../../src/lib/friday/voice-engine/stream-session";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 
@@ -164,7 +165,7 @@ describe("the stream ear hint", () => {
 });
 
 describe("VoiceSettings shows it", () => {
-  const src = read("src/components/friday/settings/VoiceSettings.tsx");
+  const src = voiceSettingsSource();
 
   it("reads the status, feeds the verdict to the listening path and offers Retry", () => {
     expect(src).toContain(

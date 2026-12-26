@@ -10,7 +10,7 @@
  * continuous full-system scan and no background loop.
  */
 
-import { doctor, isProblem, isWarning, type DoctorCheck } from "../doctor-engine";
+import { doctor, isProblem, isProblemCheck, isWarning, type DoctorCheck } from "../doctor-engine";
 import { autonomousCore } from "./autonomous-core";
 import { isDesktopApp } from "../desktop";
 import { learning } from "./learning-engine";
@@ -323,9 +323,19 @@ class SelfManager {
 
   /** Turn a real impact verdict into a proposal the user can act on. */
   private trackImpact(entry: ImpactEntry, emit: boolean) {
-    this.state.impacts = [entry, ...this.state.impacts.filter((i) => i.id !== entry.id)].slice(
-      0,
-      30,
+    // The same files changed again: the new look covers the older one, so it is not proposed twice.
+    const now = new Set(entry.files.map((file) => file.path));
+    const covered = new Set(
+      this.state.impacts
+        .filter((older) => older.id !== entry.id && older.files.every((file) => now.has(file.path)))
+        .map((older) => older.id),
+    );
+    this.state.impacts = [
+      entry,
+      ...this.state.impacts.filter((i) => i.id !== entry.id && !covered.has(i.id)),
+    ].slice(0, 30);
+    this.state.proposals = this.state.proposals.filter(
+      (p) => p.state !== "open" || !covered.has(p.id.replace(/^maintenance:/, "")),
     );
     const id = `maintenance:${entry.id}`;
     if (!this.state.proposals.some((p) => p.id === id)) {
@@ -364,7 +374,7 @@ class SelfManager {
     const failed = recent.filter((t) => t.status === "failed" || t.status === "timeout");
     const mem = memory.getSnapshot();
     const doc = doctor.getSnapshot();
-    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblem(c.status));
+    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblemCheck(c));
     const warnings = (doc.checks ?? []).filter((c: DoctorCheck) => isWarning(c.status));
 
     const signals: HealthSignal[] = [
@@ -440,7 +450,7 @@ class SelfManager {
         id: `repair:${check.id}`,
         kind: "repair",
         title: `Repair ${check.label}`,
-        rationale: check.detail || `${check.label} reported ${check.status}.`,
+        rationale: check.cause || check.detail || `${check.label} reported ${check.status}.`,
         risk: check.fix ? "safe" : "review",
         evidence: `doctor/${check.id} → ${check.status}`,
         state: "open",
@@ -650,7 +660,7 @@ class SelfManager {
   /** Runs every safe automated fix for the checks currently reported broken. */
   autoSafeFix() {
     const checks = (doctor.getSnapshot().checks ?? []).filter(
-      (c: DoctorCheck) => isProblem(c.status) && c.fixable,
+      (c: DoctorCheck) => isProblemCheck(c) && c.fixable,
     );
 
     checks.forEach((c: DoctorCheck) => this.repair(c, "auto-safe"));

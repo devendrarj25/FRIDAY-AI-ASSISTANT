@@ -98,6 +98,44 @@ describe("syncing after an update", () => {
     expect(stamp.failed.error).toContain("broken");
   });
 
+  it("an environment that took the place of the recorded one is looked at again; a moved folder is not", async () => {
+    write("fastapi>=1\n");
+    const env = path.join(root, "runtime", ".venv");
+    const plant = () => {
+      fs.mkdirSync(path.join(env, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(env, "pyvenv.cfg"), "home = /x\n");
+    };
+    plant();
+    const own = { exe: path.join(env, "bin", "python"), prefix: [] };
+    await deps.syncKernelDeps({ root, file, python: own, run: ok([]) });
+    const stamp = fs.readFileSync(path.join(root, deps.STAMP), "utf8");
+    expect(JSON.parse(stamp)).toMatchObject({ env: "runtime/.venv" });
+    expect(stamp).not.toContain(root);
+    expect(deps.status({ root, file }).reason).toBe("current");
+    const moved = `${root} नया`;
+    fs.renameSync(root, moved);
+    expect(deps.status({ root: moved, file: path.join(moved, path.relative(root, file)) })).toEqual(
+      expect.objectContaining({ reason: "current" }),
+    );
+    fs.renameSync(moved, root);
+    fs.rmSync(env, { recursive: true });
+    plant();
+    expect(deps.status({ root, file })).toMatchObject({
+      needed: true,
+      reason: "the environment is a new one",
+    });
+  });
+
+  it("never writes into a Python of the PC", async () => {
+    write("fastapi>=1\n");
+    const calls: string[][] = [];
+    const pc = { exe: "py", prefix: ["-3"], managed: false };
+    const out = await deps.syncKernelDeps({ root, file, python: pc, run: ok(calls) });
+    expect(out).toMatchObject({ ok: true, skipped: true });
+    expect(out.reason).toContain("belongs to this PC");
+    expect(calls).toEqual([]);
+  });
+
   it("does nothing, and says why, without a managed Python or a requirements file", async () => {
     write("fastapi>=1\n");
     const calls: string[][] = [];
@@ -269,8 +307,10 @@ describe("the first start of the portable EXE's own Python", () => {
     const prep = main.indexOf("await preparePortablePython(root, resolvedPython, resourcePaths);");
     expect(prep).toBeGreaterThan(-1);
     expect(prep).toBeLessThan(spawnAt);
-    expect(main).toContain(
-      "if (PORTABLE_RUN && resolvedPython && app.isPackaged && !app.__fridayQuitting)",
+    // The same for an environment whose install was cut, and never for a Python of the PC.
+    const gate = main.slice(main.lastIndexOf("  if (\n", prep), prep).replace(/\s+/g, " ");
+    expect(gate).toBe(
+      " if ( (PORTABLE_RUN || resolvedPython?.ready === false) && resolvedPython?.managed !== false && resolvedPython && app.isPackaged && !app.__fridayQuitting ) { ",
     );
     // Bounded, and ended by a quit: the window and the boot list never wait on pip for ever.
     expect(main).toContain("PORTABLE_PYTHON_BUDGET_MS");

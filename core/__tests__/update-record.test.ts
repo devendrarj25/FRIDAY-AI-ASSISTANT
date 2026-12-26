@@ -758,10 +758,28 @@ describe("the wiring that cannot run here", () => {
   });
 
   it("packaged resources carry build-info.json and it is not source", () => {
-    expect(read(".gitignore")).toContain("resources/build-info.json");
-    expect(read(".gitignore")).toContain("/system/update-record.json*");
-    expect(read(".gitignore")).toContain("/system/update.lock*");
-    expect(read(".gitignore")).toContain("/system/update-archive.json*");
+    const { classOf, packList } = require_("../../electron/friday-contract.cjs") as {
+      classOf: (rel: string) => { kind: string };
+      packList: (top: string) => string[];
+    };
+    const matcher = (
+      require_("../../electron/importer.cjs") as {
+        gitignoreMatcher: (root: string) => (rel: string) => boolean;
+      }
+    ).gitignoreMatcher(base);
+    for (const rel of [
+      "resources/build-info.json",
+      "system/update-record.json",
+      "system/update-record.json.bak",
+      "system/update.lock",
+      "system/update.lock.123",
+      "system/update-archive.json",
+      "system/update-archive.json.stale",
+    ]) {
+      expect(classOf(rel).kind, rel).toBe("generated");
+      expect(matcher(rel), rel).toBe(true);
+    }
+    expect(packList("resources")).toContain("build-info.json");
     expect(read("scripts/build-pipeline.cjs")).toContain("writeBuildInfoBefore");
   });
 });

@@ -1548,7 +1548,7 @@ describe("prefetch resilience and the English streaming speech", () => {
 
   it("the kernel and the fetch agree on where the English weights live", () => {
     const stt = readFileSync(path.join(root, "kernel/stt.py"), "utf8");
-    expect(stt).toContain('base / "models" / "moonshine-en"');
+    expect(stt).toContain('folder = paths.place("models", "moonshine-en")');
     expect(stt).toContain("ModelArch.TINY_STREAMING");
   });
 });

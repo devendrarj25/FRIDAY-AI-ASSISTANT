@@ -182,6 +182,25 @@ function parseArgs(argv) {
   return { flags, rest };
 }
 
+/**
+ * Setup and the build begin here, before Python or any package is there: every folder of the contract is made in the
+ * FRIDAY folder, and FRIDAY-FOLDERS.txt says what is where (electron/friday-paths.cjs ensureStructure). Silent, and a
+ * folder that cannot be made never stops the run: the check of the folder names it.
+ */
+function prepareFolder(root) {
+  try {
+    const target = root || defaultRoot();
+    if (!target) return false;
+    const { load } = require("./electron-module.cjs");
+    load("friday-paths.cjs").ensureStructure(target);
+    // Setup in a folder he left in Settings makes it the FRIDAY folder again, for the app installed in it too.
+    load("root-move.cjs").forget(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function cli(argv) {
   const { flags, rest } = parseArgs(argv);
   const root = flags.root || process.env.FRIDAY_RUN_STATE_ROOT || undefined;
@@ -192,6 +211,7 @@ function cli(argv) {
       ...(flags["run-id"] ? { runId: flags["run-id"] } : {}),
       ...(root ? { root } : {}),
     });
+    if (["setup", "build"].includes(flags.by)) prepareFolder(root);
     console.log(out.runId);
     return 0;
   }
@@ -221,7 +241,18 @@ function cli(argv) {
   return 0;
 }
 
-module.exports = { FILE_NAME, currentRunId, newRunId, begin, mark, ran, readyOf, done, read };
+module.exports = {
+  FILE_NAME,
+  currentRunId,
+  newRunId,
+  begin,
+  prepareFolder,
+  mark,
+  ran,
+  readyOf,
+  done,
+  read,
+};
 
 if (require.main === module) {
   let code = 0;

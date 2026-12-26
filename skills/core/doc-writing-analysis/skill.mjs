@@ -4,9 +4,13 @@
 // It holds 5 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "seo-onpage",
+    lead: /\bseo\b/,
     gate: /\bseo\b|meta description|title tag|page title|keyword density|on-?page/,
     run: (() => {
       // On-page SEO: title and description length, keyword placement, headings, images without alt text, word count.
@@ -136,6 +140,7 @@ const PARTS = [
   },
   {
     id: "meeting-actions",
+    lead: /action items?|meeting (?:notes|minutes)/,
     gate: /meeting|minutes|action items?|transcript|follow.?ups?|decisions?/,
     run: (() => {
       // Meeting notes: action items with owner and due date, decisions, questions and dates.
@@ -174,7 +179,7 @@ const PARTS = [
           }
           const isAction =
             /^(?:action|todo|to-do|task|follow[- ]?up|ai)\b[:\s-]/i.test(line) ||
-            /\b(will|needs? to|has to|have to|should|must|to send|to share|to prepare|please|assigned|owner)\b/i.test(
+            /\b(will|needs? to|has to|have to|should|must|to (?:send|share|prepare|call|check|make|get|write|update|review|fix|order|visit|arrange|collect|submit|finish)|please|assigned|owner)\b/i.test(
               line,
             );
           if (isAction) {
@@ -208,6 +213,7 @@ const PARTS = [
   },
   {
     id: "readability",
+    lead: /readab|reading (?:level|ease)|flesch|easy to read/,
     gate: /readab|reading level|grade level|flesch|easy to read|how hard|how difficult/,
     run: (() => {
       // Readability: Flesch reading ease, Flesch-Kincaid grade, long sentences.
@@ -234,7 +240,7 @@ const PARTS = [
         const wps = words.length / sentences;
         const spw = syl / words.length;
         const ease = 206.835 - 1.015 * wps - 84.6 * spw;
-        const grade = 0.39 * wps + 11.8 * spw - 15.59;
+        const grade = Math.max(0, 0.39 * wps + 11.8 * spw - 15.59);
         const band =
           ease >= 90
             ? "very easy, about grade 5"
@@ -277,6 +283,7 @@ const PARTS = [
   },
   {
     id: "summary",
+    lead: /summar|tl;?dr|gist|sankshep|saar|सारांश|संक्षेप/,
     gate: /summar|tl;?dr|shorten|gist|in short|brief|sankshep/,
     run: (() => {
       // Summary: picks the sentences that carry the text's most repeated ideas (extractive, never invents a word).
@@ -335,6 +342,7 @@ const PARTS = [
   },
   {
     id: "keywords",
+    lead: /key ?words?|key terms|hashtags?/,
     gate: /keyword|key words|key terms|topics|tags|hashtag|main words/,
     run: (() => {
       // Keywords: the words and two-word phrases a text keeps coming back to.
@@ -388,12 +396,171 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "wrt-cliche-hunt",
+    only: true,
+    lead: /clich[eé]|tired phrases|buzz ?words|ghise pite/,
+    async run(input) {
+      const text = String(
+        input.text ?? /^[^\n]*?[:\n]\s*([\s\S]+)$/.exec(String(input.prompt ?? ""))?.[1] ?? "",
+      ).trim();
+      if (!text)
+        return { ok: false, needsInput: ["text"], error: "I need the draft to look through." };
+      const TIRED = {
+        "at the end of the day": "in the end, or nothing",
+        "think outside the box": "say the new idea",
+        "low-hanging fruit": "the easy part",
+        "move the needle": "say what grows, and by how much",
+        "circle back": "come back to it on (day)",
+        synergy: "say what each side brings",
+        "going forward": "from now on, or nothing",
+        "it is what it is": "nothing",
+        "game changer": "say what changes",
+        "game-changer": "say what changes",
+        "at this point in time": "now",
+        leverage: "use",
+        "deep dive": "a close look",
+        "best in class": "say compared with whom",
+        "world-class": "say by which measure",
+        "cutting edge": "say what is new",
+        "cutting-edge": "say what is new",
+        seamless: "say what no longer happens",
+        "take it to the next level": "say what gets better",
+        "win-win": "say what each side gets",
+        "hit the ground running": "start at once",
+        "touch base": "talk",
+        "in today's fast-paced world": "nothing",
+        "last but not least": "and",
+        "needless to say": "nothing",
+        "unlock the potential": "say what becomes possible",
+        "one-stop solution": "say what it covers",
+        "passionate about": "show it with one thing you did",
+        bandwidth: "time",
+        "paradigm shift": "say what is different",
+      };
+      const lines = text.split(/\r?\n/);
+      const hits = Object.entries(TIRED).flatMap(([phrase, instead]) => {
+        const re = new RegExp(`\\b${phrase.replace(/[-]/g, "[- ]")}\\b`, "gi");
+        const at = lines.flatMap((line, index) => (line.match(re) ?? []).map(() => index + 1));
+        return at.length ? [{ phrase, times: at.length, lines: [...new Set(at)], instead }] : [];
+      });
+      // "win-win" and "win win" are one entry already; spelled twice in the table counts once.
+      const seen = new Set();
+      const own = hits.filter((hit) => {
+        const key = hit.phrase.replace(/-/g, " ");
+        return !seen.has(key) && seen.add(key);
+      });
+      return {
+        ok: true,
+        answer: own.length
+          ? `${own.length} worn phrase${own.length > 1 ? "s" : ""}: ${own.map((hit) => `“${hit.phrase}” (line ${hit.lines.join(", ")}; better: ${hit.instead})`).join("; ")}.`
+          : "No worn phrases found.",
+        count: own.length,
+        hits: own,
+      };
+    },
+  },
+  {
+    id: "wrt-quote-list",
+    only: true,
+    lead: /(?:list|find|extract|check|nikalo).*\bquot(?:es|ed|ations?)\b/,
+    async run(input) {
+      const text = String(
+        input.text ?? /^[^\n]*?[:\n]\s*([\s\S]+)$/.exec(String(input.prompt ?? ""))?.[1] ?? "",
+      ).trim();
+      if (!text)
+        return {
+          ok: false,
+          needsInput: ["text"],
+          error: "I need the draft with the quotes in it.",
+        };
+      const quotes = [...text.matchAll(/“([^”]{3,400})”|"([^"\n]{3,400})"|«([^»]{3,400})»/g)].map(
+        (match) => {
+          const around = text.slice(
+            Math.max(0, match.index - 80),
+            match.index + match[0].length + 80,
+          );
+          const by =
+            /(?:said|says|wrote|writes|told|according to|asked|kaha|bola|कहा|बताया|—|–)/i.test(
+              around,
+            );
+          return { quote: (match[1] ?? match[2] ?? match[3]).trim(), sourceNear: by };
+        },
+      );
+      const bare = quotes.filter((one) => !one.sourceNear);
+      return {
+        ok: true,
+        answer: quotes.length
+          ? `${quotes.length} quote${quotes.length > 1 ? "s" : ""}: ${quotes.map((one) => `“${one.quote}”`).join("; ")}.${bare.length ? ` No speaker or source stands near ${bare.length} of them.` : ""}`
+          : "No quoted text found.",
+        count: quotes.length,
+        quotes,
+      };
+    },
+  },
+  {
+    id: "wrt-reading-grade",
+    only: true,
+    run: (input) => partOf("readability").run(input),
+  },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+const partOf = (id) => PARTS.find((part) => part.id === id);
+
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/रीडेबिलिटी/gi, "readability"],
+  [/एक्शन आइटम/gi, "action items"],
+  [/मीटिंग नोट्स/gi, "meeting notes"],
+  [/कीवर्ड/gi, "keywords"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "meeting-actions": ["text"],
+  readability: ["text"],
+  summary: ["text"],
+  keywords: ["text"],
+  "seo-onpage": ["text"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** The tools that only make sense on something pasted, and what shows that a request carries it. */
+const PASTED_ONLY = new Set([
+  "seo-onpage",
+  "meeting-actions",
+  "readability",
+  "summary",
+  "keywords",
+]);
+const HOLDS_DATA = /[\n"“”`{}<=@]|[:：]\s*\S|https?:|\d{4,}/;
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Readability, keywords, summary, meeting actions and SEO check: that is what this skill does. Say it like: check the readability of this text.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -403,26 +570,57 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
+  // "Count the words" above a pasted text is the request, no part of the text.
+  const [ask, ...lines] = said.split(/\r?\n/);
+  const asked =
+    !wanted &&
+    !/^\s*#|[=<>{}]|[:：]\s*\S/.test(ask) &&
+    PARTS.some((p) => (p.lead ?? p.gate)?.test(prompt.split(/\r?\n/)[0]));
+  const under = asked && input.text == null ? lines.join("\n").trim() : "";
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
+    // "Any secrets in this text" with no text would be told "none found": what was not given is asked for.
+    if (!wanted && !structured && !input.text && PASTED_ONLY.has(p.id) && !HOLDS_DATA.test(said)) {
+      if (p === named)
+        return {
+          ok: false,
+          part: p.id,
+          error: "Nothing was pasted to work on.",
+          ...(ASKS_ABOUT.test(prompt) ? {} : { needsInput: NEEDS[p.id] ?? ["text"] }),
+        };
+      misses.push({ part: p.id, result: { error: "nothing was pasted to work on" } });
+      continue;
+    }
     let r;
     try {
-      r = await p.run(input);
+      r = await p.run(under && PASTED_ONLY.has(p.id) ? { ...input, text: under } : input);
     } catch (error) {
       r = { ok: false, error: String(error?.message ?? error) };
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

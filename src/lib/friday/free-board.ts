@@ -190,14 +190,6 @@ export function probeOwnerMessage(): string {
     : "Probe refused.";
 }
 
-export function verifyPackPlan(): string[] {
-  return [
-    "Hash each staged pack against the manifest.",
-    "Run the pinned entry.",
-    "Mark the Doctor row Ready only after that proof.",
-  ];
-}
-
 export function ownerWave7Steps(): string[] {
   return [
     "Clean-install the voice test from Doctor.",

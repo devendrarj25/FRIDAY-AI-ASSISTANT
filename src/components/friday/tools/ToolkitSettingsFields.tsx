@@ -110,6 +110,7 @@ export function ToolkitSettingsFields({ toolkitId, name }: { toolkitId: string; 
             variant="outline"
             className="h-7 px-2 text-note"
             disabled={saving || city.trim() === (stored.homeCity ?? "")}
+            title={city.trim() === (stored.homeCity ?? "") ? "Nothing was changed yet" : undefined}
             onClick={() =>
               save(
                 { homeCity: city },

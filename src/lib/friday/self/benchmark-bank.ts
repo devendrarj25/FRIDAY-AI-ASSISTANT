@@ -8,7 +8,7 @@
  *   - `model`    needs a real model, so it only runs when the owner presses a button;
  *   - `desktop`  needs a real desktop;
  *   - `external` belongs to an outside benchmark the owner runs.
- * `coverage` says plainly how many categories each domain has in each state, so "77 categories" never
+ * `coverage` says plainly how many categories each domain has in each state, so "78 categories" never
  * hides how many can be scored today. A runner answers one boolean per fixture; the bank adds nothing else.
  */
 
@@ -774,7 +774,7 @@ export const CATEGORIES: Category[] = [
     "selfDevelopment",
     "Knowledge, memory, skill, tuning and training kept apart",
     "tests",
-    "docs/research/FRIDAY_BRAIN_BENCHMARK.md section 8, reviewed by hand",
+    "docs/FRIDAY_BRAIN.md section 6, reviewed by hand",
   ),
 
   /* D12 reliability and security */

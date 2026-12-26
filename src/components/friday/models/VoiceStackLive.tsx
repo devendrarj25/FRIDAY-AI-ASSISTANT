@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { modelLive, useModelLive } from "@/lib/friday/model-live";
 import { useModels } from "@/lib/friday/use-models";
 import { useSharedVoiceStatus } from "@/lib/friday/use-shared-voice-status";
@@ -9,10 +9,9 @@ import { currentVoiceHealth } from "@/lib/friday/voice-health";
 import { modelById } from "@/lib/friday/model-catalog";
 import { VOICE_MODEL_IDS } from "@/lib/friday/models-engine";
 import { voiceStackLines } from "@/lib/friday/voice-stack";
-import { ModelPanel } from "./ModelPanel";
 
 /**
- * Block "stack" (Voice > Manage): Auto mode's ears and voice, line by line, next to the files they use.
+ * Block "stack" (Voice): Auto mode's ears and voice, line by line, next to the files they use.
  * Re-reading asks the session for its live voice state again.
  */
 export function VoiceStackLive() {
@@ -37,7 +36,7 @@ export function VoiceStackLive() {
     [modelsState.installed, modelsState.routing.speech, live.at, voiceTick],
   );
   return (
-    <ModelPanel
+    <HudPanel
       title="Voice stack (live)"
       hint="Auto mode's ears and voice, next to the files they use"
       actions={
@@ -67,6 +66,6 @@ export function VoiceStackLive() {
           </li>
         ))}
       </ul>
-    </ModelPanel>
+    </HudPanel>
   );
 }

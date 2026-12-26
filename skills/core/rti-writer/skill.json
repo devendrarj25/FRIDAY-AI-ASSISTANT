@@ -1,0 +1,102 @@
+{
+  "id": "rti-writer",
+  "kind": "instructions",
+  "name": "RTI writer",
+  "summary": "Writes a precise Right to Information application and the first appeal in India.",
+  "category": "law",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["office", "period", "points", "appeal", "filed", "answered"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/rti.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "office": {
+        "type": "string",
+        "description": "Public authority"
+      },
+      "period": {
+        "type": "string",
+        "description": "Period the question is about"
+      },
+      "points": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "What he wants to know, one per line"
+      },
+      "appeal": {
+        "type": "boolean",
+        "description": "It is about an appeal"
+      },
+      "filed": {
+        "type": "string",
+        "description": "Day the application was received"
+      },
+      "answered": {
+        "type": "string",
+        "description": "Day of the answer"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "appeal": true,
+        "filed": "2026-11-05",
+        "today": "2026-12-26"
+      },
+      "expect": {
+        "answerDue": "2026-12-05",
+        "firstAppealBy": "2027-01-04"
+      }
+    },
+    {
+      "input": {
+        "office": "Municipal Corporation",
+        "points": ["amount spent on street lights in ward 12"],
+        "today": "2026-12-26"
+      },
+      "expect": {
+        "ifSentToday": {
+          "answerDue": "2027-01-25"
+        }
+      }
+    }
+  ],
+  "phrases": [
+    "write an rti about {topic}",
+    "{topic} par rti likho",
+    "आरटीआई लिखो",
+    "draft an rti application",
+    "rti likhni hai",
+    "{topic} पर आरटीआई लगानी है",
+    "my rti was not answered",
+    "rti ka jawab nahi aaya",
+    "आरटीआई का जवाब नहीं आया"
+  ],
+  "triggers": ["rti", "right to information", "आरटीआई", "सूचना का अधिकार"],
+  "evals": [
+    {
+      "ask": "RTI likho: why was the road work stopped",
+      "expect": ["asks for note sheets, not for reasons", "period as a blank"]
+    },
+    {
+      "ask": "RTI filed 05/11/2026 no reply",
+      "expect": ["first appeal by 4 Jan 2027"]
+    },
+    {
+      "ask": "rti for my neighbour's salary",
+      "expect": ["personal information, public interest"]
+    }
+  ],
+  "description": "Writes a precise Right to Information application and the first appeal in India. Turns a grievance into questions for records, one per point, names the right office, and works out the answer and appeal dates. Use for RTI, information from a government office, RTI not answered, first appeal.",
+  "allowedTools": ["tools/documents/documents#make", "tools/time/reminders#add"]
+}

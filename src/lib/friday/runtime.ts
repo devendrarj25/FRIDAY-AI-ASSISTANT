@@ -17,6 +17,8 @@
 
 import { stageOff } from "./brain/stage-switches";
 import { identity } from "./brain/identity";
+import { ruleMoment } from "./brain/rule-moment";
+import { noteWindow } from "./brain/rule-scope";
 import { manualChatGuide } from "./chat-turn";
 import { looksLikeCorrection } from "./brain/intent-engine";
 import { CODE_RE, REASON_RE, VISION_RE, taskOfPrompt } from "./brain/task-routing";
@@ -43,8 +45,10 @@ import {
   capabilityRegistry,
   type ResourceType,
   type CapabilityResource,
+  itemConditionOf,
 } from "./brain/capability-registry";
-import { hub, type HubKind } from "./hub-engine";
+import type { HubEngine, HubKind } from "./hub-engine";
+import { projectWorkspaces } from "./project-workspace-engine";
 import { watchStartup } from "./startup";
 import { buildCapabilityGroups, type CapabilityKind } from "./capabilities";
 import { deliverSenses, emptySenseGate } from "./assistant-conduct";
@@ -122,6 +126,8 @@ export type TurnOutcome = {
   modelIds: string[];
   error?: string;
   correction?: string;
+  /** The answer was made from private details: its words are not copied into memory, which a later turn may recall. */
+  private?: boolean;
 };
 
 const CODE = CODE_RE;
@@ -455,7 +461,10 @@ export function prepareTurn(
     /* tracing must never break a turn */
   }
   return {
-    system: identity.compile(parts.join("\n"), spoken ? { lean: true } : {}),
+    system: identity.compile(parts.join("\n"), {
+      ...(spoken ? { lean: true } : {}),
+      moment: ruleMoment(prompt, spoken),
+    }),
     modelIds: ids,
     routing: note,
     pipeline,
@@ -501,7 +510,11 @@ export function completeTurn(outcome: TurnOutcome): void {
     // A finished answer is verified; a stream that broke is not.
     verified: outcome.ok && outcome.answer.trim().length > 0,
     ms: outcome.ms,
-    detail: outcome.ok ? outcome.answer.slice(0, 400) : (outcome.error ?? "no answer"),
+    detail: outcome.ok
+      ? outcome.private
+        ? "answered on this PC from private details"
+        : outcome.answer.slice(0, 400)
+      : (outcome.error ?? "no answer"),
     models: outcome.modelIds,
     ...(correction ? { correction } : {}),
   });
@@ -542,21 +555,21 @@ function seedStarterKitWhenIdle(): void {
 let installedCapabilities: CapabilityItem[] = [];
 
 /**
- * One listed pack as a registry resource. A toolkit that is off or held back stays in the list, marked unavailable
- * with the reason, so "what can you do" and the self-model know it exists; any other pack is listed while it is on.
+ * One listed pack as a registry resource. One of any kind that is off or held back stays in the list, marked
+ * unavailable with the reason, so "what can you do" and the self-model know it exists.
  */
 export function installedResource(item: CapabilityItem): CapabilityResource | null {
   const tool = item.tree === "tools";
   const on = item.enabled && item.stateSummary !== "off";
-  if (!(item.tree !== "models" && (tool || item.enabled))) return null;
+  if (item.tree === "models") return null;
   const type = (WORKSPACE_TYPE[item.tree as CapabilityKind] ?? "tool") as ResourceType;
-  const condition = tool ? capabilityRegistry.toolConditionOf(item.id) : undefined;
+  const condition = tool ? capabilityRegistry.toolConditionOf(item.id) : itemConditionOf(item);
   const why = condition?.blocked
     ? condition.blocked
     : condition?.needs?.length
       ? `needs ${condition.needs.join(", ")}`
       : "";
-  const available = !tool || (on && !condition?.blocked);
+  const available = on && !condition?.blocked;
   return {
     id: `${type}:${item.id}`,
     type,
@@ -579,11 +592,7 @@ export function installedResource(item: CapabilityItem): CapabilityResource | nu
     latencyMs: null,
     cost: "free",
     permission: item.risk === "safe" ? "open" : "ask",
-    detail: [
-      tool && !on ? "switched off" : "",
-      why,
-      item.description || `${item.tree}/${item.segment}`,
-    ]
+    detail: [on ? "" : "switched off", why, item.description || `${item.tree}/${item.segment}`]
       .filter(Boolean)
       .join("; "),
   };
@@ -656,6 +665,8 @@ function bindSenseOffers(): void {
   api.onSenseEvent((raw) => {
     try {
       if (!raw || typeof raw.sense !== "string" || !isSenseId(raw.sense)) return;
+      // That he is back starts his workflows and plugins; it is not one more quiet moment for a tip.
+      if (raw.sense === "idle" && raw.text === "back") return;
       const prefs = preferences.getSnapshot();
       const dial = autonomy.getSnapshot();
       const hourValue = raw.hour;
@@ -680,6 +691,8 @@ function bindSenseOffers(): void {
         state,
       });
       state = next.state;
+      if (raw.sense === "foreground" && switchesFromToggles(prefs.toggles).foreground)
+        noteWindow(raw.text ?? "", at || Date.now());
       const heard = next.events[next.events.length - 1];
       if (heard) noteSense(heard.at);
     } catch {
@@ -687,6 +700,9 @@ function bindSenseOffers(): void {
     }
   });
 }
+
+/** The Hub's store, once it is loaded. */
+let hub: HubEngine | null = null;
 
 export function bootRuntime(): void {
   if (booted || typeof window === "undefined") return;
@@ -697,7 +713,7 @@ export function bootRuntime(): void {
     // Everything the owner approved in the Friday Hub becomes routable again,
     // with its real state (kind, path, health, active flag) restored from disk.
     capabilityRegistry.registerProvider(() =>
-      hub.activeResources().map((resource) => ({
+      (hub?.activeResources() ?? []).map((resource) => ({
         id: `hub:${resource.kind}:${resource.name}`,
         type: HUB_TYPE[resource.kind],
         name: resource.name,
@@ -733,7 +749,8 @@ export function bootRuntime(): void {
         snapshot = null;
       }
       const out: CapabilityResource[] = [];
-      for (const group of buildCapabilityGroups(snapshot, scan)) {
+      // The packs come from the installed index below; here are the models and her own tools.
+      for (const group of buildCapabilityGroups(snapshot, scan, [])) {
         const type = WORKSPACE_TYPE[group.kind];
         if (!type) continue;
         for (const item of group.items) {
@@ -812,7 +829,19 @@ export function bootRuntime(): void {
     });
 
     // Re-verify the active ones in the background; never blocks the UI.
-    void hub.boot().then(() => capabilityRegistry.refresh());
+    // The store comes with its first use, so it is not in front of the first screen.
+    void import("./hub-engine")
+      .then(async (loaded) => {
+        hub = loaded.hub;
+        await hub.boot();
+      })
+      .then(() => capabilityRegistry.refresh())
+      .catch(() => undefined);
+    // The names of his collections and projects, so a line that only says one of them is understood.
+    void import("./collections")
+      .then(({ collections }) => collections.ready())
+      .catch(() => undefined);
+    void projectWorkspaces.refreshFromDesktop().catch(() => undefined);
     // The desktop startup flow (scan → services → verify → readiness) owns the
     // real machine state. When it reports READY, resynchronize FRIDAY's own
     // registries so both modes, the brain and every screen agree on what is

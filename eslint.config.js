@@ -91,7 +91,7 @@ export default tseslint.config(
     // is an error here; the style-only rules (unused values, useless escapes, control characters) stay off.
     files: ["**/*.cjs", "**/*.mjs"],
     languageOptions: {
-      ecmaVersion: 2024,
+      ecmaVersion: 2025,
       globals: globals.node,
     },
     rules: {

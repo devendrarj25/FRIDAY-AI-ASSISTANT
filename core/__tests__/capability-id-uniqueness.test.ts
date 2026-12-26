@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { TOOL_RICH } from "./helpers/core-skills-map";
 import { LEGACY_IDS } from "./helpers/toolkit-catalog";
 
 const RANK: Record<string, number> = { safe: 0, write: 1, exec: 2 };
@@ -90,6 +91,8 @@ describe("combined capability ids and fresh-install listing", () => {
     }
     for (const file of agentFiles) {
       ids.push(`agents/core/${path.basename(path.dirname(file))}`);
+      // The old ids an agent took over are ids a caller can name too.
+      ids.push(...((JSON.parse(fs.readFileSync(file, "utf8")).aliases ?? []) as string[]));
     }
     for (const file of moduleFiles) {
       const rel = path.relative(path.join(ROOT, "modules"), path.dirname(file)).replace(/\\/g, "/");
@@ -117,13 +120,23 @@ describe("combined capability ids and fresh-install listing", () => {
     const listing = capabilities.list({ appRoot: ROOT, workspaceRoot: null });
     const { items } = listing;
     const skills = items.filter(
-      (item) => item.tree === "skills" && item.id.startsWith("skills/custom/"),
+      (item) => item.tree === "skills" && !TOOL_RICH.includes(item.id.split("/").pop()!),
     );
     const tools = items.filter((item) => item.tree === "tools");
     const agents = items.filter(
       (item) => item.tree === "agents" && item.id.startsWith("agents/core/"),
     );
-    expect(skills.length).toBeGreaterThanOrEqual(200);
+    // Sixty big skills stand for the 214 small ones of before: together with their old ids none is lost, and none twice.
+    expect(skills.length).toBeGreaterThanOrEqual(60);
+    const skillIds = items.flatMap((item) =>
+      item.tree === "skills"
+        ? [item.id, ...((item as { aliases?: string[] }).aliases ?? [])].filter((id) =>
+            id.startsWith("skills/custom/"),
+          )
+        : [],
+    );
+    expect(skillIds.length).toBeGreaterThanOrEqual(214);
+    expect(new Set(skillIds).size).toBe(skillIds.length);
     // The tools are toolkits now: at least 165 actions between them, and every one of the 178 old single-purpose
     // ids still resolves to one of them.
     const toolActions = tools.flatMap((item) => item.actions ?? []);
@@ -140,15 +153,22 @@ describe("combined capability ids and fresh-install listing", () => {
         id,
       ).toBe(true);
     }
-    expect(agents.length).toBeGreaterThanOrEqual(90);
+    // Ten file agents stand for the 98 small scanners of before; the ones that moved to a specialist count there.
+    expect(agents.length).toBe(10);
+    const answered = items.flatMap((item) =>
+      item.tree === "agents" ? ((item as { aliases?: string[] }).aliases ?? []) : [],
+    );
+    // Six of them are the empty agents an older starter kit put in the workspace (workflow-seeds.cjs).
+    expect(new Set(answered).size).toBe(127);
+    expect(answered.length).toBe(127);
+    expect(answered.filter((id) => id.startsWith("agents/installed/"))).toHaveLength(6);
     const ids = items.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
     // The safe skill catalog ships on (it is FRIDAY's built-in skill set); background agents stay off.
-    // The four that need web access or file reading (docs.extract, tender.read, web.read, web.search) stay off.
-    const needPermission = new Set(["docs.extract", "tender.read", "web.read", "web.search"]);
-    for (const item of skills) {
-      expect(item.enabled, item.id).toBe(!needPermission.has(item.id.split("/").pop()!));
-    }
+    // What FRIDAY does herself (web, files, system) is on too, and its row on the page is its real switch; only the one
+    // that runs programs waits for the owner.
+    for (const item of skills)
+      expect(item.enabled, item.id).toBe(item.id !== "skills/system/sandbox.run");
     for (const item of agents) {
       expect(item.enabled, item.id).toBe(false);
     }
@@ -170,49 +190,48 @@ describe("combined capability ids and fresh-install listing", () => {
       expect(item.enabled, item.id).toBe(actions.some((action) => action.enabled));
     }
     const modules = items.filter((item) => item.tree === "modules");
-    expect(modules.length).toBeGreaterThanOrEqual(70);
+    expect(modules).toHaveLength(17);
     expect(modules.map((item) => item.id)).toEqual(
       expect.arrayContaining([
         "modules/repo-import",
-        "modules/developer/project-scaffold",
-        "modules/developer/stack-audit",
-        "modules/developer/table-inspect",
-        "modules/developer/data-normalize",
-        "modules/developer/sqlite-inspect",
-        "modules/system/log-inspect",
-        "modules/developer/git-status-report",
-        "modules/automation/checksum-manifest",
-        "modules/communication/markdown-toc",
-        "modules/ai/gguf-inventory",
-        "modules/ui/html-headings",
+        "modules/automation/hisab",
+        "modules/communication/meeting-room",
+        "modules/developer/data-workbench",
+        "modules/system/folder-studio",
       ]),
     );
     const enabledModules = modules.filter((item) => item.enabled);
-    expect(enabledModules.map((item) => item.id)).toEqual(["modules/repo-import"]);
+    // Not even the project import: it writes a folder and starts git, so it waits for the owner.
+    expect(enabledModules.map((item) => item.id)).toEqual([]);
     const pluginItems = items.filter((item) => item.tree === "plugins");
-    expect(pluginItems.length).toBeGreaterThanOrEqual(70);
     expect(pluginItems.map((item) => item.id)).toEqual(
       expect.arrayContaining([
-        "plugins/installed/turn-complete-log",
-        "plugins/installed/boot-env-stamp",
-        "plugins/installed/idle-temp-census",
-        "plugins/installed/git-head-stamp",
-        "plugins/installed/slow-turn-watch",
-        "plugins/installed/secret-filename-watch",
-        "plugins/installed/os-snapshot-boot",
+        "plugins/core/friday-insight",
+        "plugins/core/day-brief",
+        "plugins/core/bill-radar",
+        "plugins/core/clipboard-brain",
+        "plugins/core/pc-health-guardian",
+        "plugins/core/project-resume",
+        "plugins/core/commit-secret-guard",
       ]),
     );
-    // Only the 20 permission-free insight plugins ship on; anything that reads files or the network stays off.
-    expect(pluginItems.filter((item) => item.enabled).length).toBe(20);
+    // An id an older FRIDAY had belongs to exactly one plugin of today, and none of them is an id of today.
+    // Besides those 107 of 1.3.5.7 each has the id it went by in the owner's folder.
+    const old = pluginItems.flatMap((item) => (item as { aliases?: string[] }).aliases ?? []);
+    const former = pluginItems.map((item) => item.id.replace("/core/", "/installed/"));
+    expect(old).toEqual(expect.arrayContaining(former));
+    expect(old).toHaveLength(107 + pluginItems.length);
+    expect(new Set(old).size).toBe(old.length);
+    expect(pluginItems.filter((item) => old.includes(item.id))).toEqual([]);
     const workflowItems = items.filter((item) => item.tree === "workflows");
-    expect(workflowItems.length).toBeGreaterThanOrEqual(110);
+    expect(workflowItems.length).toBeGreaterThanOrEqual(56);
     expect(workflowItems.map((item) => item.id)).toEqual(
       expect.arrayContaining([
-        "workflows/saved/morning-briefing",
-        "workflows/saved/workspace-cleanup",
-        "workflows/saved/self-health",
-        "workflows/saved/evening-wrapup",
-        "workflows/saved/weekly-life-review",
+        "workflows/core/morning-briefing",
+        "workflows/core/workspace-cleanup",
+        "workflows/core/weekly-pc-health",
+        "workflows/core/evening-wrapup",
+        "workflows/core/weekly-life-review",
       ]),
     );
     expect(workflowItems.filter((item) => item.enabled)).toEqual([]);
@@ -222,7 +241,24 @@ describe("combined capability ids and fresh-install listing", () => {
     const { items } = capabilities.list({ appRoot: ROOT, workspaceRoot: null });
     const section = items.filter((item) => ["skills", "agents"].includes(item.tree));
     const writeExecOn = section.filter((item) => item.enabled && item.risk !== "safe");
-    expect(writeExecOn, writeExecOn.map((item) => item.id).join(", ")).toEqual([]);
+    // Two native skills change files: they are on like the tool actions of the same work, and ask before every run. The
+    // agents hold no code: each change is a tool action of its own that waits for the owner's yes to the exact list.
+    expect(writeExecOn.map((item) => item.id).sort()).toEqual([
+      "agents/system/chief-of-staff",
+      "agents/system/creator-producer",
+      "agents/system/document-maker",
+      "agents/system/file-librarian",
+      "agents/system/money-keeper",
+      "agents/system/paperwork-helper",
+      "agents/system/pc-mechanic",
+      "agents/system/security-guard",
+      "agents/system/software-engineer",
+      "skills/system/file.organise",
+      "skills/system/web.download",
+    ]);
+    expect(writeExecOn.every((item) => item.risk === "write")).toBe(true);
+    for (const item of writeExecOn.filter((one) => one.tree === "agents"))
+      expect(fs.readdirSync(path.join(ROOT, item.id)), item.id).toEqual(["manifest.json"]);
     const safeDisabled = section.filter((item) => item.risk === "safe" && !item.enabled);
     expect(safeDisabled.length).toBeGreaterThan(0);
     // Tool actions are judged one by one: nothing exec-tier or sensitive is on, a write action that is on still asks

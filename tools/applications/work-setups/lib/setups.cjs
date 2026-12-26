@@ -403,6 +403,20 @@ function tidyItem(raw) {
   return JSON.parse(JSON.stringify(item));
 }
 
+/** What a setup sets besides what it opens, known fields only: FRIDAY quiet or not, the sound, which model answers. */
+function tidyParts(raw) {
+  const from = raw && typeof raw === "object" ? raw : {};
+  const volume = Number(from.volume);
+  const model = typeof from.model === "string" ? from.model.trim().slice(0, 200) : "";
+  return {
+    ...(typeof from.quiet === "boolean" ? { quiet: from.quiet } : {}),
+    ...(from.volume != null && Number.isFinite(volume)
+      ? { volume: Math.min(100, Math.max(0, Math.round(volume))) }
+      : {}),
+    ...(model && !hasControl(model) ? { model } : {}),
+  };
+}
+
 const ITEM_WORD = { app: "app", folder: "folder", file: "file", link: "link" };
 /** An item as the owner reads it. */
 const show = (item) => ({
@@ -439,6 +453,7 @@ module.exports = {
   placeFor,
   near,
   tidyItem,
+  tidyParts,
   show,
   programName,
   z,

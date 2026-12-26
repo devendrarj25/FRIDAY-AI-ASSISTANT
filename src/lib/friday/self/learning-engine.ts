@@ -12,6 +12,7 @@ import { memory } from "./memory-engine";
 import { pastEvidence } from "../brain/memory-asof";
 import { recallMemoryNow } from "../brain/memory-recall";
 import { looksSensitive } from "../brain/memory-policy";
+import { hasCue } from "./memory-cues";
 import {
   experiences,
   STRATEGY_SAMPLE_MIN,
@@ -125,6 +126,11 @@ class LearningEngine {
         pinned: true,
       });
       const promoted = applyVerifiedCorrection(outcome.correction);
+      // A correction that is meant for good, and is no setting, is offered as a rule. It waits for the owner's yes.
+      if (!promoted.applied && hasCue("standing", outcome.correction)) {
+        const said = outcome.correction;
+        void import("../brain/rule-book").then(({ proposeRule }) => proposeRule(said));
+      }
       return {
         learned: true,
         tier: "permanent",

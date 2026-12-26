@@ -1,0 +1,160 @@
+{
+  "id": "itr-prep-india",
+  "kind": "instructions",
+  "name": "Income tax return prep",
+  "summary": "Prepares an Indian income tax return without filing it.",
+  "category": "finance",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "salary",
+    "deductions",
+    "hraExempt",
+    "homeLoanInterest",
+    "interest",
+    "rentReceived",
+    "equityLongGains",
+    "taxPaid",
+    "businessProfit",
+    "business",
+    "presumptive",
+    "year"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/regimes.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "salary": {
+        "type": "number",
+        "description": "Yearly salary or pension before tax",
+        "minimum": 0
+      },
+      "deductions": {
+        "type": "number",
+        "description": "80C, 80D and other deductions of the old regime",
+        "minimum": 0
+      },
+      "hraExempt": {
+        "type": "number",
+        "description": "Tax free part of HRA",
+        "minimum": 0
+      },
+      "homeLoanInterest": {
+        "type": "number",
+        "description": "Home loan interest of the year",
+        "minimum": 0
+      },
+      "interest": {
+        "type": "number",
+        "description": "Bank and FD interest",
+        "minimum": 0
+      },
+      "rentReceived": {
+        "type": "number",
+        "description": "Yearly rent received",
+        "minimum": 0
+      },
+      "equityLongGains": {
+        "type": "number",
+        "description": "Long-term gains on shares or equity funds",
+        "minimum": 0
+      },
+      "taxPaid": {
+        "type": "number",
+        "description": "TDS and tax already paid",
+        "minimum": 0
+      },
+      "businessProfit": {
+        "type": "number",
+        "description": "Yearly profit of a business or freelancing",
+        "minimum": 0
+      },
+      "business": {
+        "type": "boolean",
+        "description": "There is business or freelance income"
+      },
+      "presumptive": {
+        "type": "boolean",
+        "description": "The presumptive option is used"
+      },
+      "year": {
+        "type": "string",
+        "description": "Year, like 2025-26"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "salary": 1400000,
+        "deductions": 150000,
+        "taxPaid": 90000,
+        "year": "2025-26",
+        "today": "2026-07-01"
+      },
+      "expect": {
+        "cheaper": "new",
+        "form": "ITR-1",
+        "newRegime": {
+          "taxWithCess": 81900
+        },
+        "oldRegime": {
+          "taxWithCess": 179400
+        }
+      }
+    }
+  ],
+  "phrases": [
+    "which itr form should i file",
+    "help me with my itr",
+    "मेरा आईटीआर भरना है",
+    "new or old regime for {salary} salary",
+    "itr bharna hai",
+    "आईटीआर कौन सा फॉर्म भरूँ",
+    "prepare my income tax return",
+    "itr bharne me madad karo",
+    "इनकम टैक्स रिटर्न की तैयारी करो",
+    "mere liye kaunsa itr form hai",
+    "ais aur form 16 match karo"
+  ],
+  "triggers": [
+    "itr bharna",
+    "itr bharni",
+    "itr form",
+    "income tax return",
+    "tax return prep",
+    "26as",
+    "form 16",
+    "which regime",
+    "kaunsa regime",
+    "file my itr",
+    "आईटीआर",
+    "इनकम टैक्स रिटर्न"
+  ],
+  "evals": [
+    {
+      "ask": "ITR bharna hai, salary 14 lakh, 80C 1.5 lakh",
+      "expect": ["names FY 2025-26 (AY 2026-27)", "new regime 81,900", "ITR-1"]
+    },
+    {
+      "ask": "I sold shares with a gain of 3 lakh and have salary",
+      "expect": ["ITR-2", "does not file anything"]
+    },
+    {
+      "ask": "mera itr bhar do",
+      "expect": ["asks for salary first", "says he files it himself"]
+    }
+  ],
+  "description": "Prepares an Indian income tax return without filing it. Picks the ITR form, lists the documents, compares the new and the old regime for the right year, checks AIS and 26AS against the papers, and gives the due dates. Use when the owner asks about ITR, tax return, which regime, Form 16, AIS, 26AS or refund.",
+  "allowedTools": [
+    "tools/documents/documents#pdf_text",
+    "tools/documents/spreadsheets#read",
+    "tools/time/reminders#add"
+  ]
+}

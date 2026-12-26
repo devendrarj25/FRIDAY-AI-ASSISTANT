@@ -190,8 +190,9 @@ describe("node toolchain version set", () => {
   it("provisions and resolves an isolated Python runtime for installed builds", () => {
     expect(read("installer/build/installer.nsh")).toContain("runtime\\.venv");
     expect(read("installer/build/repair-runtime.ps1")).toContain("kernel\\requirements.txt");
+    // FRIDAY Test's own environment lies beside its program; the list itself is electron/python-places.cjs.
     expect(read("electron/python.cjs")).toContain(
-      'path.dirname(process.execPath), "runtime", ".venv"',
+      "programDir: WIN ? path.dirname(process.execPath)",
     );
   });
 
@@ -367,7 +368,7 @@ describe("node toolchain version set", () => {
     expect(keepBranch).not.toContain('DeleteRegValue HKCU "Software\\FRIDAY" "WorkspacePath"');
     // Only the confirmed delete path may remove the root.
     expect(nsh).toContain('StrCpy $FridayUnMode "delete"');
-    expect(nsh).toContain('RMDir /r "$FridayUnRoot"');
+    expect(nsh).toContain('RMDir /r /REBOOTOK "$FridayUnRoot"');
   });
 
   it("removes the sign-in start entry on a real uninstall, keeps it on an upgrade, and never touches the data", () => {
@@ -858,8 +859,8 @@ describe("uninstall data contract", () => {
       nsh.indexOf('${If} $FridayUnMode == "delete"'),
       nsh.indexOf('${Else}\n      DetailPrint "Keeping the FRIDAY data folder'),
     );
-    expect(deleteBranch).toContain('RMDir /r "$FridayUnRoot"');
-    expect(nsh.match(/RMDir \/r "\$FridayUnRoot"/g) || []).toHaveLength(1);
+    expect(deleteBranch).toContain('RMDir /r /REBOOTOK "$FridayUnRoot"');
+    expect(nsh.match(/RMDir \/r[^\n]*"\$FridayUnRoot"/g) || []).toHaveLength(1);
     expect(nsh).toContain('DeleteRegValue HKCU "Software\\FRIDAY" "InstallPath"');
   });
 

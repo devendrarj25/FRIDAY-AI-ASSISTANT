@@ -2331,10 +2331,20 @@ const CUDA13_DRIVER_FLOOR = Math.floor(Number(llama.DRIVER_FLOORS.cuda13));
 const CUDA12_DRIVER_FLOOR = Math.floor(Number(llama.DRIVER_FLOORS.cuda129));
 
 /**
- * Which GPU stack a driver can run: CUDA 13 libraries with the newest ONNX Runtime of PyPI (driver 580+), the CUDA 12.9 set with
- * the newest final CUDA 12 ONNX Runtime of its feed (576-579), DirectML below that or when the driver is unknown. `bundles` is the install order.
+ * The CUDA family of the one Python environment, which is the family FRIDAY's ear needs: CTranslate2 is built for CUDA 12
+ * only. The cuDNN wheels of CUDA 12 and CUDA 13 (nvidia-cudnn-cu12, nvidia-cudnn-cu13) write the same ten files
+ * nvidia/cudnn/bin/cudnn*64_9.dll with different content (both 9.29.0.40 read from PyPI on 2026-12-26), so the last one
+ * installed wins and removing one deletes the files of the other. One environment therefore holds one family; a driver of
+ * 580 or newer runs CUDA 12 programs too. config/version-caps.json `cuda-12-family` names what ends this.
  */
-function gpuStackFor(driverVersion, computeCap) {
+const SPEECH_CUDA_FAMILY = 12;
+
+/**
+ * Which GPU stack a driver can run: the CUDA 12.9 set with the newest final CUDA 12 ONNX Runtime of its feed (driver 576 or
+ * newer), DirectML below that or when the driver is unknown. `bundles` is the install order. With `family: 13` (the day
+ * CTranslate2 ships a CUDA 13 build) a driver of 580+ gets the CUDA 13 libraries with the newest ONNX Runtime of PyPI.
+ */
+function gpuStackFor(driverVersion, computeCap, { family = SPEECH_CUDA_FAMILY } = {}) {
   // A Windows driver text (32.0.15.8088) is read as the number the vendor prints (580.88) before it is compared.
   const major = Number.parseFloat(String(llama.nvidiaDriverNumber(driverVersion) ?? ""));
   // CUDA 13 dropped Maxwell, Pascal and Volta (compute capability below 7.5): such a card stays on the CUDA 12 set, whatever
@@ -2342,7 +2352,7 @@ function gpuStackFor(driverVersion, computeCap) {
   const cap =
     computeCap === null || computeCap === undefined || computeCap === "" ? NaN : Number(computeCap);
   const preCuda13 = Number.isFinite(cap) && cap < 7.5;
-  if (Number.isFinite(major) && major >= CUDA13_DRIVER_FLOOR && !preCuda13)
+  if (family === 13 && Number.isFinite(major) && major >= CUDA13_DRIVER_FLOOR && !preCuda13)
     return { tier: "cuda13", bundles: ["cuda13-libs", "ort-gpu"] };
   if (Number.isFinite(major) && major >= CUDA12_DRIVER_FLOOR)
     return { tier: "cuda12", bundles: ["cuda-libs", "cuda12-ort-libs", "ort-gpu-cu12"] };
@@ -2367,7 +2377,9 @@ const GPU_HEALTH_PROBE = [
 
 /**
  * Bundles of wheels that install together. `pythonSpecific` wheels carry a `cpXY` tag; `conflicts` share a module with
- * the bundle and are removed (after the new wheels downloaded and verified) so two never sit together.
+ * the bundle and are removed (after the new wheels downloaded and verified) so two never sit together. `sharesFiles` names
+ * wheels of the other CUDA family that write the same files: they go first, and so does a part of this bundle they wrote
+ * over, so that every file is put in again.
  */
 const PIP_BUNDLE_DEFS = Object.freeze({
   "cuda-libs": {
@@ -2377,6 +2389,7 @@ const PIP_BUNDLE_DEFS = Object.freeze({
       { dist: "nvidia-cudnn-cu12", pythonSpecific: false },
     ],
     conflicts: [],
+    sharesFiles: Object.freeze(["nvidia-cudnn-cu13"]),
     withDeps: false,
     verifyImport: "import nvidia.cublas, nvidia.cudnn",
   },
@@ -2394,6 +2407,7 @@ const PIP_BUNDLE_DEFS = Object.freeze({
       { dist: "nvidia-cudnn-cu13", pythonSpecific: false },
     ],
     conflicts: [],
+    sharesFiles: Object.freeze(["nvidia-cudnn-cu12"]),
     withDeps: false,
     verifyImport: "import nvidia",
   },
@@ -2484,16 +2498,95 @@ function installedDists(sitePackages, fs = nodeFs) {
 }
 
 /**
- * Whether every distribution a pip bundle names is installed in the given site-packages folders. This is the one check of a
- * library bundle that the plan and the GPU-library executors share: it reads the installed distributions, not file names inside
- * them (the CUDA 13 DLL names are unverified), so a bundle that pip installed is never planned, or installed, again.
- * An unknown bundle, or one with no parts, is never present.
+ * The native libraries (.dll, .so) an installed distribution lists in its own RECORD that are gone or have another size than
+ * the one recorded: what is left when another wheel wrote over them, or was removed and took them along, while pip still
+ * lists this one. A distribution with no RECORD, or one without sizes, has nothing to compare and reads as whole. Never throws.
+ */
+function distFilesDamaged(dist, sitePackages, fs = nodeFs) {
+  const want = normDist(dist);
+  const damaged = [];
+  for (const site of sitePackages || []) {
+    try {
+      const info = fs
+        .readdirSync(site)
+        .map(String)
+        .find((name) => normDist(/^(.+?)-[^-]+\.dist-info$/i.exec(name)?.[1] || "") === want);
+      if (!info) continue;
+      const record = String(fs.readFileSync(nodePath.join(site, info, "RECORD"), "utf8"));
+      for (const line of record.split(/\r?\n/)) {
+        const m = /^"?(.+?\.(?:dll|so(?:\.\d+)*))"?,(?:sha256=[^,]*)?,(\d+)$/i.exec(line.trim());
+        if (!m) continue;
+        let size = -1;
+        try {
+          size = fs.statSync(nodePath.join(site, ...m[1].split("/"))).size;
+        } catch {
+          size = -1;
+        }
+        if (size !== Number(m[2])) damaged.push(m[1]);
+      }
+    } catch {
+      /* no readable RECORD: nothing to compare */
+    }
+  }
+  return damaged;
+}
+
+/**
+ * Whether every distribution a pip bundle names is installed, whole, in the given site-packages folders. This is the one
+ * check of a library bundle that the plan and the GPU-library executors share: it reads the installed distributions and
+ * compares their libraries with their own RECORD, so a bundle that pip installed is never planned, or installed, again and
+ * one whose files another wheel wrote over is. An unknown bundle, or one with no parts, is never present.
  */
 function bundleInstalled(bundleId, sitePackages, fs = nodeFs) {
   const parts = PIP_BUNDLE_DEFS[bundleId]?.parts || [];
   if (!parts.length) return false;
   const dists = installedDists(sitePackages, fs);
-  return parts.every((part) => dists.has(normDist(part.dist)));
+  return parts.every(
+    (part) =>
+      dists.has(normDist(part.dist)) && !distFilesDamaged(part.dist, sitePackages, fs).length,
+  );
+}
+
+/**
+ * What is wrong with the CUDA 12 speech libraries on disk: "two-families" when the cuDNN wheels of CUDA 12 and CUDA 13 are
+ * both installed (they write the same files), "damaged" when a library of the CUDA 12 pair is gone or was written over,
+ * "" when nothing is. A plan or a check never calls the pair present while this answers.
+ */
+function cudaPairFault(sitePackages, fs = nodeFs) {
+  const dists = installedDists(sitePackages, fs);
+  const pair = PIP_BUNDLE_DEFS["cuda-libs"];
+  if (!pair.parts.some((part) => dists.has(normDist(part.dist)))) return "";
+  if (pair.sharesFiles.some((name) => dists.has(normDist(name)))) return "two-families";
+  return pair.parts.some(
+    (part) =>
+      dists.has(normDist(part.dist)) && distFilesDamaged(part.dist, sitePackages, fs).length,
+  )
+    ? "damaged"
+    : "";
+}
+
+/**
+ * The CUDA family the installed `onnxruntime-gpu` was built for, read from its own METADATA: 12 when it asks for `-cu12`
+ * libraries or for cuDNN of CUDA 12, 13 when it asks for `nvidia-cudnn-cu13`, 0 when it is absent or does not say.
+ * PyPI and the CUDA 12 feed use one project name and may use one version number, so the version alone never tells.
+ */
+function ortGpuFamily(sitePackages, fs = nodeFs) {
+  for (const site of sitePackages || []) {
+    try {
+      const info = fs
+        .readdirSync(site)
+        .map(String)
+        .find((name) => /^onnxruntime_gpu-[^-]+\.dist-info$/i.test(name));
+      if (!info) continue;
+      const meta = String(fs.readFileSync(nodePath.join(site, info, "METADATA"), "utf8"));
+      const needs = meta.split(/\r?\n/).filter((line) => /^Requires-Dist:/i.test(line));
+      if (needs.some((line) => /-cu12\b/i.test(line))) return 12;
+      if (needs.some((line) => /-cu13\b/i.test(line))) return 13;
+    } catch {
+      /* the next folder answers */
+    }
+  }
+  return 0;
 }
 
 /**
@@ -2719,6 +2812,25 @@ function defaultWheelDownload(url, dest, o) {
   });
 }
 
+/** `damaged <n>`: libraries of the named distributions that are gone or do not have the size of their own RECORD. */
+const DAMAGED_FILES_PROBE = [
+  "import importlib.metadata as m, os, sys",
+  "bad = 0",
+  "for name in sys.argv[1:]:",
+  "    try:",
+  "        files = m.files(name) or []",
+  "    except Exception:",
+  "        continue",
+  "    for f in files:",
+  "        if f.size is None or f.suffix.lower() not in ('.dll', '.so'):",
+  "            continue",
+  "        try:",
+  "            bad += os.path.getsize(f.locate()) != f.size",
+  "        except OSError:",
+  "            bad += 1",
+  "print('damaged %d' % bad)",
+].join("\n");
+
 /**
  * Install a bundle of pinned wheels with a rollback. Order: write the hash file, `pip download --require-hashes`
  * (the old install is untouched until this passes), remove the conflicting variants, `pip install --no-index
@@ -2779,14 +2891,48 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
       removed: [],
     };
   }
+  // The other CUDA family's wheel that writes the same files. It goes, and with it every part of this bundle that shares its
+  // folder (removing one alone would delete the files of the other), so the install below writes all of them again.
+  const sharers = (bundle.sharesFiles || []).filter((name) => frozen.has(name));
+  const overwritten = sharers.length
+    ? [...wanted].filter(
+        (name) =>
+          frozen.has(name) &&
+          sharers.some((other) => name.replace(/-cu\d+$/, "") === other.replace(/-cu\d+$/, "")),
+      )
+    : [];
+  // With both installed only this bundle's own version comes back after a failure: the pair is the fault being repaired.
   const previous = [...frozen.entries()].filter(
-    ([name]) => wanted.has(name) || bundle.conflicts.includes(name),
+    ([name]) =>
+      wanted.has(name) ||
+      bundle.conflicts.includes(name) ||
+      (sharers.includes(name) && !overwritten.length),
   );
-  const removable = bundle.conflicts.filter((name) => frozen.has(name));
+  const removable = [
+    ...bundle.conflicts.filter((name) => frozen.has(name)),
+    ...sharers,
+    ...overwritten,
+  ];
+
+  // A library set whose files another wheel wrote over (or took along when it was removed) is put in again although pip
+  // still lists it: its own RECORD against the files on disk, asked of the environment itself.
+  let force = deps.force === true;
+  if (!force && bundle.sharesFiles?.length && !removable.length && previous.length) {
+    const names = plan.wheels.map((w) => w.dist).filter((dist) => frozen.has(dist.toLowerCase()));
+    const look = await exec(
+      python.exe,
+      [...(python.prefix || []), "-c", DAMAGED_FILES_PROBE, ...names],
+      { timeoutMs: 60_000 },
+    ).catch(() => null);
+    if (look?.code === 0 && /^damaged [1-9]/m.test(String(look.output || ""))) {
+      force = true;
+      say("some of its files were overwritten or are gone; it is installed again");
+    }
+  }
 
   // Installed == newest: every wheel of the plan is already in the venv at that version or newer (PEP 440), no conflicting
   // build sits beside it, and a feed build is installed from its own feed. Nothing is downloaded or reinstalled.
-  if (!deps.force && !removable.length && plan.wheels.length) {
+  if (!force && !removable.length && plan.wheels.length) {
     const current = plan.wheels.every((w) => {
       const have = frozen.get(w.dist) ?? frozen.get(String(w.dist).toLowerCase());
       return Boolean(have) && comparePep440(have, w.version) >= 0;
@@ -3015,7 +3161,8 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
     }
     const now = await deps.freeze?.();
     if (now) {
-      const mine = (name) => wanted.has(name) || bundle.conflicts.includes(name);
+      const mine = (name) =>
+        wanted.has(name) || bundle.conflicts.includes(name) || sharers.includes(name);
       const have = new Map([...now.entries()].filter(([name]) => mine(name)));
       const want = new Map(previous);
       const same =
@@ -3030,7 +3177,9 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
 
   return run("install", async () => {
     if (removable.length) {
-      say(`removing ${removable.join(", ")} (they share a module with the new one)`);
+      say(
+        `removing ${removable.join(", ")} (they share ${sharers.length ? "files" : "a module"} with the new one)`,
+      );
       const gone = await py("uninstall", "-y", ...removable);
       if (gone.code !== 0)
         return {
@@ -3047,7 +3196,7 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
       "--no-deps",
       "--require-hashes",
       "--disable-pip-version-check",
-      ...(deps.force ? ["--force-reinstall"] : []),
+      ...(force ? ["--force-reinstall"] : []),
       "-r",
       reqFile,
     );
@@ -3246,6 +3395,11 @@ module.exports = {
   PIP_BUNDLES,
   installedDists,
   bundleInstalled,
+  distFilesDamaged,
+  cudaPairFault,
+  ortGpuFamily,
+  DAMAGED_FILES_PROBE,
+  SPEECH_CUDA_FAMILY,
   CUDA13_DRIVER_FLOOR,
   CUDA12_DRIVER_FLOOR,
   GPU_HEALTH_PROBE,

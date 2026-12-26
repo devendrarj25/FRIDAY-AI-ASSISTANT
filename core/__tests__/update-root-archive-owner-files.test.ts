@@ -272,9 +272,10 @@ describe("a folder brought in as a repository source", () => {
     const staged = importer.walk(scan.contentRoot).map((f: { path: string }) => f.path);
     expect(staged).toContain("src/app.txt");
     expect(staged).toContain("electron/main.cjs");
-    expect(staged).toContain("models/cloud/index.ts");
     expect(staged).toContain(".gitignore");
     for (const name of [
+      // Nothing of FRIDAY's lies in models/ any more, so an old source file there is not staged either.
+      "models/cloud/index.ts",
       "models/local/x.gguf",
       "App/FRIDAY.exe",
       "runtime/py/python.exe",

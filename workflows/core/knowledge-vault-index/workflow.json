@@ -1,0 +1,195 @@
+{
+  "schema": 2,
+  "id": "knowledge-vault-index",
+  "name": "Notes and links index",
+  "version": "2.0.0",
+  "summary": "Goes through a folder of notes, lists every note and every link in them and saves one index file.",
+  "description": "Goes through a folder of notes, lists every note and every link in them and saves one index file.",
+  "category": "work",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["notes index", "collect links"],
+  "phrases": [
+    "make an index of my notes and links",
+    "collect all links from my notes folder",
+    "index my knowledge folder",
+    "mere notes aur links ki list banao",
+    "notes folder ke saare link nikalo",
+    "notes ka index bana do",
+    "मेरे नोट्स और लिंक की सूची बनाओ",
+    "नोट्स फोल्डर के सारे लिंक निकालो",
+    "नोट्स का इंडेक्स बना दो"
+  ],
+  "aliases": [
+    "workflows/saved/markdown-index-pass",
+    "workflows/saved/url-harvest-folder",
+    "workflows/saved/bookmark-html-parse",
+    "workflows/saved/readme-link-extract",
+    "workflows/saved/notion-notes-if-connected",
+    "workflows/saved/desk-note-digest"
+  ],
+  "example": "34 notes, 120 links: Notes index 2026-12-26.docx.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "Folder with the notes",
+      "type": "folder",
+      "default": "notes",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every saturday 10am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "notes",
+      "label": "The notes",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "**/*.{md,txt,html}",
+        "path": "{{input.folder}}",
+        "type": "file",
+        "maxHits": 200
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Is there no note?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.notes.count}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "empty",
+          "label": "No notes",
+          "kind": "stop",
+          "message": "There is no .md, .txt or .html file in {{input.folder}}.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "heads",
+      "label": "Their headings",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "grep",
+      "args": {
+        "pattern": "^#{1,2} .+",
+        "path": "{{input.folder}}",
+        "maxHits": 200
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "links",
+      "label": "Their links",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "grep",
+      "args": {
+        "pattern": "https?://[^\\s)\"'<>]+",
+        "path": "{{input.folder}}",
+        "maxHits": 200
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "file",
+      "label": "Save the index",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Notes index {{now.date}}.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Notes and links, {{now.date}}",
+          "blocks": [
+            {
+              "type": "paragraph",
+              "text": "{{steps.notes.count}} notes, {{steps.links.count || \"0\"}} links in {{input.folder}}."
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Notes"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.notes.paths}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Headings"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.heads.hits || \"None.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Links"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.links.hits || \"None.\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it is ready",
+      "kind": "notify",
+      "title": "Index is ready",
+      "text": "{{steps.notes.count}} notes and {{steps.links.count || \"0\"}} links: {{steps.file.path}}.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Notes and links index did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

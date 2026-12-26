@@ -1,0 +1,227 @@
+{
+  "schema": 2,
+  "id": "sunday-planning-chain",
+  "name": "Week ahead",
+  "version": "2.0.0",
+  "summary": "Events, holidays, tasks, bills and free days of the coming week on one card, and up to three goals from you as tasks.",
+  "description": "Events, holidays, tasks, bills and free days of the coming week on one card, and up to three goals from you as tasks.",
+  "category": "daily",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["week ahead", "weekly plan", "next week"],
+  "phrases": [
+    "plan my coming week",
+    "what is ahead next week",
+    "show me the week ahead",
+    "agla hafta plan karo",
+    "agle hafte kya kya hai",
+    "aane wale hafte ka plan banao",
+    "अगला हफ्ता प्लान करो",
+    "अगले हफ्ते क्या क्या है",
+    "आने वाले हफ्ते का प्लान बनाओ"
+  ],
+  "aliases": [
+    "workflows/saved/ics-upcoming-week",
+    "workflows/saved/google-calendar-if-connected",
+    "workflows/saved/meeting-week-prep"
+  ],
+  "example": "Mon holiday, 3 meetings, EMI on Wed. Goals: 2.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every sunday 7pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "calendar",
+      "label": "Coming events",
+      "kind": "connector",
+      "ref": "google-calendar",
+      "action": "upcoming",
+      "args": {},
+      "optional": true,
+      "onError": "continue",
+      "risk": "safe"
+    },
+    {
+      "id": "tasks",
+      "label": "Tasks of the week",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "list_tasks",
+      "args": {
+        "filter": "week",
+        "limit": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "off",
+      "label": "Holidays",
+      "kind": "tool",
+      "ref": "tools/time/holidays",
+      "action": "next",
+      "args": {
+        "count": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "bills",
+      "label": "Bills",
+      "kind": "plugin",
+      "ref": "plugins/core/bill-radar",
+      "action": "bills_due",
+      "args": {
+        "days": 8
+      },
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "reminders",
+      "label": "Reminders",
+      "kind": "tool",
+      "ref": "tools/time/reminders",
+      "action": "list",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "tell",
+      "label": "Show the week",
+      "kind": "notify",
+      "title": "Your week ahead",
+      "text": "Events: {{steps.calendar || \"calendar not connected\"}}\nTasks: {{steps.tasks.answer}}\nBills: {{steps.bills.answer || \"none noted\"}}\nReminders open: {{steps.reminders.count || \"none\"}}\n{{steps.off.answer || \"Holidays: not known\"}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "goals",
+      "label": "Your goals",
+      "kind": "ask",
+      "question": "What do you want to finish next week?",
+      "fields": [
+        {
+          "name": "g1",
+          "label": "First",
+          "type": "text"
+        },
+        {
+          "name": "g2",
+          "label": "Second",
+          "type": "text"
+        },
+        {
+          "name": "g3",
+          "label": "Third",
+          "type": "text"
+        }
+      ],
+      "expiresMinutes": 720,
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "t1",
+      "label": "Add goal 1",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "add_task",
+      "args": {
+        "text": "{{steps.goals.g1}}",
+        "dueAt": "friday 6pm",
+        "priority": "high",
+        "list": "Goals"
+      },
+      "risk": "write",
+      "if": {
+        "value": "{{steps.goals.g1}}",
+        "op": "not-empty"
+      },
+      "undo": "Remove the task.",
+      "undoStep": {
+        "ref": "tools/productivity/task-planner",
+        "action": "remove",
+        "args": {
+          "task": "{{result.task.id}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "t2",
+      "label": "Add goal 2",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "add_task",
+      "args": {
+        "text": "{{steps.goals.g2}}",
+        "dueAt": "friday 6pm",
+        "priority": "normal",
+        "list": "Goals"
+      },
+      "risk": "write",
+      "if": {
+        "value": "{{steps.goals.g2}}",
+        "op": "not-empty"
+      },
+      "undo": "Remove the task.",
+      "undoStep": {
+        "ref": "tools/productivity/task-planner",
+        "action": "remove",
+        "args": {
+          "task": "{{result.task.id}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "t3",
+      "label": "Add goal 3",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "add_task",
+      "args": {
+        "text": "{{steps.goals.g3}}",
+        "dueAt": "saturday 6pm",
+        "priority": "normal",
+        "list": "Goals"
+      },
+      "risk": "write",
+      "if": {
+        "value": "{{steps.goals.g3}}",
+        "op": "not-empty"
+      },
+      "undo": "Remove the task.",
+      "undoStep": {
+        "ref": "tools/productivity/task-planner",
+        "action": "remove",
+        "args": {
+          "task": "{{result.task.id}}"
+        }
+      },
+      "onError": "stop"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Week ahead did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

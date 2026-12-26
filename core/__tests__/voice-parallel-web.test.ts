@@ -52,6 +52,8 @@ describe("a spoken turn's web search runs with the routers", () => {
 
   it("finishes within one shared deadline when the web and a router both hang", async () => {
     vi.spyOn(vectorIndex, "queryHits").mockResolvedValue([]);
+    // The parts a first turn loads are read from the disk, which a stopped clock does not wait for.
+    await coreBrain.cognize("aaj ki latest news kya hai", { mode: "auto", surface: "voice" });
     vi.useFakeTimers();
     const t0 = Date.now();
     let done = false;

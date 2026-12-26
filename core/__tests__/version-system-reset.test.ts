@@ -399,11 +399,11 @@ describe("version system reset · no 0.0.0 fallback in product paths", () => {
 describe("version system reset · updater reads public identity", () => {
   it("reports the public identity, not the npm encoding, and orders 1.0.0.0 above 1.8.0", async () => {
     const identity = current();
-    const { currentVersion } = await import("../../updater/version-manager/index.ts");
-    const { compareVersions } = await import("../../updater/update-checker/index.ts");
-    expect(currentVersion(ROOT)).toBe(identity.releaseVersion);
-    expect(currentVersion(ROOT)).not.toBe(identity.npmVersion);
-    expect(compareVersions("1.0.0.0", "1.8.0")).toBeGreaterThan(0);
-    expect(compareVersions("1.0.0.1", "1.0.0.0")).toBeGreaterThan(0);
+    expect(engine.readCanonicalIdentity({ root: ROOT }).releaseVersion).toBe(
+      identity.releaseVersion,
+    );
+    expect(identity.releaseVersion).not.toBe(identity.npmVersion);
+    expect(engine.compareBuilds("1.0.0.0", "1.8.0")).toBeGreaterThan(0);
+    expect(engine.compareBuilds("1.0.0.1", "1.0.0.0")).toBeGreaterThan(0);
   });
 });

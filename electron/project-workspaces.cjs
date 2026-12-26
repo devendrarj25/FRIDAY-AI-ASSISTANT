@@ -9,15 +9,18 @@ const fs = require("node:fs");
 const path = require("node:path");
 let shell = { openPath: () => false };
 try {
-  ({ shell } = require("electron"));
+  shell = require("electron").shell || shell;
 } catch {
   /* vitest / node — reveal is a no-op */
 }
 const paths = require("./friday-paths.cjs");
+const { rmWithRetry, writeFileSafe, writeJsonSafe } = require("./safe-write.cjs");
 
 const INDEX = "index.json";
 const MANIFEST = "manifest.json";
 const INSTRUCTIONS = "instructions.md";
+/** How many files of a project folder are listed. */
+const LISTED = 500;
 
 function now() {
   return Date.now();
@@ -37,10 +40,11 @@ function projectFolder(id) {
   return dir;
 }
 
+/** One plain folder name, or "" (a dot alone would be the projects folder itself). */
 function safeId(id) {
   return String(id || "")
     .replace(/[\\/]+/g, "")
-    .replace(/\.\./g, "")
+    .replace(/^\.+|\.\.+/g, "")
     .slice(0, 80);
 }
 
@@ -63,16 +67,12 @@ function readIndex() {
 }
 
 function writeIndex(state) {
-  const file = indexPath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(
-    file,
-    JSON.stringify(
-      { version: 1, updatedAt: now(), activeId: state.activeId || null, ids: state.ids || [] },
-      null,
-      2,
-    ),
-  );
+  writeJsonSafe(indexPath(), {
+    version: 1,
+    updatedAt: now(),
+    activeId: state.activeId || null,
+    ids: state.ids || [],
+  });
 }
 
 function readManifest(id) {
@@ -98,8 +98,7 @@ function writeManifest(project) {
   const folder = projectFolder(id);
   const copy = { ...project };
   if (!copy.isolation) delete copy.isolation;
-  fs.writeFileSync(path.join(folder, INSTRUCTIONS), String(copy.instructions || ""), "utf8");
-  fs.writeFileSync(path.join(folder, MANIFEST), JSON.stringify(copy, null, 2));
+  writeFileSafe(path.join(folder, INSTRUCTIONS), String(copy.instructions || ""));
   if (!copy.rootPath) {
     const work = path.join(folder, "work");
     fs.mkdirSync(work, { recursive: true });
@@ -108,13 +107,14 @@ function writeManifest(project) {
       .relative(paths.root() || folder, work)
       .split(path.sep)
       .join("/");
-    fs.writeFileSync(path.join(folder, MANIFEST), JSON.stringify(copy, null, 2));
   }
+  writeJsonSafe(path.join(folder, MANIFEST), copy);
   return { ok: true, item: copy };
 }
 
 function list() {
   const index = readIndex();
+  const known = index.ids.join("|");
   const items = [];
   const seen = new Set();
   for (const id of index.ids) {
@@ -136,7 +136,9 @@ function list() {
   } catch {
     /* empty */
   }
-  writeIndex({ activeId: index.activeId, ids: [...new Set(index.ids)] });
+  // The page looks every 30 seconds: the index is written only when a project appeared.
+  const ids = [...new Set(index.ids)];
+  if (ids.join("|") !== known) writeIndex({ activeId: index.activeId, ids });
   return { ok: true, items, activeId: index.activeId, dir: projectsDir() };
 }
 
@@ -222,7 +224,8 @@ function save(payload = {}) {
   if (!written.ok) return written;
   const index = readIndex();
   if (!index.ids.includes(id)) index.ids.unshift(id);
-  if (!index.activeId) index.activeId = id;
+  // A new project becomes the active one when there is none; a change to one never switches it on.
+  if (!index.activeId && !current) index.activeId = id;
   writeIndex(index);
   return { ok: true, item: written.item, activeId: index.activeId };
 }
@@ -272,23 +275,48 @@ function remove(id) {
   const index = readIndex();
   index.ids = index.ids.filter((row) => row !== target);
   if (index.activeId === target) index.activeId = index.ids[0] || null;
-  writeIndex(index);
   const folder = path.join(projectsDir(), target);
   const root = paths.root();
   if (root && path.resolve(folder) === path.resolve(root)) {
     return { ok: false, error: "Refusing to delete FRIDAY_ROOT." };
   }
   try {
-    fs.rmSync(folder, { recursive: true, force: true });
-  } catch {
-    /* missing folder is fine */
+    rmWithRetry(folder, { recursive: true });
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Its folder is in use by another program (${error.code || error.message}).`,
+    };
   }
+  writeIndex(index);
   return { ok: true, activeId: index.activeId, removed: item?.id || target };
+}
+
+/**
+ * Deletes a project for the owner: its folder under projects/ goes to the Recycle Bin, so files FRIDAY made in it can be
+ * brought back. A folder of his own that the project only pointed at is not touched.
+ */
+async function discard(id) {
+  const target = safeId(id);
+  if (!target) return { ok: false, error: "Invalid project id." };
+  const folder = path.join(projectsDir(), target);
+  let binned = false;
+  if (shell.trashItem && fs.existsSync(folder)) {
+    try {
+      await shell.trashItem(folder);
+      binned = !fs.existsSync(folder);
+    } catch {
+      /* no Recycle Bin on this drive: it is deleted below */
+    }
+  }
+  const done = remove(target);
+  return done.ok ? { ...done, binned } : done;
 }
 
 function reveal(id) {
   const item = readManifest(id);
   const target = item?.rootPath || (id ? path.join(projectsDir(), safeId(id)) : projectsDir());
+  if (!fs.existsSync(target)) return false;
   shell.openPath(target);
   return true;
 }
@@ -318,7 +346,14 @@ function writeFileInProject(payload = {}) {
   if (resolvedFile !== resolvedRoot && !resolvedFile.startsWith(`${resolvedRoot}${path.sep}`)) {
     return { ok: false, error: "That path is outside the project folder." };
   }
-  fs.writeFileSync(file, String(payload.text || ""), "utf8");
+  const text = String(payload.text || "");
+  // What stood there is kept in the project's own history, so a new version never loses the one before.
+  if (fs.existsSync(file) && fs.readFileSync(file, "utf8") !== text) {
+    const history = path.join(projectFolder(item.id), "history");
+    fs.mkdirSync(history, { recursive: true });
+    fs.copyFileSync(file, path.join(history, `${now()}-${name}`));
+  }
+  writeFileSafe(file, text, { keepBackup: false });
   const rel = path.relative(root, file).split(path.sep).join("/");
   item.activity = item.activity || { lastFiles: [], updatedAt: now() };
   item.activity.lastFiles = [rel, ...(item.activity.lastFiles || [])].slice(0, 24);
@@ -335,8 +370,9 @@ function listFiles(id) {
   const root = item.rootPath;
   if (!root || !fs.existsSync(root)) return { ok: true, files: [], item };
   const files = [];
+  let more = false;
   const walk = (dir, depth) => {
-    if (depth > 3 || files.length >= 80) return;
+    if (depth > 6 || more) return;
     let entries = [];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -344,16 +380,17 @@ function listFiles(id) {
       return;
     }
     for (const entry of entries) {
-      if (entry.name === "node_modules" || entry.name === ".git") continue;
+      if (/^(?:node_modules|\.git|\.venv|venv|__pycache__)$/.test(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const rel = path.relative(root, full).split(path.sep).join("/");
       if (entry.isDirectory()) walk(full, depth + 1);
+      else if (files.length >= LISTED) more = true;
       else files.push(rel);
-      if (files.length >= 80) return;
+      if (more) return;
     }
   };
   walk(root, 0);
-  return { ok: true, files, item };
+  return { ok: true, files, more, item };
 }
 
 function readFileInProject(payload = {}) {
@@ -395,6 +432,7 @@ module.exports = {
   duplicate,
   archive,
   remove,
+  discard,
   reveal,
   writeFileInProject,
   listFiles,

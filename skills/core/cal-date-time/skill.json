@@ -22,9 +22,10 @@
     "time",
     "from",
     "to",
-    "date"
+    "date",
+    "text"
   ],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -43,9 +44,15 @@
     "date calculator",
     "age calculator",
     "timestamp converter",
-    "time zone converter"
+    "time zone converter",
+    "timezone offsets",
+    "meri umar"
   ],
   "parts": [
+    {
+      "id": "cal-clock-span",
+      "name": "Hours between two times"
+    },
     {
       "id": "ops-date-calc",
       "name": "Date calculator"
@@ -65,7 +72,133 @@
     {
       "id": "ops-time-zone",
       "name": "Time zone converter"
+    },
+    {
+      "id": "trv-timezone-span",
+      "name": "Time difference with cities"
     }
   ],
-  "description": "Every date and clock question in one skill. It holds 5 tools and picks the right one from what you ask. Date calculator: Counts the days (and years, months, weeks) between two dates, adds or subtracts days, weeks, months or years (31 January plus one month is 28 February), works out an age from a birth date and counts down to a date. Dates are read as year-month-day or day-month-year. Working days and the Indian financial year are in the Working days skill. Working days: Counts working days between two dates (both included), finds the date N working days away, and reports the weekday, ISO week, Indian financial year (1 April to 31 March), quarter and assessment year. Weekend can be Saturday-Sunday, Friday-Saturday, Sunday only or none. Public holidays are never guessed: pass them as a list of dates. Dates are read as year-month-day or day-month-year. Age calculator: Works out an exact age in years, months and days from a date of birth (day first, as in India), the total days lived, the weekday of birth and how many days remain until the next birthday, including the 29 February case. Timestamp converter: Turns a Unix timestamp (seconds, milliseconds or microseconds, detected by length) into an ISO date in UTC and in a zone offset (default India, UTC+5:30) with the weekday, and turns an ISO date or the word now into Unix seconds and milliseconds. A date without a zone is read in the offset you give. Time zone converter: Converts a clock time between time zones using the daylight-saving rules of the date you give (today if none): 3pm IST in New York and London. Understands IANA names (Asia/Kolkata) and common names and abbreviations (IST, PST, EST, CET, JST, Dubai, Singapore, Sydney). Ambiguous abbreviations (CST, BST, IST) state which meaning was used."
+  "description": "Every date and clock question in one skill. It holds 7 tools and picks the right one from what you ask. Date calculator: Counts the days (and years, months, weeks) between two dates, adds or subtracts days, weeks, months or years (31 January plus one month is 28 February), works out an age from a birth date and counts down to a date. Dates are read as year-month-day or day-month-year. Working days and the Indian financial year are in the Working days skill. Working days: Counts working days between two dates (both included), finds the date N working days away, and reports the weekday, ISO week, Indian financial year (1 April to 31 March), quarter and assessment year. Weekend can be Saturday-Sunday, Friday-Saturday, Sunday only or none. Public holidays are never guessed: pass them as a list of dates. Dates are read as year-month-day or day-month-year. Age calculator: Works out an exact age in years, months and days from a date of birth (day first, as in India), the total days lived, the weekday of birth and how many days remain until the next birthday, including the 29 February case. Timestamp converter: Turns a Unix timestamp (seconds, milliseconds or microseconds, detected by length) into an ISO date in UTC and in a zone offset (default India, UTC+5:30) with the weekday, and turns an ISO date or the word now into Unix seconds and milliseconds. A date without a zone is read in the offset you give. Time zone converter: Converts a clock time between time zones using the daylight-saving rules of the date you give (today if none): 3pm IST in New York and London. Understands IANA names (Asia/Kolkata) and common names and abbreviations (IST, PST, EST, CET, JST, Dubai, Singapore, Sydney). Ambiguous abbreviations (CST, BST, IST) state which meaning was used. It also does: time difference with cities, and the hours between two clock times.",
+  "aliases": ["skills/custom/trv-timezone-span"],
+  "replaces": ["skills/custom/trv-timezone-span"],
+  "phrases": [
+    "days from {date} until {date2} in weeks and months",
+    "working days from {date} till {date2} without weekends",
+    "how old is someone born on {date}",
+    "{date} se {date2} tak kitne din hai",
+    "meri umar batao {date}",
+    "aaj se {n} din baad kya date hogi",
+    "{date} से {date2} तक कितने दिन हैं",
+    "मेरी उम्र बताओ {date}",
+    "लंदन और भारत के समय का अंतर बताओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": [
+          "cal-clock-span",
+          "ops-date-calc",
+          "ops-workdays",
+          "cal-age-calc",
+          "ops-timestamp",
+          "ops-time-zone",
+          "trv-timezone-span"
+        ]
+      },
+      "start": {
+        "description": "Where it begins: a date or a time."
+      },
+      "end": {
+        "description": "Where it ends: a date or a time."
+      },
+      "add": {
+        "type": "number",
+        "description": "How many days, weeks, months or years to add."
+      },
+      "unit": {
+        "type": "string",
+        "description": "The unit."
+      },
+      "today": {
+        "type": "string",
+        "description": "The day to count from, YYYY-MM-DD."
+      },
+      "holidays": {
+        "description": "Dates that are no working days, with commas between them."
+      },
+      "weekend": {
+        "description": "The days off in a week."
+      },
+      "dob": {
+        "type": "string",
+        "description": "The date of birth."
+      },
+      "asOf": {
+        "type": "string",
+        "description": "The day the age is asked for."
+      },
+      "value": {
+        "description": "The value to look at."
+      },
+      "utcOffset": {
+        "description": "Hours from UTC, 5.5 for India."
+      },
+      "time": {
+        "type": "string",
+        "description": "A time, like 15:30."
+      },
+      "from": {
+        "description": "What it is now."
+      },
+      "to": {
+        "description": "What it should become."
+      },
+      "date": {
+        "type": "string",
+        "description": "A date, YYYY-MM-DD."
+      },
+      "text": {
+        "type": "string",
+        "description": "The cities, like London and Dubai."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "working days between 2026-12-01 and 2026-12-31"
+      },
+      "expect": {
+        "part": "ops-workdays",
+        "between": {
+          "workingDays": 23
+        }
+      }
+    },
+    {
+      "input": {
+        "prompt": "days between 01-01-2026 and 31-03-2026"
+      },
+      "expect": {
+        "part": "ops-date-calc",
+        "days": 89
+      }
+    },
+    {
+      "input": {
+        "prompt": "born 15-08-1995 on 2026-11-07"
+      },
+      "expect": {
+        "years": 31
+      }
+    }
+  ]
 }

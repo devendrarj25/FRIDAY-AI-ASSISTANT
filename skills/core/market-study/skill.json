@@ -1,0 +1,439 @@
+{
+  "id": "market-study",
+  "name": "Market study numbers",
+  "summary": "RSI, averages, drawdown, risk and reward, P/E and order terms, worked out on your numbers",
+  "category": "markets",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "part",
+    "closes",
+    "values",
+    "period",
+    "k",
+    "returns",
+    "rf",
+    "seriesA",
+    "seriesB",
+    "capital",
+    "riskPct",
+    "entry",
+    "stop",
+    "target",
+    "winRate",
+    "avgWin",
+    "avgLoss",
+    "fees",
+    "shares",
+    "side",
+    "total",
+    "periods",
+    "prices",
+    "price",
+    "annualDividend",
+    "eps",
+    "growthPct",
+    "open",
+    "high",
+    "low",
+    "close",
+    "tolerancePct",
+    "text",
+    "prompt"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "part": {
+        "type": "string",
+        "enum": [
+          "rsi",
+          "macd",
+          "bollinger",
+          "average",
+          "drawdown",
+          "sharpe",
+          "correlation",
+          "position-size",
+          "risk-reward",
+          "expectancy",
+          "break-even",
+          "instalments",
+          "mix",
+          "dividend",
+          "pe",
+          "candle",
+          "levels",
+          "terms"
+        ],
+        "description": "Pick one tool by name; left out, the words decide"
+      },
+      "closes": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "description": "Closing prices, oldest first"
+      },
+      "values": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "description": "A series of values"
+      },
+      "period": {
+        "type": "number",
+        "description": "Length of the window"
+      },
+      "k": {
+        "type": "number",
+        "description": "Bands: number of deviations"
+      },
+      "returns": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "description": "Returns per period in percent"
+      },
+      "rf": {
+        "type": "number",
+        "description": "Risk-free return per period"
+      },
+      "seriesA": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "description": "First list of returns"
+      },
+      "seriesB": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "description": "Second list of returns"
+      },
+      "capital": {
+        "type": "number",
+        "description": "Money of the account"
+      },
+      "riskPct": {
+        "type": "number",
+        "description": "Percent risked"
+      },
+      "entry": {
+        "type": "number",
+        "description": "Entry price"
+      },
+      "stop": {
+        "type": "number",
+        "description": "Stop price"
+      },
+      "target": {
+        "type": "number",
+        "description": "Target price"
+      },
+      "winRate": {
+        "type": "number",
+        "description": "Share of trades that win"
+      },
+      "avgWin": {
+        "type": "number",
+        "description": "Average win"
+      },
+      "avgLoss": {
+        "type": "number",
+        "description": "Average loss"
+      },
+      "fees": {
+        "type": "number",
+        "description": "Costs of the trade"
+      },
+      "shares": {
+        "type": "number",
+        "description": "Number of shares"
+      },
+      "side": {
+        "type": "string",
+        "description": "long or short"
+      },
+      "total": {
+        "type": "number",
+        "description": "Whole amount to spread"
+      },
+      "periods": {
+        "type": "number",
+        "description": "Number of equal buys"
+      },
+      "prices": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "description": "Prices"
+      },
+      "price": {
+        "type": "number",
+        "description": "Price"
+      },
+      "annualDividend": {
+        "type": "number",
+        "description": "Dividend a year per share"
+      },
+      "eps": {
+        "type": "number",
+        "description": "Earnings per share"
+      },
+      "growthPct": {
+        "type": "number",
+        "description": "Growth in percent"
+      },
+      "open": {
+        "type": "number",
+        "description": "Open"
+      },
+      "high": {
+        "type": "number",
+        "description": "High"
+      },
+      "low": {
+        "type": "number",
+        "description": "Low"
+      },
+      "close": {
+        "type": "number",
+        "description": "Close"
+      },
+      "tolerancePct": {
+        "type": "number",
+        "description": "How near two prices count as one level"
+      },
+      "text": {
+        "type": "string",
+        "description": "Numbers or lines as text"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The request in your own words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "part": "rsi",
+        "period": 14,
+        "closes": [
+          44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.1, 45.42, 45.84, 46.08, 45.89, 46.03, 45.61,
+          46.28, 46.28, 46, 46.03, 46.41, 46.22, 45.64, 46.21
+        ]
+      },
+      "expect": {
+        "rsi": 62.88
+      }
+    },
+    {
+      "input": {
+        "prompt": "position size capital 5 lakh risk 1% entry 250 stop 240"
+      },
+      "expect": {
+        "units": 500,
+        "riskAmount": 5000
+      }
+    },
+    {
+      "input": {
+        "prompt": "max drawdown: 100 120 90 110 80 130"
+      },
+      "expect": {
+        "maxDrawdownPct": 33.33
+      }
+    },
+    {
+      "input": {
+        "prompt": "what is a stop loss order"
+      },
+      "expect": {
+        "part": "terms"
+      }
+    }
+  ],
+  "phrases": [
+    "work out the rsi of {prices}",
+    "{prices} ka rsi nikalo",
+    "{prices} का आरएसआई निकालो",
+    "position size for entry {entry} stop {stop}",
+    "entry {entry} stop {stop} pe kitne share",
+    "पी ई रेशियो निकालो भाव {price}",
+    "risk reward of entry {entry} stop {stop} target {target}",
+    "risk reward nikalo entry {entry} stop {stop}",
+    "ड्रॉडाउन निकालो {values}",
+    "what is the max drawdown of {values}"
+  ],
+  "triggers": [
+    "rsi",
+    "macd",
+    "bollinger",
+    "moving average",
+    "sma",
+    "max drawdown",
+    "drawdown",
+    "sharpe",
+    "sharpe ratio",
+    "return correlation",
+    "position size",
+    "position sizing",
+    "risk reward",
+    "risk/reward",
+    "expectancy",
+    "dividend yield",
+    "p/e ratio",
+    "pe ratio",
+    "peg ratio",
+    "candlestick",
+    "doji",
+    "support and resistance",
+    "portfolio allocation",
+    "cost averaging",
+    "stop loss order",
+    "limit order",
+    "order types",
+    "tax lot",
+    "आरएसआई"
+  ],
+  "aliases": [
+    "skills/custom/mkt-allocation-mix",
+    "skills/custom/mkt-beta-terms",
+    "skills/custom/mkt-bollinger-explainer",
+    "skills/custom/mkt-break-even",
+    "skills/custom/mkt-candlestick-patterns",
+    "skills/custom/mkt-dca-schedule",
+    "skills/custom/mkt-dividend-yield",
+    "skills/custom/mkt-expectancy",
+    "skills/custom/mkt-macd-explainer",
+    "skills/custom/mkt-max-drawdown",
+    "skills/custom/mkt-order-types",
+    "skills/custom/mkt-pe-ratio",
+    "skills/custom/mkt-position-size",
+    "skills/custom/mkt-return-correlation",
+    "skills/custom/mkt-risk-reward",
+    "skills/custom/mkt-rsi-explainer",
+    "skills/custom/mkt-sharpe",
+    "skills/custom/mkt-sma-from-series",
+    "skills/custom/mkt-support-resistance",
+    "skills/custom/mkt-tax-lot-terms"
+  ],
+  "replaces": [
+    "skills/custom/mkt-allocation-mix",
+    "skills/custom/mkt-beta-terms",
+    "skills/custom/mkt-bollinger-explainer",
+    "skills/custom/mkt-break-even",
+    "skills/custom/mkt-candlestick-patterns",
+    "skills/custom/mkt-dca-schedule",
+    "skills/custom/mkt-dividend-yield",
+    "skills/custom/mkt-expectancy",
+    "skills/custom/mkt-macd-explainer",
+    "skills/custom/mkt-max-drawdown",
+    "skills/custom/mkt-order-types",
+    "skills/custom/mkt-pe-ratio",
+    "skills/custom/mkt-position-size",
+    "skills/custom/mkt-return-correlation",
+    "skills/custom/mkt-risk-reward",
+    "skills/custom/mkt-rsi-explainer",
+    "skills/custom/mkt-sharpe",
+    "skills/custom/mkt-sma-from-series",
+    "skills/custom/mkt-support-resistance",
+    "skills/custom/mkt-tax-lot-terms"
+  ],
+  "parts": [
+    {
+      "id": "mkt-allocation-mix",
+      "name": "Portfolio allocation mixer"
+    },
+    {
+      "id": "mkt-beta-terms",
+      "name": "Beta and volatility glossary"
+    },
+    {
+      "id": "mkt-bollinger-explainer",
+      "name": "Bollinger band explainer"
+    },
+    {
+      "id": "mkt-break-even",
+      "name": "Break-even after costs"
+    },
+    {
+      "id": "mkt-candlestick-patterns",
+      "name": "Candlestick pattern explainer"
+    },
+    {
+      "id": "mkt-dca-schedule",
+      "name": "Dollar-cost average schedule"
+    },
+    {
+      "id": "mkt-dividend-yield",
+      "name": "Dividend yield calculator"
+    },
+    {
+      "id": "mkt-expectancy",
+      "name": "Trade expectancy math"
+    },
+    {
+      "id": "mkt-macd-explainer",
+      "name": "MACD explainer"
+    },
+    {
+      "id": "mkt-max-drawdown",
+      "name": "Max drawdown from a curve"
+    },
+    {
+      "id": "mkt-order-types",
+      "name": "Order-type glossary"
+    },
+    {
+      "id": "mkt-pe-ratio",
+      "name": "P/E and PEG helper"
+    },
+    {
+      "id": "mkt-position-size",
+      "name": "Position size calculator"
+    },
+    {
+      "id": "mkt-return-correlation",
+      "name": "Two-series return correlation"
+    },
+    {
+      "id": "mkt-risk-reward",
+      "name": "Risk/reward ratio"
+    },
+    {
+      "id": "mkt-rsi-explainer",
+      "name": "RSI formula explainer"
+    },
+    {
+      "id": "mkt-sharpe",
+      "name": "Sharpe ratio from returns"
+    },
+    {
+      "id": "mkt-sma-from-series",
+      "name": "Simple moving average"
+    },
+    {
+      "id": "mkt-support-resistance",
+      "name": "Support and resistance from highs/lows"
+    },
+    {
+      "id": "mkt-tax-lot-terms",
+      "name": "Tax-lot terminology"
+    }
+  ],
+  "description": "The arithmetic behind market terms on numbers the owner gives: Wilder RSI, MACD, Bollinger bands, moving averages, drawdown, Sharpe ratio, correlation and beta, position size, risk and reward, expectancy, break-even after costs, cost averaging, allocation, dividend yield, P/E and PEG, one candle, touched price levels, and what order types and tax lots mean. For study only: no advice, no live price, no order, no broker."
+}

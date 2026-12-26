@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const tags = require_("../../electron/cuda-tags.cjs") as Record<string, (...a: never[]) => unknown>;
+const live = require_("../../electron/cuda-tags.cjs");
 const kit = require_("../../scripts/setup-training.cjs") as Record<string, unknown>;
 const toolchain = require_("../../electron/toolchain.cjs") as {
   llamaWheelTag: (level: number, deps?: Record<string, unknown>) => Promise<string>;
@@ -42,14 +43,16 @@ describe("the training kit and the toolchain share one tag rule", () => {
 });
 
 describe("llamaWheelTag: the newest tag the project's index lists and the driver covers", () => {
-  it("reads the listing, and falls back to the two tags that index has always carried", async () => {
+  it("reads the listing, and falls back to the pages that hold a Windows wheel", async () => {
     expect(await toolchain.llamaWheelTag(12.9, { wheelTags: ["cu121", "cu124", "cu125"] })).toBe(
       "cu125",
     );
     expect(await toolchain.llamaWheelTag(12.4, { wheelTags: ["cu121", "cu124", "cu125"] })).toBe(
       "cu124",
     );
-    expect(await toolchain.llamaWheelTag(12.9, { wheelTags: null })).toBe("cu124");
+    expect(await toolchain.llamaWheelTag(13, { wheelTags: null })).toBe("cu132");
+    expect(await toolchain.llamaWheelTag(12.9, { wheelTags: null })).toBe("cu125");
+    expect(await toolchain.llamaWheelTag(12.4, { wheelTags: null })).toBe("cu124");
     expect(await toolchain.llamaWheelTag(12.2, { wheelTags: null })).toBe("cu121");
     expect(await toolchain.llamaWheelTag(11.8, { wheelTags: null })).toBe("cu121");
   });
@@ -71,7 +74,8 @@ describe("pytorchCudaStrategy: the PyTorch (CUDA) row follows the driver", () =>
       ...smi("NVIDIA-SMI 581.15  CUDA Version: 13.0", "581.15"),
       cudaTags: listing,
     });
-    expect(out).toMatchObject({ ok: true, pipIndex: "https://download.pytorch.org/whl/cu130" });
+    // A driver of 580 or newer starts every CUDA 13 build (minor-version compatibility), and cu130 no longer gets releases.
+    expect(out).toMatchObject({ ok: true, pipIndex: "https://download.pytorch.org/whl/cu132" });
     const older = await toolchain.pytorchCudaStrategy({
       ...smi("NVIDIA-SMI 561.0  CUDA Version: 12.6", "561.0"),
       cudaTags: listing,
@@ -89,7 +93,33 @@ describe("pytorchCudaStrategy: the PyTorch (CUDA) row follows the driver", () =>
       ...smi("CUDA Version: 13.2", "590.1", "6.1"),
       cudaTags: listing,
     });
-    expect(pascal["pipIndex"]).toBe("https://download.pytorch.org/whl/cu128");
+    expect(pascal["pipIndex"]).toBe("https://download.pytorch.org/whl/cu126");
+  });
+
+  it("reads the CUDA version under both labels nvidia-smi prints (the newer drivers renamed it)", () => {
+    const old = "NVIDIA-SMI 595.97    Driver Version: 595.97    CUDA Version: 13.2     |";
+    const renamed = "NVIDIA-SMI 621.47    KMD Version: 621.47    CUDA UMD Version: 13.5     |";
+    const hardware = require_(path.join(ROOT, "electron/hardware.cjs"));
+    for (const read of [live.parseDriverCuda, hardware.parseCudaDriverVersion]) {
+      expect(read(old)).toBe("13.2");
+      expect(read(renamed)).toBe("13.5");
+    }
+    // The driver's own version is never read as a CUDA version, and "no header" stays "not known".
+    expect(live.parseDriverCuda("KMD Version: 621.47")).toBe("");
+    expect(hardware.parseCudaDriverVersion("KMD Version: 621.47")).toBeNull();
+  });
+
+  it("one table of driver floors (config/gpu-driver-floors.json), and a newer minor only when the driver names it", () => {
+    const floors = JSON.parse(read("config/gpu-driver-floors.json")).nvidia.cuda;
+    expect(live.GPU_TORCH_DEFAULTS.driverCuda).toEqual(
+      floors.map((r: { minDriver: string; cuda: string }) => [r.minDriver, r.cuda]),
+    );
+    expect(JSON.parse(read("config/training-envs.json")).gpuTorch.driverCuda).toBeUndefined();
+    const available = ["cu126", "cu128", "cu130", "cu132", "cu134", "cu135"];
+    const pick = (cuda: string) => live.gpuTagCandidates({ cuda, cap: 8.9, available })[0];
+    expect(pick(live.cudaFromDriver("580.88"))).toBe("cu132");
+    expect(pick("13.5")).toBe("cu135");
+    expect(pick("12.9")).toBe("cu128");
   });
 
   it("keeps the row's own index when there is no driver or no tag fits, and never fails", async () => {

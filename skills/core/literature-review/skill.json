@@ -1,0 +1,109 @@
+{
+  "id": "literature-review",
+  "kind": "instructions",
+  "name": "Literature review",
+  "summary": "Takes 10 to 30 papers to a search log, a matrix, the gaps and a clean source list",
+  "description": "Runs a small literature review: a question that can be answered, a search log, screening with reasons, a matrix of method, sample, finding and limit, the gaps, and a reference list where every line has a DOI or a link. Also puts plain source lines in order. Use when the owner asks for a literature review, related work or a sorted bibliography.",
+  "category": "research",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "papers", "sources"],
+  "compute": "scripts/matrix.mjs",
+  "allowedTools": [
+    "tools/knowledge/papers#search",
+    "tools/knowledge/papers#by_doi",
+    "tools/knowledge/papers#bibtex"
+  ],
+  "triggers": [
+    "literature review",
+    "lit review",
+    "related work section",
+    "citation list stub",
+    "reading list from papers"
+  ],
+  "phrases": [
+    "do a literature review on {topic}",
+    "make a matrix of these papers",
+    "sort my bibliography",
+    "{topic} par literature review karo",
+    "{topic} ke papers ka matrix banao",
+    "meri bibliography sort karo",
+    "{topic} पर लिटरेचर रिव्यू करो",
+    "इन पेपर्स का मैट्रिक्स बनाओ",
+    "मेरी संदर्भ सूची क्रम में करो"
+  ],
+  "aliases": ["skills/custom/std-cite-list", "skills/custom/std-reading-list"],
+  "replaces": ["skills/custom/std-cite-list", "skills/custom/std-reading-list"],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The topic, or your source lines pasted under the request."
+      },
+      "papers": {
+        "type": "array",
+        "description": "Rows {title, authors, year, venue, doi, method, sample, finding, limit, include, reason}."
+      },
+      "sources": {
+        "type": "array",
+        "description": "Plain source lines to put in order and check."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "papers": [
+          {
+            "title": "Phones in class",
+            "authors": ["A Sharma", "B Rao"],
+            "year": 2024,
+            "doi": "https://doi.org/10.1000/ABC",
+            "method": "trial",
+            "sample": "300 pupils",
+            "finding": "better marks",
+            "limit": "one city"
+          },
+          {
+            "title": "phones in class.",
+            "doi": "10.1000/abc"
+          },
+          {
+            "title": "Slates",
+            "include": false,
+            "reason": "before 2000"
+          }
+        ]
+      },
+      "expect": {
+        "counts": {
+          "found": 3,
+          "duplicates": 1,
+          "screened": 2,
+          "excluded": 1,
+          "included": 1
+        },
+        "withoutDoi": []
+      }
+    },
+    {
+      "input": {
+        "sources": [
+          "2. Zed (2020). T. https://example.com",
+          "- Alpha (2019) Book",
+          "Alpha (2019) book"
+        ]
+      },
+      "expect": {
+        "list": ["1. Alpha (2019) Book", "2. Zed (2020). T. https://example.com"]
+      }
+    }
+  ]
+}

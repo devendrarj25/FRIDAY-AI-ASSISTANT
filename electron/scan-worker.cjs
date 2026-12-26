@@ -7,6 +7,8 @@
 //                   modified times, a rebuild only when files came or went; saves the index and
 //                   answers with the change list, never the index itself
 //   "search-source" → a plain-text search of FRIDAY's own source (electron/source-access.cjs)
+//   "folder"      → what lies in the FRIDAY folder against the one table, and FRIDAY's own files
+//                   against the record of the build (electron/folder-report.cjs)
 //   "env-refresh" → the environment registry probes (many synchronous child
 //                   processes: npm, Python, pip). On the main thread they
 //                   froze the window into "Not Responding".
@@ -29,6 +31,10 @@ function runJob(data) {
     return archive.buildIndex(data.root, { previous });
   }
   if (data.job === "index-diff") return diffStoredIndex(data.root);
+  if (data.job === "folder") {
+    const folder = require("./folder-report.cjs");
+    return data.op === "repair" ? folder.repair(data) : folder.report(data);
+  }
   if (data.job === "search-source") {
     return require("./source-access.cjs").searchSourceSync(data.root, data.query, data.options);
   }
@@ -45,7 +51,7 @@ async function diffStoredIndex(root) {
   }
   const { index, changes, dirty } = archive.diffIndex(stored, root);
   if (dirty) await archive.saveIndex(index);
-  return { dirty, changes };
+  return { dirty, changes: require("./folder-report.cjs").notFromUpdate(root, changes) };
 }
 
 Promise.resolve()

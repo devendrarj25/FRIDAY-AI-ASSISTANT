@@ -1,0 +1,138 @@
+{
+  "id": "job-application-kit",
+  "kind": "instructions",
+  "name": "Job application kit",
+  "summary": "Fits a resume and cover letter to one job advert without inventing anything.",
+  "category": "career",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["job", "resume"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "private": true,
+  "compute": "scripts/gap.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "job": {
+        "type": "string",
+        "description": "Text of the job advert"
+      },
+      "resume": {
+        "type": "string",
+        "description": "Text of the resume"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "job": "Accounts executive. Must know Tally and GST returns. Excel required. SAP is a plus.",
+        "resume": "Accountant at a shop. Filed GST returns for 14 clients every month. Billing in Tally."
+      },
+      "expect": {
+        "missing": ["excel", "sap"]
+      }
+    }
+  ],
+  "phrases": [
+    "tailor my resume to this job",
+    "is job ke liye resume banao",
+    "मेरा रिज़्यूमे सुधारो",
+    "write a cover letter for {role}",
+    "{role} ke liye cover letter likho",
+    "{role} के लिए कवर लेटर लिखो",
+    "improve this resume bullet",
+    "resume theek karo",
+    "इस नौकरी के लिए रिज़्यूमे बनाओ",
+    "make a 30 60 90 day plan"
+  ],
+  "triggers": [
+    "cover letter",
+    "tailor my resume",
+    "resume bullet",
+    "my resume",
+    "mera resume",
+    "resume banao",
+    "star story",
+    "30-60-90",
+    "30 60 90",
+    "reference request",
+    "linkedin about",
+    "portfolio outline",
+    "रिज़्यूमे",
+    "कवर लेटर"
+  ],
+  "aliases": [
+    "skills/custom/car-30-60-90",
+    "skills/custom/car-about-blurb",
+    "skills/custom/car-cover-letter",
+    "skills/custom/car-portfolio",
+    "skills/custom/car-reference-ask",
+    "skills/custom/car-resume-bullet",
+    "skills/custom/car-star-story"
+  ],
+  "replaces": [
+    "skills/custom/car-30-60-90",
+    "skills/custom/car-about-blurb",
+    "skills/custom/car-cover-letter",
+    "skills/custom/car-portfolio",
+    "skills/custom/car-reference-ask",
+    "skills/custom/car-resume-bullet",
+    "skills/custom/car-star-story"
+  ],
+  "parts": [
+    {
+      "id": "car-30-60-90",
+      "name": "30-60-90 outline"
+    },
+    {
+      "id": "car-about-blurb",
+      "name": "About-section blurb"
+    },
+    {
+      "id": "car-cover-letter",
+      "name": "Cover letter skeleton"
+    },
+    {
+      "id": "car-portfolio",
+      "name": "Portfolio outline"
+    },
+    {
+      "id": "car-reference-ask",
+      "name": "Reference request draft"
+    },
+    {
+      "id": "car-resume-bullet",
+      "name": "STAR resume bullet"
+    },
+    {
+      "id": "car-star-story",
+      "name": "STAR story expander"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "JD and resume pasted",
+      "expect": ["gap table with proof lines", "nothing invented"]
+    },
+    {
+      "ask": "cover letter likho",
+      "expect": ["asks for the advert", "at most 180 words"]
+    },
+    {
+      "ask": "add 5 years of SAP",
+      "expect": ["refuses to invent"]
+    }
+  ],
+  "description": "Fits a resume and cover letter to one job advert without inventing anything. Shows the gap line by line, rewrites bullets with proof, writes the letter, about text, STAR stories, reference request and a 30-60-90 day plan. Use for tailor my resume, cover letter, job application, resume bullet, portfolio, LinkedIn about.",
+  "allowedTools": [
+    "tools/documents/documents#docx_text",
+    "tools/documents/documents#pdf_text",
+    "tools/documents/documents#make"
+  ]
+}

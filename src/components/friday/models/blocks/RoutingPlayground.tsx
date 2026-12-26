@@ -1,5 +1,5 @@
+import { HudPanel } from "@/components/friday/ui";
 import { useState } from "react";
-import { ModelPanel } from "../ModelPanel";
 import { Button } from "@/components/ui/button";
 import { models as engine } from "@/lib/friday/models-engine";
 import { useModelsPage } from "../use-models-page";
@@ -18,7 +18,7 @@ export function RoutingPlayground() {
     }
   };
   return (
-    <ModelPanel title="Routing playground" hint="dry run, no model is called">
+    <HudPanel title="Routing playground" hint="dry run, no model is called">
       <div className="space-y-2">
         <textarea
           value={routeDraft}
@@ -45,6 +45,6 @@ export function RoutingPlayground() {
           {routePreview}
         </p>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

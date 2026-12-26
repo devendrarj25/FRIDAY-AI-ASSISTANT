@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "../..");
@@ -24,7 +25,9 @@ const tmp = (p: string) => {
   temps.push(d);
   return d;
 };
-afterAll(() => temps.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+afterAll(async () => {
+  for (const dir of temps) await removeReleased(dir);
+});
 
 function sourceFolder() {
   const src = tmp("friday-skill-src-");

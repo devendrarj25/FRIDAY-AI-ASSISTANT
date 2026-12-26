@@ -167,17 +167,11 @@ function engineMode(env = process.env) {
   return ["auto", "hub", "own"].includes(mode) ? mode : "auto";
 }
 
-/** The Python that holds huggingface_hub: an explicit one, else this checkout's virtual environment. */
+/** The Python that holds huggingface_hub: the one every helper runs on (electron/python.cjs helperPython). */
 function findPython({ env = process.env, exists = fs.existsSync, root = null } = {}) {
-  const win = process.platform === "win32";
-  const venv = (base) =>
-    path.join(base, ".venv", win ? "Scripts" : "bin", win ? "python.exe" : "python");
-  const list = [
-    env.FRIDAY_PYTHON,
-    venv(path.join(__dirname, "..")),
-    root ? venv(path.join(root, "runtime")) : null,
-  ].filter(Boolean);
-  return list.find((file) => exists(file)) || null;
+  return (
+    require("./python.cjs").helperPython({ root: root || "", env, existsSync: exists }) || null
+  );
 }
 
 function runQuiet(python, args, { env, timeout = 20_000, spawnImpl = spawn } = {}) {

@@ -39,17 +39,28 @@ function extract(input) {
   m =
     /password\s*(?:is|=|:)\s*(\S+)/i.exec(t) ||
     /\bis\s+(\S+)\s+(?:a\s+)?(?:strong|safe|good|secure|weak)/i.exec(t);
-  if (m) return m[1];
+  if (m && !/^(?:this|that|it|my|the|a|password|passcode|how|not)$/i.test(m[1])) return m[1];
   m = /(?:check|test|rate)\s+(?:the\s+)?(?:strength\s+of\s+)?(?:password\s+)?(\S+)$/i.exec(
     t.trim(),
   );
-  return m ? m[1] : null;
+  if (m && !/^(?:password|strength|this|it|my|karo|kar|kare|do|batao)$/i.test(m[1])) return m[1];
+  // "mera password kitna strong hai abc123", "is abc123 a good password": the one word no sentence would hold.
+  if (!/password|passcode|पासवर्ड/i.test(t)) return null;
+  const odd = t
+    .split(/\s+/)
+    .map((word) => word.replace(/[?,]+$/, ""))
+    .filter((word) => word.length >= 4 && /\p{L}/u.test(word) && /[\d@#$%^&*_!]/.test(word));
+  return odd.length === 1 ? odd[0] : null;
 }
 
 export async function run(input = {}) {
   const pw = extract(input);
   if (!pw)
-    return { ok: false, error: "Give the password in quotes, e.g. is 'Tr0ub4dor&3' strong?" };
+    return {
+      ok: false,
+      needsInput: ["password"],
+      error: "Which one? Give an example in quotes, e.g. is 'Tr0ub4dor&3' strong?",
+    };
   const chars = [...pw];
   const len = chars.length;
   const kinds = {
@@ -132,7 +143,7 @@ export async function run(input = {}) {
     crackTimeOfflineFastHash: human(seconds),
     flags,
     tips,
-    answer: `${verdict} (${bits} bits, ${len} characters). An attacker with a fast offline attack needs ${human(seconds)}.${flags.length ? ` Problems: ${flags.join("; ")}.` : ""}`,
+    answer: `${verdict} (${bits} bits, ${len} characters). An attacker with a fast offline attack ${human(seconds) === "instantly" ? "breaks it instantly" : `needs ${human(seconds)}`}.${flags.length ? ` Problems: ${flags.join("; ")}.` : ""}`,
   };
 }
 

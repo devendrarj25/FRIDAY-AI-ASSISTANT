@@ -188,6 +188,33 @@ describe("run-state", () => {
     expect(shown.steps.setup.exit).toBe(0);
   });
 
+  it("the first call of setup makes the whole FRIDAY folder, before there is any Python, and prints only the id", () => {
+    const contract = require("../../electron/friday-contract.cjs");
+    const move = require("../../electron/root-move.cjs");
+    const home = path.join(root, "मेरा FRIDAY & App (1)");
+    fs.mkdirSync(home);
+    // He left this folder in Settings once: setup in it makes it the FRIDAY folder again.
+    move.settle(home, root);
+    const begin = spawnSync(
+      process.execPath,
+      [SCRIPT, "begin", "--by", "setup", "--run-id", "setup-feed0001", "--root", home],
+      { encoding: "utf8", env: { ...process.env, PATH: "" } },
+    );
+    expect(begin.status).toBe(0);
+    expect(begin.stdout.trim()).toBe("setup-feed0001");
+    expect(begin.stderr).toBe("");
+    for (const rel of contract.requiredFolders())
+      expect(fs.existsSync(path.join(home, rel)), rel).toBe(true);
+    expect(fs.existsSync(path.join(home, contract.FOLDERS_TEXT))).toBe(true);
+    expect(move.follow(home)).toBe(home);
+    // Doctor only joins a run: it makes nothing.
+    cli(["begin", "--by", "doctor"]);
+    expect(fs.existsSync(path.join(root, "library"))).toBe(false);
+    // A folder that cannot be made stops nothing.
+    fs.writeFileSync(path.join(root, "file"), "x");
+    expect(rs.prepareFolder(path.join(root, "file", "below"))).toBe(true);
+  });
+
   it("CLI exits 0 on junk and ran exits 1 without an id", () => {
     expect(cli(["bogus"]).status).toBe(0);
     expect(cli(["mark", "bogus", "--state", "done"]).status).toBe(0);

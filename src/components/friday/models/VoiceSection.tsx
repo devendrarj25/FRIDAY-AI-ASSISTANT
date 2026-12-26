@@ -9,7 +9,7 @@ import { VoiceStackLive } from "./VoiceStackLive";
 import { VoiceVoices } from "./VoiceVoices";
 import { WakeWordSpeaker } from "./WakeWordSpeaker";
 
-/** Voice: the ear, brain and voice pipeline, language packs, ears and voices (Daily), then the voice settings (Manage). */
+/** Voice: the ear, brain and voice pipeline, language packs, ears, voices, voice jobs and the wake word. */
 export function VoiceSection() {
   return (
     <SectionBody

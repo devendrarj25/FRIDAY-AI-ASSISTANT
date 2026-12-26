@@ -75,4 +75,51 @@ describe("doctor registry + database reporting", () => {
       fs.rmSync(userData, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("a damaged database comes back from its newest good daily copy, and its journals never stay", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "friday-doctor-copy-"));
+    try {
+      const userData = path.join(home, "user");
+      const made = await project.ensureDatabase({ userData, root: home, install: root });
+      expect(made.ok).toBe(true);
+      const live = path.join(home, "database", "friday.sqlite3");
+      const copies = path.join(home, "backup", "database");
+      fs.mkdirSync(copies, { recursive: true });
+      fs.copyFileSync(live, path.join(copies, "friday-2026-12-01.sqlite3"));
+      fs.writeFileSync(path.join(copies, "friday-2026-12-02.sqlite3"), "cut");
+      fs.writeFileSync(live, "this is no database");
+      fs.writeFileSync(`${live}-wal`, "pages of the damaged file");
+      const fixed = await diagnostics.applyFix({ root: home, userData, install: root }, "database");
+      expect(fixed.ok).toBe(true);
+      expect(fixed.log.join("\n")).toContain("restored from the copy friday-2026-12-01.sqlite3");
+      expect(fs.readFileSync(fixed.backup, "utf8")).toBe("this is no database");
+      expect(fs.existsSync(`${live}-wal`)).toBe(false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("FRIDAY Test's Doctor looks at its own database and never at the real one", () => {
+    const own = path.join("/r", "profiles", "test", "database", "friday.sqlite3");
+    expect(project.databaseCandidates("/u", "/r", own)).toEqual([own]);
+    const real = path.join("/r", "database", "friday.sqlite3");
+    expect(project.databaseCandidates("/u", "/r", real)).toContain(real);
+  });
+
+  it("says what happened to the owner's data, and nothing when all is well", () => {
+    expect(diagnostics.dataRows()).toEqual([]);
+    expect(diagnostics.dataRows({ migration: { applied: [] }, database: { state: "ok" } })).toEqual(
+      [],
+    );
+    const rows = diagnostics.dataRows({
+      migration: { applied: [], waiting: ["0002-voiceprint-home"] },
+      database: { state: "restored", restoredFrom: "friday-2026-12-25.sqlite3", corruptPath: "/x" },
+    }) as { id: string; status: string; detail: string }[];
+    expect(rows.map((row) => [row.id, row.status])).toEqual([
+      ["data-steps", "Warning"],
+      ["database-health", "Warning"],
+    ]);
+    expect(rows[0]!.detail).toContain("0002-voiceprint-home");
+    expect(rows[1]!.detail).toContain("friday-2026-12-25.sqlite3");
+  });
 });

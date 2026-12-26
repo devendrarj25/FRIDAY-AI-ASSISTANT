@@ -1,0 +1,185 @@
+{
+  "schema": 2,
+  "id": "photo-sort",
+  "name": "Photo sort",
+  "version": "2.0.0",
+  "summary": "Names the photos of a folder by the day they were taken, and lists the copies. Undo puts the old names back.",
+  "description": "Names the photos of a folder by the day they were taken, and lists the copies. Undo puts the old names back.",
+  "category": "home",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["sort photos", "photo names", "duplicate photos"],
+  "phrases": [
+    "sort the photos from my phone",
+    "name my photos by the day they were taken",
+    "tidy my photo folder",
+    "phone ki photo jama do",
+    "photos ke naam me tarikh jodo",
+    "photo folder saaf karo",
+    "फोन की फोटो जमा दो",
+    "फोटो के नाम में तारीख जोड़ो",
+    "फोटो फोल्डर साफ करो"
+  ],
+  "aliases": [
+    "workflows/saved/pictures-year-folders",
+    "workflows/saved/screenshot-dump-sort",
+    "workflows/saved/whatsapp-image-dump",
+    "workflows/saved/camera-burst-inventory",
+    "workflows/saved/duplicate-photo-finder",
+    "workflows/saved/home-media-dump-week"
+  ],
+  "example": "IMG_0231.jpg becomes 2026-12-24_18-05.jpg; 6 copies found.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "Folder with the photos",
+      "type": "folder",
+      "default": "pictures",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "file",
+      "folder": "pictures",
+      "pattern": "*.jpg, *.jpeg, *.heic",
+      "quietSeconds": 120,
+      "batch": true
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "copies",
+      "label": "Look for copies",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "find_duplicates",
+      "args": {
+        "folder": "{{input.folder}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "plan",
+      "label": "The new names",
+      "kind": "tool",
+      "ref": "tools/filesystem/bulk-rename",
+      "action": "preview",
+      "args": {
+        "folder": "{{input.folder}}",
+        "rule": "date_prefix",
+        "source": "auto",
+        "types": ["jpg", "jpeg", "png", "heic", "webp"]
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "show",
+      "label": "Show the plan",
+      "kind": "notify",
+      "title": "{{steps.plan.count}} photo(s) get a date",
+      "text": "{{steps.plan.answer}}\nCopies: {{steps.copies.duplicateGroups || \"0\"}} group(s).",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "none",
+      "label": "Is there nothing to rename?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.plan.count}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "quiet",
+          "label": "Nothing to rename",
+          "kind": "stop",
+          "message": "Every photo has its date in the name already.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Rename them",
+      "kind": "ask",
+      "question": "Put the date in front of {{steps.plan.count}} photo names?",
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "yes",
+      "label": "Did you say yes?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.answer}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "name",
+          "label": "Rename them",
+          "kind": "tool",
+          "ref": "tools/filesystem/bulk-rename",
+          "action": "date_prefix",
+          "args": {
+            "folder": "{{input.folder}}",
+            "source": "auto",
+            "types": ["jpg", "jpeg", "png", "heic", "webp"],
+            "onConflict": "number"
+          },
+          "risk": "write",
+          "undo": "Put the old names back.",
+          "undoStep": {
+            "ref": "tools/filesystem/bulk-rename",
+            "action": "undo_last",
+            "args": {}
+          },
+          "onError": "stop"
+        },
+        {
+          "id": "tell",
+          "label": "Say it is done",
+          "kind": "notify",
+          "title": "Photos are named by date",
+          "text": "{{steps.name.answer}}",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "no",
+          "label": "Left as they are",
+          "kind": "stop",
+          "message": "No name was changed.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Photo sort did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

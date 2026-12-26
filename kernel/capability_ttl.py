@@ -1,11 +1,11 @@
-"""Idle times for what the kernel loads on demand (modules, the tuned embedder), from one shared table.
+"""Idle times for what the kernel loads on demand (the tuned embedder), from one shared table.
 
 config/capability-ttl.json is the table the desktop capability host reads for every kind of capability; the kernel reads
 the same file so one edit moves both sides. Two shapes are understood, both optional, and a missing, unreadable or
 malformed file leaves the built-in defaults:
 
-    {"kernel": {"moduleIdleSec": 120, "embedderIdleSec": 120}}
-    {"kinds": {"module": {"idleSec": 120}, "embedder": {"idleMs": 120000}}}
+    {"kernel": {"embedderIdleSec": 120}}
+    {"kinds": {"embedder": {"idleMs": 120000}}}
 
 ``FRIDAY_CAPABILITY_TTL_SCALE`` (a number from 0 up to 8) multiplies every idle time: the desktop sets it from the PC
 tier (a small PC releases sooner, a large one later) and under memory pressure (0 releases at the next sweep).

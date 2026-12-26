@@ -1,6 +1,4 @@
 {
   "about": "Exports in src/lib/friday/brain and self that no production file references. Each one is either pinned by a test or listed here with the reason. The list may only shrink.",
-  "pending": {
-    "brain/module-router.ts::setModuleInvokeHost": "host seam for a module runner that does not exist on this build"
-  }
+  "pending": {}
 }

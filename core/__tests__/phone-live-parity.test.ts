@@ -12,6 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import type { CapabilityItem } from "../../src/lib/friday/capability-trees";
+import { installedResource } from "../../src/lib/friday/runtime";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const kernel = fs.readFileSync(path.join(root, "kernel/main.py"), "utf8");
@@ -94,7 +96,26 @@ describe("phone live parity", () => {
     }
     expect(runtime).toContain('modules: "module"');
     expect(runtime).toContain("installedCapabilities");
-    expect(runtime).toContain('item.tree !== "models"');
+    // Every item of every kind is published, on or off (an off one says so); only model files have their own list.
+    for (const kind of Object.keys(TREES)) {
+      const item = {
+        id: `${kind}/custom/x`,
+        tree: kind,
+        segment: "custom",
+        name: "X",
+        category: "",
+        risk: "safe",
+        enabled: true,
+      } as unknown as CapabilityItem;
+      const row = installedResource(item);
+      if (kind === "models") expect(row).toBeNull();
+      else {
+        expect(row, kind).toMatchObject({ ref: `${kind}/custom/x`, available: true });
+        expect(installedResource({ ...item, enabled: false }), kind).toMatchObject({
+          available: false,
+        });
+      }
+    }
   });
 
   it("runs phone-triggered capabilities through the real planner, not a second path", () => {

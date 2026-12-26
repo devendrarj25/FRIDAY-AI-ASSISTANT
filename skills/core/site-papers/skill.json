@@ -1,0 +1,170 @@
+{
+  "id": "site-papers",
+  "kind": "instructions",
+  "name": "Site papers",
+  "summary": "Writes construction site papers.",
+  "category": "construction",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["weeks", "floors", "start", "changeAmount", "contract", "days", "end"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/phases.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "weeks": {
+        "type": "number",
+        "description": "Weeks the building work may take",
+        "minimum": 0
+      },
+      "floors": {
+        "type": "number",
+        "description": "Number of floors",
+        "minimum": 0
+      },
+      "start": {
+        "type": "string",
+        "description": "First day"
+      },
+      "changeAmount": {
+        "type": "number",
+        "description": "Amount of a change order",
+        "minimum": 0
+      },
+      "contract": {
+        "type": "number",
+        "description": "Contract amount",
+        "minimum": 0
+      },
+      "days": {
+        "type": "number",
+        "description": "Extra days",
+        "minimum": 0
+      },
+      "end": {
+        "type": "string",
+        "description": "End date of the contract"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "changeAmount": 85000,
+        "contract": 2400000,
+        "days": 6,
+        "end": "2027-05-30"
+      },
+      "expect": {
+        "sharePercent": 3.54,
+        "newEnd": "2027-06-05"
+      }
+    },
+    {
+      "input": {
+        "weeks": 24,
+        "floors": 2,
+        "start": "2027-01-04"
+      },
+      "expect": {
+        "answer": "24 weeks from 4 Jan 2027 to 20 Jun 2027 in 10 phases; the structure ends 16 Mar 2027."
+      }
+    }
+  ],
+  "phrases": [
+    "write today's site log",
+    "aaj ka site log likho",
+    "आज का साइट लॉग लिखो",
+    "make an rfi for {topic}",
+    "site ki safety checklist do",
+    "साइट की सेफ्टी चेकलिस्ट दो",
+    "draft a change order for extra work",
+    "extra kaam ka change order banao",
+    "अतिरिक्त काम का चेंज ऑर्डर बनाओ",
+    "safety checklist for work at height"
+  ],
+  "triggers": [
+    "site log",
+    "daily site report",
+    "site diary",
+    "rfi",
+    "change order",
+    "variation order",
+    "site safety",
+    "work at height",
+    "scaffold checklist",
+    "lock out tag out",
+    "construction phases",
+    "साइट लॉग",
+    "सेफ्टी चेकलिस्ट"
+  ],
+  "aliases": [
+    "skills/custom/con-daily-site-log",
+    "skills/custom/con-phase-checklist",
+    "skills/custom/con-rfi-checklist",
+    "skills/custom/con-safety-electrical",
+    "skills/custom/con-safety-general",
+    "skills/custom/con-safety-heights",
+    "skills/custom/law-change-order"
+  ],
+  "replaces": [
+    "skills/custom/con-daily-site-log",
+    "skills/custom/con-phase-checklist",
+    "skills/custom/con-rfi-checklist",
+    "skills/custom/con-safety-electrical",
+    "skills/custom/con-safety-general",
+    "skills/custom/con-safety-heights",
+    "skills/custom/law-change-order"
+  ],
+  "parts": [
+    {
+      "id": "con-daily-site-log",
+      "name": "Daily site log template"
+    },
+    {
+      "id": "con-phase-checklist",
+      "name": "Project phase checklist"
+    },
+    {
+      "id": "con-rfi-checklist",
+      "name": "RFI and submittal checklist"
+    },
+    {
+      "id": "con-safety-electrical",
+      "name": "Electrical isolation checklist"
+    },
+    {
+      "id": "con-safety-general",
+      "name": "General site safety checklist"
+    },
+    {
+      "id": "con-safety-heights",
+      "name": "Working-at-height checklist"
+    },
+    {
+      "id": "law-change-order",
+      "name": "Change-order fields"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "aaj 12 mistri, slab ka kaam, baarish 2 ghante",
+      "expect": ["log with not recorded fields"]
+    },
+    {
+      "ask": "scaffold checklist",
+      "expect": ["not looked at, not yes", "not a permit"]
+    },
+    {
+      "ask": "change order 85000 on 24 lakh, 6 days",
+      "expect": ["3.5%", "new end"]
+    }
+  ],
+  "description": "Writes construction site papers. Daily site log, project phase plan, RFI and submittal, change order with cost and time, and safety checklists for general site, work at height and temporary electrics. Use for daily site report, site diary, RFI, variation, extra item, safety checklist for scaffold or lock out, building phases.",
+  "allowedTools": ["tools/documents/documents#make"]
+}

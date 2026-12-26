@@ -11,6 +11,7 @@ import {
   preferences,
   sanitizeVoiceTaskPrefs,
 } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
@@ -131,7 +132,7 @@ describe("voice task preferences", () => {
 });
 
 describe("voice settings rows are wired to the stored keys", () => {
-  const source = read("src/components/friday/settings/VoiceSettings.tsx");
+  const source = voiceSettingsSource();
 
   it("has the three switches, off unless the stored value is true", () => {
     for (const [label, key] of [

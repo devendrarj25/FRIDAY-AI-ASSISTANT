@@ -101,43 +101,12 @@ describe("skill router", () => {
 
   it("renders skill output for the model without unbounded payloads", () => {
     expect(describeSkillValue("hello")).toBe("hello");
-    expect(describeSkillValue({ total: 12 })).toContain('"total": 12');
+    // The answer line leads, the facts follow one to a line, and what says nothing is left out.
+    expect(
+      describeSkillValue({ ok: true, total: 12, note: "", answer: "12 in all", parts: [1, 2] }),
+    ).toBe("12 in all\ntotal: 12\nparts: [1,2]");
+    expect(describeSkillValue({ ok: true })).toBe("(no output)");
     expect(describeSkillValue(null)).toBe("(no output)");
     expect(describeSkillValue("x".repeat(9000)).length).toBe(4000);
-  });
-});
-
-describe("skill-forge gap drafts", () => {
-  beforeEach(async () => {
-    const { governance } = await import("../../src/lib/friday/self/governance");
-    governance.resetForTests();
-  });
-
-  it("files a real governance skill draft and never installs it", async () => {
-    const { fileSkillGapDraft, looksLikeCapabilityGap, resetSkillGapDrafts } =
-      await import("../../src/lib/friday/brain/skill-forge");
-    const { governance } = await import("../../src/lib/friday/self/governance");
-    resetSkillGapDrafts();
-    expect(looksLikeCapabilityGap("hello")).toBe(false);
-    expect(looksLikeCapabilityGap("create a skill that counts words in a pasted invoice")).toBe(
-      true,
-    );
-    const draft = fileSkillGapDraft("create a skill that counts words in a pasted invoice");
-    expect(draft.stage).toBe("planning");
-    expect(draft.skillId).toBeNull();
-    const item = governance.list().find((entry) => entry.evidence.includes(`forge:${draft.id}`));
-    expect(item?.kind).toBe("skill");
-    expect(item?.stage).toBe("discovered");
-    expect(item?.stage).not.toBe("applied");
-  });
-
-  it("core brain files that draft when a genuine gap is asked", async () => {
-    const { coreBrain } = await import("../../src/lib/friday/brain/core-brain");
-    const cognition = await coreBrain.cognize(
-      "create a skill that counts words in a pasted invoice",
-      { mode: "manual" },
-    );
-    expect(cognition.notes.join(" ")).toMatch(/skill-forge draft/i);
-    expect(cognition.tools.some((tool) => tool.query === "skill-forge" && !tool.ok)).toBe(true);
   });
 });

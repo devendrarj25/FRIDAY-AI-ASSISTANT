@@ -1,0 +1,125 @@
+{
+  "id": "network-watch",
+  "name": "Network Watch",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "system",
+  "summary": "Notes every internet outage, says why it is down, and notices a dropped VPN",
+  "description": "Writes down when the internet went and came back, and finds where the fault is: this PC, the Wi-Fi, the router, the name service or the line. The list of outages is your proof for the provider. It tells you when a VPN that was on is gone. It never scans the network.",
+  "keywords": ["internet", "outage", "wifi", "vpn", "dns", "router"],
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/network/network-doctor#local_ip",
+    "tools/network/network-doctor#diagnostics",
+    "tools/network/network-doctor#tcp_check",
+    "tools/system/windows-settings#wifi_status",
+    "tools/system/windows-repair#flush_dns"
+  ],
+  "hooks": ["on-network"],
+  "tools": [
+    {
+      "name": "why_offline",
+      "label": "Why is it offline",
+      "summary": "Find where the internet connection is broken and what to do",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "why is my internet not working",
+        "why is the internet slow",
+        "internet kyu nahi chal raha",
+        "net kyu slow hai",
+        "इंटरनेट क्यों नहीं चल रहा"
+      ]
+    },
+    {
+      "name": "outages",
+      "label": "Outages",
+      "summary": "When and how long the internet was down",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": { "days": 30 },
+      "phrases": [
+        "how often was the internet down",
+        "internet outages this month",
+        "internet kitni baar band hua",
+        "net kab kab gaya",
+        "इंटरनेट कितनी बार बंद हुआ"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "clear_dns",
+      "label": "Clear the DNS cache",
+      "summary": "Make Windows look every site up again",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "tellAfterMinutes": {
+      "type": "number",
+      "label": "Tell me about outages longer than minutes",
+      "default": 5,
+      "min": 1,
+      "max": 120
+    },
+    "watchVpn": { "type": "boolean", "label": "Tell me when the VPN drops", "default": true }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

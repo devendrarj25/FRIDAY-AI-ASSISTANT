@@ -1,0 +1,242 @@
+{
+  "id": "download-sorter",
+  "name": "Download Sorter",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "files",
+  "summary": "Looks at each new download, proposes a folder and a clean name, moves it on your word, and can undo.",
+  "description": "A new download is checked (is it what its name says?), gets a folder like Bills, Tickets or Installers and a clean name, and waits on a card. Nothing is moved before you say so. Files that look dangerous are never moved in a bunch. Needs the Downloads sense.",
+  "permissions": ["notify", "senses.downloads", "tools"],
+  "uses": ["tools/system/file-safety#inspect_file", "tools/filesystem/files#move"],
+  "insight": true,
+  "hooks": ["on-download", "on-schedule"],
+  "schedule": [
+    {
+      "id": "evening",
+      "at": "18:42"
+    }
+  ],
+  "keywords": ["downloads", "sort", "tidy", "files"],
+  "phrases": ["sort my downloads", "downloads sort karo", "डाउनलोड्स सॉर्ट करो"],
+  "settings": {
+    "folder": {
+      "type": "text",
+      "label": "Sort into",
+      "help": "A folder; the Downloads folder itself when empty."
+    },
+    "clean_names": {
+      "type": "boolean",
+      "label": "Clean the names",
+      "default": true
+    },
+    "notices": {
+      "type": "boolean",
+      "label": "A notice for every download",
+      "default": false,
+      "help": "Dangerous ones always give one."
+    },
+    "reminder": {
+      "type": "boolean",
+      "label": "A word in the evening when five or more wait",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "downloads_waiting",
+      "label": "What waits",
+      "summary": "List the new downloads with the folder and name proposed",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "which downloads are waiting to be sorted",
+        "kaun se download sort karne hain",
+        "कौन से डाउनलोड सॉर्ट करने हैं"
+      ],
+      "keywords": ["new downloads"],
+      "private": true
+    },
+    {
+      "name": "sort_downloads",
+      "label": "Sort them",
+      "summary": "Move waiting downloads into their folders",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the download.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "words": {
+            "type": "string",
+            "description": "Only those with these words.",
+            "maxLength": 120
+          },
+          "folder": {
+            "type": "string",
+            "description": "Another folder than proposed.",
+            "maxLength": 60
+          },
+          "name": {
+            "type": "string",
+            "description": "Another name, for one file.",
+            "maxLength": 150
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "sort my new downloads",
+        "sort the waiting downloads",
+        "naye downloads ko sahi folder me daalo",
+        "नए डाउनलोड सही फोल्डर में डालो"
+      ],
+      "keywords": ["sort downloads"]
+    },
+    {
+      "name": "skip_download",
+      "label": "Leave it",
+      "summary": "Leave waiting downloads where they are",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the download.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "words": {
+            "type": "string",
+            "description": "Only those with these words.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "leave the waiting downloads where they are",
+        "naye downloads wahin rehne do",
+        "नए डाउनलोड वहीं रहने दो"
+      ]
+    },
+    {
+      "name": "undo_sort",
+      "label": "Undo",
+      "summary": "Put the last sorted download back",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the download.",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "put the last sorted download back",
+        "aakhri download wapas rakho",
+        "आखिरी डाउनलोड वापस रखो"
+      ]
+    },
+    {
+      "name": "download_rule",
+      "label": "A rule of my own",
+      "summary": "Always send downloads with a word or an ending to one folder",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["words"],
+        "properties": {
+          "words": {
+            "type": "string",
+            "description": "A word in the name, or an ending like .pdf",
+            "maxLength": 60
+          },
+          "into": {
+            "type": "string",
+            "description": "The name of the folder.",
+            "maxLength": 60
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "true removes the rule."
+          }
+        }
+      },
+      "example": {
+        "words": "tender",
+        "into": "Tenders"
+      },
+      "phrases": [
+        "make a download rule {words} to {into}",
+        "download ka rule banao {words} ko {into} me",
+        "डाउनलोड का नियम बनाओ {words} को {into} में"
+      ]
+    },
+    {
+      "name": "download_rules",
+      "label": "My rules",
+      "summary": "List the rules for downloads",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["show my download rules", "download ke rules dikhao", "डाउनलोड के नियम दिखाओ"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Download Sorter has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Download Sorter has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Download Sorter” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "sample",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "license": "UNLICENSED"
+}

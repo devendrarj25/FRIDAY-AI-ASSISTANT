@@ -4,6 +4,24 @@
 // It holds 4 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Numbers and units said in Hindi or Hinglish, in the words the tools below read. */
+const units = (text) =>
+  text
+    .replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)))
+    .replace(/(\d)\s*(?:लाख)/g, "$1 lakh")
+    .replace(/(\d)\s*(?:करोड़|करोड़)/g, "$1 crore")
+    .replace(/(\d)\s*(?:हज़ार|हज़ार|हजार|hazaa?r|hajaa?r)(?![a-z])/gi, "$1 thousand")
+    .replace(/(\d)\s*(?:प्रतिशत|फ़ीसदी|फीसदी|pratishat|feesadi)/gi, "$1%")
+    .replace(/(\d)\s*(?:सालों|साल|वर्षों|वर्ष|saal|varsh)(?![a-z])/gi, "$1 years")
+    .replace(/(\d)\s*(?:महीनों|महीने|महीना|माह|mahine|mahina|maheene)(?![a-z])/gi, "$1 months")
+    .replace(/(\d)\s*(?:दिनों|दिन|din)(?![a-z])/gi, "$1 days")
+    .replace(/(\d)\s*(?:घंटे|घंटा|ghante|ghanta)(?![a-z])/gi, "$1 hours")
+    .replace(/(\d)\s*(?:मिनट|minat)(?![a-z])/gi, "$1 minutes")
+    .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
+    .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
+    .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
+const heard = units;
+
 const PARTS = [
   {
     id: "spaced-repetition",
@@ -75,7 +93,8 @@ const PARTS = [
   },
   {
     id: "grade-convert",
-    gate: /cgpa|gpa|sgpa|marks|percentage of|to percentage|to cgpa|division/,
+    lead: /cgpa|sgpa|\bgpa\b/,
+    gate: /cgpa|gpa|sgpa|marks|\d\s*out of\s*\d|percentage of|to percentage|to cgpa|division/,
     run: (() => {
       // Marks and grades: marks to percentage, CGPA to percentage (x9.5, CBSE rule) and back, division by percentage.
       async function run(input = {}) {
@@ -105,6 +124,20 @@ const PARTS = [
             answer: `${m[1]} out of ${m[2]} = ${r2(p)}% (${div(p)}); about ${r2(p / 9.5)} CGPA on the CBSE 10-point scale.`,
           };
         }
+        // "85% in 10 gpa": a percentage is given and the grade is asked for.
+        if (
+          (m = /(\d+(?:\.\d+)?)\s*(?:%|percent)/.exec(t)) &&
+          !/(?:to|in|into|=)\s*(?:%|percent)/.test(t)
+        ) {
+          const p = Number(m[1]);
+          if (p > 100) return { ok: false, error: "A percentage of marks is at most 100." };
+          return {
+            ok: true,
+            cgpa: r2(Math.min(10, p / 9.5)),
+            division: div(p),
+            answer: `${p}% = ${r2(Math.min(10, p / 9.5))} CGPA on the 10-point scale (CBSE 9.5 rule; many universities publish their own), ${div(p)}.`,
+          };
+        }
         if (
           (m = /(\d+(?:\.\d+)?)\s*(?:cgpa|gpa|sgpa)/.exec(t)) ||
           (m = /(?:cgpa|gpa|sgpa)\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)/.exec(t))
@@ -122,15 +155,6 @@ const PARTS = [
             ok: true,
             percentage: r2(g * 9.5),
             answer: `CGPA ${g} x 9.5 = ${r2(g * 9.5)}% (CBSE formula; many universities publish their own).`,
-          };
-        }
-        if ((m = /(\d+(?:\.\d+)?)\s*(?:%|percent|percentage)/.exec(t))) {
-          const p = Number(m[1]);
-          return {
-            ok: true,
-            cgpa: r2(p / 9.5),
-            division: div(p),
-            answer: `${p}% = ${r2(p / 9.5)} CGPA (CBSE 9.5 rule), ${div(p)}.`,
           };
         }
         return {
@@ -162,14 +186,50 @@ const PARTS = [
           ? parseDate(String(input.today))
           : Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
         let days = input.days != null ? Number(input.days) : NaN;
-        const exam = parseDate(t.replace(/today\s*[:=]\s*\S+/, ""));
+        const MONTHS = [
+          "jan",
+          "feb",
+          "mar",
+          "apr",
+          "may",
+          "jun",
+          "jul",
+          "aug",
+          "sep",
+          "oct",
+          "nov",
+          "dec",
+        ];
+        const named =
+          /(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:[ ,]+(\d{4}))?/.exec(
+            t,
+          );
+        const onDay = (year) => Date.UTC(year, MONTHS.indexOf(named[2]), Number(named[1]));
+        const thisYear = new Date(today).getUTCFullYear();
+        const worded = !named
+          ? NaN
+          : named[3]
+            ? onDay(Number(named[3]))
+            : onDay(thisYear) >= today
+              ? onDay(thisYear)
+              : onDay(thisYear + 1);
+        const typed = parseDate(t.replace(/today\s*[:=]\s*\S+/, ""));
+        const exam = Number.isFinite(typed) ? typed : worded;
+        if (Number.isFinite(exam) && exam <= today)
+          return { ok: false, error: "That exam day is not ahead any more. Give the coming date." };
         if (!(days > 0) && Number.isFinite(exam)) days = Math.round((exam - today) / 86400000);
-        const dm = /(\d+)\s*days?\s*(?:left|to go|remaining|before)/.exec(t);
+        const dm = /(\d+)\s*days?\b(?!\s*(?:a|per) week)/.exec(t);
         if (!(days > 0) && dm) days = Number(dm[1]);
         const subjects =
           input.subjects != null
             ? Number(input.subjects)
-            : Number((/(\d+)\s*(?:subjects?|papers?|chapters?|topics?|units?)/.exec(t) ?? [])[1]);
+            : Number((/(\d+)\s*(?:subjects?|papers?|chapters?|topics?|units?)/.exec(t) ?? [])[1]) ||
+              // "exam plan maths, physics and chemistry": the subjects are named.
+              new Set(
+                t.match(
+                  /\b(?:maths?|physics|chemistry|biology|history|geography|economics|english|hindi|sanskrit|science|civics|polity|accounts?|reasoning|computer|statistics|social science|gk|current affairs|aptitude)\b/g,
+                ) ?? [],
+              ).size;
         const hours =
           input.hours != null
             ? Number(input.hours)
@@ -210,6 +270,7 @@ const PARTS = [
   },
   {
     id: "pomodoro-plan",
+    lead: /pomodoro|पोमोडोरो/,
     gate: /pomodoro|focus (?:sessions|blocks)|study blocks/,
     run: (() => {
       // Pomodoro: breaks a study or work stretch into focus blocks with short and long breaks.
@@ -256,12 +317,90 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "std-spaced-rep",
+    only: true,
+    lead: /(?:review|revision|revise) dates|spaced[- ]repeat dates|kab kab (?:revise|dohra)/,
+    async run(input) {
+      const said = String(input.prompt ?? "");
+      const day = /(\d{4}-\d{2}-\d{2})/.exec(String(input.start ?? said))?.[1];
+      const base = day ? Date.parse(`${day}T00:00:00Z`) : NaN;
+      const now = new Date();
+      const start = Number.isFinite(base)
+        ? base
+        : Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      const items = String(input.text ?? /^[^\n]*?[:\n]\s*([\s\S]+)$/.exec(said)?.[1] ?? "")
+        .split(/\r?\n|,|;/)
+        .map((line) => line.replace(/^\s*[-*•]\s*/, "").trim())
+        .filter((line) => line && line !== day);
+      if (!items.length)
+        return {
+          ok: false,
+          needsInput: ["text"],
+          error: "What do you want to review? One topic a line.",
+        };
+      const dates = [1, 3, 7, 21].map((days) =>
+        new Date(start + days * 86400000).toISOString().slice(0, 10),
+      );
+      return {
+        ok: true,
+        answer: `Review ${items.join(", ")} on ${dates.join(", ")} (1, 3, 7 and 21 days after ${new Date(start).toISOString().slice(0, 10)}).`,
+        schedule: items.map((item) => ({ item, reviews: dates })),
+      };
+    },
+  },
+  {
+    id: "std-pomodoro",
+    only: true,
+    run: (input) => partOf("pomodoro-plan").run(input),
+  },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+const partOf = (id) => PARTS.find((part) => part.id === id);
+
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/सीजीपीए/gi, "cgpa"],
+  [/(\d+(?:\.\d+)?)\s+cgpa/gi, "cgpa $1"],
+  [
+    /^([\s\S]+?)\s+(?:की|का|ki|ka)\s+(?:रिवीज़न|रिवीजन|revision)\s+(?:तारीखें|तारीख|dates?).*$/gi,
+    "revision dates for $1",
+  ],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "grade-convert": ["cgpa"],
+  "std-spaced-rep": ["text"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Spaced repetition, grade conversion, exam plan and pomodoro: that is what this skill does. Say it like: CGPA 8.2 to percentage.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -271,10 +410,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -283,14 +431,17 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

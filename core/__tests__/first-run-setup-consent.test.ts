@@ -25,10 +25,8 @@ vi.mock("../../src/lib/friday/first-run", () => ({
     calls.skipped += 1;
   },
 }));
-vi.mock("../../src/components/friday/FridayOrb", () => ({ FridayOrb: () => null }));
-vi.mock("../../src/components/friday/TitleStrip", () => ({ TitleStrip: () => null }));
 
-import { FirstRunSetup } from "../../src/components/friday/FirstRunSetup";
+import { FirstRunSetup, FirstRunSetupButton } from "../../src/components/friday/FirstRunSetup";
 
 const button = (root: HTMLElement, label: string) =>
   [...root.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
@@ -38,18 +36,24 @@ afterEach(() => {
   calls.skipped = 0;
 });
 
-describe("first-run setup screen", () => {
+const inDialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+describe("the Set FRIDAY up dialog", () => {
   it("names the model and the voice engines, and 'Set FRIDAY up' carries the owner's OK", async () => {
     const onDone = vi.fn();
-    const view = await mount(createElement(FirstRunSetup, { onDone }));
+    const view = await mount(createElement(FirstRunSetup, { open: true, onDone }));
     try {
-      const text = view.container.textContent ?? "";
+      const text = inDialog().textContent ?? "";
       expect(text).toContain("llama3.2-3b");
       expect(text).toContain("faster-whisper, edge-tts");
-      await click(button(view.container, "Set FRIDAY up"));
+      expect(calls.bootstrap).toHaveLength(0);
+      await click(button(inDialog(), "Set FRIDAY up"));
       await settle();
       expect(calls.bootstrap).toHaveLength(1);
       expect(calls.bootstrap[0]).toMatchObject({ consent: true, keys: [] });
+      // How it went stays on screen until the owner closes it.
+      expect(onDone).not.toHaveBeenCalled();
+      await click(button(inDialog(), "Done"));
       expect(onDone).toHaveBeenCalledTimes(1);
     } finally {
       await view.unmount();
@@ -58,13 +62,24 @@ describe("first-run setup screen", () => {
 
   it("'Skip for now' runs no install and claims no OK", async () => {
     const onDone = vi.fn();
-    const view = await mount(createElement(FirstRunSetup, { onDone }));
+    const view = await mount(createElement(FirstRunSetup, { open: true, onDone }));
     try {
-      await click(button(view.container, "Skip for now"));
+      await click(button(inDialog(), "Skip for now"));
       await settle();
       expect(calls.bootstrap).toHaveLength(0);
       expect(calls.skipped).toBe(1);
       expect(onDone).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("opens from its button", async () => {
+    const view = await mount(createElement(FirstRunSetupButton));
+    try {
+      expect(inDialog()).toBeNull();
+      await click(button(view.container, "Set FRIDAY up"));
+      expect(inDialog().textContent).toContain("Skip for now");
     } finally {
       await view.unmount();
     }

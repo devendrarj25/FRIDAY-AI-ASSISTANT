@@ -204,6 +204,10 @@ function extract({ root, dir, groups = [], keepBackup = true }) {
   return {
     ok: true,
     applied,
+    capabilities: importer.waitingCapabilities(
+      root,
+      selected.map((f) => f.dest),
+    ),
     backup: keepBackup ? backup : null,
     placed: [...placed.entries()].map(([dir_, files]) => ({ dir: dir_, files })),
     restartRequired: selected.some((f) => !f.hot),

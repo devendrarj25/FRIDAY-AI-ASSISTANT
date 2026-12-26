@@ -1,0 +1,26 @@
+{
+  "name": "Loose file sorter",
+  "version": "1.0.0",
+  "summary": "Puts the loose files of a folder into folders by kind, with undo",
+  "description": "Sorts the loose files of the Desktop (or a folder you name) into Documents, Spreadsheets, Images, Screenshots, Drawings, Video, Audio, Archives and Installers. Your own folders and shortcuts stay, nothing is written over, and undo puts everything back.",
+  "category": "maintenance",
+  "tags": ["desktop", "screenshots", "sort"],
+  "entry": "index.cjs",
+  "inputs": ["folder", "dryRun"],
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY wants to sort {count} loose file(s) of {folder} into folders by kind. Nothing is written over, and you can undo it.",
+  "phrases": [
+    "sort the loose files on my desktop into folders",
+    "desktop ki bikhri files folders me lagao",
+    "डेस्कटॉप की बिखरी फाइलें फोल्डर में लगाओ",
+    "put the loose files on my desktop away",
+    "sort my scattered screenshots into a folder",
+    "desktop par bikhri files samet do",
+    "bikhre screenshot ek folder me lagao",
+    "डेस्कटॉप पर बिखरी फाइलें समेट दो",
+    "बिखरे स्क्रीनशॉट एक फोल्डर में लगाओ"
+  ],
+  "aliases": ["agents/core/desktop-clutter-sorter", "agents/core/screenshot-dump-organizer"]
+}

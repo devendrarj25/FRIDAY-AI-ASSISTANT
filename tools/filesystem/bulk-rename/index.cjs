@@ -397,10 +397,22 @@ function create(deps = {}) {
       );
     }
     book.save({ ...entry, state: "done" });
+    const before = new Set(changes.map((row) => P.keyOf(path.join(row.dir, row.from))));
+    // A swap or a chain of names goes back in one piece only through undo_last.
+    const takeBack = changes.some((row) => before.has(P.keyOf(path.join(row.dir, row.to))))
+      ? null
+      : require(path.join(ELECTRON, "agent-files.cjs")).writeUndo(
+          changes.map((row) => ({
+            from: path.join(row.dir, row.from),
+            dest: path.join(row.dir, row.to),
+          })),
+          { workspaceRoot: rootOf(ctx, input) },
+        );
     return {
       ok: true,
       ...summary(changes, describe(plan)),
       undo: entry.id,
+      ...(takeBack ? { takeBack } : {}),
       answer: `Renamed ${changes.length}, for example ${changes[0].from} → ${changes[0].to}. Say "undo the rename" to put the old names back.`,
     };
   };

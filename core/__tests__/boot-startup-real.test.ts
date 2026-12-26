@@ -196,7 +196,8 @@ describe("one interpreter probe, started beside the window", () => {
       done: (error: null, out: string) => void,
     ) => {
       calls.push(exe);
-      setTimeout(() => done(null, `${process.execPath}\n3.13.1\n`), 20);
+      // The whole answer of a 64-bit Windows Python with every package: on Windows another platform is refused.
+      setTimeout(() => done(null, `${process.execPath}\n3.13.1\nwin-amd64\n\n`), 20);
       return { pid: 0 };
     };
     const file = require_.resolve("../../electron/python.cjs");

@@ -58,6 +58,8 @@ export type MapEntry = {
   path?: string | null;
   dependsOn: string[];
   verifiedAt: number | null;
+  /** An add-on FRIDAY works without: not installed is not a fault. */
+  optional?: boolean;
 };
 
 export type SystemMapSnapshot = {
@@ -198,7 +200,12 @@ export function buildSystemMap(input: SystemMapInput): SystemMapSnapshot {
       id: `environment/${component.id}`,
       group: "environment",
       label: component.label,
-      status: healthStatus(component.health),
+      // An add-on that is not here is no fault, the same rule as for the checks below.
+      status:
+        component.optional && component.health === "missing"
+          ? "idle"
+          : healthStatus(component.health),
+      ...(component.optional ? { optional: true } : {}),
       detail: component.detail ?? component.kind,
       version: component.version,
       path: component.path,
@@ -213,8 +220,10 @@ export function buildSystemMap(input: SystemMapInput): SystemMapSnapshot {
       id: `services/${check.id}`,
       group: "services",
       label: check.label,
-      status: doctorStatus(check.status),
-      detail: check.detail,
+      status: check.optional && check.status === "Missing" ? "idle" : doctorStatus(check.status),
+      // What is wrong in words first; the measured line stays on the Doctor row.
+      detail: (PROBLEM.includes(doctorStatus(check.status)) && check.cause) || check.detail,
+      ...(check.optional ? { optional: true } : {}),
       dependsOn: ["runtime/app"],
       verifiedAt: input.doctor.lastScanAt,
     });
@@ -391,12 +400,13 @@ export function buildSystemMap(input: SystemMapInput): SystemMapSnapshot {
   }
 
   // ---------------------------------------------------------- governance
+  const asked = (input.governance.items ?? []).filter((item) => item.stage === "waiting-approval");
   push({
     id: "governance/queue",
     group: "governance",
     label: "Approval queue",
-    status: (input.governance.pending?.length ?? 0) > 0 ? "degraded" : "ready",
-    detail: `${input.governance.pending?.length ?? 0} waiting · ${input.governance.items?.length ?? 0} recorded`,
+    status: asked.length ? "degraded" : "ready",
+    detail: `${asked.length} waiting · ${input.governance.items?.length ?? 0} recorded`,
     dependsOn: ["runtime/app"],
     verifiedAt: input.governance.lastChangeAt || null,
   });

@@ -73,7 +73,8 @@ describe("Hub chat sources stay off the Updates self-check", () => {
   it("does not call githubCheck / checkForUpdates / checkAllUpdates", () => {
     for (const file of [
       "src/lib/friday/hub-chat.ts",
-      "src/components/friday/hub/HubChat.tsx",
+      "src/components/friday/hub/HubPage.tsx",
+      "src/components/friday/hub/CapabilitiesSection.tsx",
       "src/routes/hub.tsx",
       "src/lib/friday/hub-repos.ts",
     ]) {

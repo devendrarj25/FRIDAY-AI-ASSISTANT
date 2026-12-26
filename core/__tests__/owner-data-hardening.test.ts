@@ -13,7 +13,6 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { CapabilityRegistry, scanManifestFolder, scanSegment } from "../discovery";
-import { runMigrations } from "../../installer/migration";
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -475,14 +474,7 @@ describe("(h) a missing main file with a readable backup is read from the backup
   it("migration 0001 does not create {} over a record whose main file is missing but .bak is good", () => {
     const ws = temp("ws");
     write(`${stateOf(ws)}.bak`, '{"schema":2,"forks":{"a":{"at":1}}}');
-    expect(migrations.run(ws, "1.0.0").applied).toEqual(["0001-config-capabilities"]);
-    expect(fs.existsSync(stateOf(ws))).toBe(false);
-  });
-
-  it("the typed migration list does the same", () => {
-    const ws = temp("ws");
-    write(`${stateOf(ws)}.bak`, '{"schema":2,"forks":{"a":{"at":1}}}');
-    runMigrations(ws, "1.0.0");
+    expect(migrations.run(ws, "1.0.0").applied).toContain("0001-config-capabilities");
     expect(fs.existsSync(stateOf(ws))).toBe(false);
   });
 

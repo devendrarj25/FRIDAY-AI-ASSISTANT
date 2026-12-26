@@ -255,7 +255,7 @@ describe("remove-source-root-data.ps1: it says when data is left, and cuts links
     expect(code.trimEnd().endsWith("Exit-WithVerdict $left")).toBe(true);
     const folders = code.slice(
       code.indexOf("if ($Folders) {"),
-      code.indexOf("foreach ($name in $dataFolders) { Remove-Contents"),
+      code.indexOf("foreach ($name in ($dataFolders + $otherFolders)) { Remove-Contents"),
     );
     expect(folders).toContain("Exit-WithVerdict $left");
     expect(folders).not.toMatch(/\bexit 0\b/);

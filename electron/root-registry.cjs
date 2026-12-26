@@ -13,6 +13,9 @@
  *     must exist on disk. Anything else is reported as `invalid`.
  *   * nothing is invented: every field comes from a real filesystem read.
  *   * writes are atomic (tmp + rename) so a crash can never leave a half file.
+ *
+ * integrity.json is also where the last look at the whole folder is kept (`own`, folder-report.cjs): Doctor, the Self
+ * Atlas and FRIDAY's answers about her own files read it from there.
  */
 
 const crypto = require("node:crypto");
@@ -269,21 +272,23 @@ const sha256Async = (file) =>
 const INTEGRITY_FILES = [...DESCRIPTOR_FILES, "version.json", "manifest.json", "workspace.json"];
 
 function integrityReport(root, options, present, missing, files) {
+  const own = readJson(path.join(root, "integrity.json"))?.own;
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     root,
     version: String(options.version || "0.0.0"),
     checkedAt: new Date().toISOString(),
     folders: { present: present.length, missing },
     files,
     ok: missing.length === 0,
+    ...(own ? { own } : {}),
   };
 }
 
 /**
  * Structural integrity of the root: which canonical folders are present, which
- * descriptors exist and their current digests. Consumed by diagnostics and by
- * the updater to detect a partially applied update.
+ * descriptors exist and their current digests, beside the last look at FRIDAY's
+ * own files.
  */
 function writeIntegrity(root, folders = [], options = {}) {
   if (!root) return null;
@@ -329,6 +334,43 @@ async function writeIntegrityAsync(root, folders = [], options = {}) {
   return report;
 }
 
+let looking = null;
+/**
+ * Looks at the whole FRIDAY folder in the scan worker and keeps the answer in integrity.json. Calls made while one runs
+ * share it, unless a deep look is asked for while a quick one runs. `run` is injectable for tests.
+ */
+function folderReport(options, { run } = {}) {
+  if (looking && looking.root === options.root && (looking.deep || !options.deep))
+    return looking.work;
+  const start = run || require("./architecture-index.cjs").runScanJob;
+  const before = looking?.root === options.root ? looking.work.catch(() => null) : null;
+  const work = Promise.resolve(before)
+    .then(() => start({ ...options, job: "folder" }))
+    .then(async (seen) => {
+      if (!seen?.counts) return seen;
+      const file = path.join(options.root, "integrity.json");
+      const current = readJson(file) || { root: options.root };
+      const known = new Set((current.own?.rows || []).map((row) => `${row.state} ${row.path}`));
+      await writeJsonAsync(file, { ...current, schemaVersion: 2, own: seen });
+      // What was not there at the last look, for the one time the owner is told of it.
+      return {
+        ...seen,
+        news: seen.rows.filter(
+          (row) => row.fix !== "name" && !known.has(`${row.state} ${row.path}`),
+        ),
+      };
+    })
+    .finally(() => {
+      if (looking?.work === work) looking = null;
+    });
+  looking = { root: options.root, deep: options.deep === true, work };
+  return work;
+}
+
+/** The last look, or null when nobody looked yet. */
+const lastFolderReport = (root) =>
+  (root && readJson(path.join(root, "integrity.json"))?.own) || null;
+
 function bootRecordValue(root, record, previous) {
   const entry = {
     at: new Date().toISOString(),
@@ -373,6 +415,8 @@ module.exports = {
   rebuildRegistryAsync,
   writeIntegrity,
   writeIntegrityAsync,
+  folderReport,
+  lastFolderReport,
   writeBootRecord,
   writeBootRecordAsync,
 };

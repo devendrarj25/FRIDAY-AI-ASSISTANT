@@ -4,7 +4,16 @@
  * comes back in a renderer-bound reply. A missing or wrong-size voiceprint adds nothing (the speaker stays
  * "unknown"), and no approval code reads the speaker tag. Fake worker, fake store, no model, no microphone.
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,7 +101,11 @@ describe("voiceprint.loadOwnerEmbedding", () => {
       vi.spyOn(secretBox, "readRaw").mockReturnValue({ enc: "x" }),
       vi.spyOn(secretBox, "decryptText").mockImplementation(async () => ({ ok: true, text })),
     ];
-    process.env["FRIDAY_ROOT"] = "/tmp/friday-owner-embedding-test";
+    const paths = req("../../electron/friday-paths.cjs");
+    const home = mkdtempSync(join(tmpdir(), "friday-owner-embedding-"));
+    mkdirSync(join(home, "security"));
+    writeFileSync(join(home, "security", "voiceprint.json"), "{}");
+    paths.setRoot(home);
     try {
       expect(await voiceprint.loadOwnerEmbedding()).toHaveLength(256);
       text = JSON.stringify(vec(16));
@@ -102,7 +115,8 @@ describe("voiceprint.loadOwnerEmbedding", () => {
       text = "not json";
       expect(await voiceprint.loadOwnerEmbedding()).toBeNull();
     } finally {
-      delete process.env["FRIDAY_ROOT"];
+      paths.setRoot(null);
+      rmSync(home, { recursive: true, force: true });
       for (const spy of spies) spy.mockRestore();
     }
   });

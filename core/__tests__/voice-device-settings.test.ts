@@ -32,6 +32,7 @@ import {
 import { STT_SIZE_MODEL, voiceModelFacts } from "../../src/lib/friday/model-catalog";
 import { assistantMode } from "../../src/lib/friday/assistant-mode";
 import { capturePlan, voiceGate } from "../../src/lib/friday/voice-audio";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
@@ -437,10 +438,13 @@ describe("speech honours the saved speaker and the pinned engine (voice library,
 
 describe("the screen: every row is wired to a real handler and a real state", () => {
   const pickers = read("src/components/friday/settings/VoiceAudioPickers.tsx");
-  const settings = read("src/components/friday/settings/VoiceSettings.tsx");
+  const settings = voiceSettingsSource();
 
   it("Settings > Voice mounts the pickers and keeps the old controls' labels", () => {
-    expect(settings).toContain("<VoiceAudioPickers />");
+    // Settings shows each part in the tab of its job; the Auto window shows them all.
+    for (const part of ["mode", "ears", "voice", "devices"])
+      expect(settings.split(`<VoiceAudioPickers part="${part}" />`), part).toHaveLength(2);
+    expect(read("src/components/friday/VoiceEnginePanel.tsx")).toContain("<VoiceAudioPickers />");
     for (const label of ["Microphone", "Speaker", "Speech model size", "Voice engine"]) {
       expect(pickers).toContain(`>${label}</span>`);
     }

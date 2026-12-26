@@ -4,9 +4,41 @@
 // It holds 3 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Numbers and units said in Hindi or Hinglish, in the words the tools below read. */
+const units = (text) =>
+  text
+    .replace(/[०-९]/g, (digit) => String("०१२३४५६७८९".indexOf(digit)))
+    .replace(/(\d)\s*(?:लाख)/g, "$1 lakh")
+    .replace(/(\d)\s*(?:करोड़|करोड़)/g, "$1 crore")
+    .replace(/(\d)\s*(?:हज़ार|हज़ार|हजार|hazaa?r|hajaa?r)(?![a-z])/gi, "$1 thousand")
+    .replace(/(\d)\s*(?:प्रतिशत|फ़ीसदी|फीसदी|pratishat|feesadi)/gi, "$1%")
+    .replace(/(\d)\s*(?:सालों|साल|वर्षों|वर्ष|saal|varsh)(?![a-z])/gi, "$1 years")
+    .replace(/(\d)\s*(?:महीनों|महीने|महीना|माह|mahine|mahina|maheene)(?![a-z])/gi, "$1 months")
+    .replace(/(\d)\s*(?:दिनों|दिन|din)(?![a-z])/gi, "$1 days")
+    .replace(/(\d)\s*(?:घंटे|घंटा|ghante|ghanta)(?![a-z])/gi, "$1 hours")
+    .replace(/(\d)\s*(?:मिनट|minat)(?![a-z])/gi, "$1 minutes")
+    .replace(/(\d)\s*(?:किलोमीटर|किमी)/g, "$1 km")
+    .replace(/(\d)\s*(?:किलोग्राम|किलो|kilo)(?![a-z])/gi, "$1 kg")
+    .replace(/(\d)\s*(?:सेंटीमीटर|सेमी)/g, "$1 cm");
+/** "25 thousand" and "2 lakh 50 thousand" as the number they are: the sums below read digits. */
+const BIG = { thousand: 1e3, k: 1e3, lakh: 1e5, lac: 1e5, crore: 1e7, cr: 1e7 };
+const ONE_BIG = "(\\d[\\d,]*(?:\\.\\d+)?)\\s*(thousand|k|lakh|lac|crore|cr)s?(?![a-z])";
+const heard = (text) =>
+  units(text).replace(new RegExp(`${ONE_BIG}(?:\\s+${ONE_BIG})*`, "gi"), (amount) =>
+    String(
+      Math.round(
+        [...amount.matchAll(new RegExp(ONE_BIG, "gi"))].reduce(
+          (sum, [, count, unit]) => sum + Number(count.replace(/,/g, "")) * BIG[unit.toLowerCase()],
+          0,
+        ) * 100,
+      ) / 100,
+    ),
+  );
+
 const PARTS = [
   {
     id: "in-gst-calc",
+    lead: /\d.*\bgst\b|\bgst\b.*\d/,
     gate: /gst|igst|cgst|sgst|\btax\b|\bvat\b/,
     run: (() => {
       // FRIDAY · skill: in-gst-calc
@@ -63,6 +95,12 @@ const PARTS = [
 
       async function run(input = {}) {
         const { amount, rate: given, mode, inter } = parse(input);
+        if (input?.amount === undefined && /(?:^|\s)[-−]\s*₹?\d/.test(String(input?.prompt ?? "")))
+          return {
+            ok: false,
+            error:
+              "An amount below zero has no GST. For a return, give the amount without the minus sign.",
+          };
         if (!Number.isFinite(amount) || amount < 0)
           return {
             ok: false,
@@ -109,7 +147,11 @@ const PARTS = [
           out.warnings.push(
             "No rate was given, so 18% was used. Say the rate (for example 5% or 40%).",
           );
-        if (!COMMON.includes(rate))
+        if (rate === 12 || rate === 28)
+          out.warnings.push(
+            `${rate}% is not one of the common rates (${COMMON.join(", ")}%): it ended on 22 September 2025 (tobacco goods on 1 February 2026). Most goods of ${rate}% are now at ${rate === 12 ? "5%" : "18% or 40%"}; check the HSN code. This sum is right only for a bill of before that day.`,
+          );
+        else if (!COMMON.includes(rate))
           out.warnings.push(
             `${rate}% is not one of the common rates (${COMMON.join(", ")}%). Special rates exist for some goods; confirm on the GST notification.`,
           );
@@ -123,6 +165,8 @@ const PARTS = [
   },
   {
     id: "in-invoice-total",
+    lead: /(?:total|jod|add up).*invoice|invoice.*(?:total|jod|जोड़|टोटल)|\d\s*(?:x|×|\*|@)\s*(?:rs\.?|₹)?\s*\d/,
+    first: true,
     gate: null,
     run: (() => {
       // FRIDAY · skill: in-invoice-total
@@ -202,9 +246,12 @@ const PARTS = [
           if (!m) continue;
           // The discount is read first and cut out, so its percent is never taken for the GST rate.
           let tail = m[4] ?? "";
+          const before = tail.match(/(\d+(?:\.\d+)?)\s*%\s*(?:disc(?:ount)?|off)\b/i);
+          const after = tail.match(/(?:disc(?:ount)?|off)\s*(?:of|@|:)?\s*(\d+(?:\.\d+)?)\s*%?/i);
+          // "18% discount 10%": of the two, the one that is a GST rate is the GST.
+          const isRate = (found) => [0, 5, 12, 18, 28, 40].includes(Number(found[1]));
           const disc =
-            tail.match(/(\d+(?:\.\d+)?)\s*%\s*(?:disc(?:ount)?|off)\b/i) ??
-            tail.match(/(?:disc(?:ount)?|off)\s*(\d+(?:\.\d+)?)\s*%?/i);
+            before && after && isRate(before) && !isRate(after) ? after : (before ?? after);
           if (disc) tail = tail.replace(disc[0], " ");
           const rate = tail.match(/gst\s*(\d+(?:\.\d+)?)/i) ?? tail.match(/(\d+(?:\.\d+)?)\s*%/);
           items.push({
@@ -276,6 +323,7 @@ const PARTS = [
         const rounded = Math.round(exact / 100) * 100;
         const roundOff = rounded - exact;
         const grand = Math.round(rounded / 100);
+        const ended = [12, 28].filter((rate) => byRate.has(rate));
         return {
           ok: true,
           supply: inter ? "inter-state (IGST)" : "intra-state (CGST + SGST)",
@@ -303,6 +351,13 @@ const PARTS = [
           grandTotal: grand,
           grandTotalInWords: `Rupees ${words(grand)} Only`,
           answer: `${lines.length} line(s): taxable ₹${money(taxable)} + GST ₹${money(tax)}${roundOff ? ` ${roundOff > 0 ? "+" : "-"} round-off ₹${money(Math.abs(roundOff))}` : ""} = ₹${money(rounded)}.`,
+          ...(ended.length
+            ? {
+                warnings: [
+                  `The ${ended.join("% and ")}% GST rate ended on 22 September 2025 (tobacco goods on 1 February 2026); cement, for example, is at 18%. Check those lines before you issue the invoice.`,
+                ],
+              }
+            : {}),
           note: "GST per line uses the rate you gave for that line. Check the rate against the item's HSN or SAC code before issuing the invoice.",
         };
       }
@@ -312,6 +367,7 @@ const PARTS = [
   },
   {
     id: "in-inr-words",
+    lead: /in words|in letters|shabdon? me|शब्दों में/,
     gate: /words|likh|in letters/,
     run: (() => {
       // FRIDAY · skill: in-inr-words
@@ -422,7 +478,7 @@ const PARTS = [
         const sentence = String(input?.text ?? input?.prompt ?? "");
         if (
           input?.amount === undefined &&
-          !/(rupee|rupaye|rupay|\brs\b|\u20b9|\binr\b|amount|words|lakh|lac\b|crore|paise|cheque)/i.test(
+          !/(rupee|rupaye|rupay|\brs\b|\u20b9|\binr\b|amount|words|shabd|शब्द|रुपये|lakh|lac\b|crore|paise|cheque)/i.test(
             sentence,
           )
         ) {
@@ -461,10 +517,56 @@ const PARTS = [
   },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/जीएसटी/gi, "gst"],
+  [/इनवॉइस|इनवॉयस|बिल/gi, "invoice"],
+  [/(\d[\d,.]*)\s+(?:पर|par)\s+(\d+(?:\.\d+)?)\s*%\s*gst/gi, "add $2% gst to $1"],
+];
+/**
+ * "10 cement bag 380 rate", "5 chairs at 1200 each", "10 bori 380 ke rate se": a count, what it is, and the price of one,
+ * as the invoice line reads it ("cement bag 10 x 380"). Two plain numbers without such a word are left as they are.
+ */
+const EACH =
+  /(\d+(?:\.\d+)?)\s+(\p{L}[\p{L}\p{M}]*(?:\s+(?!(?:at|ka|ki|ke|x|per|rate|for)\b)\p{L}[\p{L}\p{M}]*){0,3})\s+(?:(?:at|ka|ki|ke|for|का|के)\s+)?(?:rs\.?\s*|₹\s*)?(\d[\d,]*(?:\.\d+)?)\s*(?:rs\b|rupa?ye?e?\b|₹|रुपये)?\s*(?:(?:ka|ke|का|के)\s+)?(?:rate|each|per\s+\p{L}+|prati\s+\p{L}+|wala|wale|रेट|भाव)(?![\p{L}\p{M}])/iu;
+const withEach = (text) =>
+  text.replace(EACH, (_all, count, what, price) => `${what} ${count} x ${price.replace(/,/g, "")}`);
+
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = withEach(SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask));
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "in-invoice-total": ["items"],
+  "in-gst-calc": ["amount"],
+  "in-inr-words": ["amount"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "GST, invoice totals and rupees in words: that is what this skill does. Say it like: total this invoice with gst.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -474,10 +576,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads.find((p) => p.first) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -486,14 +597,17 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

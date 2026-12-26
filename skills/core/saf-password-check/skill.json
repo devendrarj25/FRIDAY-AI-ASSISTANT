@@ -6,10 +6,45 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["password", "prompt"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
   "triggers": ["password strength", "strong password", "is my password", "password safe"],
-  "description": "Estimates how strong a password is from its length, character kinds, common-password list and easy patterns such as 123, aaa and qwerty, gives an entropy figure and an offline cracking time, and never echoes the password back."
+  "description": "Estimates how strong a password is from its length, character kinds, common-password list and easy patterns such as 123, aaa and qwerty, gives an entropy figure and an offline cracking time, and never echoes the password back.",
+  "phrases": [
+    "how strong is the password {example}",
+    "is this a strong password",
+    "check my password strength",
+    "ye password kitna strong hai {example}",
+    "password strength check karo",
+    "kya ye password safe hai",
+    "यह पासवर्ड कितना मज़बूत है {example}",
+    "पासवर्ड की ताकत चेक करो",
+    "क्या यह पासवर्ड सुरक्षित है"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "password": {
+        "type": "string",
+        "description": "An example, never the real one."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "is 'abc123' strong?"
+      },
+      "expect": {
+        "verdict": "very weak"
+      }
+    }
+  ]
 }

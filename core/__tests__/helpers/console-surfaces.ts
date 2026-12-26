@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { vi } from "vitest";
+import { barePath } from "./linker-guard";
 
 const require_ = createRequire(import.meta.url);
 export const repo = path.resolve(import.meta.dirname, "../../..");
@@ -534,6 +535,8 @@ export function checkEnvironmentLines(columns: number): string[] {
       timeout: 170000,
       env: {
         ...process.env,
+        // Something is missing on purpose, so there is a table to look at on every machine.
+        PATH: barePath(),
         FRIDAY_OFFLINE: "1",
         FRIDAY_WORKSPACE_ROOT: home,
         FRIDAY_COLUMNS: String(columns),

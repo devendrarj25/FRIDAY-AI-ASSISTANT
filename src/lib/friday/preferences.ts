@@ -688,22 +688,23 @@ export function acceptedLearnClasses(stored: unknown): string[] {
   return known.filter((id) => picked.includes(id));
 }
 
-/** The pinned toolkits of the Tools page, from the `toolsPinned` field: ids under `tools/`, once each. Pure. */
-export function pinnedToolsOf(value: unknown): string[] {
+/** The pinned items of one capability page, from its `<kind>Pinned` field: ids of that kind, once each. Pure. */
+export function pinnedOf(value: unknown, kind: string): string[] {
   if (typeof value !== "string" || !value) return [];
-  const out: string[] = [];
-  for (const part of value.split(",")) {
-    const id = part.trim();
-    if (id.startsWith("tools/") && !out.includes(id)) out.push(id);
-  }
-  return out;
+  const ids = value.split(",").map((part) => part.trim());
+  return [...new Set(ids.filter((id) => id.startsWith(`${kind}/`)))];
 }
 
-/** The `toolsPinned` field with one toolkit pinned or unpinned. Pure. */
-export function togglePinnedTool(value: unknown, id: string): string {
-  const list = pinnedToolsOf(value);
-  return (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]).join(",");
+/** The same field with one item pinned or unpinned. Pure. */
+export function togglePinned(value: unknown, kind: string, id: string): string {
+  const held = pinnedOf(value, kind);
+  return (held.includes(id) ? held.filter((other) => other !== id) : [...held, id]).join(",");
 }
+
+/** The pinned toolkits of the Tools page. */
+export const pinnedToolsOf = (value: unknown): string[] => pinnedOf(value, "tools");
+export const togglePinnedTool = (value: unknown, id: string): string =>
+  togglePinned(value, "tools", id);
 
 export type FridayPreferences = {
   theme: string;
@@ -849,6 +850,12 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     warmth: "steady",
     /** Tools page favourites: toolkit ids, comma separated (see pinnedToolsOf). Not an enable switch. */
     toolsPinned: "",
+    /** The same favourites of the other five capability pages, one field per page. */
+    pluginsPinned: "",
+    skillsPinned: "",
+    agentsPinned: "",
+    workflowsPinned: "",
+    modulesPinned: "",
   },
   voice: {
     wakeWord: "friday",

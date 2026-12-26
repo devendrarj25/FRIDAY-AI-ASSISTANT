@@ -19,7 +19,7 @@ export type ManualFactsRead = {
   /** The live voice status read (the ears and voices the main process reports). */
   modeState: VoiceModeState;
   /** Read the live voice status and the saved-key list again (the Retry button). */
-  refresh: () => void;
+  refresh: () => Promise<boolean>;
 };
 
 /**
@@ -68,7 +68,7 @@ export function useManualEngineFacts(): ManualFactsRead {
 
   const refresh = useCallback(() => {
     setAttempt((n) => n + 1);
-    refreshMode();
+    return refreshMode();
   }, [refreshMode]);
 
   const scanned = Boolean(modelState.lastScanAt);

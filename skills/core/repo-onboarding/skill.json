@@ -1,0 +1,73 @@
+{
+  "id": "repo-onboarding",
+  "kind": "instructions",
+  "name": "Repo onboarding",
+  "summary": "Gets you into a new code base: run it, map it, make a first safe change",
+  "description": "Gets the owner into an unknown code repository: what it is, how to install, start and test it, a map of the parts, where a change would go, and a first small task. Reads the manifests before anything is started. Use when the owner opens a new repo or asks how a project runs or is built up.",
+  "category": "developer",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "files"],
+  "compute": "scripts/how-to-run.mjs",
+  "allowedTools": [
+    "tools/developer/git-code#code_map",
+    "tools/developer/git-code#project_summary",
+    "tools/filesystem/files#read",
+    "tools/filesystem/files#tree"
+  ],
+  "triggers": ["repo onboarding", "new codebase", "understand this repository"],
+  "phrases": [
+    "help me understand this repo",
+    "how do i run this repository on my pc",
+    "onboard me to this codebase",
+    "ye repo samjhao",
+    "is repository ko kaise chalaye",
+    "is codebase ka map do",
+    "यह रेपो समझाओ",
+    "इस रिपॉजिटरी को कैसे चलाएं",
+    "इस कोडबेस का मैप दो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The folder or the question; a manifest can be pasted under it."
+      },
+      "files": {
+        "type": "object",
+        "description": "Manifest names with their text, like {\"package.json\": \"…\"}."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "files": {
+          "package.json": "{\"name\":\"shop\",\"scripts\":{\"dev\":\"vite\",\"test\":\"vitest\",\"build\":\"vite build\"},\"engines\":{\"node\":\">=24\"}}",
+          "pnpm-lock.yaml": "",
+          ".env.example": "API_URL=\n",
+          "README.md": "# Shop"
+        }
+      },
+      "expect": {
+        "parts": [
+          {
+            "language": "JavaScript",
+            "install": "pnpm install",
+            "start": "pnpm run dev",
+            "test": "pnpm test",
+            "build": "pnpm run build"
+          }
+        ],
+        "environment": ["API_URL"]
+      }
+    }
+  ]
+}

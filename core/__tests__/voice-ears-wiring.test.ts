@@ -13,6 +13,7 @@ import {
 } from "@/lib/friday/voice-audio";
 import { frontEndStats, resetFrontEnd } from "@/lib/friday/voice-engine/front-end-dsp";
 import { DEFAULT_VOICE_EARS, preferences } from "@/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 const setEars = (patch: Partial<typeof DEFAULT_VOICE_EARS>) =>
@@ -76,8 +77,6 @@ describe("voice ears wiring", () => {
     expect(read("src/lib/friday/doctor-engine.ts")).toMatch(
       /voiceLayerChecks\(voiceDoctorMarks\(\), earsDoctorInput\(\)\)/,
     );
-    expect(read("src/components/friday/settings/VoiceSettings.tsx")).toContain(
-      "<VoiceEarsSettings readStats={readEarsStats} />",
-    );
+    expect(voiceSettingsSource()).toContain("<VoiceEarsSettings readStats={readEarsStats} />");
   });
 });

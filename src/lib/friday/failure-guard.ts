@@ -7,7 +7,13 @@
  */
 
 import { revokeWatch, type WatchSession } from "./flow-graph";
-import { SENSE_IDS, SENSE_TOGGLE, stopAllPatch } from "./senses";
+import {
+  PLUGIN_SENSE_IDS,
+  PLUGIN_SENSE_TOGGLE,
+  SENSE_IDS,
+  SENSE_TOGGLE,
+  stopAllPatch,
+} from "./senses";
 
 export const STARTUP_BUDGET_MS = 8_000;
 export const IDLE_CPU_PERCENT = 1;
@@ -276,7 +282,10 @@ export type WaveSnapshot = {
 
 function senseIsOn(toggles: Record<string, boolean | undefined> | undefined): boolean {
   const flags = toggles ?? {};
-  return SENSE_IDS.some((id) => flags[SENSE_TOGGLE[id]] === true);
+  return (
+    SENSE_IDS.some((id) => flags[SENSE_TOGGLE[id]] === true) ||
+    PLUGIN_SENSE_IDS.some((id) => flags[PLUGIN_SENSE_TOGGLE[id]] === true)
+  );
 }
 
 /** Rows for senses, watching, the page agent, playbooks, and the speaker file. */

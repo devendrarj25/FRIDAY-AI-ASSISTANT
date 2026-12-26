@@ -573,8 +573,12 @@ describe("init-runtime keeps its folder notice honest", () => {
     expect(init.slice(init.indexOf("if (picked.note) {"), clearAt)).toContain("} else if (");
     expect(init).toMatch(/!process\.env\.CI && !process\.env\.GITHUB_ACTIONS/);
   });
-  it("compares the checkout with the folder through the shared case-insensitive sameFolder", () => {
-    expect(init).toContain("fridayRoot.sameFolder(workspace, root)");
-    expect(init).not.toContain("path.resolve(workspace) === root");
+  it("makes the folders before it looks for Python, in the source folder as anywhere, and names one it could not make", () => {
+    const made = init.indexOf("paths.ensureStructure(workspace)");
+    expect(made).toBeGreaterThan(-1);
+    expect(made).toBeLessThan(init.indexOf("if (!fs.existsSync(python))"));
+    expect(init).toContain("for (const row of structure.failed)");
+    // One list for every root: no second list for the source folder.
+    expect(init).not.toMatch(/sameFolder|path\.resolve\(workspace\) === root/);
   });
 });

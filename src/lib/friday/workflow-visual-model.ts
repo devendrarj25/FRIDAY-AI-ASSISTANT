@@ -3,7 +3,23 @@
  * edges and back. No component here, so the page, the builder and the tests share one copy
  * (components/friday/WorkflowVisualBuilder.tsx draws it).
  */
-import { Bot, Plug, Puzzle, Sparkles, StickyNote, Wrench } from "lucide-react";
+import {
+  Bell,
+  Bot,
+  Brain,
+  CircleHelp,
+  Clock,
+  GitBranch,
+  ListTree,
+  OctagonX,
+  Plug,
+  Puzzle,
+  Repeat,
+  Sparkles,
+  StickyNote,
+  ToyBrick,
+  Wrench,
+} from "lucide-react";
 import type { Connection, Edge, Node } from "@xyflow/react";
 import {
   capabilityRegistry,
@@ -12,21 +28,18 @@ import {
 import {
   blankWorkflowDraft,
   normalizeWorkflowSteps,
+  workflowExtras,
   type WorkflowDraft,
+  type WorkflowExtras,
   type WorkflowRunResult,
   type WorkflowStep,
   type WorkflowStepCatalogEntry,
   type WorkflowStepKind,
+  type WorkflowStepResult,
 } from "@/lib/friday/brain/workflow-forge";
+import { STEP_KINDS, childLists } from "@/lib/friday/brain/workflow-model";
 
-export const STEP_KINDS: WorkflowStepKind[] = [
-  "skill",
-  "tool",
-  "agent",
-  "module",
-  "connector",
-  "note",
-];
+export { STEP_KINDS };
 
 export const KIND_ICON = {
   skill: Sparkles,
@@ -34,8 +47,17 @@ export const KIND_ICON = {
   agent: Bot,
   module: Puzzle,
   connector: Plug,
+  plugin: ToyBrick,
+  brain: Brain,
+  ask: CircleHelp,
+  branch: GitBranch,
+  "for-each": Repeat,
+  wait: Clock,
+  workflow: ListTree,
+  notify: Bell,
+  stop: OctagonX,
   note: StickyNote,
-} as const;
+} as const satisfies Record<WorkflowStepKind, unknown>;
 
 export type VisualPack = {
   id: string;
@@ -54,7 +76,7 @@ export type VisualPack = {
     action?: string;
     args?: Record<string, unknown>;
   }>;
-};
+} & WorkflowExtras;
 
 export type StepNodeData = Record<string, unknown> & {
   label: string;
@@ -66,10 +88,6 @@ export type StepNodeData = Record<string, unknown> & {
   agentWorkflows: string;
   runLabel: string;
 };
-
-function asKind(value: string): WorkflowStepKind {
-  return STEP_KINDS.includes(value as WorkflowStepKind) ? (value as WorkflowStepKind) : "note";
-}
 
 function asRisk(value: string): "safe" | "write" | "exec" {
   return value === "write" || value === "exec" ? value : "safe";
@@ -88,11 +106,10 @@ export function asWorkflowStep(
   index: number,
 ): WorkflowStep {
   return {
-    // Conditions, groups, an action and its arguments travel with the step, so a save loses none of them.
+    // Everything a step holds travels with it, the steps inside it too, so a save loses none of them.
     ...normalizeWorkflowSteps([step])[0]!,
     id: step.id || `s${index + 1}`,
     label: step.label,
-    kind: asKind(step.kind),
     ref: step.ref,
     risk: asRisk(step.risk),
   };
@@ -114,9 +131,9 @@ export function catalogToStep(entry: WorkflowStepCatalogEntry, index: number): W
 const stepRefOf = (entry: WorkflowStepCatalogEntry): string =>
   entry.action ? entry.id.split("#")[0]! : entry.id;
 
-/** The step's place in the catalogue: a tool step is one action of a toolkit. */
+/** The step's place in the catalogue: a tool, plugin, module or service step is one action of it. */
 export const stepCatalogId = (step: WorkflowStep): string =>
-  step.kind === "tool" && step.action ? `${step.ref}#${step.action}` : step.ref;
+  step.action ? `${step.ref}#${step.action}` : step.ref;
 
 /**
  * A step with another ref typed or picked. A tool action from the catalogue brings its own tier, and keeps the step's
@@ -164,6 +181,8 @@ export function packToDraft(pack: VisualPack): WorkflowDraft {
     schedule: pack.schedule || "on demand",
     steps: (pack.steps.length ? pack.steps : blankWorkflowDraft().steps).map(asWorkflowStep),
     risk: asRisk(pack.risk),
+    // Inputs, triggers and the rest stay with the workflow, whatever the editor shows.
+    ...workflowExtras(pack as unknown as Record<string, unknown>),
   };
 }
 
@@ -196,6 +215,15 @@ function lookupResource(
   });
 }
 
+/** What each state of a step is called on the canvas and in a run. */
+export const STATE_WORDS: Record<WorkflowStepResult["state"], string> = {
+  done: "done",
+  previewed: "preview",
+  "needs-you": "needs you",
+  skipped: "skipped",
+  failed: "failed",
+};
+
 export function stepDisplay(
   step: WorkflowStep,
   catalog: WorkflowStepCatalogEntry[],
@@ -211,8 +239,7 @@ export function stepDisplay(
   const resource = lookupResource(step, resources);
   const result = run?.steps.find((item) => item.id === step.id);
   let runLabel = "";
-  if (result?.skipped) runLabel = "dry-run skip";
-  else if (result) runLabel = result.ok ? "ok" : "failed";
+  if (result) runLabel = STATE_WORDS[result.state];
   return {
     catalogName: resource?.name || entry?.name || step.label,
     health: resource?.health || "",
@@ -235,21 +262,46 @@ export function stepsToFlow(
   resources: CapabilityResource[] = [],
   run?: WorkflowRunResult | null,
 ): { nodes: Node<StepNodeData>[]; edges: Edge[] } {
-  const nodes: Node<StepNodeData>[] = steps.map((step, index) => ({
-    id: step.id,
-    type: step.kind,
-    position: { x: 48, y: 24 + index * 132 },
-    data: {
-      label: step.label,
-      kind: step.kind,
-      ref: step.ref,
-      risk: step.risk,
-      ...stepDisplay(step, catalog, resources, run),
-    },
-  }));
+  const nodes: Node<StepNodeData>[] = [];
+  const inner: Edge[] = [];
+  let row = 0;
+  const place = (list: readonly WorkflowStep[], depth: number) => {
+    for (const step of list) {
+      nodes.push({
+        id: step.id,
+        type: step.kind,
+        position: { x: 48 + depth * 260, y: 24 + row * 132 },
+        // A step inside another one moves with the editor's list, not on the canvas.
+        ...(depth ? { draggable: false, connectable: false } : {}),
+        data: {
+          label: step.label,
+          kind: step.kind,
+          ref: step.ref,
+          risk: step.risk,
+          ...stepDisplay(step, catalog, resources, run),
+        },
+      });
+      row += 1;
+      for (const part of childLists(step)) {
+        part.list.forEach((child, index) =>
+          inner.push({
+            id: `e-${step.id}-${part.key}-${child.id}`,
+            source: index ? part.list[index - 1]!.id : step.id,
+            target: child.id,
+            ...(index ? {} : { label: SIDE_WORDS[part.key] }),
+          }),
+        );
+        place(part.list, depth + 1);
+      }
+    }
+  };
+  place(steps, 0);
   const branched = steps.some((step) => step.when || step.parallel);
-  return { nodes, edges: branched ? branchEdges(steps) : sequentialEdges(steps) };
+  const edges = branched ? branchEdges(steps) : sequentialEdges(steps);
+  return { nodes, edges: [...edges, ...inner] };
 }
+
+const SIDE_WORDS = { then: "yes", else: "no", steps: "each" } as const;
 
 /** Same step ids. A condition or parallel group is still one steps[] entry. */
 export function branchEdges(steps: WorkflowStep[]): Edge[] {

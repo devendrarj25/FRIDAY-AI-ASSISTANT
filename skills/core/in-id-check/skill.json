@@ -5,11 +5,58 @@
   "category": "india",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["value", "type"],
-  "version": 1,
+  "inputs": ["value", "type", "prompt"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
-  "triggers": ["pan", "gstin", "ifsc", "aadhaar", "pan number", "upi id", "pin code"],
-  "description": "Validates the format and check digit of Indian identifiers: PAN (holder type), GSTIN (state code, embedded PAN, entity number, Z and the mod-36 check character), IFSC, PIN code, UPI id, mobile number and Aadhaar (Verhoeff checksum, never stored). A pass means the number is well formed, not that the person or firm exists or is active; verify on the official portal."
+  "triggers": [
+    "pan card",
+    "gstin",
+    "ifsc",
+    "aadhaar",
+    "pan number",
+    "upi id",
+    "pin code",
+    "gst number check"
+  ],
+  "description": "Validates the format and check digit of Indian identifiers: PAN (holder type), GSTIN (state code, embedded PAN, entity number, Z and the mod-36 check character), IFSC, PIN code, UPI id, mobile number and Aadhaar (Verhoeff checksum, never stored). A pass means the number is well formed, not that the person or firm exists or is active; verify on the official portal.",
+  "phrases": [
+    "is this gstin valid {value}",
+    "check this pan card number {value}",
+    "which bank is ifsc {value}",
+    "ye gstin sahi hai kya {value}",
+    "ye pan number check karo {value}",
+    "ye ifsc kaun se bank ka hai {value}",
+    "यह जीएसटीआईएन सही है क्या {value}",
+    "यह पैन नंबर चेक करो {value}",
+    "यह आईएफएससी किस बैंक का है {value}"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "value": {
+        "description": "The value to look at."
+      },
+      "type": {
+        "type": "string",
+        "description": "pan, gstin, ifsc, aadhaar, upi or pin."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "value": "27AAPFU0939F1ZV"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

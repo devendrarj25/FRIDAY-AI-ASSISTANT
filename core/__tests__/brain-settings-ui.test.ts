@@ -1,6 +1,6 @@
 /**
  * Brain settings section: the FRIDAY Core switch is wired to the stored preference (default off), the panel is
- * mounted from General settings, and the Install button opens the existing Install Manager route.
+ * a section of Settings, and the Install button opens the existing Install Manager route.
  */
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
@@ -10,7 +10,7 @@ import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
 const root = path.resolve(__dirname, "../..");
 const read = (p: string) => fs.readFileSync(path.join(root, p), "utf8");
 const brain = read("src/components/friday/settings/BrainSettings.tsx");
-const general = read("src/components/friday/settings/GeneralSettings.tsx");
+const page = read("src/components/friday/settings/SettingsPage.tsx");
 
 describe("Brain settings", () => {
   it("switch is stored as brainCoreEnabled and defaults off", () => {
@@ -19,11 +19,11 @@ describe("Brain settings", () => {
     expect(brain).toContain('preferences.setToggle("brainCoreEnabled", !on)');
   });
 
-  it("is mounted from General settings", () => {
-    expect(general).toContain(
-      'import { BrainSettings } from "@/components/friday/settings/BrainSettings"',
+  it("has a section of its own, which General links to", () => {
+    expect(page).toContain("brain: () => <BrainSettings />");
+    expect(read("src/components/friday/settings/GeneralSettings.tsx")).toContain(
+      '{ label: "Brain and chat engine", section: "brain" }',
     );
-    expect(general).toContain("<BrainSettings />");
   });
 
   it("Install opens the Install Manager route that exists", () => {

@@ -4,7 +4,8 @@
  * One place to watch, read, and stage a flow. The list is the accessible
  * view of the same graph the canvas draws.
  */
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -78,7 +79,7 @@ import {
   type CanvasAction,
   type FlowPlacement,
 } from "@/lib/friday/flow-edit";
-import { applyWire, makeReal, packInternals, productionHost } from "@/lib/friday/flow-bind";
+import { applyWire, packInternals, productionHost } from "@/lib/friday/flow-bind";
 import { applyModeDraft } from "@/lib/friday/flow-modes";
 import { acceptImport } from "@/lib/friday/flow-codec";
 import { flowLine } from "@/lib/friday/flow-copy";
@@ -86,6 +87,17 @@ import { layoutWithElk } from "@/lib/friday/flow-layout";
 import { configureFlowSession } from "@/lib/friday/flow-tools";
 import { autonomy } from "@/lib/friday/self/autonomy";
 import { flowElements } from "@/lib/friday/flow-render";
+import {
+  matchBox,
+  runWorkflowFrom,
+  stepsFromDiagram,
+  workflowOfGraph,
+} from "@/lib/friday/flow-workflow";
+import { listWorkflowPacks } from "@/lib/friday/brain/workflow-forge";
+import { workflowBuilder } from "@/lib/friday/workflow-builder-store";
+import { WORKFLOWS_ADDRESS } from "@/lib/friday/workflows-sections";
+import { leaveDraft } from "@/components/friday/workflows/leave-draft";
+import { draftOf } from "@/components/friday/workflows/pack-of";
 
 function useStudio() {
   return useSyncExternalStore(flowStudio.subscribe, flowStudio.getSnapshot, flowStudio.getSnapshot);
@@ -101,7 +113,7 @@ export function FlowStudioHost() {
         if (!open) flowStudio.close();
       }}
     >
-      <DialogContent className="flex max-h-[92vh] max-w-6xl flex-col gap-3 overflow-y-auto">
+      <DialogContent className="flex max-h-[92vh] max-w-6xl flex-col gap-3 overflow-y-auto [&>*]:shrink-0">
         <FlowStudioBody
           key={`${studio.feature}:${studio.boardStamp}:${mapOn}`}
           mapOn={mapOn}
@@ -109,6 +121,16 @@ export function FlowStudioHost() {
         />
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** One row of buttons that belong together, with what they are for. */
+function Tools({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap items-center gap-2">
+      <span className="label-xs w-20 shrink-0 text-muted-foreground">{label}</span>
+      {children}
+    </div>
   );
 }
 
@@ -139,15 +161,20 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
   const [tour, setTour] = useState("");
   const [findings, setFindings] = useState<string[]>([]);
   const [forgeNote, setForgeNote] = useState("");
+  const [busy, setBusy] = useState("");
+  const navigate = useNavigate();
   const [placement, setPlacement] = useState<FlowPlacement>(emptyPlacement);
   const [placePast, setPlacePast] = useState<FlowPlacement[]>([]);
   const [sketch, setSketch] = useState(false);
   const [contrast, setContrast] = useState(false);
   const [speed, setSpeed] = useState(1);
+  const [playing, setPlaying] = useState(false);
+  const [keep, setKeep] = useState(() => flowStudio.retention());
   const [picked, setPicked] = useState<string[]>([]);
   const [pendingImport, setPendingImport] = useState<FlowGraph | null>(null);
   const [inside, setInside] = useState<FlowGraph | null>(null);
   const graph = draft.current;
+  const workflowId = workflowOfGraph(graph);
   const watched = useMemo(() => {
     if (studio.mode !== "watch") return graph;
     const slice = studio.events.slice(0, Math.max(0, cursor));
@@ -172,6 +199,72 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
     ? String(studio.events.reduce((sum, event) => sum + (event.cost || 0), 0))
     : "unknown";
   const phone = companionSnapshot(shown, { authenticated: false });
+
+  // Play moves the recording one box at a time; it runs only while it plays and stops at the end.
+  const total = studio.events.length;
+  useEffect(() => {
+    if (!playing || cursor >= total) return;
+    const timer = window.setTimeout(() => {
+      setCursor(cursor + 1);
+      if (cursor + 1 >= total) setPlaying(false);
+    }, 900 / speed);
+    return () => window.clearTimeout(timer);
+  }, [playing, cursor, total, speed]);
+
+  /** One long job of a button at a time; how it ended is said under the buttons. */
+  async function act(what: "run" | "code" | "builder", work: () => Promise<string>) {
+    if (busy) return;
+    setBusy(what);
+    setForgeNote("");
+    try {
+      setForgeNote(await work());
+    } catch (failure) {
+      setForgeNote(failure instanceof Error ? failure.message : "It did not work.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** A workflow opens as it is saved; any other drawing becomes the steps of a new one. */
+  async function openInBuilder(): Promise<string> {
+    if (!(await leaveDraft())) return "The workflow open in the Builder was kept.";
+    const go = () => {
+      flowStudio.close();
+      void navigate(WORKFLOWS_ADDRESS.link({ section: "builder" }) as never);
+    };
+    if (workflowId) {
+      const pack = (await listWorkflowPacks()).find((row) => row.id === workflowId);
+      if (pack) {
+        workflowBuilder.open(draftOf(pack));
+        go();
+        return "";
+      }
+      // Drawn from the draft in the Builder, which was not saved yet: it is still there.
+      if (workflowBuilder.get().draft) {
+        go();
+        return "";
+      }
+    }
+    const { steps, open } = await stepsFromDiagram(graph, matchBox);
+    if (!steps.length) return "There is no box to make a step of.";
+    workflowBuilder.open(
+      {
+        name: graph.title || "New workflow",
+        description: `Drawn in Flow Studio: ${graph.title}`,
+        category: "saved",
+        schedule: "on demand",
+        steps,
+      },
+      {
+        unsaved: true,
+        note: open.length
+          ? `No installed tool fits ${open.length === 1 ? "this box" : "these boxes"}, so ${open.length === 1 ? "it is a note" : "they are notes"} for you to finish: ${open.join(", ")}.`
+          : "",
+      },
+    );
+    go();
+    return "";
+  }
 
   function onAction(action: CanvasAction) {
     const settings = autonomy.getSnapshot();
@@ -277,8 +370,26 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
         <Button size="sm" variant="outline" onClick={() => onMap(!mapOn)}>
           {mapOn ? "Page" : "Full map"}
         </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy !== "" || !graph.nodes.length}
+          title={
+            workflowId
+              ? "Edit this workflow, with every field of its steps"
+              : "The boxes become steps; one that no tool fits becomes a note to finish"
+          }
+          onClick={() => act("builder", openInBuilder)}
+        >
+          {busy === "builder" ? "Opening…" : "Open in Builder"}
+        </Button>
         <AutonomyDial />
       </div>
+      {forgeNote && !node ? (
+        <p role="status" className="text-meta text-muted-foreground">
+          {forgeNote}
+        </p>
+      ) : null}
       <p className="text-meta-sm text-muted-foreground" aria-label="Flow legend">
         Shapes follow the kind. Solid control, dashed data, dotted event, double approval. Status is
         written on the box.
@@ -347,6 +458,18 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
               />
             </label>
             <span className="text-meta text-muted-foreground">cost {cost}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!studio.events.length}
+              onClick={() => {
+                // From the start when it stands at the end.
+                if (!playing && (cursor === 0 || cursor >= studio.events.length)) setCursor(1);
+                setPlaying(!playing);
+              }}
+            >
+              {playing && cursor < studio.events.length ? "Pause" : "Play"}
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -479,16 +602,27 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
               <span>{field.help}</span>
             </label>
           ))}
-          {fromHere ? (
+          {fromHere && !workflowId ? (
             <p className="mt-1 text-meta text-muted-foreground">
-              Run from here stays a dry run
-              {fromHere.needsApproval
-                ? " and waits for approval before a write or exec."
-                : "."}{" "}
-              {fromHere.steps.length} steps. Nothing was executed.
+              This drawing is no workflow, so from here it can only be looked at
+              {fromHere.needsApproval ? "; a write or exec in it would ask first" : ""}.{" "}
+              {fromHere.steps.length} steps follow. Open it in the Builder to make it run.
             </p>
           ) : null}
           <div className="mt-2 flex flex-wrap gap-2">
+            {workflowId && node.kind !== "trigger" ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy !== ""}
+                title="Goes on with the last run that ended part way, from this step"
+                onClick={() =>
+                  act("run", async () => (await runWorkflowFrom(graph, node.id)).detail)
+                }
+              >
+                {busy === "run" ? "Running…" : "Run from here"}
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="outline"
@@ -536,20 +670,19 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
             <Button
               size="sm"
               variant="outline"
-              onClick={() => {
-                void import("@/lib/friday/brain/workflow-forge").then(async ({ forgeWorkflow }) => {
-                  const run = await forgeWorkflow(`Draw a step named ${node.label}`);
-                  const forged = makeReal(
-                    { kind: "descriptive", ref: node.id, value: node.label, real: false },
-                    { stage: run.stage, ok: run.stage === "done" && !run.error },
-                  );
-                  setForgeNote(
-                    `${forged.reason} ${run.stage}${run.error ? `: ${run.error}` : ""}. A step stays disabled until you enable it.`,
-                  );
-                });
-              }}
+              disabled={busy !== ""}
+              title="FRIDAY writes a tool that does what this box says, tests it and asks you"
+              onClick={() =>
+                act("code", async () => {
+                  const { forgeTool } = await import("@/lib/friday/brain/tool-forge");
+                  const run = await forgeTool([node.label, node.detail].filter(Boolean).join(": "));
+                  return run.stage === "done"
+                    ? run.summary || `${run.toolId} does what this box says now.`
+                    : run.error || "It could not be written.";
+                })
+              }
             >
-              Code this step
+              {busy === "code" ? "Writing…" : "Code this step"}
             </Button>
             <Button
               size="sm"
@@ -601,42 +734,7 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
           )}
         </HudPanel>
       ) : null}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" onClick={() => setMermaid(exportMermaid(shown))}>
-          Mermaid
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setMermaid(exportDot(shown))}>
-          DOT
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setMermaid(exportD2(shown))}>
-          D2
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setMermaid(exportJsonCanvas(shown))}>
-          JSON Canvas
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => download("friday-flow.svg", exportSvg(shown), "image/svg+xml")}
-        >
-          SVG
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() =>
-            exportPdf(shown).then((bytes) => download("friday-flow.pdf", bytes, "application/pdf"))
-          }
-        >
-          PDF
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => download("friday-flow.png", exportPng(shown), "image/png")}
-        >
-          PNG
-        </Button>
+      <Tools label="Edit">
         <Button
           size="sm"
           variant="outline"
@@ -650,6 +748,9 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
           }}
         >
           Undo
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setDraft(redoDraft(draft))}>
+          Redo
         </Button>
         <Button size="sm" variant="outline" onClick={() => onAction({ type: "tidy" })}>
           Tidy
@@ -667,15 +768,6 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
           }}
         >
           Auto-layout
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setSketch((value) => !value)}>
-          {sketch ? "Sketch on" : "Sketch"}
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setContrast((value) => !value)}>
-          {contrast ? "Contrast on" : "Contrast"}
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => flowStudio.showWork()}>
-          Show work
         </Button>
         <Button
           size="sm"
@@ -717,16 +809,6 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
         >
           Duplicate
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => flowStudio.setRetention(flowStudio.retention() === 200 ? 40 : 200)}
-        >
-          Keep {flowStudio.retention()}
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setDraft(redoDraft(draft))}>
-          Redo
-        </Button>
         <Button size="sm" variant="outline" onClick={() => setDraft(rollbackDraft(draft))}>
           Roll back
         </Button>
@@ -756,26 +838,30 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
         >
           Apply draft
         </Button>
-      </div>
-      <div className="flex flex-wrap gap-2">
+      </Tools>
+      <Tools label="Look">
+        <Button size="sm" variant="outline" onClick={() => setSketch((value) => !value)}>
+          {sketch ? "Sketch on" : "Sketch"}
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setContrast((value) => !value)}>
+          {contrast ? "Contrast on" : "Contrast"}
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => flowStudio.showWork()}>
+          Show work
+        </Button>
         <Button
           size="sm"
           variant="outline"
           onClick={() => {
-            const rows = wiringDoctor({
-              graph: shown,
-              routes: Object.keys(FLOW_PAGE_FEATURES),
-              features: FLOW_PAGE_FEATURES,
-            });
-            setFindings(
-              rows.map(
-                (row) => `${row.severity} ${row.message}. ${proposeFinding(row).steps[0] || ""}`,
-              ),
-            );
+            const next = keep === 200 ? 40 : 200;
+            flowStudio.setRetention(next);
+            setKeep(next);
           }}
         >
-          Wiring check
+          Keep {keep}
         </Button>
+      </Tools>
+      <Tools label="Understand">
         <Button
           size="sm"
           variant="outline"
@@ -804,6 +890,61 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
         >
           Speak
         </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            const rows = wiringDoctor({
+              graph: shown,
+              routes: Object.keys(FLOW_PAGE_FEATURES),
+              features: FLOW_PAGE_FEATURES,
+            });
+            setFindings(
+              rows.map(
+                (row) => `${row.severity} ${row.message}. ${proposeFinding(row).steps[0] || ""}`,
+              ),
+            );
+          }}
+        >
+          Wiring check
+        </Button>
+      </Tools>
+      <Tools label="Export">
+        <Button size="sm" variant="outline" onClick={() => setMermaid(exportMermaid(shown))}>
+          Mermaid
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMermaid(exportDot(shown))}>
+          DOT
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMermaid(exportD2(shown))}>
+          D2
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMermaid(exportJsonCanvas(shown))}>
+          JSON Canvas
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => download("friday-flow.svg", exportSvg(shown), "image/svg+xml")}
+        >
+          SVG
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            exportPdf(shown).then((bytes) => download("friday-flow.pdf", bytes, "application/pdf"))
+          }
+        >
+          PDF
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => download("friday-flow.png", exportPng(shown), "image/png")}
+        >
+          PNG
+        </Button>
         <label className="flex items-center gap-1 text-meta text-muted-foreground">
           <input
             type="checkbox"
@@ -822,7 +963,7 @@ function FlowStudioBody({ mapOn, onMap }: { mapOn: boolean; onMap: (value: boole
             Save trace
           </Button>
         ) : null}
-      </div>
+      </Tools>
       {tour ? <p className="text-meta text-muted-foreground">{tour}</p> : null}
       {findings.length ? (
         <ul

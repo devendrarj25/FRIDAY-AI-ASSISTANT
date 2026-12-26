@@ -13,6 +13,8 @@
  * what changes in the approval, and puts the previous version back when the new one fails its installed test.
  */
 
+import type { CapabilityKindTree } from "./capability-words";
+import type { PackForgeHost } from "./tool-forge-packs";
 import { identity } from "./identity";
 import { planPipeline, recordStep, type Pipeline } from "./orchestrator";
 import { autonomy } from "../self/autonomy";
@@ -421,7 +423,7 @@ const manifestForPrompt = (manifest: ForgedManifest) => ({
   ),
 });
 
-const slugOf = (text: string): string =>
+export const slugOf = (text: string): string =>
   text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -489,7 +491,7 @@ type Written = {
 };
 
 /** JSON a small model writes: comments and trailing commas are taken out (never inside a string) before a second try. */
-function looseJson(text: string): unknown {
+export function looseJson(text: string): unknown {
   const body = text.trim();
   try {
     return JSON.parse(body);
@@ -527,7 +529,7 @@ function looseJson(text: string): unknown {
   }
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 const hasRun = (code: string, language: ToolPackLanguage): boolean =>
@@ -535,8 +537,11 @@ const hasRun = (code: string, language: ToolPackLanguage): boolean =>
     ? /^(?:async\s+)?def\s+run\s*\(/m.test(code)
     : /function\s+run\b|\brun\s*=|\brun\s*\([^)]*\)\s*\{|module\.exports\s*=/.test(code);
 
-/** ES module syntax as CommonJS, because the sandbox loads the tool with `require`. */
-function asCommonJs(code: string): string {
+/**
+ * ES module syntax as CommonJS, because the sandbox loads the tool with `require`. `tail` is what a file without an
+ * export of its own ends in.
+ */
+export function asCommonJs(code: string, tail = "module.exports = { run };\n"): string {
   const names = (list: string) => list.replace(/\s+as\s+/g, ": ");
   let out = code
     .replace(
@@ -551,7 +556,7 @@ function asCommonJs(code: string): string {
     .replace(/^\s*export\s+default\s+run\s*;?\s*$/gm, "")
     .replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b)/gm, "")
     .replace(/^\s*export\s+\{[^}]*\}\s*;?\s*$/gm, "");
-  if (!/module\.exports|exports\.run/.test(out)) out = `${out.trim()}\nmodule.exports = { run };\n`;
+  if (tail && !/module\.exports|exports\.run/.test(out)) out = `${out.trim()}\n${tail}`;
   return out;
 }
 
@@ -704,6 +709,8 @@ export type ToolForgeHost = {
 
 export type ToolForgeSpec = {
   goal: string;
+  /** What to write; a tool when it is left out. */
+  tree?: CapabilityKindTree;
   category?: string;
   risk?: ToolRisk;
   /** Action names the tool should offer. */
@@ -728,7 +735,8 @@ export type ToolForgeOptions = {
   sample?: Record<string, unknown>;
   maxAttempts?: number;
   onProgress?: (run: ToolForgeRun) => void;
-  host?: ToolForgeHost;
+  /** For the other kinds this is the pack forge's host (tool-forge-packs.ts). */
+  host?: ToolForgeHost | PackForgeHost;
 };
 
 /** The plain answer about a finished forge: which actions are on and which wait for the owner. */
@@ -941,7 +949,7 @@ const sameManifest = (a: ForgedManifest, b: ForgedManifest): boolean =>
 const MAX_DIFF_LINES = 12;
 
 /** What changed between two versions of the code, as the lines that went and came. */
-function diffLines(before: string, after: string): { removed: string[]; added: string[] } {
+export function diffLines(before: string, after: string): { removed: string[]; added: string[] } {
   const a = before.replace(/\r\n/g, "\n").trim().split("\n");
   const b = after.replace(/\r\n/g, "\n").trim().split("\n");
   let start = 0;
@@ -1024,7 +1032,7 @@ function describeDiff(diff: ToolDraftDiff): string {
     .join("\n");
 }
 
-const nextVersion = (version: string): string => {
+export const nextVersion = (version: string): string => {
   const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
   return parts ? `${parts[1]}.${parts[2]}.${Number(parts[3]) + 1}` : "1.0.1";
 };
@@ -1086,7 +1094,7 @@ export async function buildTool(
     ACTION_NAME.test(name),
   );
   const api = toolBridge();
-  const injected = options.host ?? {};
+  const injected = (options.host ?? {}) as ToolForgeHost;
   const host = readyHost(injected);
   const hasHost = Boolean(injected.write && injected.verify);
   if (!run.goal && !spec.repairOf) return refuse("Say what the new tool should do.");

@@ -55,6 +55,12 @@ const specOf = (id: string): CloudSpec & { chat: string } => {
 };
 
 describe("provider dispatch contract", () => {
+  it("has the documented chat URL of every provider that can be called", () => {
+    // `openai-compatible` has no address of its own: the owner types it.
+    const callable = Object.keys(CLOUD).filter((id) => CLOUD[id]?.chat);
+    expect(callable.sort()).toEqual(Object.keys(REFERENCE).sort());
+  });
+
   it("routes Gemini through the OpenAI-compatible surface, never /v1beta/v1", () => {
     const spec = specOf("gemini");
     const url = models.openaiChatUrl(spec.chat, spec.chatPath);

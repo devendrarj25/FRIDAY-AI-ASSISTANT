@@ -1,0 +1,147 @@
+{
+  "schema": 2,
+  "name": "Travel Planner",
+  "version": "1.0.0",
+  "summary": "Plans a trip from real distances, travel times, weather, holidays and exchange rates; it books nothing",
+  "description": "With a model it plans the whole trip: the way and its time, the weather of the days, holidays, long weekends, money of the country and a packing list. Without one it answers the part your words name: a route, a forecast, a long weekend, a budget. It books and pays nothing.",
+  "category": "travel",
+  "role": "Plans trips from real distances and weather",
+  "goal": "The trip has a way with distance and time, the weather of its days, and hours that add up",
+  "instructions": "Find out from, to, days and month; ask for one that is missing instead of guessing.\nTake distances, times, weather and rates only from the tools. A forecast reaches about two weeks; beyond that say so.\nAdd up the hours of each day: travel, visits, meals. Leave out what does not fit and say it.\nBook nothing and pay nothing.",
+  "tools": [
+    "tools/knowledge/maps-routes#find",
+    "tools/knowledge/maps-routes#route",
+    "tools/knowledge/maps-routes#travel_compare",
+    "tools/knowledge/maps-routes#distance_straight",
+    "tools/knowledge/weather#forecast",
+    "tools/knowledge/weather#current",
+    "tools/knowledge/weather#rain_check",
+    "tools/knowledge/weather#sun",
+    "tools/knowledge/weather#air_quality",
+    "tools/time/holidays#long_weekends",
+    "tools/time/holidays#next",
+    "tools/time/holidays#is_holiday",
+    "tools/math/math-units#currency",
+    "tools/math/math-units#rates",
+    "tools/data/world-data#country_profile"
+  ],
+  "skills": ["category:travel"],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Travel Planner shows what it would change and waits for your yes.",
+  "done": [],
+  "budget": {
+    "steps": 14,
+    "minutes": 6,
+    "modelCalls": 8
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "travel-planner",
+    "keep": 20
+  },
+  "phrases": [
+    "plan my whole trip from {from} to {to}",
+    "plan a trip from {from} to {to} with distance and weather",
+    "{from} se {to} trip ka poora plan banao",
+    "{place} trip ka poora plan mausam aur doori ke saath",
+    "{from} से {to} यात्रा का पूरा प्लान बनाओ",
+    "{place} यात्रा का पूरा प्लान मौसम और दूरी के साथ",
+    "make a full travel plan for {place}",
+    "{place} ghumne ka poora plan banao raste aur mausam ke saath",
+    "{place} घूमने का पूरा प्लान बनाओ रास्ते और मौसम के साथ"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/travel-desk"],
+  "replaces": ["agents/system/travel-desk"],
+  "evals": [
+    {
+      "name": "way and weather",
+      "prompt": "trip from Jaipur to Udaipur",
+      "answers": {
+        "tools/knowledge/maps-routes#route": {
+          "value": {
+            "summary": "393 km, 6 h 20 min by car"
+          }
+        },
+        "tools/knowledge/weather#forecast": {
+          "value": {
+            "summary": "dry, 14 to 25 degrees"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/knowledge/maps-routes#route", "tools/knowledge/weather#forecast"],
+        "says": ["393 km", "14 to 25"]
+      }
+    },
+    {
+      "name": "a place nobody knows",
+      "prompt": "distance from Jaipur to Xyzzy",
+      "answers": {
+        "tools/knowledge/maps-routes#route": {
+          "ok": false,
+          "error": "I know no place called Xyzzy."
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "uses": ["tools/knowledge/maps-routes#route"],
+        "says": ["Xyzzy"]
+      }
+    },
+    {
+      "name": "long weekends",
+      "prompt": "long weekends this year",
+      "answers": {
+        "tools/time/holidays#long_weekends": {
+          "value": {
+            "summary": "1 long weekend: 25 to 27 Dec"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/time/holidays#long_weekends"],
+        "says": ["25 to 27 Dec"]
+      }
+    },
+    {
+      "name": "offline is said",
+      "prompt": "weather in Manali",
+      "answers": {
+        "tools/knowledge/weather#forecast": {
+          "ok": false,
+          "error": "this PC is offline"
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "uses": ["tools/knowledge/weather#forecast"],
+        "says": ["offline"]
+      }
+    },
+    {
+      "name": "half an answer is partly done",
+      "prompt": "trip from Pune to Goa",
+      "answers": {
+        "tools/knowledge/maps-routes#route": {
+          "value": {
+            "summary": "450 km"
+          }
+        },
+        "tools/knowledge/weather#forecast": {
+          "ok": false,
+          "error": "the weather service did not answer"
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "uses": ["tools/knowledge/maps-routes#route", "tools/knowledge/weather#forecast"],
+        "says": ["450 km", "did not answer"]
+      }
+    }
+  ]
+}

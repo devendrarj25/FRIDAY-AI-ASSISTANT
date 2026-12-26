@@ -84,13 +84,14 @@ const isWheelProven = (version, proven = WHEEL_PROVEN) =>
  * installer repaired at <install>/runtime/.venv — and a selected FRIDAY folder
  * may carry its own runtime/.venv with it. Every script (registry, doctor,
  * readiness) must probe the SAME interpreter the Electron app launches, so the
- * search order below mirrors electron/python.cjs candidates().
+ * places and their order are the app's own list: electron/python-places.cjs.
  *
  * Voice runtime floors (faster-whisper, edge-tts) are declared in
  * kernel/requirements.txt and installed by setup-python into this same venv.
  * They are not FastAPI startup imports — the kernel still boots without them.
  */
-const pythonIn = (dir) => path.join(dir, ".venv", win ? "Scripts/python.exe" : "bin/python");
+const places = require("./electron-module.cjs").load("python-places.cjs");
+const pythonIn = (dir) => places.environmentPython(dir);
 const exists = (file) => {
   try {
     return !!file && fs.existsSync(file);
@@ -266,20 +267,21 @@ function targetVenvPython() {
 }
 
 function resolveVenvPython() {
-  const installDir =
-    process.env.FRIDAY_INSTALL_DIR ||
-    (process.resourcesPath ? path.dirname(path.dirname(process.resourcesPath)) : null);
   const targeted = targetVenvPython();
-  const candidates = [
+  const known = [
     targeted,
-    process.env.FRIDAY_WORKSPACE_ROOT
-      ? pythonIn(path.join(process.env.FRIDAY_WORKSPACE_ROOT, "runtime"))
-      : null,
-    installDir ? pythonIn(path.join(installDir, "runtime")) : null,
-    pythonIn(path.join(root, "..", "runtime")),
-    pythonIn(root),
-  ].filter(Boolean);
-  return candidates.find(exists) || targeted;
+    ...places
+      .environmentPlaces({
+        workspaceRoot: process.env.FRIDAY_WORKSPACE_ROOT,
+        installDir: process.resourcesPath ? path.dirname(path.dirname(process.resourcesPath)) : "",
+        programDir: path.join(root, ".."),
+        checkout: root,
+      })
+      .map((row) => pythonIn(row.parent)),
+  ].filter(exists);
+  // One whose base Python is gone still has its python.exe: a whole environment goes before it.
+  const stands = (exe) => places.environmentStands(path.dirname(path.dirname(exe)));
+  return known.find(stands) || known[0] || targeted;
 }
 
 /**
@@ -336,17 +338,11 @@ function isPinnedGetPip(file, pin) {
  * judges every series for (its PLATFORM, win_amd64). A 32-bit Python has no wheel for packages such as onnxruntime, and a
  * native ARM64 one is not what python-fit proved, so neither is chosen; on Windows on ARM the x64 build runs emulated.
  */
-const WINDOWS_PYTHON_PLATFORM = "win-amd64";
+const { WINDOWS_PYTHON_PLATFORM } = places;
 
-/** True when an interpreter reporting `platform` (sysconfig.get_platform()) may be used on `host`. Pure. */
-function platformFits(platform, host = process.platform) {
-  if (host !== "win32") return true;
-  return (
-    String(platform || "")
-      .trim()
-      .toLowerCase() === WINDOWS_PYTHON_PLATFORM
-  );
-}
+/** True when an interpreter reporting `platform` (sysconfig.get_platform()) may be used on `host` (the app's own rule). */
+const platformFits = (platform, host = process.platform) =>
+  places.platformFits(String(platform || "").trim(), host);
 
 /** Plain words for a Python build FRIDAY does not use ("32-bit", "ARM64", else the platform as Python names it). */
 function platformLabel(platform) {
@@ -419,14 +415,43 @@ function setAsideBrokenVenv({
 }
 
 /**
+ * An environment that only points to an old place of its base Python (the FRIDAY folder was moved, renamed or copied, or the
+ * Python of the PC it stood on was replaced by one of the same series) gets the path of the Python that is here: every
+ * package stays and nothing is downloaded. Proven by a real start, else the old path is put back and the environment is set
+ * aside and built again as before (electron/python-places.cjs).
+ */
+function repairMovedVenv(
+  venvDir,
+  systemPython = "",
+  { log = (l) => console.log(`[FRIDAY] ${l}`) } = {},
+) {
+  const said = systemPython ? probe(systemPython) : null;
+  return places.repairEnvironmentSync(venvDir, path.dirname(venvDir), {
+    others: said ? [{ exe: said.executable, version: said.version }] : [],
+    log,
+    prove: (exe) => interpreterRuns(exe, { log: () => {} }),
+  });
+}
+
+/** `repairMovedVenv` for every environment of the FRIDAY folder `base` (the service's, the tools' and the training kits'). */
+function repairMovedEnvironments(base, options = {}) {
+  for (const envDir of places.environmentsOf(base))
+    places.repairEnvironmentSync(envDir, path.join(base, "runtime"), {
+      log: options.log || ((l) => console.log(`[FRIDAY] ${l}`)),
+      prove: options.prove || ((exe) => interpreterRuns(exe, { log: () => {} })),
+    });
+}
+
+/**
  * Create the target venv when missing, using an already-discovered CPython.
  * Returns the venv interpreter path, or null if `python -m venv` failed.
  */
 function ensureVenv(systemPython) {
   const dest = targetVenvPython();
+  const venvDir = path.join(targetVenvParent(), ".venv");
+  repairMovedVenv(venvDir, systemPython);
   setAsideBrokenVenv({ dest });
   if (exists(dest)) return dest;
-  const venvDir = path.join(targetVenvParent(), ".venv");
   try {
     fs.mkdirSync(path.dirname(venvDir), { recursive: true });
   } catch {
@@ -469,18 +494,13 @@ function probe(
   { run = capture, existsFile = fs.existsSync, host = process.platform, skipped = null } = {},
 ) {
   if (path.isAbsolute(exe) && !existsFile(exe)) return null;
-  const r = run(exe, [
-    ...prefix,
-    "-c",
-    "import sys,sysconfig;print(sys.executable);print('.'.join(map(str,sys.version_info[:3])));print(sysconfig.get_platform())",
-  ]);
-  if (!r || r.status !== 0 || !r.stdout) return null;
-  const [executable, version, platform = ""] = String(r.stdout).trim().split(/\r?\n/);
-  if (!executable || !existsFile(executable)) return null;
+  const r = run(exe, [...prefix, "-c", places.PROBE_CODE], { env: places.isolatedPythonEnv() });
+  const said = r && r.status === 0 ? places.readProbe(r.stdout) : null;
+  if (!said || !existsFile(said.executable)) return null;
+  const { executable, version, platform } = said;
   if (!isSupported(version)) return null;
   if (!platformFits(platform, host)) {
-    if (typeof skipped === "function")
-      skipped({ exe, executable, version, platform: platform.trim() });
+    if (typeof skipped === "function") skipped({ exe, executable, version, platform });
     return null;
   }
   return { exe, prefix, executable, version };
@@ -563,28 +583,7 @@ function fridayOwnedPythons(
   runtimeDir = runtimeDirOf(),
   { list = (dir) => fs.readdirSync(dir), has = exists } = {},
 ) {
-  const found = [];
-  const safe = (dir) => {
-    try {
-      return list(dir);
-    } catch {
-      return [];
-    }
-  };
-  for (const name of safe(runtimeDir)) {
-    if (!/^FRIDAY_Python\d*$/.test(name)) continue;
-    const exe = path.join(runtimeDir, name, "python", "python.exe");
-    if (has(exe)) found.push({ exe, label: name });
-  }
-  const uvDir = uvPythonDir(runtimeDir);
-  for (const name of safe(uvDir)) {
-    const m = /^cpython-(\d+\.\d+\.\d+)/.exec(name);
-    const exe = path.join(uvDir, name, win ? "python.exe" : path.join("bin", "python3"));
-    if (m && has(exe)) found.push({ exe, label: `python-uv/${name}`, version: m[1] });
-  }
-  return found
-    .sort((a, b) => compare(b.version || "0", a.version || "0") || a.exe.localeCompare(b.exe))
-    .map((item) => item.exe);
+  return places.ownBases(runtimeDir, { list, has }).map((item) => item.exe);
 }
 
 /** Candidate interpreters, best first. The project venv always wins. */
@@ -593,14 +592,14 @@ function candidates() {
   const named = namedPython();
   if (named) list.push([named, []]);
   list.push([venvPython, []]);
+  // The Pythons FRIDAY keeps under her own runtime folder come before the PC's: they are in her folder and move with it.
+  for (const exe of fridayOwnedPythons()) list.push([exe, []]);
   if (win) {
     // `py -3` reports the newest installed CPython; explicit minors follow.
     list.push(["py", ["-3"]]);
     for (const series of preferredSeries()) list.push(["py", [`-${series}`]]);
     list.push(["python", []], ["python3", []]);
     for (const exe of windowsInstalledPythons()) list.push([exe, []]);
-    // The Pythons FRIDAY installed under its own runtime folder count too (uv's, the standalone copies).
-    for (const exe of fridayOwnedPythons()) list.push([exe, []]);
   } else {
     list.push(["python3", []], ["python", []]);
   }
@@ -943,6 +942,17 @@ function findUvForPython(deps = {}) {
 }
 
 /**
+ * What `uv python install` runs with: into `dir`, and nowhere else. Without the two switches uv also registers the copy in the
+ * Windows registry (PEP 514) and puts a starter into the user's own bin folder; both stay behind when the folder moves or goes.
+ */
+const uvPythonEnv = (dir, env = process.env) => ({
+  ...env,
+  UV_PYTHON_INSTALL_DIR: dir,
+  UV_PYTHON_INSTALL_REGISTRY: "0",
+  UV_PYTHON_INSTALL_BIN: "0",
+});
+
+/**
  * `uv python install <series>` into FRIDAY's own folder (<runtime>/python-uv): uv takes the newest patch of the series from
  * python-build-standalone and checks the SHA-256 it carries for every build. A third official road after python.org and
  * winget; the interpreter is per-user and needs no administrator.
@@ -959,7 +969,7 @@ function uvPython(series) {
         [uvPythonDir()],
         uv,
         ["python", "install", series, "--no-config"],
-        { cwd: root, env: { ...process.env, UV_PYTHON_INSTALL_DIR: uvPythonDir() } },
+        { cwd: root, env: uvPythonEnv(uvPythonDir()) },
         { idleMs: 0, hardMs: 15 * 60_000 },
       );
     },
@@ -1551,8 +1561,8 @@ function sourceOfPython(exe, runtimeDir = runtimeDirOf()) {
 /**
  * Every Python FRIDAY uses, one row per series (newest first): `{ series, patch, path, usedBy: [..], source }`. The kernel
  * venv (its pyvenv.cfg), the training environments (their friday-env.json) and the Pythons FRIDAY installed itself under
- * <runtime>. The path is the interpreter that serves the series: FRIDAY's own copy when there is one, else the one the venv
- * was made from. Reads files only; `readFile`, `list` and `has` are injected by tests. Never throws.
+ * <runtime>. The path is the interpreter that serves the series: the one its environments were made from, else FRIDAY's own
+ * copy. Reads files only; `readFile`, `list` and `has` are injected by tests. Never throws.
  */
 function pythonInventory({
   base = baseDirOf(),
@@ -1574,7 +1584,8 @@ function pythonInventory({
     const series = seriesOf(patch);
     const row = rows.get(series) || { series, patch, path: exe || "", usedBy: [], source: "" };
     if (compare(patch, row.patch) > 0) row.patch = patch;
-    if (exe && (!row.path || /friday|python-uv/i.test(exe))) row.path = exe;
+    // The Python an environment was really made from; a copy of FRIDAY's own only names a series nobody uses yet.
+    if (exe && (!row.path || (usedBy ? !row.usedBy.length : !has(row.path)))) row.path = exe;
     if (usedBy && !row.usedBy.includes(usedBy)) row.usedBy.push(usedBy);
     rows.set(series, row);
   };
@@ -1765,6 +1776,10 @@ module.exports = {
   installPython,
   ensurePython,
   fridayOwnedPythons,
+  repairMovedVenv,
+  repairMovedEnvironments,
+  uvPythonEnv,
+  baseDirOf,
   pythonInventory,
   pythonInventoryLines,
   recordPythonInventory,

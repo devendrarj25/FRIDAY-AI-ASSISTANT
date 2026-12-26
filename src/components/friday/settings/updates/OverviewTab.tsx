@@ -136,7 +136,11 @@ export function OverviewTab() {
           <Fact label="Newest found">
             {check?.ok && check.version
               ? `v${check.version}${check.testBuild ? " (TEST build)" : ""} · ${check.updateAvailable ? "newer" : "same as installed"}`
-              : "not checked yet"}
+              : check
+                ? "unknown: the last check failed"
+                : config.lastCheck
+                  ? "not looked up since this start"
+                  : "not checked yet"}
           </Fact>
           <Fact label="Found by">{foundBy(check)}</Fact>
           <Fact label="Last checked">

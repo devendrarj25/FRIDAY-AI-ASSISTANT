@@ -1,0 +1,330 @@
+{
+  "id": "reading-queue",
+  "name": "Reading Queue",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "Save a link, know its length and gist, and get a good pick for ten free minutes.",
+  "description": "Saves a page with its text, its length in minutes and a short gist made on this PC, finds words in everything you saved, and picks one page for the evening. A copied link is offered as a button; it is fetched by itself only when you switch that on. Without the internet a link is kept and read later. The Clipboard sense is needed for the offer.",
+  "permissions": ["notify", "senses.clipboard", "tools"],
+  "uses": ["tools/browser/web#extract_text", "tools/productivity/language-studio#summarize"],
+  "insight": true,
+  "hooks": [
+    {
+      "hook": "on-clipboard",
+      "when": {
+        "match": {
+          "link": true
+        }
+      }
+    },
+    "on-network",
+    "on-schedule"
+  ],
+  "schedule": [
+    {
+      "id": "evening",
+      "at": "20:00"
+    }
+  ],
+  "keywords": ["read later", "article", "link", "reading list"],
+  "phrases": [
+    "save this link to read later",
+    "ye link baad me padhne ke liye save karo",
+    "यह लिंक बाद में पढ़ने के लिए सेव करो"
+  ],
+  "settings": {
+    "time": {
+      "type": "text",
+      "label": "Evening pick at",
+      "default": "20:00"
+    },
+    "minutes": {
+      "type": "number",
+      "label": "Minutes to read",
+      "default": 10,
+      "min": 2,
+      "max": 120
+    },
+    "save_copied": {
+      "type": "boolean",
+      "label": "Save every copied link by itself",
+      "default": false,
+      "help": "Each copied page is then fetched from the internet."
+    },
+    "days": {
+      "type": "number",
+      "label": "Keep for days",
+      "default": 90,
+      "min": 7,
+      "max": 365
+    },
+    "notices": {
+      "type": "boolean",
+      "label": "A notice with the evening pick",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "save_link",
+      "label": "Save a link",
+      "summary": "Save a page to read later, with its length and gist",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["link"],
+        "properties": {
+          "link": {
+            "type": "string",
+            "description": "The address.",
+            "maxLength": 1000
+          },
+          "note": {
+            "type": "string",
+            "description": "A note.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "link": "https://example.com/article"
+      },
+      "phrases": [
+        "save {link} to read later",
+        "read {link} later",
+        "{link} baad me padhne ke liye save karo",
+        "{link} बाद में पढ़ने के लिए सेव करो"
+      ],
+      "keywords": ["read later", "save article"]
+    },
+    {
+      "name": "reading_list",
+      "label": "The list",
+      "summary": "List the saved pages",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "show": {
+            "type": "string",
+            "enum": ["unread", "read", "all"],
+            "description": "Which."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 60
+          }
+        }
+      },
+      "example": {
+        "show": "unread"
+      },
+      "phrases": ["show my read later list", "padhne wali list dikhao", "पढ़ने वाली लिस्ट दिखाओ"]
+    },
+    {
+      "name": "what_to_read",
+      "label": "What to read now",
+      "summary": "Pick the saved page that fits the free minutes",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How many minutes are free.",
+            "minimum": 1,
+            "maximum": 240
+          }
+        }
+      },
+      "example": {
+        "minutes": 10
+      },
+      "phrases": [
+        "what can I read in {minutes} minutes",
+        "{minutes} minute me kya padh sakta hoon",
+        "{minutes} मिनट में क्या पढ़ सकता हूँ"
+      ]
+    },
+    {
+      "name": "read_saved",
+      "label": "Open the saved text",
+      "summary": "Show the saved text of a page, part by part",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the page.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "words": {
+            "type": "string",
+            "description": "Or words of its title.",
+            "maxLength": 120
+          },
+          "part": {
+            "type": "integer",
+            "description": "Which part.",
+            "minimum": 1,
+            "maximum": 60
+          }
+        }
+      },
+      "example": {
+        "id": 1
+      },
+      "phrases": [
+        "open the saved page about {words}",
+        "{words} wala saved page kholo",
+        "{words} वाला सेव किया पेज खोलो"
+      ]
+    },
+    {
+      "name": "find_in_reading",
+      "label": "Find in what I saved",
+      "summary": "Find words in all saved pages",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["words"],
+        "properties": {
+          "words": {
+            "type": "string",
+            "description": "The words.",
+            "maxLength": 120
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Most rows.",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "example": {
+        "words": "solar panel"
+      },
+      "phrases": [
+        "which saved article talks about {words}",
+        "maine {words} par jo article save kiya tha",
+        "{words} पर जो आर्टिकल सेव किया था ढूँढो"
+      ]
+    },
+    {
+      "name": "mark_read",
+      "label": "I read it",
+      "summary": "Mark a saved page as read",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the page.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "words": {
+            "type": "string",
+            "description": "Or words of its title.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "id": 1
+      },
+      "phrases": [
+        "I read the saved page {words}",
+        "saved page {id} padh liya",
+        "सेव किया पेज {id} पढ़ लिया"
+      ]
+    },
+    {
+      "name": "drop_link",
+      "label": "Take it off the list",
+      "summary": "Remove a saved page and its text",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the page.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "words": {
+            "type": "string",
+            "description": "Or words of its title.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "id": 1
+      },
+      "phrases": ["drop the saved page {id}", "saved page {id} hata do", "सेव किया पेज {id} हटा दो"],
+      "approvalPrompt": "Remove this page from your reading list?"
+    }
+  ],
+  "commands": [
+    {
+      "name": "drop_offer",
+      "label": "Not this link",
+      "summary": "Do not save the copied link",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Reading Queue has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Reading Queue has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Reading Queue” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

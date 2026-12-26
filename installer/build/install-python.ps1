@@ -1,10 +1,11 @@
 # FRIDAY - Python provisioning helper used by the Windows installer.
 #
 # Contract:
-#   1. Detect any already installed, REAL, runnable CPython >= the floor
-#      (PATH, py launcher, registry, per-user/machine install folders, every
-#      user profile). If one exists, print its path and exit 0 WITHOUT
-#      downloading or installing anything.
+#   1. Detect any already installed, REAL, runnable x64 CPython >= the floor
+#      (FRIDAY's own copies in her folder first, then PATH, py launcher,
+#      registry, per-user/machine install folders, every user profile). If one
+#      exists, print its path and exit 0 WITHOUT downloading or installing
+#      anything.
 #   2. Only when none exists, install a compatible stable CPython from the
 #      official python.org Windows installer, with retry and version fallback,
 #      then re-validate by executing python.exe and reading its version.
@@ -87,18 +88,20 @@ function Test-WheelProven([string]$version) {
 # App Execution Alias stubs and broken shims can never pass.
 function Probe([string]$exe, [string[]]$prefix) {
   if (-not $exe) { return $null }
-  $code = "import os,sys;print(sys.executable);print('.'.join(map(str,sys.version_info[:3])))"
+  $code = "import sys,sysconfig;print(sys.executable);print('.'.join(map(str,sys.version_info[:3])));print(sysconfig.get_platform())"
   $probeArgs = @()
   if ($prefix) { $probeArgs += $prefix }
   $probeArgs += @("-c", $code)
   try { $out = & $exe @probeArgs 2>$null } catch { return $null }
   if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
   $lines = @($out)
-  if ($lines.Count -lt 2) { return $null }
+  if ($lines.Count -lt 3) { return $null }
   $executable = $lines[0].Trim()
   $version = $lines[1].Trim()
   if (-not (Test-Path -LiteralPath $executable)) { return $null }
   if (-not (Test-Floor $version)) { return $null }
+  # A 32-bit or ARM64 Python starts as well, but FRIDAY's packages exist for the x64 build only.
+  if ($lines[2].Trim() -ine 'win-amd64') { return $null }
   return $executable
 }
 
@@ -116,12 +119,27 @@ function Registry-Pythons {
   return $found
 }
 
+# The Pythons FRIDAY keeps in her own folder (<root>\runtime\FRIDAY_Python*, <root>\runtime\python-uv\cpython-x.y.z-*), newest
+# first: the same two places as electron/python-places.cjs ownBases. The uv folder without a patch number is a junction that
+# a move of the folder leaves dead, so it is not taken.
+function Own-Pythons {
+  if (-not $InstallDir) { return @() }
+  $runtime = Join-Path (Split-Path -Parent $InstallDir) 'runtime'
+  $found = @()
+  foreach ($dir in (Get-ChildItem -Directory -LiteralPath (Join-Path $runtime 'python-uv') -ErrorAction SilentlyContinue)) {
+    if ($dir.Name -match '^cpython-(\d+\.\d+\.\d+)-') {
+      $found += [pscustomobject]@{ Version = [version]$Matches[1]; Exe = (Join-Path $dir.FullName 'python.exe') }
+    }
+  }
+  $list = @($found | Sort-Object Version -Descending | ForEach-Object { $_.Exe })
+  foreach ($dir in (Get-ChildItem -Directory -LiteralPath $runtime -Filter 'FRIDAY_Python*' -ErrorAction SilentlyContinue)) {
+    if ($dir.Name -match '^FRIDAY_Python\d*$') { $list += (Join-Path $dir.FullName 'python\python.exe') }
+  }
+  return @($list | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+}
+
 function Folder-Pythons {
   $roots = @()
-  if ($InstallDir) {
-    $roots += (Join-Path $InstallDir "runtime\.venv\Scripts")
-    $roots += (Join-Path $InstallDir "resources\.venv\Scripts")
-  }
   foreach ($base in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}, "C:\")) {
     if (-not $base) { continue }
     $roots += $base
@@ -147,13 +165,9 @@ function Folder-Pythons {
 }
 
 function Find-Python {
-  if ($InstallDir) {
-    foreach ($venv in @(
-        (Join-Path $InstallDir "runtime\.venv\Scripts\python.exe"),
-        (Join-Path $InstallDir "resources\.venv\Scripts\python.exe"))) {
-      $hit = Probe $venv @()
-      if ($hit) { return $hit }
-    }
+  foreach ($exe in (Own-Pythons)) {
+    $hit = Probe $exe @()
+    if ($hit) { return $hit }
   }
   # A wheel-proven series first, newest first; then any newer series.
   $proven = [version]$WheelProven
@@ -212,7 +226,8 @@ function Test-PythonInstallerSignature([string]$file) {
 }
 
 function Install-Official([string]$version) {
-  $arch = if ([Environment]::Is64BitOperatingSystem) { "amd64" } else { "win32" }
+  # Always the x64 build, also on Windows on ARM (it runs there emulated): FRIDAY's packages exist for no other.
+  $arch = 'amd64'
   $url = "https://www.python.org/ftp/python/$version/python-$version-$arch.exe"
   # A unique random folder per run, so the file name cannot be guessed or planted ahead of the download.
   $runDir = Join-Path $env:TEMP ('friday-python-' + [guid]::NewGuid().ToString('N'))

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -70,6 +71,8 @@ export type PackageTableProps = {
   onCopy: (label: string, value: string) => void;
   onReview: (job: Job) => void;
   confirm: (question: Confirm) => void;
+  /** Ticks in front of the rows, for the bulk bar above; left out, the table has none. */
+  ticks?: { has: (pkg: string) => boolean; set: (pkg: string, on: boolean) => void };
 };
 
 /**
@@ -396,12 +399,13 @@ const SourceLink = ({ entry }: { entry: CatalogEntry }) => (
 
 /** One list (Installed, Updates or Catalog) on the shared DataTable, with one action cluster per row. */
 export function PackageTable(props: PackageTableProps) {
-  const { variant, rows, statuses } = props;
+  const { variant, rows, statuses, ticks } = props;
   const setupNotes = useSetupNotes();
   return (
     <DataTable
       pinLast
-      columns={LIST_COLUMNS[variant]}
+      step={25}
+      columns={ticks ? ["", ...LIST_COLUMNS[variant]] : LIST_COLUMNS[variant]}
       rowKey={(index) => rows[index]?.pkg ?? index}
       rows={rows.map((entry) => {
         const status = statuses.get(entry.pkg) ?? "Unknown";
@@ -418,6 +422,16 @@ export function PackageTable(props: PackageTableProps) {
             align={variant === "updates" ? "start" : "end"}
           />
         );
+        const tick = ticks
+          ? [
+              <Checkbox
+                key="t"
+                checked={ticks.has(entry.pkg)}
+                onCheckedChange={(next) => ticks.set(entry.pkg, next === true)}
+                aria-label={`Select ${entry.pkg}`}
+              />,
+            ]
+          : [];
         const name = (
           <PackageCell
             key="n"
@@ -429,19 +443,13 @@ export function PackageTable(props: PackageTableProps) {
         if (variant === "installed") {
           const latest = installer.latestOf(entry);
           return [
+            ...tick,
             name,
             <span key="v" className="font-mono text-xs text-foreground">
               {installedVersion ?? "—"}
               {status === "Update available" ? (
                 <span className="text-warning"> → {latest}</span>
               ) : null}
-            </span>,
-            <span
-              key="p"
-              className="block max-w-[clamp(16rem,36vw,40rem)] truncate font-mono text-xs text-muted-foreground"
-              title={path || "not probed"}
-            >
-              {path || "—"}
             </span>,
             <StatusCell
               key="s"
@@ -450,12 +458,20 @@ export function PackageTable(props: PackageTableProps) {
               job={job}
               setupNote={setupNotes.get(entry.pkg.toLowerCase())}
             />,
+            <span
+              key="p"
+              className="block max-w-[clamp(10rem,24vw,40rem)] truncate font-mono text-xs text-muted-foreground"
+              title={path || "not probed"}
+            >
+              {path || "—"}
+            </span>,
             actions,
           ];
         }
         if (variant === "updates") {
           const check = installer.updateCheckOf(entry.pkg);
           return [
+            ...tick,
             name,
             <span key="v" className="font-mono text-xs text-foreground">
               {installedVersion ?? "—"}{" "}
@@ -475,17 +491,11 @@ export function PackageTable(props: PackageTableProps) {
           ];
         }
         return [
+          ...tick,
           name,
           <span key="c" className="label-xs text-muted-foreground">
             {entry.category}
           </span>,
-          <Badge key="m" variant="outline" className="label-xs">
-            {METHOD_LABEL[entry.method]}
-          </Badge>,
-          <span key="z" className="font-mono text-xs text-muted-foreground">
-            {entry.size}
-          </span>,
-          <SourceLink key="src" entry={entry} />,
           <StatusCell
             key="s"
             entry={entry}
@@ -493,6 +503,13 @@ export function PackageTable(props: PackageTableProps) {
             job={job}
             setupNote={setupNotes.get(entry.pkg.toLowerCase())}
           />,
+          <Badge key="m" variant="outline" className="label-xs">
+            {METHOD_LABEL[entry.method]}
+          </Badge>,
+          <span key="z" className="font-mono text-xs text-muted-foreground">
+            {entry.size}
+          </span>,
+          <SourceLink key="src" entry={entry} />,
           actions,
         ];
       })}

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { LiveWords, type LiveWordsUpdate } from "../../src/lib/friday/voice-engine/live-words";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 function rig(
   texts: (string | null)[],
@@ -134,9 +135,7 @@ describe("live words wiring", () => {
     const mode = readFileSync("src/lib/friday/assistant-mode.ts", "utf8");
     expect(mode).toContain("voice.liveWords === true");
     expect(mode).toContain("this.liveWords.start(");
-    expect(readFileSync("src/components/friday/settings/VoiceSettings.tsx", "utf8")).toContain(
-      "liveWords",
-    );
+    expect(voiceSettingsSource()).toContain("liveWords");
   });
 });
 

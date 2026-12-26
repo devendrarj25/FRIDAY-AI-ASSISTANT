@@ -1,0 +1,210 @@
+{
+  "schema": 2,
+  "id": "site-daily-report",
+  "name": "Site daily report",
+  "version": "2.0.0",
+  "summary": "Labour, material, work done and problems of the day, with a sheet of the photos and the weather, in one Word file.",
+  "description": "Labour, material, work done and problems of the day, with a sheet of the photos and the weather, in one Word file.",
+  "category": "site",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["site report", "daily site log", "construction report"],
+  "phrases": [
+    "write the daily site report",
+    "make today's site report",
+    "construction report for today",
+    "aaj ki site report banao",
+    "site ka daily report likho",
+    "site pe aaj kya hua report bana do",
+    "आज की साइट रिपोर्ट बनाओ",
+    "साइट की डेली रिपोर्ट लिखो",
+    "साइट पर आज क्या हुआ रिपोर्ट बना दो"
+  ],
+  "aliases": ["workflows/saved/construction-daily-site-log"],
+  "example": "26 workers, 120 bags of cement, slab of block B, 8 photos.",
+  "inputs": [
+    {
+      "name": "site",
+      "label": "Name of the site",
+      "type": "text",
+      "required": true,
+      "help": "It names the file too, so without / or :."
+    },
+    {
+      "name": "photos",
+      "label": "Folder with the photos of today",
+      "type": "folder",
+      "help": "Leave it empty for a report without photos."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "weekdays 7pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "day",
+      "label": "The day on site",
+      "kind": "ask",
+      "question": "Tell me about {{input.site}} today.",
+      "fields": [
+        {
+          "name": "labour",
+          "label": "Workers on site",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "work",
+          "label": "Work done",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "material",
+          "label": "Material received and used",
+          "type": "text"
+        },
+        {
+          "name": "problems",
+          "label": "Problems, stops, accidents",
+          "type": "text"
+        }
+      ],
+      "expiresMinutes": 300,
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "sheet",
+      "label": "A sheet of the photos",
+      "kind": "tool",
+      "ref": "tools/media/image-studio",
+      "action": "contact_sheet",
+      "args": {
+        "folder": "{{input.photos}}",
+        "columns": 3,
+        "out": "Site reports/{{now.date}} {{input.site}} photos.png",
+        "overwrite": true
+      },
+      "risk": "write",
+      "if": {
+        "value": "{{input.photos}}",
+        "op": "not-empty"
+      },
+      "onError": "continue",
+      "undo": "Delete the picture."
+    },
+    {
+      "id": "weather",
+      "label": "Weather",
+      "kind": "tool",
+      "ref": "tools/knowledge/weather",
+      "action": "current",
+      "args": {},
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "file",
+      "label": "Write the report",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Site reports/{{now.date}} {{input.site}}.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Daily report: {{input.site}}, {{now.date}}",
+          "blocks": [
+            {
+              "type": "table",
+              "header": false,
+              "rows": [
+                ["Date", "{{now.weekday}} {{now.date}}"],
+                ["Workers", "{{steps.day.labour}}"],
+                ["Weather", "{{steps.weather.answer || \"not read\"}}"]
+              ]
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Work done"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.day.work}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Material"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.day.material || \"Nothing noted.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Problems"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.day.problems || \"None noted.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Photos"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.sheet.out || \"No photo sheet.\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "expect": {
+        "value": "{{result.path}}",
+        "op": "not-empty"
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it is ready",
+      "kind": "notify",
+      "title": "Site report is ready",
+      "text": "{{input.site}}, {{now.date}}: {{steps.day.labour}} workers. Saved in Site reports.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Site daily report did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

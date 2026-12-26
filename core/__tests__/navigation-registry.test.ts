@@ -9,6 +9,7 @@ import {
   SETTINGS_NAV,
   companionFeatures,
   importTargetLabel,
+  navLabel,
   resolveLandingPath,
   landingDestinations,
 } from "../../src/lib/friday/navigation";
@@ -26,6 +27,7 @@ const REQUIRED_PATHS = [
   "/modules",
   "/agents",
   "/workflows",
+  "/automations",
   "/models",
   "/tools",
   "/browser",
@@ -82,6 +84,35 @@ describe("navigation registry", () => {
     for (const feature of features) {
       expect(groups).toContain(feature.group);
     }
+  });
+
+  it("holds only what adds to FRIDAY under Capabilities, in the owner's order, and Models in the core", () => {
+    const paths = (group: string) =>
+      NAV_GROUPS.find((row) => row.group === group)?.items.map((item) => item.to);
+    expect(paths("Capabilities")).toEqual([
+      "/agents",
+      "/skills",
+      "/tools",
+      "/plugins",
+      "/modules",
+      "/workflows",
+      "/automations",
+      "/connectors",
+    ]);
+    expect(paths("Core")).toContain("/models");
+    expect(paths("Connectivity")).toEqual(["/browser", "/devices", "/n8n"]);
+    expect(navLabel("/connectors")).toBe("Connectors & MCP");
+    // The phone's menu and the landing picker say the same as the side bar.
+    const phone = companionFeatures();
+    expect(phone.find((row) => row.id === "/automations")).toMatchObject({
+      label: "Automations",
+      group: "Capabilities",
+    });
+    expect(phone.find((row) => row.id === "/models")?.group).toBe("Core");
+    expect(landingDestinations().map((row) => row.to)).toContain("/automations");
+    // A landing page stored under the name it had before still opens.
+    expect(resolveLandingPath("Connectors")).toBe("/connectors");
+    expect(resolveLandingPath("Automations")).toBe("/automations");
   });
 
   it("resolves landing pages and import targets from the same registry", () => {

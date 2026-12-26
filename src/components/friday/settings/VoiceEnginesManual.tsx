@@ -166,7 +166,7 @@ export function VoiceEnginesManual() {
           <ErrorState
             title="The live engine status could not be read"
             error={modeState.error}
-            onRetry={refresh}
+            onRetry={() => void refresh()}
             className="py-2"
           />
         ) : null}
@@ -186,7 +186,16 @@ export function VoiceEnginesManual() {
             <EngineRow key={row.id} row={row} onPick={(value) => pick(row, value)} />
           ))}
         </div>
-        <Button size="sm" variant="outline" onClick={refresh} title="Read the engines again">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            refresh().then((read) => {
+              if (read) toast.success("Every engine was read again");
+            })
+          }
+          title="Read the engines again"
+        >
           <RefreshCw className="mr-1.5 size-3.5" aria-hidden="true" />
           Refresh engines
         </Button>

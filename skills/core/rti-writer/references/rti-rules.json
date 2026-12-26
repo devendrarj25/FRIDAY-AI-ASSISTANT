@@ -1,0 +1,26 @@
+{
+  "about": "Dates and money of a Right to Information request to a central public authority. States set their own fee and form.",
+  "checkedAt": "2026-12-26",
+  "from": "2005-10-12",
+  "to": null,
+  "feeCentral": 10,
+  "pageFee": 2,
+  "feeFree": "below the poverty line, with proof",
+  "answerDays": 30,
+  "lifeOrLibertyHours": 48,
+  "transferDays": 5,
+  "firstAppealDays": 30,
+  "firstAppealDecision": [30, 45],
+  "secondAppealDays": 90,
+  "portal": "https://rtionline.gov.in",
+  "wordLimit": 500,
+  "privacyRule": {
+    "from": "2025-11-14",
+    "text": "Section 8(1)(j) now keeps back personal information as such (Digital Personal Data Protection Act, section 44). The public interest test of section 8(2) remains: say why the public needs it.",
+    "source": "https://www.scobserver.in/wp-content/uploads/2026/02/Synopsis-Venkatesh-Nayak-v-Union-of-India.pdf"
+  },
+  "sources": [
+    "Right to Information Act 2005, sections 6, 7, 8, 19",
+    "Right to Information Rules 2012 (central fee ₹10, ₹2 a page, 500 words)"
+  ]
+}

@@ -1,14 +1,13 @@
 // FRIDAY · her own skills.
 //
-// Two kinds of skill live side by side:
-//   • built-in skills — real capabilities implemented natively here (web,
-//     files, system, memory, and the self-authoring skill itself);
-//   • custom skills — folders under skills/custom/<id> that FRIDAY (or the
-//     owner) wrote. They are plain ES modules and only ever run inside the
-//     sandbox, never in the main process.
+// Three kinds of skill live side by side (electron/skill-runtime.cjs says what each one is):
+//   • native skills: real capabilities implemented here (web, files, system);
+//   • code skills: folders with a skill.json and a skill.mjs, only ever run inside the sandbox;
+//   • instruction skills: folders with a SKILL.md (the open standard), a method the model follows.
 //
-// A skill is described by one manifest shape, so the registry, the Skills page
-// and the brain all see the same thing.
+// What is installed, switched on and trusted is read from one place, the capability index and tool-lifecycle.cjs, so the
+// registry, the Skills page and the brain all see the same thing. A shipped skill runs from the app folder and is never
+// copied to be switched or run.
 const fs = require("fs");
 const path = require("path");
 
@@ -21,6 +20,9 @@ const sandbox = lazyModule(() => require("./sandbox.cjs"));
 const documents = lazyModule(() => require("./document-extract.cjs"));
 const tenderExtract = lazyModule(() => require("./tender-extract.cjs"));
 const live = lazyModule(() => require("./browser-live.cjs"));
+const capabilities = lazyModule(() => require("./capabilities.cjs"));
+const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
+const skillRuntime = lazyModule(() => require("./skill-runtime.cjs"));
 
 function speakableBuiltinError(value) {
   if (typeof value === "string" && value.trim()) return value.trim();
@@ -35,36 +37,10 @@ function speakableBuiltinError(value) {
   return "skill failed";
 }
 
-const customRoot = (root) => path.join(root, "skills", "custom");
+/** FRIDAY's own program folder: what stands there shipped with her, however a caller names the root. */
+const APP_FOLDER = path.resolve(__dirname, "..");
 
-// Every skill segment the ONE structure contract defines. A skill imported
-// into skills/installed (or core/system/experimental) is exactly as real as
-// one FRIDAY wrote into skills/custom — it must list, enable and invoke the
-// same way, so discovery here reads the same segments capabilities.cjs scans.
-const SKILL_SEGMENTS = require("./friday-contract.cjs").TREES.skills.segments;
-
-const skillRoots = (root) => SKILL_SEGMENTS.map((segment) => path.join(root, "skills", segment));
-
-/**
- * Folder of one custom skill, wherever it was installed. Falls back to the
- * writable `custom` segment so creating a new skill behaves exactly as before.
- */
-function skillDir(root, id) {
-  const safe = String(id || "").replace(/[\\/]/g, "");
-  for (const base of skillRoots(root)) {
-    const dir = path.join(base, safe);
-    if (fs.existsSync(path.join(dir, "skill.json"))) return dir;
-  }
-  return path.join(customRoot(root), safe);
-}
-
-/**
- * skills:list / invoke used to see only getWorkspaceRoot(). The Skills page
- * lists capabilities from BOTH the packaged app folder and the selected
- * workspace (electron/capabilities.cjs). Shipped catalog packs therefore
- * showed up as Enable-able but were invisible to the router. Same two-root
- * shape as capabilityRoots(), with a string root still meaning "workspace".
- */
+/** `{ appRoot, workspaceRoot }`, or a workspace path. */
 function isRoots(value) {
   return Boolean(
     value && typeof value === "object" && (value.appRoot || value.workspaceRoot || value.root),
@@ -78,77 +54,19 @@ function normalizeRoots(rootOrRoots) {
       workspaceRoot: rootOrRoots.workspaceRoot || rootOrRoots.root || null,
     };
   }
-  return { appRoot: null, workspaceRoot: rootOrRoots || null };
-}
-
-function contains(base, target) {
-  if (!base || !target) return false;
-  const rel = path.relative(path.resolve(base), path.resolve(target));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-function locateInRoot(root, id) {
-  if (!root) return null;
-  const safe = String(id || "").replace(/[\\/]/g, "");
-  if (!safe) return null;
-  for (const segment of SKILL_SEGMENTS) {
-    const dir = path.join(root, "skills", segment, safe);
-    if (fs.existsSync(path.join(dir, "skill.json"))) return { dir, segment, id: safe, root };
-  }
-  return null;
-}
-
-function locate(rootOrRoots, id) {
-  const { appRoot, workspaceRoot } = normalizeRoots(rootOrRoots);
-  return locateInRoot(workspaceRoot, id) || locateInRoot(appRoot, id);
-}
-
-/**
- * Same record capabilities.cjs writes — Enable on the page is this map. Read through
- * readStateFile, so a truncated or missing main file answers from its .bak like the Capabilities
- * page does, never from defaults.
- */
-function readOverrides(workspaceRoot) {
-  if (!workspaceRoot) return {};
-  try {
-    return require("./capabilities.cjs").readStateFile(workspaceRoot).value;
-  } catch {
-    return {};
-  }
-}
-
-function applyOverride(workspaceRoot, skill, segment) {
-  if (!skill) return skill;
-  const overrides = readOverrides(workspaceRoot);
-  const key = `skills/${segment || "custom"}/${skill.id}`;
-  if (overrides[key] !== undefined) return { ...skill, enabled: Boolean(overrides[key]) };
-  return skill;
-}
-
-/**
- * User mutations live in the workspace (friday-paths contract). Enabling a
- * shipped catalog skill copies it there so setEnabled / run stats / Remove
- * never write into a read-only Program Files tree.
- */
-function ensureWorkspaceCopy(rootOrRoots, id) {
-  const { appRoot, workspaceRoot } = normalizeRoots(rootOrRoots);
-  if (!workspaceRoot) return null;
-  const existing = locateInRoot(workspaceRoot, id);
-  if (existing) return existing;
-  const fromApp = locateInRoot(appRoot, id);
-  if (!fromApp) return null;
-  const dest = path.join(workspaceRoot, "skills", fromApp.segment, fromApp.id);
-  if (!contains(workspaceRoot, dest)) return null;
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.cpSync(fromApp.dir, dest, { recursive: true });
-  return locateInRoot(workspaceRoot, id);
+  const root = rootOrRoots ? String(rootOrRoots) : null;
+  return root && path.resolve(root) === APP_FOLDER
+    ? { appRoot: root, workspaceRoot: null }
+    : { appRoot: null, workspaceRoot: root };
 }
 
 /* ------------------------------------------------------------------ built-in */
 
+// `capabilityId` is the listing on the Skills page; its switch in config/capabilities.json is the switch of the skill.
 const BUILTIN = [
   {
     id: "web.search",
+    capabilityId: "skills/core/web.search",
     name: "Web search",
     summary: "Search the web and return ranked results with snippets.",
     category: "web",
@@ -158,6 +76,7 @@ const BUILTIN = [
   },
   {
     id: "web.read",
+    capabilityId: "skills/core/web.read",
     name: "Read a page",
     summary: "Open a URL and return its readable text and links.",
     category: "web",
@@ -167,6 +86,7 @@ const BUILTIN = [
   },
   {
     id: "web.download",
+    capabilityId: "skills/system/web.download",
     name: "Download a file",
     summary: "Download a file from the web into the workspace downloads folder.",
     category: "web",
@@ -176,6 +96,7 @@ const BUILTIN = [
   },
   {
     id: "project.summarise",
+    capabilityId: "skills/system/project.summarise",
     name: "Summarise the workspace",
     summary: "Count and describe what currently lives in the FRIDAY workspace.",
     category: "project",
@@ -185,6 +106,7 @@ const BUILTIN = [
   },
   {
     id: "file.organise",
+    capabilityId: "skills/system/file.organise",
     name: "Organise a folder",
     summary: "Group loose files in a folder into typed subfolders.",
     category: "files",
@@ -194,6 +116,7 @@ const BUILTIN = [
   },
   {
     id: "system.report",
+    capabilityId: "skills/system/system.report",
     name: "System report",
     summary: "Report CPU, memory, platform and uptime of this machine.",
     category: "system",
@@ -203,6 +126,9 @@ const BUILTIN = [
   },
   {
     id: "sandbox.run",
+    capabilityId: "skills/system/sandbox.run",
+    // It runs programs, so like every such action it is off until the owner turns it on.
+    shipsOff: true,
     name: "Run code safely",
     summary: "Execute Node or Python code in an isolated sandbox and return its output.",
     category: "developer",
@@ -212,6 +138,7 @@ const BUILTIN = [
   },
   {
     id: "docs.extract",
+    capabilityId: "skills/core/docs.extract",
     name: "Extract document text",
     summary: "Read real text and rows out of CSV, XLSX, DOCX and text-based PDFs.",
     category: "documents",
@@ -221,6 +148,7 @@ const BUILTIN = [
   },
   {
     id: "tender.read",
+    capabilityId: "skills/core/tender.read",
     name: "Read a tender",
     summary:
       "Extract stated tender/RFP clauses (scope, eligibility, deadline, BOQ) from a document or URL.",
@@ -323,6 +251,21 @@ async function loadDocument(input) {
   return documents.extractAsync({ filename, text, bytes });
 }
 
+/** A name in the downloads folder that no file has: "report.pdf", then "report (2).pdf". */
+function freeDownloadName(root, url, wanted) {
+  const name =
+    path
+      .basename(String(wanted || filenameFromUrl(url, "download.bin")))
+      .replace(/[\\/:*?"<>|]/g, "_") || "download.bin";
+  const paths = require("./friday-paths.cjs");
+  paths.setRoot(root);
+  const dir = paths.ensureDir("downloads");
+  const { name: stem, ext } = path.parse(name);
+  let free = name;
+  for (let n = 2; fs.existsSync(path.join(dir, free)); n += 1) free = `${stem} (${n})${ext}`;
+  return free;
+}
+
 async function runBuiltin(id, input, ctx) {
   const root = ctx.root;
   switch (id) {
@@ -333,12 +276,15 @@ async function runBuiltin(id, input, ctx) {
         checkUrl: require("./toolkit-runtime.cjs").checkUrl,
         render: Boolean(input.render),
       });
-    case "web.download":
-      return browser.download(input.url || extractUrl(input.prompt || ""), {
+    case "web.download": {
+      const url = String(input.url || extractUrl(input.prompt || ""));
+      if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
+      return browser.download(url, {
         checkUrl: require("./toolkit-runtime.cjs").checkUrl,
         root,
-        name: input.name,
+        name: freeDownloadName(root, url, input.name),
       });
+    }
     case "project.summarise": {
       if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
       const entries = fs.readdirSync(root, { withFileTypes: true });
@@ -445,292 +391,567 @@ async function runBuiltin(id, input, ctx) {
   }
 }
 
-/* -------------------------------------------------------------------- custom */
+/* ------------------------------------------------------------------ registry */
 
-function readManifest(dir) {
+const isPlain = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const fail = (error, extra = {}) => ({ ok: false, error, ...extra });
+const strings = (value, max, size) =>
+  Array.isArray(value)
+    ? value
+        .filter((item) => typeof item === "string" && item.trim().length >= 2)
+        .map((item) => item.trim().slice(0, size))
+        .slice(0, max)
+    : [];
+
+const manifestCache = new Map();
+/** What a skill's manifest says beyond the index row; read again only when the manifest changed. */
+function detailsOf(item) {
+  const hit = manifestCache.get(item.path);
+  if (hit && hit.hash === item.manifestHash && hit.at === item.updatedAt) return hit.details;
+  const manifest = skillRuntime.readSkillManifest(item.path) || {};
+  const kind = skillRuntime.kindOf(manifest, namesIn(item.path));
+  const details = {
+    kind,
+    capabilities: strings(manifest.capabilities, 40, 80),
+    inputs: Array.isArray(manifest.inputs) ? manifest.inputs.map(String) : [],
+    version: Number(manifest.version) || manifest.version || 1,
+    author: String(manifest.author || "friday"),
+    // Phrases that should reach this skill; a skill that holds several tools lists the topics of each here.
+    triggers: strings(manifest.triggers, 80, 60),
+    phrases: strings(manifest.phrases, 60, 160),
+    parts: Array.isArray(manifest.parts)
+      ? manifest.parts.filter((part) => part && part.id && part.name).slice(0, 60)
+      : [],
+    params: skillRuntime.paramsOf(manifest),
+    examples: skillRuntime.examplesOf(manifest),
+    private: manifest.private === true,
+    ...(kind === "instructions" && typeof manifest.compute === "string"
+      ? { compute: manifest.compute }
+      : {}),
+    ...(kind === "instructions" && Array.isArray(manifest.allowedTools)
+      ? { asksFor: strings(manifest.allowedTools, 60, 120) }
+      : {}),
+    ...(manifest.license ? { license: String(manifest.license).slice(0, 200) } : {}),
+  };
+  if (manifestCache.size > 2000) manifestCache.clear();
+  manifestCache.set(item.path, { hash: item.manifestHash, at: item.updatedAt, details });
+  return details;
+}
+
+function namesIn(dir) {
   try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "skill.json"), "utf8"));
-    return {
-      id: String(manifest.id || path.basename(dir)),
-      name: String(manifest.name || manifest.id || path.basename(dir)),
-      summary: String(manifest.summary || ""),
-      category: String(manifest.category || "custom"),
-      capabilities: Array.isArray(manifest.capabilities) ? manifest.capabilities : [],
-      risk: manifest.risk || "safe",
-      inputs: Array.isArray(manifest.inputs) ? manifest.inputs : [],
-      version: Number(manifest.version || 1),
-      author: manifest.author || "friday",
-      createdAt: Number(manifest.createdAt || Date.now()),
-      updatedAt: Number(manifest.updatedAt || Date.now()),
-      runs: Number(manifest.runs || 0),
-      failures: Number(manifest.failures || 0),
-      enabled: manifest.enabled !== false,
-      builtin: false,
-      triggers: Array.isArray(manifest.triggers)
-        ? manifest.triggers
-            .filter((x) => typeof x === "string" && x.trim().length >= 2)
-            .map((x) => x.trim().slice(0, 60))
-            .slice(0, 80)
-        : [],
-      dir,
-    };
+    return fs.readdirSync(dir);
   } catch {
-    return null;
+    return [];
   }
 }
 
-function collectCustom(root) {
-  const custom = [];
-  const seen = new Set();
-  if (!root) return custom;
-  for (const segment of SKILL_SEGMENTS) {
-    const dir = path.join(root, "skills", segment);
-    try {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || seen.has(entry.name)) continue;
-        const manifest = readManifest(path.join(dir, entry.name));
-        if (!manifest) continue;
-        seen.add(entry.name);
-        custom.push({ ...manifest, segment });
+const bareId = (id) =>
+  String(id || "")
+    .split("#")[0]
+    .split("/")
+    .pop();
+
+const rowsCache = new WeakMap();
+/**
+ * The skills of the capability index as rows, one per name, and the shipped listings of the native ones. The index hands
+ * out the same list while nothing changed, so the rows are made once for it.
+ */
+function indexed(roots) {
+  if (!roots.appRoot && !roots.workspaceRoot) return { rows: [], behind: [], shipped: new Map() };
+  const { items } = capabilities.list(roots);
+  const hit = rowsCache.get(items);
+  if (hit) return hit;
+  const own = items.filter((item) => item.tree === "skills");
+  const seen = new Set(BUILTIN.map((skill) => skill.id));
+  const rows = [];
+  // A shipped one with the name of one of his is still found by its full id.
+  const behind = [];
+  // The owner's own skill of a name wins over a shipped one that stands in another folder.
+  for (const origin of ["workspace", "app"])
+    for (const item of own) {
+      const id = bareId(item.id);
+      if (item.origin !== origin) continue;
+      if (seen.has(id)) {
+        if (!BUILTIN.some((skill) => skill.id === id)) behind.push(rowOf(item));
+        continue;
       }
-    } catch {
-      /* segment folder created on the first write */
+      seen.add(id);
+      rows.push(rowOf(item));
     }
-  }
-  return custom;
+  const made = {
+    rows: rows.sort((a, b) => (a.capabilityId < b.capabilityId ? -1 : 1)),
+    behind,
+    shipped: new Map(own.filter((item) => item.origin === "app").map((item) => [item.id, item])),
+  };
+  rowsCache.set(items, made);
+  return made;
 }
 
-function list(rootOrRoots) {
-  const builtin = BUILTIN.map((skill) => ({
+function rowOf(item) {
+  const details = detailsOf(item);
+  return {
+    id: bareId(item.id),
+    capabilityId: item.id,
+    name: item.name,
+    summary: item.summary,
+    description: item.description,
+    category: item.category,
+    risk: item.risk,
+    ...details,
+    ...(details.inputs.length ? {} : { inputs: item.inputs || [] }),
+    enabled: item.enabled === true,
+    builtin: false,
+    origin: item.origin,
+    segment: item.segment,
+    dir: item.path,
+    updatedAt: item.updatedAt,
+    aliases: Array.isArray(item.aliases) ? item.aliases : [],
+    keywords: item.keywords || [],
+    ...(item.phrases?.length ? { phrases: item.phrases } : {}),
+    ...Object.fromEntries(
+      [
+        "draft",
+        "untested",
+        "changedOnDisk",
+        "changedReason",
+        "warnings",
+        "needs",
+        "source",
+        "language",
+        "editable",
+      ]
+        .filter((key) => item[key] !== undefined && item[key] !== null)
+        .map((key) => [key, item[key]]),
+    ),
+    // An instruction skill is text; each of its scripts is weighed when it is asked for (riskOf).
+    ...(details.kind === "instructions" ? { risk: "safe" } : {}),
+  };
+}
+
+/** The owner's switch of a native skill, or his word about those it took over; without one it is as it ships. */
+function nativeOn(workspaceRoot, skill, item) {
+  const record = workspaceRoot ? capabilities.readStateFile(workspaceRoot).value : {};
+  const chosen = item ? capabilities.switchOf(item, record) : record?.[skill.capabilityId];
+  if (typeof chosen === "boolean") return chosen;
+  const ships = skill.shipsOff !== true;
+  return item ? capabilities.inheritSwitch({ ...item, enabled: ships }, record).enabled : ships;
+}
+
+function nativeRow(roots, { shipsOff, ...skill }, item) {
+  const details = item ? detailsOf(item) : null;
+  return {
+    description: item?.description || skill.summary,
+    triggers: details?.triggers || [],
+    phrases: details?.phrases || [],
+    params: details?.params || skillRuntime.paramsOf(skill),
+    examples: details?.examples || [],
+    aliases: Array.isArray(item?.aliases) ? item.aliases : [],
+    keywords: item?.keywords || [],
     ...skill,
-    version: 1,
+    kind: "native",
+    version: details?.version || 1,
     author: "friday-core",
-    enabled: true,
+    enabled: nativeOn(roots.workspaceRoot, { ...skill, shipsOff }, item),
     builtin: true,
-    runs: 0,
-    failures: 0,
+    origin: "app",
+    segment: skill.capabilityId.split("/")[1],
     dir: null,
-  }));
-  const { appRoot, workspaceRoot } = normalizeRoots(rootOrRoots);
-  if (!appRoot && !workspaceRoot) return { ok: true, skills: builtin };
-  const byId = new Map();
-  for (const skill of collectCustom(appRoot)) byId.set(skill.id, skill);
-  for (const skill of collectCustom(workspaceRoot)) byId.set(skill.id, skill);
-  const custom = [...byId.values()].map((skill) =>
-    applyOverride(workspaceRoot, skill, skill.segment),
+  };
+}
+
+/** How a skill did, from the one run log: never from its own folder, and a skill that never ran says nothing. */
+function withStats(rows, workspaceRoot) {
+  const all = workspaceRoot ? require("./capability-runs.cjs").stats(workspaceRoot) : {};
+  return rows.map((row) => {
+    const found = all[row.capabilityId];
+    const runs = Number(found?.uses) || 0;
+    return {
+      ...row,
+      runs,
+      failures: found?.success == null ? 0 : Math.round((runs * (100 - found.success)) / 100),
+      ...(found || {}),
+    };
+  });
+}
+
+/** Every skill once: the native ones first, then what the capability index holds. */
+function list(rootOrRoots) {
+  const roots = normalizeRoots(rootOrRoots);
+  const { rows, shipped } = indexed(roots);
+  const native = BUILTIN.map((skill) => nativeRow(roots, skill, shipped.get(skill.capabilityId)));
+  return { ok: true, skills: withStats([...native, ...rows], roots.workspaceRoot) };
+}
+
+/** One skill by its id, with or without its folder ("cal-date-time", "skills/core/cal-date-time"). */
+function find(rootOrRoots, id) {
+  const wanted = String(id || "").split("#")[0];
+  if (!wanted) return null;
+  const { skills } = list(rootOrRoots);
+  return (
+    skills.find((skill) => skill.capabilityId === wanted) ||
+    (wanted.includes("/") ? null : skills.find((skill) => skill.id === wanted)) ||
+    indexed(normalizeRoots(rootOrRoots)).behind.find((skill) => skill.capabilityId === wanted) ||
+    capabilities.findByAlias(skills, wanted) ||
+    null
   );
-  return { ok: true, skills: [...builtin, ...custom] };
 }
 
 function read(rootOrRoots, id) {
-  const roots = normalizeRoots(rootOrRoots);
-  const located = locate(roots, id);
-  if (!located) return { ok: false, error: "Skill not found." };
-  const manifest = applyOverride(roots.workspaceRoot, readManifest(located.dir), located.segment);
-  if (!manifest) return { ok: false, error: "Skill not found." };
+  const skill = find(rootOrRoots, id);
+  if (!skill) return fail("Skill not found.");
+  if (skill.kind === "native") return { ok: true, skill, code: "" };
   let code = "";
   try {
-    code = fs.readFileSync(path.join(located.dir, "skill.mjs"), "utf8");
+    code = fs.readFileSync(
+      path.join(skill.dir, skill.kind === "instructions" ? "SKILL.md" : "skill.mjs"),
+      "utf8",
+    );
   } catch {
-    /* manifest without code is still readable */
+    /* a manifest without code is still readable */
   }
-  return { ok: true, skill: manifest, code };
+  return { ok: true, skill, code };
 }
 
-/** Write (or version-up) a custom skill. The previous version is kept. */
-function write(root, { id, name, summary, category, capabilities, risk, inputs, code, author }) {
-  if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
-  const safeId = String(id || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]/g, "-");
-  if (!safeId) return { ok: false, error: "A skill needs an id." };
-  // Upgrade in place wherever the skill really lives; new skills go to custom.
-  const dir = skillDir(root, safeId);
+/* ------------------------------------------------------------------- changes */
 
-  const previous = readManifest(dir);
-  fs.mkdirSync(dir, { recursive: true });
-
-  if (previous) {
-    // Keep the outgoing version so a bad upgrade can be rolled back.
-    const archive = path.join(dir, "versions", `v${previous.version}`);
-    fs.mkdirSync(archive, { recursive: true });
-    for (const file of ["skill.json", "skill.mjs"]) {
-      try {
-        fs.copyFileSync(path.join(dir, file), path.join(archive, file));
-      } catch {
-        /* nothing to archive */
-      }
-    }
+/**
+ * Writes a skill of the owner's through the one installer: off, with the version it replaces kept. A name that is taken is
+ * answered `{ ok: false, exists: true, suggestedId }` unless `replace` says so. The caller runs the check afterwards.
+ */
+function write(rootOrRoots, skill, options = {}) {
+  const roots = normalizeRoots(rootOrRoots);
+  if (!roots.workspaceRoot) return fail("No FRIDAY workspace is selected.");
+  const body = isPlain(skill) ? skill : {};
+  let pack = { ...body, tree: "skills" };
+  if (body.kind === "instructions" && typeof body.skillMd === "string") {
+    const made = skillRuntime.skillMdPack({
+      text: body.skillMd,
+      files: body.files || [],
+      folderName: body.id || body.name,
+    });
+    if (!made.ok) return made;
+    pack = { ...made.pack, ...(body.category ? { category: body.category } : {}) };
   }
-
-  const manifest = {
-    id: safeId,
-    name: name || previous?.name || safeId,
-    summary: summary || previous?.summary || "",
-    category: category || previous?.category || "custom",
-    capabilities: capabilities || previous?.capabilities || [],
-    risk: risk || previous?.risk || "safe",
-    inputs: inputs || previous?.inputs || [],
-    version: (previous?.version ?? 0) + 1,
-    author: author || previous?.author || "friday",
-    createdAt: previous?.createdAt ?? Date.now(),
-    updatedAt: Date.now(),
-    runs: previous?.runs ?? 0,
-    failures: previous?.failures ?? 0,
-    enabled: previous?.enabled ?? true,
-  };
-  fs.writeFileSync(path.join(dir, "skill.json"), JSON.stringify(manifest, null, 2), "utf8");
-  if (code) fs.writeFileSync(path.join(dir, "skill.mjs"), String(code), "utf8");
-  fs.writeFileSync(
-    path.join(dir, "README.md"),
-    `# ${manifest.name}\n\n${manifest.summary}\n\n- id: \`${manifest.id}\`\n- version: ${manifest.version}\n- author: ${manifest.author}\n- capabilities: ${manifest.capabilities.join(", ") || "none"}\n\nWritten and maintained by FRIDAY.\n`,
-    "utf8",
-  );
-  return { ok: true, skill: { ...manifest, builtin: false, dir } };
+  // A file the owner pasted is somebody's text; what he wrote in FRIDAY, or she learned with him, is his own.
+  return capabilities.installPack(roots, pack, "skills", {
+    replace: options.replace === true,
+    provenance: body.pasted === true ? "import" : "user",
+    source: { type: body.pasted === true ? "file" : "forge" },
+    ...(options.reason ? { reason: options.reason } : {}),
+  });
 }
 
-function rollback(root, id) {
-  const dir = skillDir(root, id);
-  const current = readManifest(dir);
-  if (!current || current.version < 2)
-    return { ok: false, error: "No previous version to roll back to." };
-  const archive = path.join(dir, "versions", `v${current.version - 1}`);
-  if (!fs.existsSync(archive)) return { ok: false, error: "Previous version is not archived." };
-  for (const file of ["skill.json", "skill.mjs"]) {
-    try {
-      fs.copyFileSync(path.join(archive, file), path.join(dir, file));
-    } catch {
-      /* partial archive */
-    }
-  }
-  return { ok: true, skill: readManifest(dir) };
+/** The capability id of a skill in the owner's workspace, or "". */
+function ownId(rootOrRoots, id) {
+  const skill = find(rootOrRoots, id);
+  return skill && skill.origin === "workspace" ? skill.capabilityId : "";
 }
 
+function remove(rootOrRoots, id) {
+  const roots = normalizeRoots(rootOrRoots);
+  if (!roots.workspaceRoot) return fail("No FRIDAY workspace is selected.");
+  const own = ownId(roots, id);
+  if (!own)
+    return fail(
+      find(roots, id) ? "This skill ships with FRIDAY. Switch it off instead." : "Skill not found.",
+    );
+  return capabilities.uninstallPack(roots, own);
+}
+
+/** The version kept last, back in place and off: the caller runs the check, as for every change. */
+function rollback(rootOrRoots, id) {
+  const roots = normalizeRoots(rootOrRoots);
+  const own = ownId(roots, id);
+  if (!own) return fail("There is no older version of this skill.");
+  const [last] = lifecycle.listVersions(own, roots).versions || [];
+  return last
+    ? lifecycle.restoreVersion(own, last.stamp, roots)
+    : fail("There is no older version of this skill.");
+}
+
+/** The one switch: the row in config/capabilities.json that the Skills page writes too. */
 function setEnabled(rootOrRoots, id, enabled) {
   const roots = normalizeRoots(rootOrRoots);
-  if (!roots.workspaceRoot) return { ok: false, error: "No FRIDAY workspace is selected." };
-  const located = ensureWorkspaceCopy(roots, id) || locateInRoot(roots.workspaceRoot, id);
-  if (!located) return { ok: false, error: "Skill not found." };
-  const manifest = readManifest(located.dir);
-  if (!manifest) return { ok: false, error: "Skill not found." };
-  const next = { ...manifest, enabled: Boolean(enabled), updatedAt: Date.now() };
-  delete next.builtin;
-  delete next.dir;
-  fs.writeFileSync(path.join(located.dir, "skill.json"), JSON.stringify(next, null, 2), "utf8");
-  return { ok: true, skill: { ...next, builtin: false, dir: located.dir } };
+  if (!roots.workspaceRoot) return fail("No FRIDAY workspace is selected.");
+  const skill = find(roots, id);
+  if (!skill) return fail("Skill not found.");
+  const done = capabilities.setEnabled(roots, skill.capabilityId, Boolean(enabled));
+  return done?.ok === false ? done : { ok: true, skill: find(roots, skill.capabilityId) };
 }
 
-function remove(root, id) {
-  const dir = skillDir(root, id);
-  if (!fs.existsSync(dir)) return { ok: false, error: "Skill not found." };
-  fs.rmSync(dir, { recursive: true, force: true });
-  return { ok: true, id };
-}
-
-function recordRun(root, id, ok) {
-  const dir = skillDir(root, id);
-  const manifest = readManifest(dir);
-  if (!manifest) return;
-  const next = { ...manifest, runs: manifest.runs + 1, failures: manifest.failures + (ok ? 0 : 1) };
-  delete next.builtin;
-  delete next.dir;
-  try {
-    fs.writeFileSync(path.join(dir, "skill.json"), JSON.stringify(next, null, 2), "utf8");
-  } catch {
-    /* stats are best-effort */
-  }
-}
-
-/** Wrapper that runs a custom skill's default export inside the sandbox. */
-function harness(code, input) {
-  return `${code}\n\n// --- FRIDAY sandbox harness ---\nimport { writeFileSync } from "node:fs";\nconst __input = ${JSON.stringify(input ?? {})};\nconst __fn = typeof run === "function" ? run : (typeof globalThis.run === "function" ? globalThis.run : null);\nif (!__fn) { console.error("skill does not define run(input)"); process.exit(1); }\nconst __out = await __fn(__input);\nwriteFileSync("result.json", JSON.stringify({ ok: true, value: __out ?? null }));\nconsole.log("skill finished");\n`;
-}
-
-/** Verify a candidate skill without installing it. */
-async function verifyCandidate(root, { code, sample = {}, allowNetwork = false }) {
-  const result = await sandbox.runIsolated({
-    root,
-    code: harness(code, sample),
-    language: "node",
-    timeoutMs: 30000,
-    allowNetwork,
-  });
+/** Tests a skill nobody has installed: from its code alone, or a whole pack. Nothing is written but the run folder. */
+async function verifyCandidate(root, candidate) {
+  const body = isPlain(candidate) ? candidate : {};
+  const started = Date.now();
+  const toolPack = require("./tool-pack.cjs");
+  const files = [
+    ...(body.code ? [{ path: "skill.mjs", data: Buffer.from(String(body.code), "utf8") }] : []),
+    ...(typeof body.skillMd === "string"
+      ? [{ path: "SKILL.md", data: Buffer.from(body.skillMd, "utf8") }]
+      : []),
+    ...(Array.isArray(body.files) ? body.files : []).flatMap((file) => {
+      const name = toolPack.packRelative(file?.path);
+      return name && !/^skill\.(?:mjs|json)$/i.test(name)
+        ? [
+            {
+              path: name,
+              data: Buffer.from(
+                String(file.content ?? ""),
+                file.encoding === "base64" ? "base64" : "utf8",
+              ),
+            },
+          ]
+        : [];
+    }),
+  ];
+  const manifest = {
+    ...(isPlain(body.manifest) ? body.manifest : {}),
+    ...(body.skillMd ? { kind: "instructions" } : {}),
+    ...(isPlain(body.sample) && Object.keys(body.sample).length
+      ? { examples: [{ input: body.sample }] }
+      : {}),
+    ...(body.allowNetwork === true
+      ? { capabilities: ["web.access"], permissions: ["network"] }
+      : {}),
+  };
+  const derived = skillRuntime.derivedRisk(manifest, files);
+  const result = await skillRuntime.checkPack(
+    { manifest, files, entry: "skill.mjs", language: "js", derived },
+    { root },
+  );
   return {
-    ok: Boolean(result.ok && result.result?.ok),
-    output: result.output,
-    value: result.result?.value ?? null,
-    ms: result.ms,
+    ...result,
+    output: result.output || result.error || "",
+    derivedRisk: derived,
+    ms: Date.now() - started,
   };
 }
 
-/** Invoke any skill — built-in natively, custom in the sandbox. */
+/* ----------------------------------------------------------------------- run */
+
+/** The names a skill says it still needs: its own `needs`, or the declared inputs its refusal speaks of. */
+function neededInputs(skill, value, missing = []) {
+  const said = [value?.needsInput, value?.needs, value?.missing].find(Array.isArray);
+  if (said) return said.map(String).slice(0, 12);
+  if (missing.length) return missing;
+  const text = String(value?.error || "");
+  return Object.keys(skill.params?.properties || {})
+    .filter((name) => name.length > 2 && new RegExp(`(?<![\\w])${name}(?![\\w])`).test(text))
+    .slice(0, 12);
+}
+
+/**
+ * The input as a run gets it: declared fields in their own type and with their defaults, and the words of the request
+ * beside them. A field that is not given is named; whether that ends the run is for the skill to say, because most of them
+ * read the sentence too.
+ */
+function prepareInput(skill, input) {
+  const given = isPlain(input) ? { ...input } : {};
+  const schema = skill.params;
+  if (!isPlain(schema?.properties)) return { input: given, missing: [], errors: [] };
+  const known = Object.fromEntries(
+    Object.entries(given).filter(([key]) => Object.hasOwn(schema.properties, key)),
+  );
+  const checked = require("./tools.cjs").validateArgs(schema, known);
+  const missing = (Array.isArray(schema.required) ? schema.required : []).filter(
+    (key) => checked.value[key] === undefined || checked.value[key] === "",
+  );
+  const errors = checked.errors.filter((line) => !/ is required$/.test(line));
+  return { input: { ...given, ...checked.value }, missing, errors };
+}
+
+/** Asked by the id of a small skill it took over, a big one answers with that part of itself. */
+function asPart(skill, id, input) {
+  const old = bareId(id);
+  const known = old !== skill.id && skill.parts?.some((part) => part.id === old);
+  return known && isPlain(input) && input.part === undefined ? { ...input, part: old } : input;
+}
+
+/** Today on this PC, as YYYY-MM-DD: which year's rules hold and how long is left are counted from it. */
+function localDay(now = new Date()) {
+  const two = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+/**
+ * The method of an instruction skill. One that names a `compute` script gets its arithmetic done beside it: the script runs
+ * in the sandbox on the typed inputs and the words of the request, and what it says stands under `computed`. Only a script
+ * that touches nothing (tier safe) runs without being asked for.
+ */
+async function openMethod(skill, pack, input, root) {
+  const opened = skillRuntime.openInstructions(pack, input);
+  if (!opened.ok || input.section || input.reference || !skill.compute) return opened;
+  const { prompt, budget: _budget, previous: _previous, part, ...rest } = input;
+  if (!prompt && !Object.keys(rest).length) return opened;
+  if (skillRuntime.scriptRisk(pack.files, skill.compute) !== "safe") return opened;
+  const done = await skillRuntime.compute(
+    pack,
+    skill.compute,
+    { today: localDay(), ...input },
+    { root },
+  );
+  return { ...opened, value: { ...opened.value, ...(part ? { part } : {}), computed: done } };
+}
+
+/** The tier of exactly this call: a script of an instruction skill has its own, opening the method is only reading. */
+function riskOf(rootOrRoots, id, input = {}) {
+  return callRisk(find(rootOrRoots, id), input);
+}
+
+function callRisk(skill, input) {
+  if (!skill) return "exec";
+  if (skill.kind !== "instructions")
+    return ["safe", "write", "exec"].includes(skill.risk) ? skill.risk : "exec";
+  if (!input?.script) return "safe";
+  const pack = lifecycle.loadPack(skill.dir, "skills");
+  return pack.ok ? skillRuntime.scriptRisk(pack.files, String(input.script)) : "exec";
+}
+
+/**
+ * Runs any skill: a native one here, code in the sandbox, a method by opening the part that was asked for. The gate is the
+ * caller's (it weighs `riskOf`). An answer of `{ok:false}` from the skill itself is a refusal and never an answer: `ok` is
+ * false, `needsInput` names what was missing, and `value` keeps what it said. `ctx.onRun(entry)` hears how each run ended.
+ */
 async function invoke(rootOrRoots, id, input = {}, ctx = {}) {
   const started = Date.now();
   const roots = normalizeRoots(rootOrRoots);
   const workspace = roots.workspaceRoot || roots.appRoot;
-  const builtin = BUILTIN.find((skill) => skill.id === id);
-  if (builtin) {
-    try {
-      const args = enrichBuiltin(builtin, input || {}, workspace);
-      const value = await runBuiltin(id, args, { root: workspace, ...ctx });
-      const ok = value?.ok !== false;
-      return {
-        ok,
-        id,
-        value,
-        ms: Date.now() - started,
-        ...(ok
-          ? {}
-          : {
-              error: speakableBuiltinError(value),
-            }),
-      };
-    } catch (error) {
-      return { ok: false, id, error: speakableBuiltinError(error), ms: Date.now() - started };
+  const skill = find(roots, id);
+  const risk = skill ? callRisk(skill, input) : null;
+  const finish = (result) => {
+    const out = {
+      ...result,
+      id: skill?.id || String(id || ""),
+      ...(skill
+        ? {
+            capabilityId: skill.capabilityId,
+            kind: skill.kind,
+            risk,
+            // What a skill gives back is data; only a method the owner switched on is guidance.
+            untrusted: result.value?.kind !== "instructions",
+            ...(skill.private || result.value?.private === true ? { private: true } : {}),
+          }
+        : {}),
+      ms: Date.now() - started,
+    };
+    if (skill && typeof ctx.onRun === "function") {
+      try {
+        ctx.onRun({
+          at: started,
+          id: skill.capabilityId,
+          tree: "skills",
+          action: input?.script ? "script" : null,
+          risk,
+          decision: ctx.decision ?? null,
+          trigger: ctx.trigger ?? null,
+          ok: out.ok,
+          ms: out.ms,
+          error: out.ok ? null : out.error,
+          ...(out.ok ? {} : { failure: require("./tools.cjs").failureClass(out) }),
+          private: out.private === true,
+        });
+      } catch {
+        /* a listener never breaks a run */
+      }
     }
-  }
-  let found = read(roots, id);
-  if (!found.ok) return { ok: false, id, error: found.error, ms: Date.now() - started };
-  const allowDisabled = Boolean(ctx.allowDisabled);
-  if (!found.skill.enabled && !allowDisabled)
-    return { ok: false, id, error: "Skill is disabled.", ms: Date.now() - started };
-  if (found.skill.enabled && roots.workspaceRoot && !locateInRoot(roots.workspaceRoot, id)) {
-    ensureWorkspaceCopy(roots, id);
-    found = read(roots, id);
-    if (!found.ok) return { ok: false, id, error: found.error, ms: Date.now() - started };
-  }
-  const allowNetwork = found.skill.capabilities.includes("web.access");
-  const result = await sandbox.runIsolated({
-    root: workspace,
-    code: harness(found.code, input || {}),
-    language: "node",
-    timeoutMs: 60000,
-    allowNetwork,
-  });
-  const ok = Boolean(result.ok && result.result?.ok);
-  if (!allowDisabled) recordRun(roots.workspaceRoot || workspace, id, ok);
-  return {
-    ok,
-    id,
-    value: result.result?.value ?? null,
-    output: result.output,
-    ms: Date.now() - started,
-    ...(ok ? {} : { error: result.output?.slice(-800) || "skill failed" }),
+    return out;
   };
+  if (!skill) return finish(fail("Skill not found."));
+  if (!skill.enabled && !ctx.allowDisabled)
+    return finish(
+      fail(
+        skill.changedReason || (skill.draft ? "This skill has no code yet." : "Skill is disabled."),
+        {
+          disabled: true,
+          ...(skill.changedOnDisk ? { changed: true } : {}),
+          ...(skill.draft ? { draft: true } : {}),
+        },
+      ),
+    );
+  try {
+    if (skill.kind === "native") {
+      const args = enrichBuiltin(skill, input || {}, workspace);
+      return finish(answerOf(skill, await runBuiltin(skill.id, args, { root: workspace, ...ctx })));
+    }
+    const may = lifecycle.mayRun(
+      { appRoot: roots.appRoot, workspaceRoot: roots.workspaceRoot },
+      skill.capabilityId,
+      { allowDisabled: ctx.allowDisabled === true, test: ctx.test === true },
+    );
+    if (!may.ok) {
+      const why = ["changed", "untested", "draft", "disabled"].filter((key) => may[key] === true);
+      return finish(fail(may.error, Object.fromEntries(why.map((key) => [key, true]))));
+    }
+    if (skill.kind === "instructions") {
+      if (input?.script)
+        return finish(await skillRuntime.runScript(may.pack, input, { root: workspace }));
+      const asked = prepareInput(skill, input);
+      return finish(
+        await openMethod(
+          skill,
+          may.pack,
+          asPart(skill, id, asked.errors.length ? input || {} : asked.input),
+          workspace,
+        ),
+      );
+    }
+    const prepared = prepareInput(skill, input);
+    if (prepared.errors.length)
+      return finish(fail(`Bad input: ${prepared.errors.join("; ")}`, { invalid: true }));
+    const result = await lifecycle.runPack({
+      root: workspace,
+      pack: may.pack,
+      calls: [{ name: "run", input: asPart(skill, id, prepared.input), ctx: { action: "run" } }],
+      timeoutMs: 60_000,
+    });
+    if (!result.ok || !result.result?.ok)
+      return finish(
+        fail(
+          String(result.output || "The skill ended without an answer.")
+            .trim()
+            .slice(-800),
+          {
+            value: null,
+            ...(result.timedOut ? { timedOut: true } : {}),
+            ...(result.halted ? { halted: true } : {}),
+          },
+        ),
+      );
+    return finish(answerOf(skill, result.result.value ?? null, prepared.missing));
+  } catch (error) {
+    return finish(fail(speakableBuiltinError(error)));
+  }
+}
+
+/** What a skill answered, told apart from its refusal. */
+function answerOf(skill, value, missing = []) {
+  if (!isPlain(value) || value.ok !== false) return { ok: true, value };
+  const needs = neededInputs(skill, value, missing);
+  const facts = Object.fromEntries(
+    ["offline", "unsupported", "needsInstall", "timedOut", "halted"]
+      .filter((key) => value[key])
+      .map((key) => [key, value[key]]),
+  );
+  return fail(speakableBuiltinError(value), {
+    value,
+    // Not a fault of the skill: the request was not for it, or it lacked something.
+    ...(skill.kind === "native" ? {} : { refused: true, invalid: true }),
+    ...(needs.length ? { needsInput: needs } : {}),
+    ...facts,
+  });
 }
 
 module.exports = {
   BUILTIN,
   list,
+  find,
   read,
   write,
   remove,
   rollback,
   setEnabled,
+  riskOf,
   invoke,
   verifyCandidate,
-  harness,
-  ensureWorkspaceCopy,
-  locate,
 };

@@ -1,0 +1,242 @@
+{
+  "id": "screen-time-ledger",
+  "name": "Screen-Time Ledger",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "Hours for each program, site and project, a week in bars, and a word when your own limit is up.",
+  "description": "Writes down how long each program, known site and project of yours was in front. The title of a window is looked at once and forgotten; only names and minutes are kept, for 90 days, on this PC. Your own limit for a program gives one notice a day. Needs the Foreground window sense; the Idle sense keeps the time you were away out.",
+  "permissions": ["notify", "senses.window"],
+  "insight": true,
+  "hooks": [
+    "on-window",
+    "on-away",
+    "on-return",
+    "on-lock",
+    "on-unlock",
+    "on-power",
+    "on-app-start",
+    "on-app-quit",
+    "on-schedule"
+  ],
+  "schedule": [
+    {
+      "id": "write",
+      "everyMinutes": 10
+    }
+  ],
+  "keywords": ["screen time", "app usage", "hours", "limit"],
+  "phrases": ["how much screen time today", "aaj kitna screen time hua", "आज कितना स्क्रीन टाइम हुआ"],
+  "settings": {
+    "notices": {
+      "type": "boolean",
+      "label": "Tell me when a limit is up",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "screen_time",
+      "label": "Screen time of a day",
+      "summary": "Show the hours of a day by program and project",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "today, kal or a date.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {
+        "day": "today"
+      },
+      "phrases": [
+        "how much screen time did I have today",
+        "aaj kitna screen time hua",
+        "आज कितना स्क्रीन टाइम हुआ"
+      ],
+      "keywords": ["screen time", "app usage"]
+    },
+    {
+      "name": "screen_week",
+      "label": "Week in bars",
+      "summary": "Show the week day by day and the programs that took most",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "weeks_ago": {
+            "type": "integer",
+            "description": "0 is the week up to today.",
+            "minimum": 0,
+            "maximum": 12
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "show my screen time this week",
+        "is hafte ka screen time dikhao",
+        "इस हफ्ते का स्क्रीन टाइम दिखाओ"
+      ]
+    },
+    {
+      "name": "time_on",
+      "label": "Time on one thing",
+      "summary": "Say how long a program, site or project was in front",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The program, site or project.",
+            "maxLength": 60
+          },
+          "days": {
+            "type": "integer",
+            "description": "How many days.",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {
+        "name": "YouTube",
+        "days": 7
+      },
+      "phrases": [
+        "how much time did I spend on {name}",
+        "{name} par kitna time gaya",
+        "{name} पर कितना समय गया"
+      ]
+    },
+    {
+      "name": "screen_limit",
+      "label": "A limit for the day",
+      "summary": "Set or remove a daily limit for a program or site",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "minutes"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The program or site.",
+            "maxLength": 60
+          },
+          "minutes": {
+            "type": "integer",
+            "description": "Minutes a day; 0 removes it.",
+            "minimum": 0,
+            "maximum": 1440
+          }
+        }
+      },
+      "example": {
+        "name": "YouTube",
+        "minutes": 60
+      },
+      "phrases": [
+        "limit {name} to {minutes} minutes a day",
+        "{name} ki limit {minutes} minute rakho",
+        "{name} की लिमिट {minutes} मिनट रखो"
+      ]
+    },
+    {
+      "name": "screen_project",
+      "label": "Count for a project",
+      "summary": "Count windows with some words for a project",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The project.",
+            "maxLength": 60
+          },
+          "words": {
+            "type": "string",
+            "description": "Words of its windows, with commas.",
+            "maxLength": 300
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "true stops counting it."
+          }
+        }
+      },
+      "example": {
+        "name": "Thesis",
+        "words": "thesis, latex"
+      },
+      "phrases": [
+        "count the screen time of {words} for project {name}",
+        "{words} ka screen time project {name} me gino",
+        "{words} का स्क्रीन टाइम प्रोजेक्ट {name} में गिनो"
+      ]
+    },
+    {
+      "name": "screen_rules",
+      "label": "My limits and projects",
+      "summary": "List the limits and projects",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "show my screen time limits",
+        "screen time ki limit dikhao",
+        "स्क्रीन टाइम की लिमिट दिखाओ"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Screen-Time Ledger has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Screen-Time Ledger has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Screen-Time Ledger” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

@@ -223,7 +223,7 @@ describe("D-F5  a source file held by another program is waited for, then named"
       expect(waits).toEqual([100, 250, 500]);
       expect(importer.SOURCE_FILE_WAITS_MS).toEqual([100, 250, 500, 1000, 2000, 4000]);
       expect(
-        fs.readFileSync(path.join(root, "modules/custom/hello-skill/skill.mjs"), "utf8"),
+        fs.readFileSync(path.join(root, "skills/custom/hello-skill/skill.mjs"), "utf8"),
       ).toMatch(/export const run/);
     });
 
@@ -239,14 +239,14 @@ describe("D-F5  a source file held by another program is waited for, then named"
       });
       expect(out.ok).toBe(false);
       expect(out.error).toMatch(
-        /^The file modules\/custom\/hello-skill\/skill\.mjs is held by another program \(often FRIDAY\.exe, an editor, or a virus scan\)\. Close it and run npm run update:root again; nothing was changed\./,
+        /^The file skills\/custom\/hello-skill\/skill\.mjs is held by another program \(often FRIDAY\.exe, an editor, or a virus scan\)\. Close it and run npm run update:root again; nothing was changed\./,
       );
       expect(out.error).not.toMatch(/Running from this folder/);
       expect(held.attempts.length).toBe(importer.SOURCE_FILE_WAITS_MS.length + 1);
       expect(waits).toEqual(importer.SOURCE_FILE_WAITS_MS);
       // skill.json was placed before the held file: the rollback removed what this import created
       expect(fs.existsSync(path.join(root, "skills/custom/hello-skill/skill.json"))).toBe(false);
-      expect(fs.existsSync(path.join(root, "modules/custom/hello-skill/skill.mjs"))).toBe(false);
+      expect(fs.existsSync(path.join(root, "skills/custom/hello-skill/skill.mjs"))).toBe(false);
     });
 
     it("on Windows the message also lists the programs running from the folder", async () => {

@@ -6,6 +6,7 @@
  * (handler, budget class, preload, page) and run the real main-process functions against fakes: no registry, no
  * network, no clock and nothing of this checkout.
  */
+import { installPart } from "./helpers/install-page-source";
 import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +19,7 @@ const root = path.resolve(__dirname, "../..");
 const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 const main = read("electron/main.cjs");
 const preload = read("electron/preload.cjs");
-const page = read("src/routes/install-manager.tsx");
+const page = installPart("LocalBuildsPanel.tsx");
 const table = require(path.join(root, "electron/ipc-budget-table.cjs")) as {
   CHANNEL_CLASS: Record<string, string>;
 };
@@ -54,32 +55,38 @@ function handlerSource(channel: string, closed = false): string {
   return main.slice(start, next < 0 ? undefined : next);
 }
 
-describe("workspace:set copies the old folder before the boot steps seed the new one", () => {
-  const handler = handlerSource("workspace:set");
-  const at = (needle: string) => {
-    const index = handler.indexOf(needle);
+describe("a change of the folder copies the old one before the boot steps seed the new one", () => {
+  const body = (name: string) => {
+    const start = main.indexOf(`async function ${name}(`);
+    return main.slice(start, main.indexOf("\n}\n", start));
+  };
+  const at = (source: string, needle: string) => {
+    const index = source.indexOf(needle);
     expect(index, needle).toBeGreaterThanOrEqual(0);
     return index;
   };
+  const change = body("changeFridayFolder");
+  const copyAt = at(change, "await migrateWorkspaceData(previousRoot, resolvedRoot)");
 
-  it("copies first (cp never overwrites), then writes the config and the boot data", () => {
-    const copy = at("await migrateWorkspaceData(previousRoot, resolvedRoot)");
-    expect(at("ensureCanonicalConfig(resolvedRoot);")).toBeGreaterThan(copy);
-    expect(at("ensureRootFiles(resolvedRoot")).toBeGreaterThan(copy);
-    expect(at("runDataBootSteps(resolvedRoot);")).toBeGreaterThan(copy);
-    expect(at("restartKernel();")).toBeGreaterThan(at("runDataBootSteps(resolvedRoot);"));
+  it("copies first, then writes the config and the boot data", () => {
+    expect(at(change, "ensureCanonicalConfig(resolvedRoot);")).toBeGreaterThan(copyAt);
+    expect(at(change, "ensureRootFiles(resolvedRoot")).toBeGreaterThan(copyAt);
+    expect(at(change, "runDataBootSteps(resolvedRoot);")).toBeGreaterThan(copyAt);
+    expect(at(change, "restartKernel();")).toBeGreaterThan(
+      at(change, "runDataBootSteps(resolvedRoot);"),
+    );
   });
 
   it("creates the folders before the copy, so the copy has somewhere to go", () => {
-    expect(at("paths.ensureStructure(resolvedRoot);")).toBeLessThan(
-      at("await migrateWorkspaceData(previousRoot, resolvedRoot)"),
+    const copy = body("migrateWorkspaceData");
+    expect(at(copy, "paths.ensureStructure(to);")).toBeLessThan(
+      at(copy, "rootMove.copyOwn(from, to"),
     );
+    expect(at(change, "paths.ensureStructure(resolvedRoot);")).toBeGreaterThan(copyAt);
   });
 
   it("adopts staged downloads and local builds into free places only after the copy", () => {
-    expect(at("await adoptStagedDownloads(resolvedRoot)")).toBeGreaterThan(
-      at("await migrateWorkspaceData(previousRoot, resolvedRoot)"),
-    );
+    expect(at(change, "await adoptStagedDownloads(resolvedRoot)")).toBeGreaterThan(copyAt);
   });
 });
 

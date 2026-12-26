@@ -266,7 +266,9 @@ export function evidenceRows(rows: readonly KnowledgeStatusRow[]): EvidenceRow[]
       checked:
         row.ageMs === null || row.ageMs === undefined
           ? "never"
-          : `${cachedAgeLabel(row.ageMs)} old`,
+          : cachedAgeLabel(row.ageMs) === "today"
+            ? "today"
+            : `${cachedAgeLabel(row.ageMs)} old`,
     };
   });
 }

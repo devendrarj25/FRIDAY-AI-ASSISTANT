@@ -12,6 +12,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { chooseSkill } from "../../src/lib/friday/brain/skill-router";
 import type { SkillManifest } from "../../src/lib/friday/brain/skill-forge";
+import { removeReleased } from "./helpers/released";
 
 const require = createRequire(import.meta.url);
 const skills = require("../../electron/skills.cjs") as {
@@ -34,7 +35,6 @@ const skills = require("../../electron/skills.cjs") as {
     input?: unknown,
     ctx?: { allowDisabled?: boolean },
   ) => Promise<{ ok: boolean; value?: unknown; error?: string }>;
-  ensureWorkspaceCopy: (root: unknown, id: string) => { dir: string } | null;
 };
 const capabilities = require("../../electron/capabilities.cjs") as {
   list: (roots: { appRoot?: string | null; workspaceRoot?: string | null }) => {
@@ -49,13 +49,12 @@ const temp = () => {
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-  temps.length = 0;
+afterEach(async () => {
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 function writeCatalogSkill(appRoot: string, slug: string, extra: Record<string, unknown> = {}) {
-  const dir = path.join(appRoot, "skills", "custom", slug);
+  const dir = path.join(appRoot, "skills", "core", slug);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, "skill.json"),
@@ -101,10 +100,10 @@ describe("app catalog vs workspace runtime", () => {
     expect(skills.list(roots).skills.map((s) => s.id)).toContain("wire-probe");
     expect(skills.list(roots).skills.find((s) => s.id === "wire-probe")?.enabled).toBe(false);
     const page = capabilities.list(roots).items.filter((item) => item.tree === "skills");
-    expect(page.map((item) => item.id)).toContain("skills/custom/wire-probe");
+    expect(page.map((item) => item.id)).toContain("skills/core/wire-probe");
   });
 
-  it("copies the shipped skill into the workspace on Enable so chat can invoke it", async () => {
+  it("switches a shipped skill on in the owner's record and runs it from the app, never from a copy", async () => {
     const appRoot = temp();
     const workspaceRoot = temp();
     writeCatalogSkill(appRoot, "wire-probe");
@@ -112,9 +111,11 @@ describe("app catalog vs workspace runtime", () => {
     const enabled = skills.setEnabled(roots, "wire-probe", true);
     expect(enabled.ok).toBe(true);
     expect(enabled.skill?.enabled).toBe(true);
-    expect(
-      fs.existsSync(path.join(workspaceRoot, "skills", "custom", "wire-probe", "skill.json")),
-    ).toBe(true);
+    expect(fs.existsSync(path.join(workspaceRoot, "skills"))).toBe(false);
+    // The page reads the same switch.
+    expect(capabilities.list(roots).items.find((item) => item.tree === "skills")?.enabled).toBe(
+      true,
+    );
     const listed = skills.list(roots).skills.find((s) => s.id === "wire-probe");
     expect(listed?.enabled).toBe(true);
 
@@ -124,13 +125,14 @@ describe("app catalog vs workspace runtime", () => {
     const ran = await skills.invoke(roots, "wire-probe", { text: "hello desk" });
     expect(ran.ok).toBe(true);
     expect((ran.value as { text?: string })?.text).toBe("hello desk");
+    expect(fs.existsSync(path.join(workspaceRoot, "skills"))).toBe(false);
   });
 
   it("applies capabilities.json Enable to the runtime list before a copy exists", () => {
     const appRoot = temp();
     const workspaceRoot = temp();
     writeCatalogSkill(appRoot, "wire-probe");
-    capabilities.setEnabled({ workspaceRoot }, "skills/custom/wire-probe", true);
+    capabilities.setEnabled({ workspaceRoot }, "skills/core/wire-probe", true);
     const listed = skills
       .list({ appRoot, workspaceRoot })
       .skills.find((s) => s.id === "wire-probe");
@@ -166,8 +168,19 @@ describe("desktop IPC wiring", () => {
     expect(main).toContain("fridaySkills.list(capabilityRoots())");
     expect(main).toContain("fridaySkills.read(capabilityRoots()");
     expect(main).toContain("fridaySkills.setEnabled(capabilityRoots()");
-    expect(main).toContain("fridaySkills.invoke(capabilityRoots()");
-    expect(main).toContain("allowDisabled: Boolean(options && options.allowDisabled)");
+    const start = main.indexOf('ipcMain.handle("skills:invoke"');
+    const handler = main.slice(start, main.indexOf("\n});", start));
+    expect(handler).toContain("const roots = capabilityRoots();");
+    expect(handler).toContain("fridaySkills.invoke(roots, id, args");
+    // The gate weighs this very call, and only FRIDAY's own window may try a skill that is off.
+    expect(handler).toContain("fridaySkills.riskOf(roots, id, args)");
+    expect(handler).toMatch(
+      /Boolean\(options && options\.allowDisabled\) && fromMainWindow\(event\)/,
+    );
+    for (const channel of ["write", "remove", "rollback", "set-enabled", "verify"])
+      expect(main).toMatch(
+        new RegExp(`ipcMain\\.handle\\(\\s*"skills:${channel}",\\s*toolLifeHandler\\(`),
+      );
     expect(preload).toContain("options || {}");
   });
 });

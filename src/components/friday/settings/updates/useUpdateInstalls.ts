@@ -2,6 +2,7 @@
  * The install paths of Settings > Updates: download, verify, back up, hand over to Setup (or the portable swap).
  * Moved verbatim out of the page; every refusal ends in a message with a Retry.
  */
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { useState } from "react";
 import { toast } from "sonner";
 import { updateStore } from "@/lib/friday/update-store";
@@ -217,9 +218,14 @@ export function useUpdateInstalls(ctx: InstallContext) {
     const older = compareReleaseVersions(release.tag, APP_VERSION) < 0;
     if (
       older &&
-      !window.confirm(
-        `Install ${release.tag}? It is OLDER than the installed ${APP_VERSION_LABEL}. FRIDAY closes, installs it over this one and reopens. Your data, installs and downloads stay where they are.`,
-      )
+      !(await askConfirm({
+        title: `Install ${release.tag}?`,
+        lines: [
+          `It is OLDER than the installed ${APP_VERSION_LABEL}.`,
+          "FRIDAY closes, installs it over this one and reopens. Your data, installs and downloads stay where they are.",
+        ],
+        confirmLabel: "Install the older one",
+      }))
     )
       return;
     const version = release.tag.replace(/^v/i, "");

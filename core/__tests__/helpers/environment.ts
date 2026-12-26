@@ -7,6 +7,8 @@
 // exercised there.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 
 /** True when https://example.com answers within 4 seconds. */
 export async function isOnline(url = "https://example.com/"): Promise<boolean> {
@@ -36,4 +38,21 @@ export function hasFile(filePath: string): boolean {
     if (code === "ENOENT" || code === "ENOTDIR") return false;
     throw error;
   }
+}
+
+/**
+ * True when the Python that FRIDAY runs her helpers with is there and can import `module`. The hosted test jobs that
+ * only install Node have none; every machine with the kernel's environment has it, and runs the check.
+ */
+export function hasManagedPython(module: string): boolean {
+  const { resolveManagedPython } = createRequire(import.meta.url)(
+    "../../../electron/python.cjs",
+  ) as {
+    resolveManagedPython: (root: string) => { exe: string | null };
+  };
+  const { exe } = resolveManagedPython(path.resolve(__dirname, "../../.."));
+  if (!exe) return false;
+  return (
+    spawnSync(exe, ["-c", `import ${module}`], { stdio: "ignore", timeout: 30_000 }).status === 0
+  );
 }

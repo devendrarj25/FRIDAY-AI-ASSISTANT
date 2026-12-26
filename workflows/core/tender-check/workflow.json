@@ -1,0 +1,246 @@
+{
+  "schema": 2,
+  "id": "tender-check",
+  "name": "Tender check",
+  "version": "2.0.0",
+  "summary": "Reads a tender PDF: last date, EMD, value, who may bid, and the questions before you decide. Sets a reminder after your yes.",
+  "description": "Reads a tender PDF: last date, EMD, value, who may bid, and the questions before you decide. Sets a reminder after your yes.",
+  "category": "site",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["tender check", "emd", "nit", "bid"],
+  "phrases": [
+    "check this tender for me",
+    "should i bid on this tender",
+    "read the tender pdf and tell me the dates",
+    "ye tender padh ke batao",
+    "tender me last date aur emd kya hai",
+    "tender bharna chahiye ya nahi dekho",
+    "यह टेंडर पढ़कर बताओ",
+    "टेंडर में लास्ट डेट और ईएमडी क्या है",
+    "टेंडर भरना चाहिए या नहीं देखो"
+  ],
+  "aliases": [
+    "workflows/saved/tender-filename-go-nogo",
+    "workflows/saved/rfp-extract-chain",
+    "workflows/saved/nit-folder-inventory",
+    "workflows/saved/boq-spreadsheet-pass"
+  ],
+  "example": "Last date 2027-01-12, EMD 1,20,000, 3 similar works needed.",
+  "inputs": [
+    {
+      "name": "file",
+      "label": "The tender (PDF)",
+      "type": "file",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "file",
+      "folder": "Tenders",
+      "pattern": "*.pdf",
+      "quietSeconds": 30
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "text",
+      "label": "Read the PDF",
+      "kind": "tool",
+      "ref": "tools/documents/pdf-studio",
+      "action": "page_text",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.text}}",
+        "op": "not-empty"
+      },
+      "postcondition": "the PDF has no text; it is a scan",
+      "onError": "stop"
+    },
+    {
+      "id": "facts",
+      "label": "Find the facts",
+      "kind": "brain",
+      "prompt": "This is a tender. Give the last date to submit as YYYY-MM-DD, the EMD, the estimated value, who may bid, and up to six questions the owner must answer before he bids. Quote the page or clause for each when it is there. Leave a text empty when it is not in the data. Never guess.",
+      "data": "{{steps.text.text}}",
+      "output": {
+        "summary": "text",
+        "lastDate": "text",
+        "emd": "text",
+        "value": "text",
+        "eligibility": "text",
+        "questions": "list"
+      },
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "check",
+      "label": "Check them against the text",
+      "kind": "brain",
+      "prompt": "Check the last date and the EMD against the tender text. Say in one or two lines whether both stand there word for word, and where.",
+      "data": "Found: last date {{steps.facts.lastDate || \"none\"}}, EMD {{steps.facts.emd || \"none\"}}\nTender: {{steps.text.text}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Tender: last date {{steps.facts.lastDate || \"not found\"}}",
+      "text": "{{steps.facts.summary}}\nEMD: {{steps.facts.emd || \"not found\"}}\nValue: {{steps.facts.value || \"not found\"}}\nWho may bid: {{steps.facts.eligibility || \"not found\"}}\nQuestions: {{steps.facts.questions || \"none\"}}\nCheck: {{steps.check.text}}\nRead the dates in the tender yourself before you rely on them.",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Remind you",
+      "kind": "ask",
+      "question": "Set a reminder? It is set for the day before the date you give.",
+      "fields": [
+        {
+          "name": "remind",
+          "label": "Remind me",
+          "type": "yesno",
+          "required": true,
+          "default": true
+        },
+        {
+          "name": "last",
+          "label": "Last date to submit",
+          "type": "date",
+          "default": "{{steps.facts.lastDate}}"
+        }
+      ],
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "yes",
+      "label": "A reminder?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.ok.remind}}",
+            "op": "yes"
+          },
+          {
+            "value": "{{steps.ok.last}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "early",
+          "label": "The day before",
+          "kind": "tool",
+          "ref": "tools/math/calc-time",
+          "action": "date",
+          "args": {
+            "op": "add_days",
+            "text": "{{steps.ok.last}}",
+            "days": -1
+          },
+          "risk": "safe",
+          "onError": "stop"
+        },
+        {
+          "id": "left",
+          "label": "Days until then",
+          "kind": "tool",
+          "ref": "tools/math/calc-time",
+          "action": "between",
+          "args": {
+            "from": "{{now.date}}",
+            "to": "{{steps.early.day}}"
+          },
+          "risk": "safe",
+          "onError": "stop"
+        },
+        {
+          "id": "late",
+          "label": "Is that over?",
+          "kind": "branch",
+          "if": {
+            "any": [
+              {
+                "value": "{{steps.left.backwards}}",
+                "op": "yes"
+              },
+              {
+                "value": "{{steps.left.days}}",
+                "op": "at-most",
+                "than": 0
+              }
+            ]
+          },
+          "then": [
+            {
+              "id": "hurry",
+              "label": "Say it is now",
+              "kind": "notify",
+              "title": "Tender closes on {{steps.ok.last}}",
+              "text": "That is too close for a reminder the day before, so none was set.",
+              "level": "warn",
+              "ref": "notify",
+              "risk": "safe"
+            },
+            {
+              "id": "end",
+              "label": "No reminder",
+              "kind": "stop",
+              "message": "The last date is {{steps.ok.last}}, so no reminder was set.",
+              "ref": "stop",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        },
+        {
+          "id": "add",
+          "label": "Set the reminder",
+          "kind": "tool",
+          "ref": "tools/time/reminders",
+          "action": "add",
+          "args": {
+            "text": "Tender closes on {{steps.ok.last}}: {{input.file}}",
+            "dueAt": "{{steps.early.day}}T10:00"
+          },
+          "risk": "write",
+          "undo": "Remove the reminder.",
+          "undoStep": {
+            "ref": "tools/time/reminders",
+            "action": "remove",
+            "args": {
+              "id": "{{result.item.id}}"
+            }
+          },
+          "onError": "stop"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Tender check did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

@@ -652,6 +652,23 @@ describe("caps per group and tier", () => {
     expect((arg(drivers.mcp.stop, 0, 0) as Rec).id).toBe("m1");
   });
 
+  it("gives an item that lives in a shared process no place of its own", async () => {
+    const { h } = setup(
+      [
+        plugin("one", { shared: true }),
+        plugin("two", { shared: true }),
+        plugin("own"),
+        plugin("late"),
+      ],
+      { tier: "T0" },
+    );
+    const held = await Promise.all([h.ensure("one"), h.ensure("two"), h.ensure("own")]);
+    expect(h.status().caps.worker).toEqual({ live: 1, cap: 1 });
+    // The ones with a process of their own keep their limit.
+    await expect(h.ensure("late")).rejects.toMatchObject({ code: "CAP_REACHED" });
+    held.forEach((lease) => lease.release());
+  });
+
   it("two cold starts racing for the last place never go over the cap", async () => {
     const { h, drivers } = setup(
       [

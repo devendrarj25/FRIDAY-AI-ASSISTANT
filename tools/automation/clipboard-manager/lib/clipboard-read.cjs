@@ -7,7 +7,7 @@ const ELECTRON = path.join(__dirname, "..", "..", "..", "..", "electron");
 async function run() {
   try {
     const { clipboard } = require("electron");
-    const text = String(clipboard.readText() || "");
+    const text = String((await clipboard.readText()) || "");
     return { ok: true, text: text.slice(0, 20000), chars: text.length };
   } catch (error) {
     return {

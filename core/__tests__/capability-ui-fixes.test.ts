@@ -31,7 +31,7 @@ import {
   type CapabilityIndex,
 } from "../../src/lib/friday/capability-trees";
 import { updatesSource } from "./helpers/updates-source";
-import { toolsPageSource } from "./helpers/tools-page-source";
+import { CAPABILITY_PAGES, capabilityPage } from "./helpers/capability-page-source";
 
 const read = (file: string) =>
   readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8").replace(/\r\n/g, "\n");
@@ -249,11 +249,17 @@ describe("the list hook reports a failed read instead of an empty page", () => {
 
   it("the hook exposes error and refresh, and every route shows the shared ErrorState with Retry", () => {
     expect(read("src/lib/friday/capability-trees.ts")).toMatch(/error,\s*\n\s*refresh,/);
-    for (const route of ["skills", "agents", "modules", "plugins", "tools", "workflows"]) {
-      const source = read(`src/routes/${route}.tsx`);
-      expect(source, route).toContain('from "@/components/friday/PageStates"');
-      expect(source, route).toMatch(/<ErrorState[\s\S]{0,260}onRetry=\{/);
-      expect(source, route).toMatch(/\{[^}]*\berror\b[^}]*\} = useCapabilities/);
+    for (const kind of CAPABILITY_PAGES) {
+      const { source, onKit } = capabilityPage(kind);
+      expect(source, kind).toContain('from "@/components/friday/PageStates"');
+      expect(source, kind).toMatch(/<ErrorState[\s\S]{0,260}onRetry=\{/);
+      expect(source, kind).toMatch(/\{[^}]*\berror\b[^}]*\} = useCapabilities/);
+      if (!onKit) continue;
+      // The shared page: nothing listed shows the error with Retry; with old rows it is one line, with its own Retry.
+      expect(source, kind).toMatch(/const listError = !error \? null : rows\.length \?/);
+      expect(source, kind).toMatch(
+        /could not be listed`\}\s*error=\{error\}\s*onRetry=\{\(\) => void page\.reload\(\)\}/,
+      );
     }
   });
 });
@@ -265,10 +271,10 @@ describe("rows keep their identity when the list shifts", () => {
     expect(source).toMatch(/key=\{rowKey \? rowKey\(i\) : i\}/);
   });
 
-  it.each(["skills", "agents", "plugins", "workflows", "tools"])(
+  it.each(["skills", "agents", "plugins", "workflows", "tools"] as const)(
     "%s keys its rows by capability id",
-    (route) => {
-      const source = route === "tools" ? toolsPageSource() : read(`src/routes/${route}.tsx`);
+    (kind) => {
+      const { source } = capabilityPage(kind);
       expect(source).toMatch(/<DataTable[\s\S]{0,400}rowKey=\{/);
     },
   );
@@ -276,12 +282,19 @@ describe("rows keep their identity when the list shifts", () => {
 
 describe("tools passes the toggle-busy flag to the reset button", () => {
   it("each toolkit's switch is guarded while it runs, and Reset follows the same flag", () => {
-    const source = toolsPageSource();
+    const { source } = capabilityPage("tools");
     // Busy is per toolkit: a slow switch, or a removal that waits for an approval, never holds the other rows.
     expect(source).toMatch(/const \[busyIds, setBusyIds\] = useState<ReadonlySet<string>>/);
-    expect(source).toMatch(/busy=\{bulkBusy !== null \|\| busyIds\.has\(openRow\.id\)\}/);
+    expect(source).toMatch(
+      /const busy = page\.switches\.bulkBusy !== null \|\| page\.switches\.busyIds\.has\(row\.id\);/,
+    );
+    expect(source).toMatch(/const busy = bulkBusy \|\| busyIds\.has\(t\.id\);/);
     expect(source).toMatch(/<ResetBuiltinButton[\s\S]{0,300}disabled=\{busy\}/);
     expect(source).toMatch(/finally\b[\s\S]{0,60}setBusy\((?:row|t\.id), false\)/);
+    // Every switch that starts a row's work also ends it.
+    expect(source.match(/setBusy\(t\.id, true\)/g)).toHaveLength(
+      source.match(/setBusy\(t\.id, false\)/g)!.length,
+    );
   });
 });
 

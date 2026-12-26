@@ -1,3 +1,4 @@
+import { parseClock, quietHoursAt } from "@/components/friday/settings/voice-timing-model";
 import { toast } from "sonner";
 import { Bell, BellOff, CheckCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,10 +8,16 @@ import { useNotifications } from "@/lib/friday/use-notifications";
 import { EditField } from "@/components/friday/settings/fields";
 import {
   formatOwnerDate,
+  ownerTimeZone,
   requestDesktopNotificationPermission,
 } from "@/lib/friday/settings-runtime";
 import { preferences } from "@/lib/friday/preferences";
+import { useSecondsTick } from "@/lib/friday/use-clock-tick";
 import { usePreferences } from "@/lib/friday/use-preferences";
+
+/** What the quiet hours do at this moment, in the owner's time zone. */
+const quietNow = (enabled: boolean, start: string, end: string): string =>
+  quietHoursAt({ enabled, start, end }, Date.now(), ownerTimeZone()).line;
 
 /**
  * Notification settings driven by the same store the title-strip hub reads, so
@@ -21,6 +28,9 @@ export function NotificationSettings() {
   const prefs = usePreferences();
   const isOn = (k: string) => prefs.toggles[k] === true;
   const flip = (k: string) => preferences.setToggle(k, !isOn(k));
+  useSecondsTick(30);
+  const start = prefs.fields["quietStart"] || "22:00";
+  const end = prefs.fields["quietEnd"] || "07:00";
 
   return (
     <div className="space-y-4">
@@ -29,12 +39,18 @@ export function NotificationSettings() {
         hint={`${state.items.length} recorded · ${state.unread} unread`}
         actions={
           <div className="flex gap-2">
-            <Button size="sm" variant="outline" onClick={() => notifications.markAllRead()}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!state.unread}
+              onClick={() => notifications.markAllRead()}
+            >
               <CheckCheck className="size-4" /> Mark all read
             </Button>
             <Button
               size="sm"
               variant="outline"
+              disabled={!state.items.length}
               onClick={() => {
                 notifications.clear();
                 toast.success("Notification history cleared");
@@ -81,21 +97,27 @@ export function NotificationSettings() {
         </p>
         <ToggleRow
           label="Quiet hours"
+          hint={quietNow(isOn("quietHours"), start, end)}
           on={isOn("quietHours")}
           onToggle={() => flip("quietHours")}
         />
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <EditField
             label="Quiet hours start (HH:MM)"
-            value={prefs.fields["quietStart"] || "22:00"}
+            value={start}
             onChange={(value) => preferences.setField("quietStart", value)}
           />
           <EditField
             label="Quiet hours end (HH:MM)"
-            value={prefs.fields["quietEnd"] || "07:00"}
+            value={end}
             onChange={(value) => preferences.setField("quietEnd", value)}
           />
         </div>
+        {[start, end].some((time) => parseClock(time, -1) < 0) ? (
+          <p role="alert" className="mt-1 text-note text-warning">
+            Write the time as 22:00. Until then the shipped time (22:00 to 07:00) is used for it.
+          </p>
+        ) : null}
         <ToggleRow
           label="Alert when a task finishes"
           on={isOn("notifyTaskDone")}

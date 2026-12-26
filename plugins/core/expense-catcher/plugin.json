@@ -1,0 +1,253 @@
+{
+  "id": "expense-catcher",
+  "name": "Expense Catcher",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "money",
+  "summary": "A copied bank message or a downloaded bill becomes a draft; your yes puts it into your books.",
+  "description": "Copy the message of a bank or UPI app, or download a bill, and the amount, the payee and the day are read on this PC and wait as a draft. You save or drop it. One-time codes, offers, failed payments and payment requests are left alone, and the same payment is never noted twice by itself. Needs the Clipboard or the Downloads sense to work by itself.",
+  "permissions": ["notify", "senses.clipboard", "senses.downloads", "tools"],
+  "uses": [
+    "tools/productivity/money-desk#add_expense",
+    "tools/productivity/money-desk#search_entries",
+    "tools/documents/documents#extract",
+    "tools/media/image-studio#ocr"
+  ],
+  "insight": true,
+  "hooks": ["on-clipboard", "on-download", "on-schedule"],
+  "schedule": [
+    {
+      "id": "evening",
+      "at": "21:13"
+    }
+  ],
+  "keywords": ["expense", "payment", "bank message", "bill", "upi"],
+  "phrases": ["note this payment message", "ye payment message note karo", "यह पेमेंट मैसेज नोट करो"],
+  "settings": {
+    "notices": {
+      "type": "boolean",
+      "label": "Notices",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "read_payment",
+      "label": "Read a payment message",
+      "summary": "Read a bank or UPI message and make a draft of it",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The message.",
+            "maxLength": 1500
+          }
+        }
+      },
+      "example": {
+        "text": "Rs.450.00 debited from a/c XX12 on 24-12-26 to VPA swiggy@icici. UPI Ref 1"
+      },
+      "phrases": [
+        "note this payment message {text}",
+        "ye bank message note karo {text}",
+        "यह बैंक मैसेज नोट करो {text}"
+      ],
+      "keywords": ["bank sms", "debited", "credited"],
+      "private": true
+    },
+    {
+      "name": "read_bill",
+      "label": "Read a bill",
+      "summary": "Read the total of a bill file and make a draft of it",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The PDF or picture.",
+            "maxLength": 1000
+          }
+        }
+      },
+      "example": {
+        "path": "bills/december.pdf"
+      },
+      "phrases": [
+        "read the bill {path} for my expenses",
+        "bill {path} ka kharcha note karo",
+        "बिल {path} का खर्चा नोट करो"
+      ],
+      "private": true
+    },
+    {
+      "name": "expense_drafts",
+      "label": "Drafts",
+      "summary": "List the payments that wait to be saved",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["show my expense drafts", "kharche ke draft dikhao", "खर्चे के ड्राफ्ट दिखाओ"],
+      "private": true
+    },
+    {
+      "name": "fix_expense",
+      "label": "Correct a draft",
+      "summary": "Change the amount, payee, day or side of a draft",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the draft.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "amount": {
+            "type": "number",
+            "description": "The right amount.",
+            "minimum": 0.01,
+            "maximum": 1000000000
+          },
+          "payee": {
+            "type": "string",
+            "description": "Who was paid.",
+            "maxLength": 60
+          },
+          "day": {
+            "type": "string",
+            "description": "The day: today, kal, 24 Dec.",
+            "maxLength": 40
+          },
+          "side": {
+            "type": "string",
+            "enum": ["expense", "income"],
+            "description": "Money out or in."
+          }
+        }
+      },
+      "example": {
+        "id": 1,
+        "amount": 500
+      },
+      "phrases": [
+        "change expense draft {id} to {amount}",
+        "kharcha draft {id} ko {amount} karo",
+        "खर्चा ड्राफ्ट {id} को {amount} करो"
+      ],
+      "private": true
+    },
+    {
+      "name": "save_expenses",
+      "label": "Save",
+      "summary": "Put drafts into the books",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the draft.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "category": {
+            "type": "string",
+            "description": "The category, like food.",
+            "maxLength": 40
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "save my expense drafts",
+        "save expense draft {id}",
+        "kharche ke draft save karo",
+        "खर्चे के ड्राफ्ट सेव करो"
+      ],
+      "private": true
+    },
+    {
+      "name": "drop_expense",
+      "label": "Drop",
+      "summary": "Throw a draft away",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The number of the draft.",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "all": {
+            "type": "boolean",
+            "description": "true drops all of them."
+          }
+        }
+      },
+      "example": {
+        "all": true
+      },
+      "phrases": ["drop expense draft {id}", "kharcha draft {id} hata do", "खर्चा ड्राफ्ट {id} हटा दो"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Expense Catcher has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Expense Catcher has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Expense Catcher” has saved on this PC?"
+    }
+  ],
+  "samples": {
+    "on-clipboard": {
+      "text": "Rs.450.00 debited from a/c XX12 on 24-12-26 to VPA swiggy@icici. UPI Ref 1",
+      "chars": 74,
+      "link": false,
+      "at": 1798200000000
+    }
+  },
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

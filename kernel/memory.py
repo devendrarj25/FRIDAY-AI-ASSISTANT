@@ -34,6 +34,7 @@ from hashlib import sha1 as _sha1
 from pathlib import Path
 
 import file_tools
+import paths
 import privacy
 import win_background
 
@@ -522,14 +523,32 @@ MAX_INDEX_FILES = 2000
 MAX_INDEX_FILE_BYTES = 512 * 1024
 INDEX_CHUNK = 2000
 CHUNK_CONTEXT = 200
-# Folders a user-chosen index root never descends into: vendor trees, hidden folders and FRIDAY's own data.
-FRIDAY_DATA_DIRS = frozenset(
+# Names a user-chosen index root never descends into wherever they lie: vendor trees, and folders that hold keys,
+# settings, databases or raw recordings in most programs. What is FRIDAY's own inside a FRIDAY folder is asked of the
+# one table (kernel/paths.py) instead, see `_own_part`.
+PRIVATE_DIRS = frozenset(
     {"config", "security", "database", "memory", "brain-data", "conversations", "backup", "cache"}
     | {"models", "system", "temporary", "debug", "voice-enrollment"}
 )
-INDEX_SKIP_DIRS = FRIDAY_DATA_DIRS | {
+INDEX_SKIP_DIRS = PRIVATE_DIRS | {
     *("node_modules", "__pycache__", "venv", "site-packages", "dist", "build", "target", "vendor"),
 }
+
+
+def _own_part(base: Path):
+    """For a folder in a FRIDAY folder, also an old one left after a move: is this path one of her stores?"""
+    home = next((folder for folder in (base, *base.parents) if paths.is_friday_folder(folder)), None)
+    if home is None:
+        return lambda _path: False
+    source = paths.is_source_folder(home)
+
+    def own(path: Path) -> bool:
+        try:
+            return path != home and paths.is_own(str(path.relative_to(home)), source=source)
+        except ValueError:
+            return False
+
+    return own
 
 
 def sha1(data: bytes):
@@ -1000,15 +1019,19 @@ class VectorMemory:
         """Indexable files under base, and how many were skipped (hidden, vendor, FRIDAY data, sensitive, large)."""
         files: list[Path] = []
         skipped = 0
-        if file_tools.is_sensitive(base) or base.name.lower() in FRIDAY_DATA_DIRS:
+        own = _own_part(base)
+        if file_tools.is_sensitive(base) or base.name.lower() in PRIVATE_DIRS or own(base):
             return files, 1
         for dirpath, dirnames, filenames in os.walk(base):
+            if paths.is_friday_folder(Path(dirpath)):
+                own = _own_part(Path(dirpath))  # a chosen folder can also hold the whole FRIDAY folder
             kept = []
             for name in dirnames:
                 if (
                     name.startswith(".")
                     or name.lower() in INDEX_SKIP_DIRS
                     or file_tools.is_sensitive(Path(dirpath) / name)
+                    or own(Path(dirpath) / name)
                 ):
                     skipped += 1
                 else:
@@ -1027,6 +1050,7 @@ class VectorMemory:
                     or too_big
                     or path.is_symlink()  # a link could point at a credential file outside the chosen folder
                     or file_tools.is_sensitive(path)
+                    or own(path)
                     or len(files) >= MAX_INDEX_FILES
                 ):
                     skipped += 1

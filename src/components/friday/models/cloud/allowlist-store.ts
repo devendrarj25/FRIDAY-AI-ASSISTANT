@@ -5,7 +5,7 @@ import type { AllowSaved } from "@/lib/friday/models-cloud";
 
 /**
  * The saved cloud allowlist, read from the main process once and kept by one small store, so the summary on the Cloud
- * tab and the editor in Manage always agree about what is saved. No timer: it reads when the first block mounts, and
+ * tab and the editor under it always agree about what is saved. No timer: it reads when the first block mounts, and
  * again after a save or on Retry. The main process stays the authority; this only reads it and asks it to change.
  */
 export type AllowlistSnapshot = {

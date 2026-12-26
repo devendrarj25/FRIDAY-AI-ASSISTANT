@@ -8,9 +8,10 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { createNet } = require("../../../knowledge/knowledge/lib/net.cjs");
 const { createStore, newId, same, pickOne } = require("./local-store.cjs");
-const { expand: fill, fieldsOf } = require("./template.cjs");
+const { expandAsync: fill, fieldsOf } = require("./template.cjs");
 const { espansoRows, raycastRows } = require("./formats.cjs");
 const { secretKind } = require("./secret-text.cjs");
+const { createPrompts } = require("./prompts.cjs");
 
 const ESPANSO_PY = path.join(__dirname, "..", "py", "espanso.py");
 const MAX_ROWS = 5000;
@@ -32,7 +33,7 @@ function create(deps = {}) {
     root: deps.root,
     file: "snippets.private.json",
     what: "snippets",
-    empty: () => ({ version: 1, snippets: [], links: [] }),
+    empty: () => ({ version: 1, snippets: [], links: [], marks: {} }),
   });
   const net = () => createNet({ ...deps, toolkit: "snippets" });
   const naming = { name: (row) => row.name, what: "snippet" };
@@ -72,9 +73,14 @@ function create(deps = {}) {
     keyword: row.keyword || null,
     tags: row.tags || [],
     fields: fieldsOf(row.text ?? row.url).map((f) => f.name),
+    ...(row.kind === "prompt" ? { kind: "prompt" } : {}),
   });
+  /** The prompts, those that come with FRIDAY too, as rows of this library. */
+  const promptRows = () =>
+    prompts.library().prompts.filter((row) => row.kind === "prompt" && !row.hidden);
 
   async function list(input) {
+    if (input.kind === "prompt") return listPrompts(input);
     const state = store.read();
     const tag = same(input.tag).replace(/^#/, "");
     const rows = state.snippets
@@ -101,16 +107,40 @@ function create(deps = {}) {
     };
   }
 
+  /** The names of the prompts, by category; their text is one "find" or "expand" away. */
+  function listPrompts(input) {
+    const tag = same(input.tag).replace(/^#/, "");
+    const labels = new Map(prompts.library().categories.map((one) => [one.key, one.label]));
+    const rows = promptRows()
+      .filter((row) => !tag || same(row.category) === tag || row.tags.some((t) => same(t) === tag))
+      .sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
+    const limit = Math.max(1, Math.min(500, Number(input.limit) || 100));
+    const shown = rows.slice(0, limit);
+    return {
+      ok: true,
+      count: rows.length,
+      snippets: shown.map((row) => ({ ...card(row), category: row.category, about: row.about })),
+      answer: rows.length
+        ? [
+            `${rows.length} prompts, the most used first:`,
+            ...shown.map(
+              (row) =>
+                `- ${row.name} [/${row.keyword}] ${labels.get(row.category) || ""}: ${row.about}`,
+            ),
+          ].join("\n")
+        : `No prompt is in “${input.tag}”.`,
+    };
+  }
+
   async function find(input) {
     const want = same(input.query);
     if (!want) return fail("Say what to look for.");
     const words = want.split(" ");
-    const scored = store
-      .read()
-      .snippets.map((s) => {
+    const scored = (input.kind === "prompt" ? promptRows() : store.read().snippets)
+      .map((s) => {
         const name = same(s.name);
         const body = same(s.text);
-        const about = `${name} ${same(s.keyword)} ${same((s.tags || []).join(" "))}`;
+        const about = `${name} ${same(s.keyword)} ${same((s.tags || []).join(" "))} ${same((s.names || []).join(" "))} ${same(s.about)}`;
         const score =
           name === want || same(s.keyword) === want
             ? 4
@@ -138,9 +168,13 @@ function create(deps = {}) {
   }
 
   /** The filled text of one snippet, or an answer that says what is still needed. */
-  function filled(input) {
+  async function filled(input) {
     const state = store.read();
-    const hit = pick(state.snippets, input.name, naming);
+    let hit = pick(state.snippets, input.name, naming);
+    if (hit.answer?.notFound) {
+      const shipped = prompts.pick(input.name, "prompt");
+      hit = shipped.row || shipped.answer.needsChoice ? shipped : hit;
+    }
     if (hit.answer) return hit;
     const values = { ...(input.fields && typeof input.fields === "object" ? input.fields : {}) };
     const asks = fieldsOf(hit.row.text).filter(
@@ -148,7 +182,7 @@ function create(deps = {}) {
     );
     // One field left and one plain value given: they belong together.
     if (input.value != null && asks.length === 1) values[asks[0].name] = String(input.value);
-    const got = fill(hit.row.text, {
+    const got = await fill(hit.row.text, {
       now: now(),
       clipboard: () => clipboard().readText(),
       uuid: deps.uuid || (() => crypto.randomUUID()),
@@ -171,7 +205,7 @@ function create(deps = {}) {
   }
 
   async function expand(input) {
-    const got = filled(input);
+    const got = await filled(input);
     if (got.answer) return got.answer;
     return {
       ok: true,
@@ -183,26 +217,17 @@ function create(deps = {}) {
   }
 
   async function copy(input) {
-    const got = filled(input);
+    const got = await filled(input);
     if (got.answer) return got.answer;
     if (input.probe) return { ok: true, probe: true, would: "copy", name: got.row.name };
     const board = clipboard();
-    board.writeText(got.text);
-    if (
-      board.readText() !== got.text &&
-      board.readText().replace(/\r\n/g, "\n") !== got.text.replace(/\r\n/g, "\n")
-    )
+    await board.writeText(got.text);
+    const now_ = String((await board.readText()) ?? "");
+    if (now_.replace(/\r\n/g, "\n") !== got.text.replace(/\r\n/g, "\n"))
       return fail(
         "Another program is holding the clipboard, so the text was not copied. Try again.",
       );
-    store.update((state) => {
-      const row = state.snippets.find((s) => s.id === got.row.id);
-      if (row) {
-        row.uses = (row.uses || 0) + 1;
-        row.usedAt = now();
-      }
-      return { ok: true };
-    });
+    prompts.used(got.row.id);
     return {
       ok: true,
       name: got.row.name,
@@ -268,6 +293,10 @@ function create(deps = {}) {
     const work = (state) => {
       const got = putSnippet(state, input);
       if (!got.ok) return got;
+      if (input.kind === "prompt") {
+        const put = prompts.put(state, { ...input, id: got.row.id, keyword: got.row.keyword });
+        if (!put.ok) return put;
+      }
       const fields = fieldsOf(got.row.text).map((f) => f.name);
       return {
         ok: true,
@@ -275,7 +304,7 @@ function create(deps = {}) {
         name: got.row.name,
         replaced: got.replaced,
         fields,
-        answer: `${got.replaced ? "Replaced" : "Saved"} the snippet “${got.row.name}”${fields.length ? `; it asks for ${fields.join(", ")}` : ""}.`,
+        answer: `${got.replaced ? "Replaced" : "Saved"} the ${got.row.kind === "prompt" ? "prompt" : "snippet"} “${got.row.name}”${fields.length ? `; it asks for ${fields.join(", ")}` : ""}.`,
       };
     };
     return input.probe ? { ...work(store.read()), probe: true, would: "save" } : store.update(work);
@@ -423,7 +452,7 @@ function create(deps = {}) {
     } else {
       const query = String(input.query ?? "").trim();
       const slots = fieldsOf(target.url);
-      const got = fill(target.url, {
+      const got = await fill(target.url, {
         now: now(),
         clipboard: () => clipboard().readText(),
         uuid: deps.uuid || (() => crypto.randomUUID()),
@@ -492,6 +521,8 @@ function create(deps = {}) {
         for (const row of rows) {
           const spoken = { ...row, keyword: /\s/.test(row.keyword || "") ? "" : row.keyword };
           const got = put(state, { ...spoken, overwrite: input.overwrite }, { fromFile: true });
+          if (got.ok && row.kind === "prompt")
+            prompts.put(state, { ...row, id: got.row.id, keyword: got.row.keyword });
           if (got.ok) {
             count[kind] += 1;
             if (got.replaced) count.replaced += 1;
@@ -525,10 +556,11 @@ function create(deps = {}) {
     if (!state.snippets.length && !state.links.length)
       return fail("There is nothing saved to export.");
     const body = {
-      snippets: state.snippets.map(({ name, text, keyword }) => ({
+      snippets: state.snippets.map(({ name, text, keyword, kind, category, about, material }) => ({
         name,
         text,
         ...(keyword ? { keyword } : {}),
+        ...(kind === "prompt" ? { kind, category, about, material } : {}),
       })),
       links: state.links.map(({ name, url, keyword }) => ({
         name,
@@ -548,7 +580,17 @@ function create(deps = {}) {
     };
   }
 
+  const prompts = createPrompts({
+    store,
+    now,
+    clipboard,
+    uuid: deps.uuid || (() => crypto.randomUUID()),
+    putSnippet,
+  });
+
   return {
+    /** The Prompts tab and the brain work with these (electron/prompt-library.cjs); no action of the toolkit. */
+    prompts,
     list,
     find,
     expand,

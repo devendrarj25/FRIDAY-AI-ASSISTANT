@@ -67,144 +67,138 @@ extraResources:
       - "!**/.pytest_cache/**"
       - "!pytest.ini"
       - "!pyright-baseline.txt"
-  - from: config/toolchain-versions.json
-    to: config/toolchain-versions.json
+  # A positive list for every folder in which the owner's files can lie beside FRIDAY's (the FRIDAY folder may be this
+  # checkout): only what PATHS in electron/friday-contract.cjs calls hers is packed, so a setting, a key, an item or a picture
+  # of his is never in the EXE, whatever its name is.
+  # scripts/electron-pack.cjs starts the pack with this file and one exclusion for each file in a packed folder that FRIDAY
+  # does not bring (scripts/pack-plan.cjs), so one that lies between hers is left out too, and named.
   - from: modules
     to: modules
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
-      - "**/*"
+      # >>> modules generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "automation/**"
+      - "communication/**"
+      - "developer/**"
+      - "repo-import/**"
+      - "system/**"
+      - "!system/usage-analytics/**"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!ai/prompt-library/**"
-      - "!ai/rag-index/**"
-      - "!ai/speech-notes/**"
+      # <<< modules generated from PATHS (electron/friday-contract.cjs): npm run arrange
   - from: skills
     to: skills
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
-      - "**/*"
+      # >>> skills generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "core/**"
+      - "system/**"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!custom/code.review/**"
-      - "!custom/csv.parse/**"
-      - "!custom/data.stats/**"
-      - "!custom/docs.markdown-outline/**"
-      - "!custom/files.find-duplicates/**"
-      - "!custom/files.tree/**"
-      - "!custom/git.repo-status/**"
-      - "!custom/json.transform/**"
-      - "!custom/memory.digest/**"
-      - "!custom/net.latency/**"
-      - "!custom/system.disk-usage/**"
-      - "!custom/system.process-report/**"
-      - "!custom/text.keywords/**"
-      - "!custom/text.summarise/**"
-      - "!custom/time.schedule-plan/**"
-      - "!custom/web.extract-links/**"
-      - "!custom/web.readable/**"
-      - "!custom/web.rss/**"
+      # <<< skills generated from PATHS (electron/friday-contract.cjs): npm run arrange
   - from: tools
     to: tools
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
-      - "**/*"
-      - "!**/__pycache__/**"
-      - "!**/*.pyc"
+      # >>> tools generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "applications/**"
+      - "automation/**"
+      - "browser/**"
+      - "data/**"
+      - "developer/**"
+      - "devices/**"
+      - "documents/**"
+      - "filesystem/**"
+      - "knowledge/**"
+      - "math/**"
+      - "media/**"
+      - "network/**"
+      - "productivity/**"
+      - "system/**"
+      - "text/**"
+      - "time/**"
       - "!developer/log-tailer/**"
       - "!filesystem/fs-archive/**"
       - "!filesystem/fs-search/**"
       - "!network/http-client/**"
       - "!system/clipboard/**"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+      # <<< tools generated from PATHS (electron/friday-contract.cjs): npm run arrange
   - from: agents
     to: agents
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
-      - "**/*"
+      # >>> agents generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "core/**"
+      - "system/**"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!installed/data-agent/**"
-      - "!installed/learning-agent/**"
-      - "!installed/monitor-agent/**"
-      - "!installed/planner-agent/**"
-      - "!installed/research-agent/**"
-      - "!installed/writer-agent/**"
+      # <<< agents generated from PATHS (electron/friday-contract.cjs): npm run arrange
   - from: plugins
     to: plugins
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
-      - "**/*"
+      # >>> plugins generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "core/**"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!installed/env-doctor/**"
-      - "!installed/hash-kit/**"
-      - "!installed/json-tools/**"
-      - "!installed/math-kit/**"
-      - "!installed/password-kit/**"
-      - "!installed/text-tools/**"
-      - "!installed/time-tools/**"
-      - "!installed/uuid-kit/**"
-      - "!data/**"
+      # <<< plugins generated from PATHS (electron/friday-contract.cjs): npm run arrange
   - from: workflows
     to: workflows
-    # The owner's runs, schedules and history are his own state, never part of the installer. The shipped templates
-    # (saved/) and the barrel stay.
     filter:
-      - "**/*"
-      - "!active/**"
-      - "!history/**"
-      - "!schedules/**"
-      - "!templates/inbox-triage/**"
-      - "!templates/morning-briefing/**"
-      - "!templates/research-brief/**"
-      - "!templates/workspace-cleanup/**"
+      # >>> workflows generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "core/**"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      # <<< workflows generated from PATHS (electron/friday-contract.cjs): npm run arrange
   - from: config
     to: config
-    # When the FRIDAY folder is this checkout, the owner's settings, keys and state sit in config/. They are
-    # never part of the installer (the same names are in .gitignore).
     filter:
-      - "**/*"
-      - "!build-root.json"
-      - "!capabilities.json"
-      - "!connectors.json"
-      - "!dev-changesets.json"
-      - "!first-run.json"
-      - "!friday-camera.json"
-      - "!friday-preferences.json"
-      - "!friday-screen-vision.json"
-      - "!friday-settings.json"
-      - "!friday-storage.json"
-      - "!github.json"
-      - "!install-extensions.user.json"
-      - "!provider-access.json"
-      - "!provider-endpoints.json"
-      - "!provider-keys.json"
-      - "!user/**"
-      - "!security/**"
-      # Runtime state the app writes into config/ when the FRIDAY folder is this checkout (.gitignore keeps the same).
-      - "!.seed-state.json"
-      - "!companion-features.json"
-      - "!companion.json"
-      - "!builtins-last.json"
-      - "!services.json"
-      - "!friday.json"
-      - "!models.json"
-      - "!paths.json"
-      - "!permissions.json"
-      - "!providers.json"
-      - "!*.bak"
+      # >>> config generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "advisory-allow.json"
+      - "agent-toolkit.json"
+      - "agents-lock.json"
+      - "app-profiles.json"
+      - "brain-wiring-ledger.json"
+      - "capability-ttl.json"
+      - "chat-tiers.json"
+      - "cmd-chain-lock.json"
+      - "cognitive-baseline.json"
+      - "download-hosts.json"
+      - "format-atlas.json"
+      - "friday-core.json"
+      - "friday-runtime-llm.json"
+      - "friday-runtime.json"
+      - "friday-version.json"
+      - "gpu-driver-floors.json"
+      - "hinglish-lexicon.json"
+      - "install-extensions.json"
+      - "kernel.yaml"
+      - "local-runners.json"
+      - "mcp-surface.json"
+      - "memory-consolidation.json"
+      - "memory-cues.json"
+      - "models.yaml"
+      - "net-line-tiers.json"
+      - "production-capability-map.json"
+      - "project-structure.json"
+      - "quarantine-rules.json"
+      - "runner-matrix.json"
+      - "sensitive-markers.json"
+      - "setup-requirements.json"
+      - "setup-thresholds.json"
+      - "test-literals-allow.json"
+      - "tool-sources/**"
+      - "toolchain-manifest.json"
+      - "toolchain-versions.json"
+      - "training-envs.json"
+      - "training-envs/**"
+      - "update-flow-lock.json"
+      - "version-caps.json"
+      - "voice-audio-tuning.json"
+      - "voice-hardware-validation.json"
+      - "voice/**"
+      - "wheelhouse.lock.json"
+      - "workflow-lock.json"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+      # <<< config generated from PATHS (electron/friday-contract.cjs): npm run arrange
   # Product What's New for the phone companion — the same CHANGELOG.md the
   # updater already publishes. Not a second notes store.
   - from: CHANGELOG.md
@@ -217,31 +211,34 @@ extraResources:
   # verify-artifacts could not see resources/<dest>/<id>/pack.bin. Omitting
   # `to` copies the folder contents straight into resources/.
   - from: resources
+    filter:
+      # >>> resources generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "build-channel.json"
+      - "build-info.json"
+      - "builtins.json"
+      - "icons/friday.ico"
+      - "samples/**"
+      - "speech/**"
+      - "toolchain/**"
+      - "wake/**"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+      # <<< resources generated from PATHS (electron/friday-contract.cjs): npm run arrange
   # Second copy of the 2D companion artwork outside app.asar so the character
   # runtime can repair itself even if the renderer bundle is replaced.
   - from: public/character
     to: character
 
   # Only installer/build ships: the NSIS page and the PowerShell helpers it runs from resources\installer\build. What
-  # place-build.cjs writes beside them when the FRIDAY folder is the build folder (installers, manifests, packs, logs) is
-  # the owner's own and must never be packed into the next EXE, and the typed sources of the other installer areas are
-  # read by tests and the updater in the checkout only.
+  # place-build.cjs writes beside them when the FRIDAY folder is the build folder is the owner's own.
   - from: installer
     to: installer
     filter:
-      - "**/*"
-      - "!installers/**"
-      - "!manifests/**"
-      - "!packs/**"
-      - "!logs/**"
-      - "!first-run/**"
-      - "!folder-selector/**"
-      - "!migration/**"
-      - "!registration/**"
-      - "!scanner/**"
-      - "!setup/**"
-      - "!uninstall/**"
-      - "!index.ts"
+      # >>> installer generated from PATHS (electron/friday-contract.cjs): npm run arrange
+      - "build/**"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+      # <<< installer generated from PATHS (electron/friday-contract.cjs): npm run arrange
   # Setup / repair / readiness helpers, so the installed app can verify and
   # repair its own environment exactly like the development checkout does.
   # Cloud Agent / CI-only helpers stay in the git checkout; they are not part
@@ -301,7 +298,7 @@ win:
   target:
     - nsis
     - portable
-  icon: installer/build/icon.ico
+  icon: resources/icons/friday.ico
   executableName: FRIDAY
   # Default filename uses the npm SemVer encoding. scripts/electron-pack.cjs
   # overrides this with the live public four-part FRIDAY version from
@@ -363,7 +360,7 @@ nsis:
   uninstallDisplayName: FRIDAY - Personal AI Assistant
   license: installer/build/license.txt
   include: installer/build/installer.nsh
-  installerIcon: installer/build/icon.ico
-  uninstallerIcon: installer/build/icon.ico
-  installerHeaderIcon: installer/build/icon.ico
+  installerIcon: resources/icons/friday.ico
+  uninstallerIcon: resources/icons/friday.ico
+  installerHeaderIcon: resources/icons/friday.ico
   # Uninstaller written next to the app and registered in Apps & Features.

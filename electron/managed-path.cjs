@@ -15,7 +15,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { toolDir, installedBin } = require("./managed-install.cjs");
+const { toolDir, installedBin, placeNow } = require("./managed-install.cjs");
 
 const FILE = "managed-path.json";
 
@@ -39,7 +39,23 @@ function managedBinDirs(root, tools, exists = fs.existsSync) {
     // A Python also exposes its Scripts folder (pip, wheels' entry points).
     if (/python\.exe$/i.test(found.bin)) add(path.join(dir, "Scripts"));
   }
+  // The FFmpeg FRIDAY fetches herself (runtime/engines/ffmpeg/<version>/...): last, so the PC's own FFmpeg is used first.
+  const ffmpeg = ownFfmpegDir(root);
+  if (ffmpeg) add(ffmpeg);
   return out;
+}
+
+/** The bin folder of the FFmpeg among FRIDAY's engines, or "" when there is none. Never throws. */
+function ownFfmpegDir(root) {
+  try {
+    if (!fs.existsSync(path.join(root, "runtime", "engines", "ffmpeg"))) return "";
+    const engines = require("./engine-install.cjs");
+    const spec = engines.ENGINES["FFmpeg (LGPL, portable)"];
+    const found = spec ? engines.detectEngine(root, spec) : null;
+    return found?.installed ? path.dirname(found.path) : "";
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -316,11 +332,14 @@ function wingetPackageFolders(id, local, readdir = null) {
  * older PC-wide copy (CMake from winget at 4.1, the vendor's 4.2 unpacked under runtime\\). Recorded
  * by the toolkit step only after it checked the managed copy is the newer one; read back on every
  * apply, so FRIDAY's own terminal, agents and scans use the newest copy. Nothing outside FRIDAY changes.
+ * A folder recorded before the FRIDAY folder moved is read at its new place: a copied folder never puts the old one's tool
+ * in front.
  */
 function readFirst(root) {
   try {
     const data = JSON.parse(fs.readFileSync(path.join(root, "runtime", FILE), "utf8"));
-    return Array.isArray(data.first) ? data.first.filter((d) => typeof d === "string") : [];
+    const dirs = Array.isArray(data.first) ? data.first.filter((d) => typeof d === "string") : [];
+    return [...new Set(dirs.map((dir) => placeNow(root, dir)))];
   } catch {
     return [];
   }
@@ -429,7 +448,8 @@ function applyManagedPath(root, tools, env = process.env, io = {}) {
   try {
     const file = path.join(root, "runtime", FILE);
     const previous = readRecord(root);
-    const record = { dirs, first: readFirst(root) };
+    // A folder that is gone leaves the record: it is written again by the step that prefers a managed copy.
+    const record = { dirs, first };
     const registry = io.registryDirs ? existingDirs(io.registryDirs, exists) : previous.registry;
     if (Array.isArray(registry)) record.registry = registry;
     const vars = io.vars && typeof io.vars === "object" ? io.vars : previous.vars;

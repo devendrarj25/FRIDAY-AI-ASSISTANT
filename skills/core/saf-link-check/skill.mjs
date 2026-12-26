@@ -4,6 +4,9 @@
 // It holds 2 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "saf-url-risk",
@@ -71,6 +74,12 @@ const PARTS = [
         "ac.in",
         "co.jp",
         "com.br",
+        // Only banks and lenders that the RBI regulates can register a name under these two.
+        "bank.in",
+        "fin.in",
+        "nic.in",
+        "res.in",
+        "edu.in",
       ]);
       const LOOK = { 0: "o", 1: "l", 3: "e", 5: "s", 4: "a" };
 
@@ -123,6 +132,15 @@ const PARTS = [
         if (BAD_TLDS.has(tld)) hit(1, `.${tld} is often used for throw-away sites`);
         if (raw.length > 100) hit(1, "very long link");
         if (/%[0-9a-f]{2}/i.test(host)) hit(2, "host is percent-encoded");
+        // "incometax.gov.in.refund-claim.com" belongs to refund-claim.com; what stands in front is only dressed up.
+        const dressed = subs.findIndex(
+          (one, at) => at > 0 && /^(?:com|co|gov|nic|bank|org|net|in)$/.test(one),
+        );
+        if (dressed > 0)
+          hit(
+            4,
+            `puts "${subs.slice(0, subs.lastIndexOf("in") > dressed ? subs.lastIndexOf("in") + 1 : dressed + 1).join(".")}" in front, but the site belongs to ${registrable.join(".")}`,
+          );
         const brand = BRANDS.find((b) => {
           if (label === b) return false;
           return squash(label).includes(b) || subs.some((s) => s === b || squash(s).includes(b));
@@ -169,6 +187,7 @@ const PARTS = [
   },
   {
     id: "web-url-clean",
+    lead: /clean .*(?:url|link)|strip tracking|tracking (?:parameters|part|hata|nikal)|ट्रैकिंग (?:हटा|निकाल)/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: web-url-clean
@@ -302,12 +321,117 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "sec-phishing-flags",
+    only: true,
+    lead: /(?:scam|fraud|phishing|fake|genuine|real|asli|nakli|thag\w*|फ्रॉड|धोखा|असली|नकली)[\s\S]*(?:message|msg|sms|mail|call|whatsapp|मैसेज|कॉल)|(?:message|msg|sms|mail|call|whatsapp|मैसेज|कॉल)[\s\S]*(?:scam|fraud|phishing|fake|genuine|asli|nakli|thag\w*|फ्रॉड|धोखा|असली|नकली)/,
+    async run(input) {
+      const said = String(input.prompt ?? "");
+      const text = String(
+        input.text ?? /^[^\n]*?(?:[:?]\s|\n)\s*([\s\S]+)$/.exec(said)?.[1] ?? "",
+      ).trim();
+      if (text.split(/\s+/).length < 3)
+        return {
+          ok: false,
+          needsInput: ["text"],
+          error: "Paste the message, or tell me what the caller said.",
+        };
+      const SIGNS = [
+        [
+          4,
+          "threatens arrest or a police or court case by phone (“digital arrest” does not exist in Indian law)",
+          /digital arrest|\b(?:cbi|customs|narcotics|police|court|trai|enforcement)\b[\s\S]{0,120}(?:arrest|warrant|case|parcel|video call|block)|डिजिटल अरेस्ट/i,
+        ],
+        [
+          4,
+          "asks for an OTP, PIN, CVV or password, which no bank ever does",
+          /(?:share|send|tell|give|enter|batao|bataiye|bhejo|submit|provide|बताएं|भेजें)[\s\S]{0,40}\b(?:otp|upi pin|pin|cvv|password)\b|\b(?:otp|cvv|upi pin)\b[\s\S]{0,40}(?:share|send|tell|batao|bataiye|bhejo|daa?lo|daa?liye|बताएं|डालें|डालो)/i,
+        ],
+        [
+          4,
+          "says a PIN or a QR code is needed to receive money; it only ever pays out",
+          /(?:receive|get|paane|prapt|credit)[\s\S]{0,60}(?:upi pin|enter (?:your )?pin|scan (?:the |this )?qr)|(?:upi pin|scan (?:the |this )?qr)[\s\S]{0,60}(?:receive|credited|refund|paane)/i,
+        ],
+        [
+          4,
+          "wants an app that shows or steers your screen",
+          /\b(?:anydesk|team ?viewer|quick ?support|rust ?desk|screen ?share|screen sharing)\b/i,
+        ],
+        [4, "sends an app file outside the Play Store", /\.apk\b/i],
+        [
+          3,
+          "says an account, SIM or connection will be cut off unless you act",
+          /(?:kyc|pan|aadhaar|account|sim|electricity|power|bijli|gas|fastag|card)[\s\S]{0,80}(?:block|suspend|disconnect|deactivat|expire|cut|band ho|बंद|कट)/i,
+        ],
+        [
+          2,
+          "makes you hurry",
+          /\b(?:urgent|immediately|within \d+ (?:hours?|minutes?)|last (?:warning|chance)|today only|tonight|turant|jaldi|24 hours)\b|तुरंत/i,
+        ],
+        [
+          3,
+          "promises a prize, a loan or easy work for money",
+          /(?:lottery|won|winner|prize|kbc|lucky draw|inaam|cash ?back (?:mila|jeet)|इनाम|लॉटरी)|(?:part[- ]?time|work from home|like (?:youtube )?videos|telegram task)[\s\S]{0,80}(?:earn|₹|rs|daily|income)|(?:instant|pre-?approved) loan|guaranteed (?:return|profit)/i,
+        ],
+        [
+          3,
+          "asks for a fee before you get something",
+          /(?:processing|registration|customs|clearance|security|delivery) (?:fee|charge|deposit)|advance (?:fee|payment)|pay ₹?\s?\d{1,3} (?:to|for) (?:re-?deliver|update|verify)/i,
+        ],
+        [
+          2,
+          "gives a private mobile number as an office",
+          /(?:call|contact|whatsapp|helpline|officer|customer care)[^\n]{0,40}(?:\+?91[\s-]?)?\b[6-9]\d{9}\b/i,
+        ],
+        [
+          2,
+          "hides its link behind a short or throwaway address",
+          /\b(?:bit\.ly|tinyurl\.com|cutt\.ly|rb\.gy|is\.gd|t\.ly)\/|https?:\/\/[^\s/]+\.(?:xyz|top|click|icu|live|cfd|sbs|loan|win)\b/i,
+        ],
+        [
+          2,
+          "wants it kept secret",
+          /(?:do not|don't) (?:tell|inform|share with) (?:anyone|family|bank)|kisi ko mat|किसी को मत/i,
+        ],
+      ];
+      const found = SIGNS.filter(([, , sign]) => sign.test(text));
+      const score = found.reduce((sum, [points]) => sum + points, 0);
+      const verdict =
+        score >= 4
+          ? "very likely a fraud"
+          : score >= 2
+            ? "suspicious"
+            : "without the usual signs of fraud";
+      return {
+        ok: true,
+        verdict,
+        score,
+        signs: found.map(([, sign]) => sign),
+        answer: `${score >= 2 ? `This looks ${verdict}` : "I find none of the usual signs of fraud in it"}${found.length ? `: it ${found.map(([, sign]) => sign).join("; it ")}` : ""}. ${score >= 2 ? "Do not answer, pay, press the link or install anything; call the office on the number printed on your card or its own site. If money is already gone, call 1930 at once." : "That is no proof that it is real: check with the sender on a number you already have."}`,
+      };
+    },
+  },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+const partOf = (id) => PARTS.find((part) => part.id === id);
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Phishing signals and tracking clean-up for a link: that is what this skill does. Say it like: is this message a scam.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(said) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -317,10 +441,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -329,14 +462,19 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) return { ...(r ?? {}), ok: false, part: p.id };
+  }
+  if (!hits.length && !wanted) {
+    // A message pasted without a question and without a link: read as what it is.
+    const message = partOf("sec-phishing-flags").run({ text: said || String(input?.text ?? "") });
+    const read = await message;
+    if (read.ok && read.score > 0) return { ...read, part: "sec-phishing-flags" };
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

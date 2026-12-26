@@ -26,6 +26,7 @@ import {
   structureAdvice,
 } from "./owner-work-logic";
 import { parseTaskTitle, personalDesk } from "./personal-desk";
+import { tasksChat } from "./tasks-chat";
 import { describeTender, tenderModelPlan } from "./tender-reader";
 import { handleLibraryChat } from "./library-engine";
 import { handleProjectWorkspaceChat } from "./project-workspace-engine";
@@ -223,8 +224,6 @@ function handleOwnerWorkFromSkill(
   return null;
 }
 
-const REMIND =
-  /^(?:please\s+)?(remind me to|add (?:a |the )?task\b|add to(?: my)? (?:list|tasks)|todo:)\s+(.+)/i;
 const LIST_TASKS =
   /\b(what(?:'s| is)? on my (?:list|plate)|my tasks|show (?:my )?tasks|open tasks|what do i need to do)\b/i;
 const DONE_TASK = /^(?:please\s+)?(?:mark |tick )?(?:done|complete|finished)\s+(?:task\s+)?(.+)/i;
@@ -237,7 +236,7 @@ const ADVICE = /\bshould i\b|\bvs\.?\b|\bversus\b/i;
 const HISAB_IMPORT =
   /\b(import (?:these |the )?(?:books|csv|statement|expenses|invoices)|add (?:these )?expenses)\b/i;
 const HISAB_REPORT =
-  /\b(profit\s*(?:and|&)\s*loss|p\s*&\s*l|hisab(?: kitab)?|how (?:are|is) (?:the )?books|running totals?)\b/i;
+  /\b(profit\s*(?:and|&)\s*loss|p\s*&\s*l|hisab kitab|how (?:are|is) (?:the )?books|running totals?)\b/i;
 const TENDER = /\b(tender|rfp|request for proposal|notice inviting tender)\b/i;
 const SITE_UP =
   /\b(is (https?:\/\/\S+) (?:up|down|online)|check (?:site |url )?(https?:\/\/\S+)|site status (https?:\/\/\S+))\b/i;
@@ -255,13 +254,8 @@ export function handleOwnerWork(prompt: string): OwnerWorkReply | null {
   const projectReply = handleProjectWorkspaceChat(text);
   if (projectReply) return projectReply;
 
-  const remind = REMIND.exec(text);
-  if (remind?.[2]) {
-    const parsed = parseTaskTitle(remind[2]);
-    const task = personalDesk.add(parsed.title, parsed.dueAt);
-    const when = task.dueAt ? ` I'll remind you at ${new Date(task.dueAt).toISOString()}.` : "";
-    return { text: `Tracked: ${task.title}.${when}` };
-  }
+  const aboutTasks = tasksChat(text);
+  if (aboutTasks) return { text: aboutTasks };
 
   if (LIST_TASKS.test(text)) {
     const open = personalDesk.list();

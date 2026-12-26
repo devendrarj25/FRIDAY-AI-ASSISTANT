@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  PLUGIN_SENSE_IDS,
+  PLUGIN_SENSE_TOGGLE,
   SENSES_OFF,
+  SENSE_IDS,
   admitSense,
   approvedFolderList,
   clipboardRaw,
   emptySenseMemory,
   foregroundRaw,
   ingestSenses,
+  senseSwitch,
   stopAllPatch,
   switchesFromToggles,
   titlesFromCalendarBody,
@@ -110,5 +114,22 @@ describe("owner senses", () => {
       minGapMs: gap,
     });
     expect(again.events).toHaveLength(0);
+  });
+
+  it("the switches only plugins hear are off by default, stop with the rest and are said out loud", () => {
+    expect(PLUGIN_SENSE_IDS).toEqual(["downloads", "meeting"]);
+    for (const id of PLUGIN_SENSE_IDS) {
+      expect(SENSE_IDS as readonly string[]).not.toContain(id);
+      expect(stopAllPatch()[PLUGIN_SENSE_TOGGLE[id]]).toBe(false);
+      expect(senseSwitch(PLUGIN_SENSE_TOGGLE[id])?.label.length).toBeGreaterThan(3);
+    }
+    expect(senseSwitch("senseLock")).toEqual({
+      label: "Lock and unlock",
+      hint: "Off until you turn it on",
+    });
+    expect(senseSwitch("startup")).toBeNull();
+    const off = switchesFromToggles({});
+    expect(watchingLine(off, {})).toBe("FRIDAY is not watching.");
+    expect(watchingLine(off, { senseMeeting: true })).toBe("FRIDAY is watching: meeting.");
   });
 });

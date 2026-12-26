@@ -133,7 +133,13 @@
         "{text} ki yaad dilana",
         "{dueAt} yaad dilana ki {text}",
         "मुझे याद दिलाना {text}",
-        "remind me about {text}"
+        "remind me about {text}",
+        "{text} yaad dilana",
+        "{text} yaad dila dena",
+        "{text} याद दिलाना",
+        "{text} याद दिला देना",
+        "{dueAt} mujhe {text} bolna",
+        "{dueAt} मुझे {text} बोलना"
       ]
     },
     "remove": {

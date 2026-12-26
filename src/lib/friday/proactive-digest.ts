@@ -123,7 +123,7 @@ export function deliverDigest(now = Date.now()): DigestOutcome {
   const digest = buildDigest({
     now,
     tasks: personalDesk.list(),
-    pendingApprovals: governance.pending().length,
+    pendingApprovals: governance.waiting().length,
     failedRuns: ledger
       .list()
       .filter((task) => task.status === "failed" && task.startedAt >= now - 24 * HOUR)

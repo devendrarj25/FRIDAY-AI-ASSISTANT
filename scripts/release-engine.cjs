@@ -2656,30 +2656,23 @@ const GOVERNED_DOCS = [
   // Living briefing: only the "(currently version X)" line is a declaration.
   // Other sentences are not rewritten as if they declared the shipping version.
   "FRIDAY_STATE.md",
-  // AI session protocol: only the live "current public line **FRIDAY X**"
-  // sentence is a shipping declaration. "Next public revision is **Y**" is
-  // rewritten to the patch bump of X. The four-part example (`1.0.0.0`) is
-  // left alone.
-  "AGENTS.md",
   "CONTRIBUTING.md",
   "VERSIONING.md",
   "RELEASE.md",
   "ARCHITECTURE.md",
   "SECURITY.md",
   "docs/README.md",
-  "docs/FRIDAY_ARCHITECTURE_BASELINE.md",
   "docs/FRIDAY_BUILD_AND_RELEASE.md",
   "docs/FRIDAY_CHANGE_CONTROL.md",
   "docs/FRIDAY_FEATURES.md",
   "docs/FRIDAY_GITHUB_ACTIONS.md",
-  "docs/FRIDAY_MASTER_FLOW.md",
   "docs/FRIDAY_MERGE_FLOW.md",
   "docs/FRIDAY_PROVIDERS_AND_SECRETS.md",
   "docs/FRIDAY_USER_GUIDE.md",
-  "docs/FRIDAY_IMPORT_FORMAT.md",
+  "docs/FRIDAY_CAPABILITIES.md",
   "docs/FRIDAY_MCP.md",
-  "docs/FRIDAY_SKILLS.md",
   "docs/FRIDAY_VOICE_ENGINE.md",
+  "docs/FRIDAY_BRAIN.md",
   "docs/FRIDAY_MASTER_ROADMAP.md",
 ];
 
@@ -2728,15 +2721,6 @@ function governedPatterns(from) {
 // Prose: "(currently version 1.0.0.0)" (FRIDAY_STATE.md)
 const CURRENTLY_VERSION_PATTERN = new RegExp(
   `\\(currently version\\s*[\`*]{0,2}v?(${VERSION_NUM})(?![.\\d-])\\)`,
-  "g",
-);
-// AGENTS.md live public line — not the four-part example (`1.0.0.0`).
-const AGENTS_CURRENT_PUBLIC_LINE_PATTERN = new RegExp(
-  `current public line\\s*\\*\\*FRIDAY\\s+(${VERSION_NUM})\\*\\*`,
-  "g",
-);
-const AGENTS_NEXT_PUBLIC_REVISION_PATTERN = new RegExp(
-  `Next public revision is\\s*\\*\\*(${VERSION_NUM})\\*\\*`,
   "g",
 );
 const VERSIONING_PUBLIC_ROW_PATTERN = new RegExp(
@@ -2811,7 +2795,6 @@ const DECLARATION_PATTERNS = [
  */
 function declarationPatternsFor(rel) {
   if (rel === "FRIDAY_STATE.md") return [CURRENTLY_VERSION_PATTERN];
-  if (rel === "AGENTS.md") return [AGENTS_CURRENT_PUBLIC_LINE_PATTERN];
   if (rel === "VERSIONING.md") return [...DECLARATION_PATTERNS, VERSIONING_PUBLIC_ROW_PATTERN];
   return DECLARATION_PATTERNS;
 }
@@ -2841,27 +2824,6 @@ function versionDrift({ root = ROOT, version } = {}) {
         }
       }
     });
-    if (rel === "AGENTS.md") {
-      const nextExpected = nextPublicRevision(expected);
-      if (nextExpected) {
-        text.split("\n").forEach((line, i) => {
-          if (isPublishedEvidenceLine(line)) return;
-          AGENTS_NEXT_PUBLIC_REVISION_PATTERN.lastIndex = 0;
-          let match;
-          while ((match = AGENTS_NEXT_PUBLIC_REVISION_PATTERN.exec(line))) {
-            if (match[1] !== nextExpected) {
-              stale.push({
-                file: rel,
-                line: i + 1,
-                found: match[1],
-                expected: nextExpected,
-                text: line.trim(),
-              });
-            }
-          }
-        });
-      }
-    }
     if (rel === "FRIDAY_STATE.md") {
       for (const drift of stateSnapshotDrift(text, expected))
         stale.push({ file: rel, line: 0, ...drift });
@@ -2975,21 +2937,6 @@ function stateSnapshotDrift(text, version) {
   return found;
 }
 
-function rewriteNextPublicRevision(text, shippingVersion) {
-  const next = nextPublicRevision(shippingVersion);
-  if (!next) return String(text || "");
-  return String(text || "")
-    .split("\n")
-    .map((line) => {
-      if (isPublishedEvidenceLine(line)) return line;
-      return line.replace(
-        new RegExp(AGENTS_NEXT_PUBLIC_REVISION_PATTERN.source, "g"),
-        (match, found) => (found === next ? match : match.replace(found, next)),
-      );
-    })
-    .join("\n");
-}
-
 function syncDocs(previous, clean, { root = ROOT } = {}) {
   const touched = [];
   const from = String(previous || "").replace(/^v/i, "");
@@ -3015,9 +2962,7 @@ function syncDocs(previous, clean, { root = ROOT } = {}) {
     let after = before;
     // FRIDAY_STATE.md keeps historical work-log and lock-in numbers; only the
     // live "(currently version X)" sentence is rewritten (via patternsFor).
-    // AGENTS.md keeps the four-part example (`1.0.0.0`) and only rewrites the
-    // live public line plus the next-revision sentence.
-    if (rel !== "FRIDAY_STATE.md" && rel !== "AGENTS.md") {
+    if (rel !== "FRIDAY_STATE.md") {
       after = after
         .split("\n")
         .map((line) => {
@@ -3031,7 +2976,6 @@ function syncDocs(previous, clean, { root = ROOT } = {}) {
     }
     after = rewriteDeclarations(after, clean, rel);
     after = rewriteNpmEncodingClaims(after, npmVersionFor(clean));
-    if (rel === "AGENTS.md") after = rewriteNextPublicRevision(after, clean);
     if (rel === "FRIDAY_STATE.md") after = rewriteStateSnapshot(after, clean);
     if (after !== before) {
       fs.writeFileSync(file, after);

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { linkerGuardPath } from "./helpers/linker-guard";
+import { barePath } from "./helpers/linker-guard";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -79,7 +79,7 @@ const run = (args: string[], env: Record<string, string> = {}) =>
     timeout: 170000,
     env: {
       ...process.env,
-      PATH: `${linkerGuardPath()}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      PATH: barePath(),
       FRIDAY_OFFLINE: "1",
       FRIDAY_WORKSPACE_ROOT: home,
       CI: "",

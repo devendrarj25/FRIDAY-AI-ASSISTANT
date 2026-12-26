@@ -1,10 +1,10 @@
 /**
  * FRIDAY · Settings -> Updates -> Repair and remove.
  *
- * The in-app way to the real uninstaller. FRIDAY asks once in a native dialog, closes, and the uninstaller runs
+ * The in-app way to the real uninstaller. FRIDAY asks in a native dialog, closes, and the uninstaller runs
  * (electron/app-uninstall.cjs). Keep my data leaves the data folder, installations and downloads where they are, so a
- * reinstall continues from them; Erase all data removes the whole folder when FRIDAY made it. To repair or reinstall,
- * install the full installer again from the list above: it keeps your data. The portable build has no uninstaller.
+ * reinstall continues from them; Erase all data removes the folder when FRIDAY made it, and asks about files she did not make. To repair or reinstall,
+ * install the full installer again from Download and install: it keeps your data. The portable build has no uninstaller.
  */
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -67,7 +67,7 @@ export function RepairAndRemove() {
     <HudPanel
       title="Repair and remove"
       icon={Trash2}
-      hint="Uninstall from inside FRIDAY. To repair or reinstall, install the full installer again from the list above: your data stays."
+      hint="Uninstall from inside FRIDAY. To repair or reinstall, install the full installer again from Download and install: your data stays."
       actions={
         <StatusPill
           label={
@@ -127,10 +127,11 @@ export function RepairAndRemove() {
             <p className="text-muted-foreground">
               {(info.wholeFolder ?? info.owned)
                 ? info.source
-                  ? "Erase all data removes FRIDAY's own data from this folder and keeps your source code."
-                  : "Erase all data removes the whole folder, with everything in it."
+                  ? "Erase all data removes everything of FRIDAY's from this folder. It is also her source folder: she asks whether the source code goes too."
+                  : "Erase all data removes everything of FRIDAY's and the folder itself."
                 : "FRIDAY did not make this folder, so erase removes only her own data folders and keeps your other files."}{" "}
-              FRIDAY asks once before anything happens.
+              Files FRIDAY did not make are named and go only after a yes of their own. FRIDAY asks
+              before anything happens.
             </p>
           </>
         ) : null}

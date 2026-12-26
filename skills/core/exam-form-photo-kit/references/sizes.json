@@ -1,0 +1,50 @@
+{
+  "about": "Photo and signature sizes that exam and government forms asked for lately. The notice of the exam decides: sizes change from year to year.",
+  "checkedAt": "2026-12-26",
+  "exams": [
+    {
+      "id": "ssc",
+      "name": "SSC (GD, CGL, CHSL)",
+      "say": "\\bssc\\b|एसएससी",
+      "photo": { "minKB": 20, "maxKB": 50, "width": 200, "height": 230 },
+      "signature": { "minKB": 10, "maxKB": 20, "width": 140, "height": 60 },
+      "note": "Many SSC forms take the photo live with the camera.",
+      "source": "https://www.adda247.com/exams/ssc/ssc-gd-photo-and-signature-size"
+    },
+    {
+      "id": "ibps",
+      "name": "IBPS and SBI",
+      "say": "ibps|\\bsbi (?:po|clerk)|bank (?:po|clerk|exam)|बैंक",
+      "photo": { "minKB": 20, "maxKB": 50, "width": 200, "height": 230 },
+      "signature": { "minKB": 10, "maxKB": 20, "width": 140, "height": 60 },
+      "extra": "Thumb impression 20 to 50 KB, 240 x 240 pixels; hand-written declaration 50 to 100 KB, 800 x 400 pixels.",
+      "source": "https://ajays.is-a.dev/exam-guidelines.html"
+    },
+    {
+      "id": "upsc",
+      "name": "UPSC",
+      "say": "upsc|\\bias\\b|\\bnda\\b|\\bcds\\b|यूपीएससी",
+      "photo": { "minKB": 20, "maxKB": 200, "width": 550, "height": 550 },
+      "signature": { "minKB": 20, "maxKB": 100, "width": 350, "height": 350 },
+      "note": "Photo at most ten days old, with name and day on it when the notice asks; the face fills three quarters.",
+      "source": "https://vajiramandravi.com/upsc-exam/upsc-photo-and-signature-guidelines/"
+    },
+    {
+      "id": "neet",
+      "name": "NEET and JEE",
+      "say": "neet|\\bjee\\b|\\bnta\\b|नीट",
+      "photo": { "minKB": 10, "maxKB": 200, "width": 413, "height": 531 },
+      "signature": { "minKB": 4, "maxKB": 30, "width": 413, "height": 118 },
+      "note": "White background, ears visible, name and day below the photo when asked.",
+      "source": "https://www.pw.live/neet/exams/neet-2026-photo-and-signature-guideline"
+    },
+    {
+      "id": "licence",
+      "name": "Driving licence (Parivahan)",
+      "say": "li[cs]en[cs]e|parivahan|\\brto\\b",
+      "photo": { "minKB": 10, "maxKB": 20, "width": 420, "height": 525 },
+      "signature": { "minKB": 10, "maxKB": 20, "width": 256, "height": 64 },
+      "source": "https://parivahan.gov.in"
+    }
+  ]
+}

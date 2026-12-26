@@ -21,7 +21,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const paths = require("./friday-paths.cjs");
-const { NEVER_DELETED } = require("./friday-contract.cjs");
+const contract = require("./friday-contract.cjs");
 
 /**
  * Canonical home of each resource kind, with the historical folders a previous
@@ -54,12 +54,15 @@ const TEMPORARY_AREAS = [
   { rel: "logs/installer", maxAgeMs: 30 * 24 * 60 * 60 * 1000 },
 ];
 
-/** Files a source checkout tracks inside the temporary areas; the janitor never removes them there. */
-const TRACKED_PLACEHOLDERS = new Set([".gitkeep", ".gitignore"]);
+/** Folders of the contract that always exist: their old contents go, they stay. */
+const KEPT_FOLDERS = new Set(contract.requiredFolders().map((rel) => rel.toLowerCase()));
+
+/** Placeholders of an older layout inside the temporary areas; they are never swept. */
+const PLACEHOLDERS = new Set([".gitkeep", ".gitignore"]);
 
 /** Never removable, whatever a caller asks for: everything an update keeps, except the folders whose temporary parts the janitor empties. */
 const JANITOR_TOPS = new Set(TEMPORARY_AREAS.map((area) => area.rel.split("/")[0]));
-const PROTECTED_AREAS = NEVER_DELETED.filter((name) => !JANITOR_TOPS.has(name));
+const PROTECTED_AREAS = contract.NEVER_DELETED.filter((name) => !JANITOR_TOPS.has(name));
 
 const resolveIn = (root, rel) => path.join(root, ...String(rel).split("/"));
 
@@ -269,45 +272,26 @@ function cleanTemporary(root, { now = Date.now() } = {}) {
     }
   };
 
-  // In FRIDAY's own source checkout temporary/<name>/.gitkeep are tracked placeholders: they and the folders that
-  // hold them stay, and only the untracked leftovers inside are swept (a folder left empty goes with them).
-  const checkout = paths.isFridayCheckout(root);
-  const sweepPlaceholders = (folder, maxAgeMs) => {
+  // A folder of the contract (temporary/downloads, updates/pending) is always there: what is old in it goes, it stays.
+  const sweep = (folder, rel, maxAgeMs) => {
     for (const entry of listSafe(folder)) {
       const full = path.join(folder, entry.name);
-      if (TRACKED_PLACEHOLDERS.has(entry.name)) continue;
-      if (entry.isDirectory()) {
-        sweepPlaceholders(full, maxAgeMs);
-        const stat = statSafe(full);
-        if (stat && now - stat.mtimeMs >= maxAgeMs && listSafe(full).length === 0) remove(full);
+      const inner = `${rel}/${entry.name}`;
+      if (PLACEHOLDERS.has(entry.name)) continue;
+      const kept = () => listSafe(full).some((one) => PLACEHOLDERS.has(one.name));
+      if (entry.isDirectory() && (KEPT_FOLDERS.has(inner.toLowerCase()) || kept())) {
+        sweep(full, inner, maxAgeMs);
         continue;
       }
       const stat = statSafe(full);
       if (stat && now - stat.mtimeMs >= maxAgeMs) remove(full);
     }
   };
+  for (const area of TEMPORARY_AREAS) sweep(resolveIn(root, area.rel), area.rel, area.maxAgeMs);
 
-  for (const area of TEMPORARY_AREAS) {
-    const base = resolveIn(root, area.rel);
-    if (!statSafe(base)?.isDirectory()) continue;
-    if (checkout) {
-      sweepPlaceholders(base, area.maxAgeMs);
-      continue;
-    }
-    for (const entry of listSafe(base)) {
-      const full = path.join(base, entry.name);
-      if (entry.name === ".gitkeep") continue;
-      const stat = statSafe(full);
-      if (!stat) continue;
-      if (now - stat.mtimeMs < area.maxAgeMs) continue;
-      remove(full);
-    }
-  }
-
-  // Half-written atomic writes and aborted downloads at any depth of the
-  // root's own descriptor level.
+  // Half-written copies of FRIDAY's own files at the top of the root. A name the contract does not know ("film.part") is his.
   for (const entry of listSafe(root)) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || contract.classOf(entry.name).kind === "unknown") continue;
     if (/\.(tmp|part|partial|download)$/i.test(entry.name)) remove(path.join(root, entry.name));
   }
 

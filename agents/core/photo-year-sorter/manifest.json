@@ -1,0 +1,26 @@
+{
+  "name": "Photo year sorter",
+  "version": "1.0.0",
+  "summary": "Puts loose photos into one folder per year, with undo",
+  "description": "Sorts the loose photos of Pictures (or a folder you name) into a folder per year, from the day in the name or else from the file. Undo puts everything back.",
+  "category": "home",
+  "tags": ["photos", "year"],
+  "entry": "index.cjs",
+  "inputs": ["folder", "dryRun"],
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY wants to move {count} photo(s) of {folder} into folders by year. Nothing is written over, and you can undo it.",
+  "phrases": [
+    "put my photos into folders by year",
+    "photos ko saal ke hisab se folder me lagao",
+    "फोटो को साल के हिसाब से फोल्डर में लगाओ",
+    "sort my pictures by the year they were taken",
+    "make a folder for each year of my photos",
+    "tasveeron ko saal ke folder me baanto",
+    "har saal ki photos ka alag folder banao",
+    "तस्वीरों को साल के फोल्डर में बांटो",
+    "हर साल की फोटो का अलग फोल्डर बनाओ"
+  ],
+  "aliases": ["agents/core/pictures-year-folder-planner"]
+}

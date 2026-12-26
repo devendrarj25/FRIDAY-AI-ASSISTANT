@@ -1,7 +1,7 @@
 /**
  * CUDA 13 in the Install Manager, the fit wording, the setup plan and the prefetch message (decisions D-8 and D-9).
- * The driver picks the GPU stack through gpuStackFor (electron/engine-install.cjs): CUDA 13 libraries with ONNX Runtime
- * 1.32.0 from driver 580, the CUDA 12.9 set with the CUDA 12 ONNX Runtime feed build for 576 to 579, DirectML below. Pure data and
+ * The driver picks the GPU stack through gpuStackFor (electron/engine-install.cjs): the CUDA 12.9 set with the CUDA 12
+ * ONNX Runtime feed build from driver 576 (one CUDA family per environment, the ear's), DirectML below. Pure data and
  * logic on fake facts; no GPU, no network. The real DLLs and a real GPU session are unverified on Windows.
  */
 import { describe, expect, it, afterAll } from "vitest";
@@ -224,24 +224,24 @@ describe("the setup plan picks the GPU stack by driver tier", () => {
     ...extra,
   });
 
-  it("driver 580 or newer: the speech pair, the CUDA 13 libraries and the CUDA 13 ONNX Runtime", () => {
+  it("driver 580 or newer: the speech pair, the CUDA 12 extras and the CUDA 12 ONNX Runtime (one family per environment)", () => {
     const p = plan.buildSetupPlan(pc("581.15", "13.0"), deps());
-    expect(p.packages.gpuStack).toMatchObject({ tier: "cuda13" });
+    expect(p.packages.gpuStack).toMatchObject({ tier: "cuda12" });
     expect(p.packages.ortLibs).toMatchObject({
-      id: "cuda13-libs",
+      id: "cuda12-ort-libs",
       action: "install",
-      bytes: bundleBytes("cuda13-libs"),
+      bytes: bundleBytes("cuda12-ort-libs"),
     });
     expect(p.packages.ort).toMatchObject({ variant: "gpu", installNow: "gpu" });
-    expect(p.packages.ort.bytes).toBe(bundleBytes("ort-gpu"));
+    expect(p.packages.ort.bytes).toBe(bundleBytes("ort-gpu-cu12"));
     expect(p.packages.cudaLibs.action).toBe("install");
-    expect(p.packages.ortLibs.reason).toMatch(/CUDA 13/);
+    expect(p.packages.ortLibs.reason).toMatch(/CUDA 12/);
     // the planned download counts the new libraries too
     const without = plan.buildSetupPlan(
       pc("581.15", "13.0", { network: { online: true } }),
       deps(),
     );
-    expect(without.downloadBytes).toBeGreaterThanOrEqual(bundleBytes("cuda13-libs"));
+    expect(without.downloadBytes).toBeGreaterThanOrEqual(bundleBytes("cuda12-ort-libs"));
   });
 
   it("driver 576 to 579: the CUDA 12 extras and the pinned CUDA 12 ONNX Runtime", () => {
@@ -280,21 +280,31 @@ describe("the setup plan picks the GPU stack by driver tier", () => {
     expect(p.packages.ortLibs.action).toBe("skip");
   });
 
-  it("the required set the Doctor reads names the CUDA 13 libraries by their row id", () => {
+  it("files another CUDA family wrote over are not 'found on this PC': the speech pair is installed again", () => {
+    const facts = pc("581.15", "13.0", {
+      cuda: { driverCuda: "13.0", cublas12: true, cudnn9: true, runtimeFilesFound: true },
+    });
+    expect(plan.buildSetupPlan(facts, deps()).packages.cudaLibs.action).toBe("present");
+    const p = plan.buildSetupPlan(facts, deps({ installed: { cudaPairFault: "two-families" } }));
+    expect(p.packages.cudaLibs.action).toBe("install");
+  });
+
+  it("the required set the Doctor reads names the ONNX Runtime libraries by their row id", () => {
     const json = plan.toJSON(plan.buildSetupPlan(pc("581.15", "13.0"), deps()));
     const ids = (json.required || []).map((r: { id: string }) => r.id);
-    expect(ids).toContain("cuda13-libs");
+    expect(ids).toContain("cuda12-ort-libs");
+    expect(ids).not.toContain("cuda13-libs");
     expect(ids).toContain("cuda-libs");
   });
 
-  it("a deferred install (metered line) waits for the CUDA 13 libraries too", () => {
+  it("a deferred install (metered line) waits for the ONNX Runtime libraries too", () => {
     const p = plan.buildSetupPlan(
       pc("581.15", "13.0", { network: { online: true, metered: true } }),
       deps(),
     );
     expect(p.packages.ortLibs.action).toBe("defer");
     expect(p.packages.ort.installNow).toBe("cpu");
-    expect(p.deferredBytes).toBeGreaterThanOrEqual(bundleBytes("cuda13-libs"));
+    expect(p.deferredBytes).toBeGreaterThanOrEqual(bundleBytes("cuda12-ort-libs"));
   });
 });
 

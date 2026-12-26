@@ -7,8 +7,12 @@
  *  - text only: no audio is kept. What was heard is written as lines on this PC, and the owner can delete a note or
  *    all notes at any time. Notes older than the retention setting are removed;
  *  - the store is bounded (notes, lines per note, characters per line), so a long meeting cannot fill the disk;
+ *  - the notes live in the FRIDAY folder (state/friday.voice.notes.v1.json) with the browser copy beside them; a
+ *    deleted note leaves both, and the folder's own safety copy;
  *  - who said a line is not recorded: there is no speaker separation, and the notes say so.
  */
+
+import { keepOnDisk, mirroredStorage, scrubState } from "./persist";
 
 export type NoteKind = "note" | "meeting";
 
@@ -108,6 +112,35 @@ export function minutesPrompt(note: VoiceNote): string {
   );
 }
 
+/** The notes of a stored body, each brought into shape; anything else in it is left out. */
+function notesFrom(stored: unknown): VoiceNote[] {
+  if (!Array.isArray(stored)) return [];
+  return stored
+    .filter(
+      (n): n is VoiceNote =>
+        Boolean(n) && typeof n === "object" && typeof (n as VoiceNote).id === "string",
+    )
+    .map((n) => ({
+      id: n.id,
+      kind: n.kind === "meeting" ? "meeting" : "note",
+      title: String(n.title ?? "").slice(0, 120),
+      startedAt: Number(n.startedAt) || 0,
+      // a note that was running when the app closed is closed, never silently resumed
+      endedAt: typeof n.endedAt === "number" ? n.endedAt : Number(n.startedAt) || 0,
+      lines: Array.isArray(n.lines) ? n.lines.map(String).slice(0, MAX_LINES) : [],
+      summary: String(n.summary ?? "").slice(0, 4000),
+    }));
+}
+
+/** Two sets of notes as one: every note once (`mine` where both have it), the newest `MAX_NOTES`. */
+export function joinNotes(mine: VoiceNote[], other: VoiceNote[]): VoiceNote[] {
+  const own = Array.isArray(mine) ? mine : [];
+  const known = new Set(own.map((n) => n?.id));
+  return [...own, ...notesFrom(other).filter((n) => !known.has(n.id))]
+    .sort((a, b) => (a?.startedAt ?? 0) - (b?.startedAt ?? 0))
+    .slice(-MAX_NOTES);
+}
+
 export class VoiceNotesStore {
   private notes: VoiceNote[] = [];
   private activeId: string | null = null;
@@ -117,6 +150,8 @@ export class VoiceNotesStore {
   constructor(
     private readonly storage: StorageLike | null,
     private readonly now: () => number = Date.now,
+    /** The owner's notes, also kept in the FRIDAY folder (a store of a test is not). */
+    private readonly kept = false,
   ) {
     this.load();
   }
@@ -125,27 +160,25 @@ export class VoiceNotesStore {
     try {
       const raw = this.storage?.getItem(NOTES_KEY);
       const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-      if (Array.isArray(parsed)) {
-        this.notes = parsed
-          .filter(
-            (n): n is VoiceNote =>
-              Boolean(n) && typeof n === "object" && typeof (n as VoiceNote).id === "string",
-          )
-          .map((n) => ({
-            id: n.id,
-            kind: n.kind === "meeting" ? "meeting" : "note",
-            title: String(n.title ?? "").slice(0, 120),
-            startedAt: Number(n.startedAt) || 0,
-            // a note that was running when the app closed is closed, never silently resumed
-            endedAt: typeof n.endedAt === "number" ? n.endedAt : Number(n.startedAt) || 0,
-            lines: Array.isArray(n.lines) ? n.lines.map(String).slice(0, MAX_LINES) : [],
-            summary: String(n.summary ?? "").slice(0, 4000),
-          }));
-      }
+      this.notes = notesFrom(parsed);
     } catch {
       this.notes = [];
     }
     this.refresh();
+  }
+
+  /** Takes over what the FRIDAY folder holds. A note that is running now goes on. */
+  adopt(stored: unknown) {
+    const running = this.notes.find((n) => n.id === this.activeId);
+    this.notes = notesFrom(stored).filter((n) => n.id !== running?.id);
+    if (running) this.notes.push(running);
+    this.refresh();
+    this.listeners.forEach((fn) => fn());
+  }
+
+  /** What is deleted leaves the folder's safety copies of the notes too. */
+  private forgetInCopies(ids: string[]) {
+    if (this.kept) void scrubState(NOTES_KEY, { ids, texts: [] });
   }
 
   private save() {
@@ -234,28 +267,31 @@ export class VoiceNotesStore {
     if (id === this.activeId) this.activeId = null;
     this.notes = this.notes.filter((n) => n.id !== id);
     this.changed();
+    this.forgetInCopies([id]);
   }
 
   clear() {
     this.activeId = null;
+    const ids = this.notes.map((n) => n.id);
     this.notes = [];
     this.changed();
+    this.forgetInCopies(ids);
   }
 
   /** Drop finished notes older than `days`; 0 keeps everything. Returns how many were removed. */
   purge(days: number): number {
     if (!(days > 0)) return 0;
     const cutoff = this.now() - days * DAY_MS;
-    const before = this.notes.length;
-    this.notes = this.notes.filter(
-      (n) => n.id === this.activeId || (n.endedAt ?? n.startedAt) >= cutoff,
+    const old = this.notes.filter(
+      (n) => n.id !== this.activeId && (n.endedAt ?? n.startedAt) < cutoff,
     );
-    const removed = before - this.notes.length;
-    if (removed) this.changed();
-    return removed;
+    if (!old.length) return 0;
+    this.notes = this.notes.filter((n) => !old.includes(n));
+    this.changed();
+    this.forgetInCopies(old.map((n) => n.id));
+    return old.length;
   }
 }
 
-export const voiceNotes = new VoiceNotesStore(
-  typeof localStorage === "undefined" ? null : localStorage,
-);
+export const voiceNotes = new VoiceNotesStore(mirroredStorage(), Date.now, true);
+keepOnDisk<VoiceNote[]>(NOTES_KEY, joinNotes, (stored) => voiceNotes.adopt(stored));

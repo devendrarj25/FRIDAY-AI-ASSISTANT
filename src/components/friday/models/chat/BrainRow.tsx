@@ -69,7 +69,7 @@ export function BrainRow({ selection, chat }: { selection: ChatSelection; chat: 
             <div className="space-y-1.5">
               <p className="text-sm text-foreground">No chat model is ready yet.</p>
               <p className="text-meta text-muted-foreground">
-                {resolution?.problems[0] ?? "Get a model on this PC or connect a cloud provider."}
+                Get a model on this PC or connect a cloud provider.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button

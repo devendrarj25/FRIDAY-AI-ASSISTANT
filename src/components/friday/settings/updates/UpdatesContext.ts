@@ -1,7 +1,8 @@
 import { createContext, useContext } from "react";
+import type { SettingsTab } from "@/lib/friday/settings-sections";
 import type { UpdatesController } from "./useUpdatesController";
 
-export type UpdatesTab = "overview" | "check" | "install" | "root" | "repository" | "history";
+export type UpdatesTab = SettingsTab<"updates">;
 
 export type UpdatesView = UpdatesController & { goTab: (tab: UpdatesTab) => void };
 

@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 // An LF-only shell script (kept as a built string: a literal first line of this shape is a shebang stub to the Windows hazard scan).
 const LF_SCRIPT = ["#!", "/bin/sh\necho hi\n"].join("");
 const require_ = createRequire(import.meta.url);
+const { printOf } = require_(path.resolve(process.cwd(), "scripts/retired-files.cjs"));
 const upd = require_(path.resolve(process.cwd(), "scripts/update-root.cjs"));
 const arc = require_(path.resolve(process.cwd(), "scripts/update-root-archive.cjs"));
 const REPO = "devendrarj25/FRIDAY-AI-ASSISTANT";
@@ -844,11 +845,12 @@ describe("what an archive update leaves, saves and moves", () => {
     expect(read(root, "src/old.txt")).toBe("edited old\n");
   });
 
-  it("without a baseline: a source file the archive does not carry is moved to removed/, never deleted, and a file of yours that shares a name with the archive stays", async () => {
+  it("without a baseline: a file FRIDAY shipped once and does not ship now is moved to removed/, never deleted; one nobody knows and a file of yours that shares a name with the archive stay", async () => {
     const root = newRoot();
     seedOwned(root);
     const owned = snapshotOwned(root);
     write(root, "src/legacy.txt", "legacy\n");
+    write(root, "src/yours.txt", "a file nobody knows\n");
     write(root, "src/app.txt", "old app\n");
     write(root, "src/notes.log", "ignored by the archive\n");
     write(root, "node_modules/x/index.js", "dep");
@@ -864,6 +866,10 @@ describe("what an archive update leaves, saves and moves", () => {
         "models/README.md": "archive models readme",
         "installer/installers/a.txt": "archive",
         "data/readme.txt": "archive data",
+        // The list of files that went comes with the archive (scripts/retired-files.cjs).
+        "scripts/retired-files.json": JSON.stringify({
+          folders: { "src/": { "legacy.txt": `~${printOf(Buffer.from("legacy\n"))}` } },
+        }),
       }),
     );
     const r = await run(root, { source: undefined, zip: file });
@@ -875,7 +881,9 @@ describe("what an archive update leaves, saves and moves", () => {
       .pop() as string;
     expect(exists(root, "src/legacy.txt")).toBe(false);
     expect(sha(path.join(root, "backup", snap, "removed", "src", "legacy.txt"))).toBe(legacySha);
-    expect(flat(r.text)).toMatch(/not in main: 1 file moved to backup\/update-[^ ]+\/removed/);
+    expect(flat(r.text)).toMatch(/gone upstream +1 moved to backup\/update-[^ ]+\/removed/);
+    expect(read(root, "src/yours.txt")).toBe("a file nobody knows\n");
+    expect(flat(r.text)).toMatch(/1 file FRIDAY does not know stays where it is: src\/yours\.txt/);
     // Ignored, installed, hidden, unknown-folder and owner files stay byte for byte.
     expect(read(root, "src/notes.log")).toBe("ignored by the archive\n");
     expect(read(root, "node_modules/x/index.js")).toBe("dep");
@@ -887,7 +895,8 @@ describe("what an archive update leaves, saves and moves", () => {
     expect(read(root, "data/readme.txt")).toBe("mine too");
     expect(r.text).toMatch(/No earlier archive is recorded/);
     expect(r.text).not.toMatch(/nothing is removed, and the next run will be exact/);
-    expect(r.text).toMatch(/kept yours/);
+    // The three files of the archive that would lie in a place of his are counted, and none is written.
+    expect(flat(r.text)).toMatch(/3 protected/);
     // The first run's snapshot is marked so pruning keeps it, and its replaced files are named.
     expect(JSON.parse(read(root, `backup/${snap}/manifest.json`)).firstRun).toBe(true);
     expect(flat(r.text)).toMatch(
@@ -909,12 +918,18 @@ describe("what an archive update leaves, saves and moves", () => {
     write(root, "src/legacy.txt", "legacy\n");
     const r = await run(root, {
       source: undefined,
-      zip: stage(zipOf("1.0.0", SHA1)),
+      zip: stage(
+        zipOf("1.0.0", SHA1, {
+          "scripts/retired-files.json": JSON.stringify({
+            folders: { "src/": { "legacy.txt": `~${printOf(Buffer.from("legacy\n"))}` } },
+          }),
+        }),
+      ),
       keepExtra: true,
     });
     expect(r.code, r.text).toBe(0);
     expect(read(root, "src/legacy.txt")).toBe("legacy\n");
-    expect(r.text).not.toMatch(/not in main/);
+    expect(r.text).not.toMatch(/gone upstream/);
   });
 
   it("a half-applied earlier update is put back from its backup before the compare", async () => {
@@ -1917,7 +1932,9 @@ describe("update:root archive route: owner folders get nothing, packages and not
       "models/local",
       "models/downloaded",
     ].map((dir) => `${dir}/hostile-new.gguf`);
-    names.push("models/hostile-new.bin", "system/update-record.json", "inventory.json");
+    // Nothing of FRIDAY's lies in models/ any more, so a source file is refused there like a weight.
+    names.push("models/hostile-new.bin", "models/index.ts", "models/local/index.ts");
+    names.push("system/update-record.json", "inventory.json");
     return names;
   };
 
@@ -1958,13 +1975,7 @@ describe("update:root archive route: owner folders get nothing, packages and not
       expect(sourceUpdate.isProtectedLocal(name), name).toBe(true);
       expect(arc.isOwnerPath(name), name).toBe(true);
     }
-    for (const source of [
-      "models/index.ts",
-      "models/local/index.ts",
-      "src/app.txt",
-      "installer/build/icon.ico",
-      "config/kernel.yaml",
-    ]) {
+    for (const source of ["src/app.txt", "installer/build/installer.nsh", "config/kernel.yaml"]) {
       expect(contract.isNeverPlaced(source), source).toBe(false);
     }
   });

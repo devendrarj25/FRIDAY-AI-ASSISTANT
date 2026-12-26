@@ -140,7 +140,7 @@ describe("the plan rows tell the truth about the wheels", () => {
 
   it("an unavailable wheel is 'not available for this PC', never 'install', and the ONNX GPU build is not promised", () => {
     const pk = build((id) =>
-      id === "ort-gpu" || id === "cuda13-libs"
+      id === "ort-gpu-cu12" || id === "cuda12-ort-libs"
         ? { state: "unavailable", reason: "no wheel for cp314", bytes: 0 }
         : { state: "resolved", bytes: 1_000_000 },
     );

@@ -42,7 +42,7 @@ function git(args, cwd, env = {}) {
     child.stdout?.on("data", (d) => (out += d.toString()));
     child.stderr?.on("data", (d) => (out += d.toString()));
     child.on("error", (error) => resolve({ ok: false, code: -1, out: String(error.message) }));
-    child.on("close", (code) => resolve({ ok: code === 0, code, out: out.trim() }));
+    child.on("close", (code) => resolve({ ok: code === 0, code, out: out.trim(), raw: out }));
   });
 }
 
@@ -55,14 +55,10 @@ async function sourceStatus(root, sourceDir) {
     return { ok: true, repo: false, message: "This FRIDAY copy has no git source checkout." };
   }
   const cfg = sync.readConfig(root);
-  const status = await git(["status", "--porcelain"], dir);
+  const status = await git(["-c", "core.quotePath=false", "status", "--porcelain"], dir);
   const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], dir);
   const ahead = await git(["rev-list", "--count", "@{u}..HEAD"], dir);
-  const changes = (status.out || "")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => ({ state: l.slice(0, 2).trim(), path: l.slice(3) }));
+  const changes = status.ok ? require("./dev-workflow.cjs").changedFiles(status.raw) : [];
   return {
     ok: true,
     repo: true,

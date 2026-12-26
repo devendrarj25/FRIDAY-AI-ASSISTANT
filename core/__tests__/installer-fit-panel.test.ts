@@ -4,6 +4,7 @@
  * rate-limited), the three groups with the not-supported one folded but one click away, the buttons each row may have, and
  * the wiring (one store, the shared poller only while a refresh runs, no timer of its own, no dead button).
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
@@ -376,9 +377,7 @@ describe("wiring", () => {
   const hook = read("src/lib/friday/use-installer-catalog.ts");
 
   it("mounts once on the Install Manager and once on the Models page, and the voice packs read the same store", () => {
-    expect(read("src/routes/install-manager.tsx")).toContain(
-      '<InstallerFitPanel scope="installManager" />',
-    );
+    expect(installPageSource()).toContain('<InstallerFitPanel scope="installManager" />');
     expect(modelsSource()).toContain('<InstallerFitPanel scope="models" />');
     const voice = read("src/components/friday/VoicePacksCard.tsx");
     expect(voice).toContain("useInstallerCatalog().catalog");
@@ -446,12 +445,25 @@ describe("the Install Manager's own look of the panel", () => {
   );
 
   it("shows no model runner among the Doctor rows (the Models page owns them)", () => {
+    // Every check needs attention here, so a runner's row could only be missing because Models owns it.
+    const asking = {
+      ...catalog,
+      doctor: catalog.doctor.map((row) => ({ ...row, status: "warn" as const })),
+    };
     const doctor =
-      /<section data-fit-doctor[\s\S]*?<\/section>/.exec(html(ready(catalog)))?.[0] ?? "";
+      /<section data-fit-doctor[\s\S]*?<\/section>/.exec(html(ready(asking)))?.[0] ?? "";
     expect(doctor).toContain('data-doctor-row="cuda-libs"');
     expect(doctor).toContain("FFmpeg (LGPL, portable)");
     for (const id of ["engine:llama.cpp", "friday-core", "engine:friday-runtime-llm"])
       expect(doctor).not.toContain(`data-doctor-row="${id}"`);
+  });
+
+  it("shows only the checks that need the owner: the whole list is on Setup & Doctor", () => {
+    const calm = {
+      ...catalog,
+      doctor: catalog.doctor.map((row) => ({ ...row, status: "skip" as const, repair: null })),
+    };
+    expect(html(ready(calm))).not.toContain("data-fit-doctor");
   });
 
   it("names a row's source once, with the road it came by, on the Install Manager only", () => {

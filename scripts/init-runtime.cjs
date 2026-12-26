@@ -48,13 +48,16 @@ if (picked.note) {
   }
 }
 
+// Every folder of the FRIDAY folder and FRIDAY-FOLDERS.txt, by the same list the EXE uses at its start (`ensureStructure`):
+// before Python is looked for, so the whole tree is there also when a later step of setup could not finish.
+paths.setRoot(workspace);
+const structure = paths.ensureStructure(workspace);
+for (const row of structure.failed)
+  console.log(`[FRIDAY] NOTICE the folder ${row.path} could not be made: ${row.error}`);
 if (!fs.existsSync(python)) {
   console.error(`[FRIDAY] isolated Python is missing: ${python}`);
   process.exit(1);
 }
-// Same contract the EXE uses at boot (`ensureStructure`) — not a second folder list.
-paths.setRoot(workspace);
-paths.ensureStructure(workspace);
 fs.mkdirSync(dataRoot, { recursive: true });
 // The folder describes itself (root.json, permissions.json, CHANGELOG.md): written only when absent.
 try {
@@ -63,18 +66,6 @@ try {
 } catch (error) {
   console.log(`[FRIDAY] NOTICE root descriptors not written: ${error && error.message}`);
 }
-// In the source checkout the installer folder is a tracked source tree, so the structure leaves it alone; a CMD
-// build places its outputs in these git-ignored children, so they are made here, empty.
-if (fridayRoot.sameFolder(workspace, root)) {
-  for (const child of ["installers", "manifests", "logs"]) {
-    try {
-      fs.mkdirSync(path.join(workspace, "installer", child), { recursive: true });
-    } catch {
-      /* placed again by the build when it needs them */
-    }
-  }
-}
-
 const wake = require("../electron/wake-engine.cjs");
 const wakeModel = wake.installBundledModel();
 if (wakeModel) {

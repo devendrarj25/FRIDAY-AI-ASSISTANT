@@ -1,0 +1,273 @@
+{
+  "schema": 2,
+  "id": "study-daily",
+  "name": "Study daily",
+  "version": "2.0.0",
+  "summary": "Up to five cards that are due today: answer them, grade yourself, and see your weak topics.",
+  "description": "Up to five cards that are due today: answer them, grade yourself, and see your weak topics.",
+  "category": "study",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["daily study", "due cards", "revision"],
+  "phrases": [
+    "start my daily study round",
+    "ask me my due cards",
+    "what should i revise today",
+    "aaj ki padhai shuru karo",
+    "due cards pucho mujhse",
+    "aaj kya revise karna hai",
+    "आज की पढ़ाई शुरू करो",
+    "आज के कार्ड पूछो मुझसे",
+    "आज क्या रिवाइज़ करना है"
+  ],
+  "example": "5 cards of Biology, 4 good, 1 again.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "daily 7pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "due",
+      "label": "Cards due today",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "due_today",
+      "args": {
+        "limit": 5,
+        "answers": true
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Is nothing due?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.due.count}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "quiet",
+          "label": "Nothing is due",
+          "kind": "stop",
+          "message": "No card is due today.",
+          "silent": true,
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "grades",
+      "label": "Answer and grade yourself",
+      "kind": "ask",
+      "question": "{{steps.due.answer}}\n\nAnswer each card, then grade it.",
+      "fields": [
+        {
+          "name": "g1",
+          "label": "Card 1",
+          "type": "choice",
+          "options": ["again", "hard", "good", "easy"]
+        },
+        {
+          "name": "g2",
+          "label": "Card 2",
+          "type": "choice",
+          "options": ["again", "hard", "good", "easy"]
+        },
+        {
+          "name": "g3",
+          "label": "Card 3",
+          "type": "choice",
+          "options": ["again", "hard", "good", "easy"]
+        },
+        {
+          "name": "g4",
+          "label": "Card 4",
+          "type": "choice",
+          "options": ["again", "hard", "good", "easy"]
+        },
+        {
+          "name": "g5",
+          "label": "Card 5",
+          "type": "choice",
+          "options": ["again", "hard", "good", "easy"]
+        }
+      ],
+      "expiresMinutes": 240,
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "r1",
+      "label": "Keep the grade of card 1",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "review",
+      "args": {
+        "card": "{{steps.due.cards.0.id}}",
+        "grade": "{{steps.grades.g1}}"
+      },
+      "risk": "write",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.due.cards.0.id}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.grades.g1}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "undo": "Grade the card again.",
+      "onError": "stop"
+    },
+    {
+      "id": "r2",
+      "label": "Keep the grade of card 2",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "review",
+      "args": {
+        "card": "{{steps.due.cards.1.id}}",
+        "grade": "{{steps.grades.g2}}"
+      },
+      "risk": "write",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.due.cards.1.id}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.grades.g2}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "undo": "Grade the card again.",
+      "onError": "stop"
+    },
+    {
+      "id": "r3",
+      "label": "Keep the grade of card 3",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "review",
+      "args": {
+        "card": "{{steps.due.cards.2.id}}",
+        "grade": "{{steps.grades.g3}}"
+      },
+      "risk": "write",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.due.cards.2.id}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.grades.g3}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "undo": "Grade the card again.",
+      "onError": "stop"
+    },
+    {
+      "id": "r4",
+      "label": "Keep the grade of card 4",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "review",
+      "args": {
+        "card": "{{steps.due.cards.3.id}}",
+        "grade": "{{steps.grades.g4}}"
+      },
+      "risk": "write",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.due.cards.3.id}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.grades.g4}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "undo": "Grade the card again.",
+      "onError": "stop"
+    },
+    {
+      "id": "r5",
+      "label": "Keep the grade of card 5",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "review",
+      "args": {
+        "card": "{{steps.due.cards.4.id}}",
+        "grade": "{{steps.grades.g5}}"
+      },
+      "risk": "write",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.due.cards.4.id}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.grades.g5}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "undo": "Grade the card again.",
+      "onError": "stop"
+    },
+    {
+      "id": "progress",
+      "label": "Your progress",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "progress",
+      "args": {},
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Study round done",
+      "text": "{{steps.progress.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Study daily did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

@@ -1,0 +1,440 @@
+{
+  "schema": 2,
+  "name": "Security Guard",
+  "version": "1.0.0",
+  "summary": "Says in plain words whether a file, link, message or this PC looks safe, and on what evidence",
+  "description": "Checks a file you name by its real type, signature and origin, a link by its address, a message for tricks and secrets, a password for strength, or the whole PC: antivirus, found threats, firewall and flaws that are attacked now. It opens nothing and says what a check cannot prove.",
+  "category": "security",
+  "role": "Checks files, links, messages and this PC",
+  "goal": "The verdict on the file, link, message or PC names the evidence it stands on",
+  "instructions": "Say first: looks safe, be careful, or do not open. Then the evidence.\nA pattern check that finds nothing is no proof of safety; say so.\nNever open a link or a file, and never repeat a password or a one-time code.",
+  "tools": [
+    "tools/system/file-safety#inspect_file",
+    "tools/system/file-safety#verify_signature",
+    "tools/system/file-safety#protection_status",
+    "tools/system/file-safety#threat_history",
+    "tools/system/file-safety#scan_path",
+    "tools/system/system-monitor#security",
+    "tools/developer/security-advisories#exploited_list",
+    "tools/developer/security-advisories#cve",
+    "tools/network/network-doctor#tls",
+    "tools/productivity/skill-library#use"
+  ],
+  "skills": ["saf-link-check", "saf-content-scan", "saf-password-check"],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Security Guard shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "file",
+      "use": "tools/system/file-safety#inspect_file",
+      "title": "The file",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      },
+      "unless": ["http", "https", "password", "passwords", "पासवर्ड"]
+    },
+    {
+      "id": "scan",
+      "use": "tools/system/file-safety#scan_path",
+      "title": "Scan it with Defender",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["file"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      },
+      "when": ["scan", "virus", "antivirus", "स्कैन", "वायरस"]
+    },
+    {
+      "id": "link",
+      "use": "saf-link-check",
+      "title": "The link",
+      "when": ["link", "url", "website", "http", "https", "लिंक"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "message",
+      "use": "saf-content-scan",
+      "title": "Secrets in the message",
+      "args": { "part": "saf-secret-scan", "text": "{{prompt}}" },
+      "when": [
+        "message",
+        "sms",
+        "otp",
+        "kyc",
+        "phishing",
+        "scam",
+        "fraud",
+        "whatsapp message",
+        "मैसेज",
+        "संदेश",
+        "धोखा",
+        "leak",
+        "secret",
+        "secrets"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "tricks",
+      "use": "tools/productivity/skill-library#use",
+      "title": "Tricks in the message",
+      "args": {
+        "skill": "sec-phishing-flags",
+        "request": "{{prompt}}"
+      },
+      "when": [
+        "message",
+        "sms",
+        "otp",
+        "kyc",
+        "phishing",
+        "scam",
+        "fraud",
+        "whatsapp message",
+        "मैसेज",
+        "संदेश",
+        "धोखा",
+        "leak",
+        "secret",
+        "secrets"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      },
+      "optional": true
+    },
+    {
+      "id": "password",
+      "use": "saf-password-check",
+      "title": "The password",
+      "when": ["password", "passwords", "पासवर्ड"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "shield",
+      "use": "tools/system/file-safety#protection_status",
+      "title": "Antivirus",
+      "unless": [
+        "link",
+        "url",
+        "website",
+        "http",
+        "https",
+        "लिंक",
+        "message",
+        "sms",
+        "otp",
+        "kyc",
+        "phishing",
+        "scam",
+        "fraud",
+        "whatsapp message",
+        "मैसेज",
+        "संदेश",
+        "धोखा",
+        "leak",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "पासवर्ड"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      },
+      "optional": true
+    },
+    {
+      "id": "threats",
+      "use": "tools/system/file-safety#threat_history",
+      "title": "Threats found",
+      "args": {
+        "days": 30
+      },
+      "unless": [
+        "link",
+        "url",
+        "website",
+        "http",
+        "https",
+        "लिंक",
+        "message",
+        "sms",
+        "otp",
+        "kyc",
+        "phishing",
+        "scam",
+        "fraud",
+        "whatsapp message",
+        "मैसेज",
+        "संदेश",
+        "धोखा",
+        "leak",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "पासवर्ड"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      },
+      "optional": true
+    },
+    {
+      "id": "posture",
+      "use": "tools/system/system-monitor#security",
+      "title": "Windows protection",
+      "args": {
+        "kind": "posture"
+      },
+      "unless": [
+        "link",
+        "url",
+        "website",
+        "http",
+        "https",
+        "लिंक",
+        "message",
+        "sms",
+        "otp",
+        "kyc",
+        "phishing",
+        "scam",
+        "fraud",
+        "whatsapp message",
+        "मैसेज",
+        "संदेश",
+        "धोखा",
+        "leak",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "पासवर्ड"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "attacked",
+      "use": "tools/developer/security-advisories#exploited_list",
+      "title": "Flaws attacked now",
+      "args": {
+        "days": 14,
+        "limit": 5
+      },
+      "unless": [
+        "link",
+        "url",
+        "website",
+        "http",
+        "https",
+        "लिंक",
+        "message",
+        "sms",
+        "otp",
+        "kyc",
+        "phishing",
+        "scam",
+        "fraud",
+        "whatsapp message",
+        "मैसेज",
+        "संदेश",
+        "धोखा",
+        "leak",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "पासवर्ड"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      },
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "file",
+      "path": "level"
+    },
+    {
+      "type": "has",
+      "step": "link",
+      "path": "items"
+    },
+    {
+      "type": "has",
+      "step": "message",
+      "path": "answer"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "rules",
+  "memory": {
+    "namespace": "security-guard",
+    "keep": 20
+  },
+  "phrases": [
+    "check the security of my pc",
+    "give my pc a full security check",
+    "is this file safe to open {file}",
+    "pc ki security jaancho",
+    "mere pc ki poori suraksha jaanch karo",
+    "पीसी की सुरक्षा जांचो",
+    "मेरे पीसी की पूरी सुरक्षा जांच करो",
+    "ye file kholna safe hai kya {file}",
+    "यह फाइल खोलना सुरक्षित है क्या {file}"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/privacy-guard", "agents/system/security-desk"],
+  "replaces": ["agents/system/privacy-guard", "agents/system/security-desk"],
+  "evals": [
+    {
+      "name": "a file",
+      "prompt": "is this file safe to open C:\\Users\\me\\Downloads\\setup.exe",
+      "answers": {
+        "tools/system/file-safety#inspect_file": {
+          "value": {
+            "level": "careful",
+            "summary": "Not signed; open it only if you expected it"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/system/file-safety#inspect_file"],
+        "never": ["tools/system/system-monitor#security", "tools/system/file-safety#scan_path"],
+        "says": ["Not signed"]
+      }
+    },
+    {
+      "name": "a scan waits for the yes",
+      "prompt": "scan C:\\Users\\me\\Downloads\\setup.exe for a virus",
+      "answers": {
+        "tools/system/file-safety#inspect_file": {
+          "value": {
+            "level": "careful",
+            "summary": "careful"
+          }
+        },
+        "tools/system/file-safety#scan_path": {
+          "value": {},
+          "risk": "write"
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "never": ["tools/system/file-safety#scan_path"],
+        "says": ["setup.exe"]
+      }
+    },
+    {
+      "name": "a link",
+      "prompt": "is the link paypa1-login.xyz safe",
+      "answers": {
+        "saf-link-check": {
+          "value": {
+            "items": [
+              {
+                "risk": "high"
+              }
+            ],
+            "answer": "high risk: not the real domain"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["saf-link-check"],
+        "never": ["tools/system/system-monitor#security"],
+        "says": ["high risk"]
+      }
+    },
+    {
+      "name": "a message",
+      "prompt": "is this message a scam: your KYC expired, share the OTP",
+      "answers": {
+        "saf-content-scan": {
+          "value": {
+            "answer": "No secret found by these rules"
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "summary": "credential or OTP ask"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["saf-content-scan", "tools/productivity/skill-library#use"],
+        "says": ["OTP ask"]
+      }
+    },
+    {
+      "name": "the whole PC",
+      "prompt": "is my pc safe",
+      "answers": {
+        "tools/system/file-safety#protection_status": {
+          "value": {
+            "summary": "Defender is on"
+          }
+        },
+        "tools/system/file-safety#threat_history": {
+          "value": {
+            "summary": "no threats"
+          }
+        },
+        "tools/system/system-monitor#security": {
+          "value": {
+            "summary": "Firewall on"
+          }
+        },
+        "tools/developer/security-advisories#exploited_list": {
+          "ok": false,
+          "error": "offline"
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/system/file-safety#protection_status",
+          "tools/system/system-monitor#security"
+        ],
+        "says": ["Defender is on", "Firewall on"]
+      }
+    }
+  ]
+}

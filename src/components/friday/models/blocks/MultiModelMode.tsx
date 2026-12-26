@@ -1,6 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
-import { ModelPanel } from "../ModelPanel";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { Switch } from "@/components/ui/switch";
 import { normaliseLocalAnswer } from "@/lib/friday/model-sections";
 import {
@@ -30,7 +29,7 @@ const ANSWER_WORDS: Record<LocalAnswerStrategy, string> = {
 const TOGETHER = new Set(["parallel", "race"]);
 
 /**
- * Block "multi" (Chat > Manage): how Multi mode runs the models, with the picks shown read-only.
+ * Block "multi" (Chat): how Multi mode runs the models, with the picks shown read-only.
  *
  * It holds two settings and owns no state: "Parallel execution" and "Local answer strategy" are two views of the ONE
  * stored route strategy (the same value as the strategy selects in Chat models you can use and in Routing & Modes), and
@@ -55,7 +54,7 @@ export function MultiModelMode() {
   const runsTogether = together || (multi && strategy === "auto" && picks.length >= 2);
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Multi-model mode"
       hint={`${multi ? picks.length : 0} picked`}
       actions={
@@ -150,6 +149,6 @@ export function MultiModelMode() {
           ) : null}
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

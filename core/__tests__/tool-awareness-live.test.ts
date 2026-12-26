@@ -158,7 +158,17 @@ describe("the registry and the self-model", () => {
       health: "degraded",
       detail: "needs qpdf; Weather now",
     });
-    expect(installedResource(item({ tree: "skills", enabled: false }))).toBeNull();
+    // One of any kind that is off, unfinished or changed is known, and never taken for one that can be used.
+    expect(installedResource(item({ tree: "skills", enabled: false }))).toMatchObject({
+      available: false,
+      detail: "switched off; Weather now",
+    });
+    expect(installedResource(item({ tree: "agents", changedOnDisk: true } as never))).toMatchObject(
+      {
+        available: false,
+        health: "degraded",
+      },
+    );
     expect(installedResource(item({ tree: "models" }))).toBeNull();
   });
 });
@@ -252,7 +262,7 @@ describe("a tool a spoken turn did not wait for", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let done = false;
     const turn = coreBrain
-      .cognize("kal ka kaam batao", { mode: "auto", surface: "voice" })
+      .cognize("kal mausam kaisa rahega", { mode: "auto", surface: "voice" })
       .finally(() => (done = true));
     for (let i = 0; !done && i < 4000; i += 1) {
       await new Promise<void>((next) => setImmediate(next));

@@ -1,0 +1,78 @@
+{
+  "id": "shorts-from-long",
+  "kind": "instructions",
+  "name": "Shorts from long video",
+  "summary": "Finds the parts of a long video that stand alone and prepares them as shorts",
+  "description": "Takes a long video or its transcript to a few short vertical clips: finds parts that start and end on a sentence and make sense alone, says why each was chosen, and prepares cut, captions and titles. Use when the owner wants shorts, reels or clips from a long video or podcast.",
+  "category": "creator",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "srt", "count", "min", "max"],
+  "compute": "scripts/pick-clips.mjs",
+  "allowedTools": [
+    "tools/media/media-studio#transcribe",
+    "tools/media/creator-kit#vertical_clip",
+    "tools/media/creator-kit#captions_style"
+  ],
+  "triggers": ["shorts from long", "shorts banao", "reels nikalo", "clips for reels"],
+  "phrases": [
+    "make shorts from this long video",
+    "find clips for reels in this video",
+    "cut my podcast into shorts",
+    "is lambe video se shorts banao",
+    "is video se reels ke clips nikalo",
+    "podcast se shorts kaato",
+    "इस लंबे वीडियो से शॉर्ट्स बनाओ",
+    "इस वीडियो से रील के क्लिप निकालो",
+    "पॉडकास्ट से शॉर्ट्स काटो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, with the SRT pasted under it if you have one."
+      },
+      "srt": {
+        "type": "string",
+        "description": "The transcript with times, SRT or VTT."
+      },
+      "count": {
+        "type": "integer",
+        "description": "How many clips, 5 when left out."
+      },
+      "min": {
+        "type": "integer",
+        "description": "The shortest clip in seconds, 15 when left out."
+      },
+      "max": {
+        "type": "integer",
+        "description": "The longest clip in seconds, 60 when left out."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "srt": "1\n00:00:00,000 --> 00:00:06,000\nToday we speak about money.\n\n2\n00:00:07,000 --> 00:00:13,000\nWhat is the biggest mistake?\n\n3\n00:00:14,000 --> 00:00:20,000\nPeople spend 40 percent\n\n4\n00:00:21,000 --> 00:00:27,000\nof their income without a plan.\n\n5\n00:00:28,000 --> 00:00:34,000\nAnd then the month ends.\n",
+        "count": 1
+      },
+      "expect": {
+        "clips": [
+          {
+            "rank": 1,
+            "start": "0:07",
+            "end": "0:27",
+            "seconds": 20
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,23 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Info } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { SettleStrip } from "@/components/friday/capability/SettleStrip";
 import { desktopApi } from "@/lib/friday/desktop";
 import { modelRegistry } from "@/lib/friday/model-registry";
 import { modelLiveState, useModelLive } from "@/lib/friday/model-live";
 import { providers } from "@/lib/friday/model-catalog";
-import {
-  attentionItems,
-  countCooling,
-  splitAttention,
-  type AttentionItem,
-} from "@/lib/friday/models-strip";
+import { attentionItems, countCooling, type AttentionItem } from "@/lib/friday/models-strip";
 import { useSharedVoiceStatus } from "@/lib/friday/use-shared-voice-status";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
-
-/** The most chips the row shows before "Show all N". */
-const MAX_SHOWN = 4;
 
 /**
  * What the row needs beyond the page state: the runners the desktop says are stopped (one read when the registry
@@ -36,7 +26,8 @@ function useAttentionFacts(registryAt: number) {
         if (!live || !row) return;
         setStopped(
           row.runners
-            .filter((runner) => runner.state === "runner-stopped")
+            // Only what FRIDAY can really start: an engine she cannot find also answers "stopped".
+            .filter((runner) => runner.state === "runner-stopped" && runner.canStart)
             .map((runner) => ({ id: runner.id, name: runner.name })),
         );
       })
@@ -119,67 +110,28 @@ export function useAttentionItems(): AttentionItem[] {
 }
 
 /**
- * "Needs attention": one chip per problem, each with one fix button that takes you to the block that owns the fix.
- * Computed from existing state only. It shows nothing when nothing needs you, at most four chips, and "Show all N" for
- * the rest. It never changes a setting itself: a fix button navigates (or, for "Check again", re-reads the model list).
+ * What needs the owner on this page, worst first, each with one fix button that takes him to the block that owns the
+ * fix. Computed from existing state only. It never changes a setting itself: a fix button navigates (or, for "Check
+ * again", re-reads the model list).
  */
 export function ModelsAttention() {
   const items = useAttentionItems();
   const jump = useModelsJump();
-  const [all, setAll] = useState(false);
-  if (items.length === 0) return null;
-  const { shown, hidden } = splitAttention(items, MAX_SHOWN);
-  const visible = all ? items : shown;
   return (
-    <section
-      aria-label="Needs attention"
-      data-models-attention=""
-      className="hud-tile flex flex-wrap items-center gap-x-4 gap-y-2 rounded-surface px-3 py-2"
-    >
-      <h2 className="label-xs flex items-center gap-1.5 text-warning">
-        <AlertTriangle className="size-3.5" aria-hidden="true" />
-        Needs attention
-        <StatusPill label={String(items.length)} tone="warning" />
-      </h2>
-      <ul className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-        {visible.map((item) => (
-          <li
-            key={item.id}
-            data-attention={item.id}
-            className="flex items-center gap-2 rounded-ctl border border-border px-2 py-1 text-sm"
-          >
-            {item.tone === "destructive" ? (
-              <AlertTriangle className="size-3.5 text-destructive" aria-hidden="true" />
-            ) : (
-              <Info className="size-3.5 text-warning" aria-hidden="true" />
-            )}
-            <span className="min-w-0">{item.text}</span>
-            <Button
-              size="sm"
-              variant="outline"
-              data-no-icon=""
-              className="h-7 px-2"
-              onClick={() => {
-                if (item.fix.kind === "refresh") void modelRegistry.refresh(true);
-                else jump(item.fix.target);
-              }}
-            >
-              {item.fix.label}
-            </Button>
-          </li>
-        ))}
-      </ul>
-      {hidden > 0 ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          data-no-icon=""
-          aria-expanded={all}
-          onClick={() => setAll((open) => !open)}
-        >
-          {all ? "Show fewer" : `Show all ${items.length}`}
-        </Button>
-      ) : null}
-    </section>
+    <SettleStrip
+      items={items.map((item) => ({
+        id: item.id,
+        text: item.text,
+        ...(item.detail ? { detail: item.detail } : {}),
+        tone: item.tone === "destructive" ? "destructive" : "warning",
+        action: {
+          label: item.fix.label,
+          run: () => {
+            if (item.fix.kind === "refresh") void modelRegistry.refresh(true);
+            else jump(item.fix.target);
+          },
+        },
+      }))}
+    />
   );
 }

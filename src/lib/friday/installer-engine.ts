@@ -81,6 +81,8 @@ export type CatalogVerdict = {
   stale: boolean;
   source: string | null;
   error: string | null;
+  /** This PC lacks what it needs (an NVIDIA card, an NPU): it is no missing part here. */
+  unfit?: boolean;
 };
 
 /** The row shape `applyCatalog` reads (a subset of the catalogue row in ./desktop). */
@@ -94,6 +96,7 @@ export type CatalogVerdictRow = {
   stale?: boolean | null;
   source?: string | null;
   error?: string | null;
+  fit?: { state?: string | null } | null;
 };
 
 /** The buttons an Install Manager row may show, decided from what is known about it. */
@@ -744,6 +747,7 @@ class InstallerStore {
         stale: row.stale === true,
         source: row.source ?? null,
         error: row.error ?? null,
+        ...(row.fit?.state === "unsupported" ? { unfit: true } : {}),
       };
     }
     this.state.verdicts = verdicts;
@@ -878,7 +882,14 @@ class InstallerStore {
    * through this store and the assistant's "install ollama" finds them here. The Install Manager lists `listedEntries`.
    */
   entries(): CatalogEntry[] {
-    return this.state.extra.length ? [...catalog, ...this.state.extra] : catalog;
+    const all = this.state.extra.length ? [...catalog, ...this.state.extra] : catalog;
+    if (!Object.values(this.state.verdicts).some((verdict) => verdict.unfit)) return all;
+    // Required is only what this PC can use: without an NVIDIA card no CUDA part is missing, and none is installed.
+    return all.map((entry) =>
+      entry.requirement !== "optional" && this.verdictOf(entry.pkg)?.unfit
+        ? { ...entry, requirement: "optional" as const }
+        : entry,
+    );
   }
 
   /**
@@ -1094,7 +1105,7 @@ class InstallerStore {
             source: entry.source,
             url: entry.url,
             required: entry.requirement === "required",
-            manual: configured ? null : "add the API key in Models › Providers",
+            manual: configured ? null : "add the API key in Models › Cloud",
           };
         }
         this.state.probed = Object.keys(probe);
@@ -1594,7 +1605,7 @@ class InstallerStore {
       // A cloud provider is configured with a credential, not installed.
       if (entry.method === "api-key") {
         job.phase = "Failed";
-        job.error = `${pkg} is configured with an API key — add or remove it in Models › Providers`;
+        job.error = `${pkg} is configured with an API key — add or remove it in Models › Cloud`;
         job.finishedAt = Date.now();
         this.record(job, "failed");
         this.push("warn", job.error);
@@ -1780,9 +1791,10 @@ class InstallerStore {
     else this.enqueue(job.pkg, job.action);
   }
 
+  /** A job that waits for the owner's OK is not finished: it stays until he answers. */
   clearFinished() {
     const before = this.state.jobs.length;
-    this.state.jobs = this.state.jobs.filter((j) => isActive(j.phase));
+    this.state.jobs = this.state.jobs.filter((j) => isActive(j.phase) || j.phase === "Needs OK");
     this.push("info", `cleared ${before - this.state.jobs.length} finished jobs`);
     this.emit();
   }

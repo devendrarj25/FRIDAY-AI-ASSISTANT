@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import paths
 import win_console
 from env_guard import which
 
@@ -60,9 +61,8 @@ CATALOG = {
 def _versions_config(config_dir: str | None = None) -> dict:
     """config/toolchain-versions.json: ``FRIDAY_CONFIG_DIR``, ``<FRIDAY_ROOT>/config``, else the checkout."""
     bases = [config_dir or os.environ.get("FRIDAY_CONFIG_DIR", "")]
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    if root:
-        bases.append(str(Path(root) / "config"))
+    if paths.known_root():
+        bases.append(str(paths.place("config")))
     if not os.environ.get("FRIDAY_PACKAGED"):
         bases.append(str(Path(__file__).resolve().parent.parent / "config"))
     for base in bases:

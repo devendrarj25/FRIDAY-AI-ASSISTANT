@@ -1,0 +1,101 @@
+{
+  "id": "goal-planner",
+  "kind": "instructions",
+  "name": "Goal planner",
+  "summary": "Turns a wish into a goal with numbers, a habit, the people it needs and a pace check",
+  "description": "Turns a wish into a goal that can be measured: one goal, two to four results with numbers and dates, the habit that carries it, strengths and threats, the people who matter, and a check whether the pace is enough. Use when the owner wants to set a goal, OKRs or key results, build a habit, do a SWOT or a stakeholder map.",
+  "category": "reasoning",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "results", "today"],
+  "compute": "scripts/check-goal.mjs",
+  "allowedTools": ["tools/productivity/task-planner#add_task", "tools/time/reminders#add"],
+  "triggers": [
+    "do a swot",
+    "swot of",
+    "ka swot",
+    "का स्वॉट",
+    "goal planner",
+    "key results",
+    "habit loop planner",
+    "swot from notes",
+    "swot analysis",
+    "stakeholder map",
+    "okr banao"
+  ],
+  "phrases": [
+    "set a measurable goal for {wish}",
+    "make key results for {goal}",
+    "do a swot of {thing}",
+    "help me build the habit of {habit}",
+    "{wish} ka goal set karo numbers ke saath",
+    "{thing} ka swot banao",
+    "{habit} ki aadat dalni hai plan do",
+    "{wish} का लक्ष्य तय करो नंबर के साथ",
+    "{thing} का स्वॉट बनाओ",
+    "{habit} की आदत डालनी है प्लान दो"
+  ],
+  "aliases": [
+    "skills/custom/rsn-goal-kr",
+    "skills/custom/rsn-habit-loop",
+    "skills/custom/rsn-stakeholder-map",
+    "skills/custom/rsn-swot"
+  ],
+  "replaces": [
+    "skills/custom/rsn-goal-kr",
+    "skills/custom/rsn-habit-loop",
+    "skills/custom/rsn-stakeholder-map",
+    "skills/custom/rsn-swot"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The goal with its numbers, like 10 to 40 customers by 31-03-2027, now 16."
+      },
+      "results": {
+        "type": "array",
+        "description": "Rows {name, start, now, target, from, by}."
+      },
+      "today": {
+        "type": "string",
+        "description": "The day to measure from; today when left out."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "today": "2027-02-01",
+        "results": [
+          {
+            "name": "Paying customers",
+            "start": 10,
+            "now": 16,
+            "target": 40,
+            "from": "2027-01-01",
+            "by": "2027-03-31"
+          }
+        ]
+      },
+      "expect": {
+        "results": [
+          {
+            "donePercent": 20,
+            "timePercent": 35,
+            "neededPerWeek": 2.9,
+            "endsAt": 27.23,
+            "state": "far behind"
+          }
+        ]
+      }
+    }
+  ]
+}

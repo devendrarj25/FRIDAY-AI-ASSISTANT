@@ -11,7 +11,7 @@ import { updatesSource } from "./helpers/updates-source";
 const ROOT = path.resolve(__dirname, "..", "..");
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
-const HUB = "src/routes/hub.tsx";
+const HUB = "src/components/friday/hub/HubPage.tsx";
 const RELEASE = "src/components/friday/settings/ReleaseControls.tsx";
 
 describe("Settings → Updates stays read-only toward GitHub", () => {

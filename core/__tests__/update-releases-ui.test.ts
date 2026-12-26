@@ -567,7 +567,7 @@ describe("the whole page, rendered with a stubbed bridge", () => {
   const renderPage = async (bridge: Record<string, unknown> | null, tab: (typeof TABS)[number]) => {
     (globalThis as { window?: unknown }).window = bridge ? { friday: bridge } : {};
     const { GithubUpdates } = await import("../../src/components/friday/settings/GithubUpdates");
-    return renderToStaticMarkup(createElement(GithubUpdates, { initialTab: tab }));
+    return renderToStaticMarkup(createElement(GithubUpdates, { tab, onTab: () => undefined }));
   };
   const renderAll = async (bridge: Record<string, unknown> | null) =>
     (await Promise.all(TABS.map((tab) => renderPage(bridge, tab)))).join("\n");

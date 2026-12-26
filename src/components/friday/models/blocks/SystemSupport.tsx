@@ -1,18 +1,18 @@
 import { MonitorCog } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { FilterTabs, MetricBar, StatusPill } from "@/components/friday/ui";
-import { ModelPanel } from "../ModelPanel";
+import { FilterTabs, HudPanel, MetricBar, StatusPill } from "@/components/friday/ui";
 import { supportedFormats } from "@/lib/friday/model-catalog";
 import { formatGb, models as engine } from "@/lib/friday/models-engine";
 import { DEVICE_NOTE, systemFacts } from "@/lib/friday/models-local";
+import { checkSystem } from "../look-again";
 import { useModelsPage } from "../use-models-page";
 
 /** What this PC can run: facts, VRAM and storage bars, device choice, formats. */
 export function SystemSupport() {
   const { state, vramUsed, counts } = useModelsPage();
   return (
-    <ModelPanel
+    <HudPanel
       title="System support"
       hint={
         state.system.probedAt
@@ -25,7 +25,7 @@ export function SystemSupport() {
             label={state.bridge === "desktop" ? "kernel bridge" : "preview mode"}
             tone={state.bridge === "desktop" ? "accent" : "muted"}
           />
-          <Button size="sm" variant="outline" onClick={() => engine.probeSystem()}>
+          <Button size="sm" variant="outline" onClick={() => checkSystem()}>
             <MonitorCog className="size-4" />
             Check system
           </Button>
@@ -88,6 +88,6 @@ export function SystemSupport() {
           </div>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

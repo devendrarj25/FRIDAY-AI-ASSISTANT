@@ -1,0 +1,183 @@
+{
+  "schema": 2,
+  "id": "backup-on-drive",
+  "name": "Backup to my drive",
+  "version": "2.0.0",
+  "summary": "Copies a folder to your backup drive when the drive is there, checks the copies and tells you.",
+  "description": "Copies a folder to your backup drive when the drive is there, checks the copies and tells you.",
+  "category": "files",
+  "enabled": false,
+  "recommended": true,
+  "author": "FRIDAY library",
+  "keywords": ["backup drive", "backup documents"],
+  "phrases": [
+    "back up my documents to the drive",
+    "run my backup and check it",
+    "copy my work to the backup drive",
+    "mera backup le lo drive pe",
+    "documents ka backup bana do",
+    "backup drive pe copy karo",
+    "मेरा बैकअप ले लो",
+    "डॉक्यूमेंट्स का बैकअप बना दो",
+    "बैकअप ड्राइव पर कॉपी करो"
+  ],
+  "aliases": ["workflows/saved/folder-copy-backup-plan", "workflows/saved/config-backup-age"],
+  "example": "E:/Backup: 14 new files, 14 checked, all the same.",
+  "inputs": [
+    {
+      "name": "from",
+      "label": "Folder to back up",
+      "type": "folder",
+      "default": "documents",
+      "required": true
+    },
+    {
+      "name": "to",
+      "label": "Folder on the backup drive",
+      "type": "folder",
+      "required": true,
+      "help": "For example E:/Backup. Allow the drive under Settings, Folders first."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "daily 8pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "there",
+      "label": "Is the drive there",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "list",
+      "args": {
+        "path": "{{input.to}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "gone",
+      "label": "Is it missing?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.there.kind}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "wait",
+          "label": "No drive",
+          "kind": "stop",
+          "message": "Nothing was copied: {{input.to}} is not there. Connect the drive or make the folder, then say: run backup to my drive.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "plan",
+      "label": "What is new",
+      "kind": "tool",
+      "ref": "tools/filesystem/backup-sync",
+      "action": "plan",
+      "args": {
+        "source": "{{input.from}}",
+        "dest": "{{input.to}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "same",
+      "label": "Is all of it there?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.plan.toCopy}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "quiet",
+          "label": "Up to date",
+          "kind": "stop",
+          "message": "The backup is up to date: nothing is new.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "copy",
+      "label": "Copy the new files",
+      "kind": "tool",
+      "ref": "tools/filesystem/backup-sync",
+      "action": "backup",
+      "args": {
+        "source": "{{input.from}}",
+        "dest": "{{input.to}}"
+      },
+      "risk": "write",
+      "expect": {
+        "value": "{{result.failed}}",
+        "op": "empty"
+      },
+      "postcondition": "some files could not be copied",
+      "undo": "Delete the new copies on the drive; the originals are untouched.",
+      "onError": "stop"
+    },
+    {
+      "id": "check",
+      "label": "Open copies and compare",
+      "kind": "tool",
+      "ref": "tools/filesystem/backup-sync",
+      "action": "verify",
+      "args": {
+        "source": "{{input.from}}",
+        "dest": "{{input.to}}"
+      },
+      "risk": "safe",
+      "if": {
+        "value": "{{steps.copy.ok}}",
+        "op": "yes"
+      },
+      "expect": {
+        "value": "{{result.verified}}",
+        "op": "yes"
+      },
+      "postcondition": "some copies differ from the originals",
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it is safe",
+      "kind": "notify",
+      "title": "Backup done",
+      "text": "{{steps.copy.copied}} file(s), {{steps.copy.size}}. {{steps.check.checked}} copies were opened and match.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Backup to my drive did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

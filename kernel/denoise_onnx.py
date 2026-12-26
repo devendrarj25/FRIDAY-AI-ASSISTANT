@@ -17,7 +17,6 @@ stream; ``ears.denoise`` stays a stored value until a later change reads it.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +26,7 @@ from typing import Any, Protocol
 
 import friday_runtime
 import numpy as np
+import paths
 
 RATE = 16000
 DENOISE_ENGINES = ("dpdfnet2", "gtcrn")
@@ -66,8 +66,7 @@ ENGINES: dict[str, EngineSpec] = {
 
 
 def models_root() -> Path:
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    return (Path(root) if root else Path.home() / ".friday") / "models"
+    return paths.place("models")
 
 
 def find_model(spec: EngineSpec, root: Path | None = None) -> Path | None:

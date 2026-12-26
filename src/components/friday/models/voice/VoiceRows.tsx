@@ -11,7 +11,7 @@ import { ModelChipPill } from "../ModelChipPill";
 /* ----------------------------------------------------------------- the row */
 
 /** The columns of an ear or voice row when the list is wide: name, place, cost, state, buttons. */
-const VOICE_GRID = "@4xl:grid-cols-[minmax(0,1fr)_6.5rem_9.5rem_12rem_14rem]";
+const VOICE_GRID = "@5xl:grid-cols-[minmax(0,1fr)_6.5rem_9.5rem_12rem_14rem]";
 
 /** Rows drawn before "Show more". */
 const VOICE_FIRST = 6;
@@ -22,7 +22,7 @@ export function VoiceRowList({ label, children }: { label: string; children: Rea
       <div
         aria-hidden="true"
         className={cn(
-          "label-xs hidden gap-x-3 border-b border-primary/15 px-2 pb-1.5 text-primary/70 @4xl:grid",
+          "label-xs hidden gap-x-3 border-b border-primary/15 px-2 pb-1.5 text-primary/70 @5xl:grid",
           VOICE_GRID,
         )}
       >
@@ -131,8 +131,8 @@ export function VoiceRowItem({
       )}
     >
       <div className="min-w-0 space-y-0.5">
-        <div className="flex min-w-0 items-center gap-x-2">
-          <span className="min-w-0 truncate font-medium" title={row.label}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="max-w-full truncate font-medium" title={row.label}>
             {row.label}
           </span>
           {row.tags.map((tag) => (
@@ -164,7 +164,7 @@ export function VoiceRowItem({
         </p>
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 @4xl:col-start-5 @4xl:row-start-1">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 @5xl:col-start-5 @5xl:row-start-1">
         {action.kind === "use" ? (
           <Button
             size="sm"
@@ -233,15 +233,15 @@ export function VoiceRowItem({
         ) : null}
       </div>
 
-      <div className="col-span-full flex flex-wrap items-center gap-1.5 @4xl:contents">
-        <span className="@4xl:justify-self-start">
+      <div className="col-span-full flex flex-wrap items-center gap-1.5 @5xl:contents">
+        <span className="@5xl:justify-self-start">
           <ModelChipPill chip={row.place} />
         </span>
         <span>
           {row.cost ? (
             <ModelChipPill chip={row.cost} />
           ) : (
-            <span aria-hidden="true" className="hidden text-muted-foreground @4xl:inline">
+            <span aria-hidden="true" className="hidden text-muted-foreground @5xl:inline">
               -
             </span>
           )}

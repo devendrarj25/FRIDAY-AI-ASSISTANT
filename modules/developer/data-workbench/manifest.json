@@ -1,0 +1,817 @@
+{
+  "schema": 2,
+  "name": "data-workbench",
+  "title": "Data Workbench",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "files",
+  "icon": "table",
+  "summary": "Open a CSV, Excel, JSON, SQLite or other data file: what is in it, filter, group, chart, compare and save.",
+  "description": "Opens a data file and says at once what it holds: columns, kinds, blanks, sums, doubles and values that do not fit. Then filter rows, group and add up with a chart, ask in SQL, compare two files and save the result as CSV, Excel or a chart picture. Structured files of other kinds (YAML, TOML, XML, mails, calendars, logs, archives, web pages) open as their outline. The file itself is never changed.",
+  "permissions": ["fs.read"],
+  "entry": "main.py",
+  "enabled": false,
+  "keywords": ["csv", "excel", "table", "data file", "pivot", "sqlite", "json", "डेटा", "टेबल"],
+  "phrases": [
+    "open {path} in the data workbench",
+    "what is in the data file {path}",
+    "profile the table {path}",
+    "{path} data workbench me kholo",
+    "{path} data file me kya hai",
+    "{path} ke columns aur blanks batao",
+    "{path} डेटा वर्कबेंच में खोलो",
+    "{path} डेटा फाइल में क्या है",
+    "{path} के कॉलम और खाली खाने बताओ"
+  ],
+  "aliases": {
+    "modules/developer/csv-profile": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/csv-delimiter-detect": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/table-inspect": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/data-normalize": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/json-keys": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/ndjson-validate": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/toml-inspect": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/yaml-keys": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/ini-inspect": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/xml-tags": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/sqlite-inspect": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/zip-contents": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/tar-contents": { "action": "open", "names": { "path": "path" } },
+    "modules/system/log-inspect": { "action": "open", "names": { "path": "path" } },
+    "modules/communication/eml-headers": { "action": "open", "names": { "path": "path" } },
+    "modules/communication/ics-summary": { "action": "open", "names": { "path": "path" } },
+    "modules/communication/markdown-toc": { "action": "open", "names": { "path": "path" } },
+    "modules/communication/markdown-links": { "action": "open", "names": { "path": "path" } },
+    "modules/ui/html-headings": { "action": "open", "names": { "path": "path" } },
+    "modules/developer/diff-files": { "action": "compare" },
+    "modules/automation/json-sort-preview": { "action": "json_look", "apply": "json_save" },
+    "modules/communication/url-harvest": { "action": "gather", "args": { "what": "links" } },
+    "modules/communication/email-harvest": {
+      "action": "gather",
+      "args": { "what": "mail addresses" }
+    },
+    "modules/ui/css-class-scan": { "action": "gather", "args": { "what": "style names" } },
+    "modules/ui/svg-title-list": { "action": "gather", "args": { "what": "drawing titles" } },
+    "modules/ai/prompt-pack-list": { "action": "gather", "args": { "what": "prompt files" } },
+    "modules/ai/model-config-keys": { "action": "gather", "args": { "what": "settings files" } },
+    "modules/system/hosts-read": { "action": "gather", "args": { "what": "host names" } }
+  },
+  "replaces": [
+    "modules/developer/csv-profile",
+    "modules/developer/csv-delimiter-detect",
+    "modules/developer/table-inspect",
+    "modules/developer/data-normalize",
+    "modules/developer/json-keys",
+    "modules/developer/ndjson-validate",
+    "modules/developer/toml-inspect",
+    "modules/developer/yaml-keys",
+    "modules/developer/ini-inspect",
+    "modules/developer/xml-tags",
+    "modules/developer/sqlite-inspect",
+    "modules/developer/zip-contents",
+    "modules/developer/tar-contents",
+    "modules/system/log-inspect",
+    "modules/communication/eml-headers",
+    "modules/communication/ics-summary",
+    "modules/communication/markdown-toc",
+    "modules/communication/markdown-links",
+    "modules/ui/html-headings",
+    "modules/developer/diff-files",
+    "modules/automation/json-sort-preview",
+    "modules/communication/url-harvest",
+    "modules/communication/email-harvest",
+    "modules/ui/css-class-scan",
+    "modules/ui/svg-title-list",
+    "modules/ai/prompt-pack-list",
+    "modules/ai/model-config-keys",
+    "modules/system/hosts-read"
+  ],
+  "home": { "view": "seen" },
+  "actions": {
+    "open": {
+      "title": "Open and describe",
+      "summary": "What the file holds, column by column or as an outline.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "CSV, Excel, JSON, SQLite, YAML, TOML, INI, XML, a mail, a calendar, a log, a zip and more.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["sales.csv"]
+          },
+          "sheet": {
+            "type": "string",
+            "title": "Sheet or table",
+            "description": "For Excel and SQLite. Left empty: the first one.",
+            "maxLength": 200
+          },
+          "sample": {
+            "type": "integer",
+            "title": "Rows to show",
+            "description": "From the top.",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20
+          }
+        }
+      },
+      "example": { "path": "data.csv" },
+      "function": "open_file",
+      "uses": ["tools/documents/spreadsheets#read"]
+    },
+    "filter": {
+      "title": "Filter rows",
+      "summary": "Only the rows that fit.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "column"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "CSV, Excel, JSON, SQLite, YAML, TOML, INI, XML, a mail, a calendar, a log, a zip and more.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["sales.csv"]
+          },
+          "sheet": {
+            "type": "string",
+            "title": "Sheet or table",
+            "description": "For Excel and SQLite. Left empty: the first one.",
+            "maxLength": 200
+          },
+          "column": {
+            "type": "string",
+            "title": "Column",
+            "description": "Its name as in the file.",
+            "maxLength": 200,
+            "examples": ["city"]
+          },
+          "is": {
+            "type": "string",
+            "title": "Test",
+            "description": "How to compare.",
+            "enum": [
+              "is",
+              "is not",
+              "contains",
+              "more than",
+              "less than",
+              "is blank",
+              "is not blank"
+            ],
+            "default": "is"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value",
+            "description": "What to compare with.",
+            "maxLength": 500,
+            "examples": ["Pune"]
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Rows to show",
+            "description": "The count is always of all rows.",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 100
+          }
+        }
+      },
+      "example": { "path": "data.csv", "column": "name", "is": "contains", "value": "a" },
+      "function": "filter_rows",
+      "uses": ["tools/documents/spreadsheets#read"],
+      "phrases": [
+        "filter {path} where {column} {is} {value}",
+        "{path} me {column} {value} wali rows dikhao",
+        "{path} में {column} {value} वाली पंक्तियां दिखाओ"
+      ]
+    },
+    "group": {
+      "title": "Group and add up",
+      "summary": "One line for each value of a column, with a chart.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "by"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "CSV, Excel, JSON, SQLite, YAML, TOML, INI, XML, a mail, a calendar, a log, a zip and more.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["sales.csv"]
+          },
+          "sheet": {
+            "type": "string",
+            "title": "Sheet or table",
+            "description": "For Excel and SQLite. Left empty: the first one.",
+            "maxLength": 200
+          },
+          "by": {
+            "type": "string",
+            "title": "Group by",
+            "description": "The column whose values become the lines. For a date column, by month.",
+            "maxLength": 200,
+            "examples": ["city"]
+          },
+          "value": {
+            "type": "string",
+            "title": "Add up",
+            "description": "The column with the numbers. Left empty: the rows are counted.",
+            "maxLength": 200,
+            "examples": ["amount"]
+          },
+          "how": {
+            "type": "string",
+            "title": "How",
+            "description": "What to work out.",
+            "enum": ["sum", "average", "smallest", "largest", "count"],
+            "default": "sum"
+          }
+        }
+      },
+      "example": { "path": "data.csv", "by": "name", "value": "amount" },
+      "uses": ["tools/documents/spreadsheets#read"],
+      "phrases": [
+        "total {value} by {by} in {path}",
+        "{path} me {by} ke hisab se {value} ka total",
+        "{path} में {by} के हिसाब से {value} का कुल"
+      ]
+    },
+    "ask": {
+      "title": "Ask in SQL",
+      "summary": "One SELECT over a SQLite file or a CSV (its table is called t). It cannot change anything.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sql"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "CSV, Excel, JSON, SQLite, YAML, TOML, INI, XML, a mail, a calendar, a log, a zip and more.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["sales.csv"]
+          },
+          "sql": {
+            "type": "string",
+            "title": "SELECT",
+            "description": "For example select city, sum(amount) from t group by city",
+            "format": "multiline",
+            "maxLength": 5000,
+            "examples": ["select * from t limit 10"]
+          },
+          "name": {
+            "type": "string",
+            "title": "Keep as",
+            "description": "A name keeps the question for next time.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": { "path": "data.csv", "sql": "select count(*) as n from t" },
+      "uses": ["tools/data/database#query", "tools/data/database#csv_query"]
+    },
+    "compare": {
+      "title": "Compare two files",
+      "summary": "Line by line, or for two tables row by row.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["left", "right"],
+        "properties": {
+          "left": {
+            "type": "string",
+            "title": "First file",
+            "description": "The older one.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["old.csv"]
+          },
+          "right": {
+            "type": "string",
+            "title": "Second file",
+            "description": "The newer one.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["new.csv"]
+          },
+          "context": {
+            "type": "integer",
+            "title": "Lines around",
+            "description": "Unchanged lines shown around a change.",
+            "minimum": 0,
+            "maximum": 20,
+            "default": 3
+          }
+        }
+      },
+      "example": { "left": "notes.txt", "right": "report.md" },
+      "phrases": [
+        "compare {left} with {right} in the data workbench",
+        "{left} aur {right} me kya fark hai data workbench se",
+        "डेटा वर्कबेंच से {left} और {right} में फर्क बताओ"
+      ]
+    },
+    "gather": {
+      "title": "Gather from a folder",
+      "summary": "Every link, mail address, style name or setting in the files of a folder, once.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder"],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "title": "Folder",
+            "description": "Read with everything inside it.",
+            "format": "folder",
+            "maxLength": 4096,
+            "examples": ["notes"]
+          },
+          "what": {
+            "type": "string",
+            "title": "What",
+            "description": "What to gather.",
+            "enum": [
+              "links",
+              "mail addresses",
+              "style names",
+              "drawing titles",
+              "prompt files",
+              "settings files",
+              "host names"
+            ],
+            "default": "links"
+          }
+        }
+      },
+      "example": { "folder": ".", "what": "links" },
+      "phrases": [
+        "gather all {what} from the files in {folder}",
+        "{folder} ki files se saare {what} nikalo",
+        "{folder} की फाइलों से सारे {what} निकालो"
+      ]
+    },
+    "save_look": {
+      "title": "Show the grouped table",
+      "summary": "What would be saved.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "CSV, Excel, JSON, SQLite, YAML, TOML, INI, XML, a mail, a calendar, a log, a zip and more.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["sales.csv"]
+          },
+          "sheet": {
+            "type": "string",
+            "title": "Sheet or table",
+            "description": "For Excel and SQLite. Left empty: the first one.",
+            "maxLength": 200
+          },
+          "by": {
+            "type": "string",
+            "title": "Group by",
+            "description": "Left empty: the whole table.",
+            "maxLength": 200
+          },
+          "value": {
+            "type": "string",
+            "title": "Add up",
+            "description": "The column with the numbers.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": { "path": "data.csv" },
+      "uses": ["tools/documents/spreadsheets#read"]
+    },
+    "save": {
+      "title": "Save as Excel",
+      "summary": "Writes the table, or its groups, into a new Excel file in exports.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "CSV, Excel, JSON, SQLite, YAML, TOML, INI, XML, a mail, a calendar, a log, a zip and more.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["sales.csv"]
+          },
+          "sheet": {
+            "type": "string",
+            "title": "Sheet or table",
+            "description": "For Excel and SQLite. Left empty: the first one.",
+            "maxLength": 200
+          },
+          "by": {
+            "type": "string",
+            "title": "Group by",
+            "description": "Left empty: the whole table.",
+            "maxLength": 200
+          },
+          "value": {
+            "type": "string",
+            "title": "Add up",
+            "description": "The column with the numbers.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": { "path": "data.csv" },
+      "preview": "save_look",
+      "uses": ["tools/documents/spreadsheets#read", "tools/documents/spreadsheets#from_csv"]
+    },
+    "picture": {
+      "title": "Save a chart",
+      "summary": "Draws the groups as a chart and saves the picture in exports.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "by"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "CSV, Excel, JSON, SQLite, YAML, TOML, INI, XML, a mail, a calendar, a log, a zip and more.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["sales.csv"]
+          },
+          "sheet": {
+            "type": "string",
+            "title": "Sheet or table",
+            "description": "For Excel and SQLite. Left empty: the first one.",
+            "maxLength": 200
+          },
+          "by": {
+            "type": "string",
+            "title": "Group by",
+            "description": "The column whose values become the bars.",
+            "maxLength": 200,
+            "examples": ["city"]
+          },
+          "value": {
+            "type": "string",
+            "title": "Add up",
+            "description": "The column with the numbers.",
+            "maxLength": 200,
+            "examples": ["amount"]
+          },
+          "kind": {
+            "type": "string",
+            "title": "Chart",
+            "description": "How it is drawn.",
+            "enum": ["bar", "line", "pie"],
+            "default": "bar"
+          }
+        }
+      },
+      "example": { "path": "data.csv", "by": "name", "value": "amount" },
+      "uses": ["tools/documents/spreadsheets#read", "tools/data/charts#chart"]
+    },
+    "json_look": {
+      "title": "Show the sorted JSON",
+      "summary": "The same JSON with its names in order.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "JSON file",
+            "description": "It is only read.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["data.json"]
+          }
+        }
+      },
+      "example": { "path": "data.json" }
+    },
+    "json_save": {
+      "title": "Sort a JSON file",
+      "summary": "Writes the JSON back with its names in order. FRIDAY keeps a copy of the old file.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "JSON file",
+            "description": "It must be in the FRIDAY folder.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["data.json"]
+          }
+        }
+      },
+      "example": { "path": "data.json" },
+      "preview": "json_look",
+      "uses": ["tools/filesystem/files#write"]
+    }
+  },
+  "data": {
+    "files": {
+      "title": "Opened before",
+      "key": "path",
+      "limit": 100,
+      "full": "drop-oldest",
+      "fields": {
+        "name": { "type": "string", "label": "File" },
+        "kind": { "type": "string", "label": "Kind" },
+        "rows": { "type": "integer", "label": "Rows" },
+        "at": { "type": "datetime", "label": "Opened" },
+        "path": { "type": "string", "label": "Path" }
+      }
+    },
+    "questions": {
+      "title": "Kept questions",
+      "key": "name",
+      "limit": 200,
+      "fields": {
+        "name": { "type": "string", "label": "Name", "required": true },
+        "sql": { "type": "text", "label": "SELECT" },
+        "path": { "type": "string", "label": "File" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-open",
+      "type": "form",
+      "title": "Open a file",
+      "action": "open",
+      "submit": "Open"
+    },
+    { "id": "say-open", "type": "text", "title": "", "action": "open", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "The file",
+      "action": "open",
+      "tiles": [
+        { "label": "Kind", "value": "kind" },
+        { "label": "Rows", "value": "rowCount" },
+        { "label": "Columns", "value": "columnCount" },
+        { "label": "Double rows", "value": "doubles" },
+        { "label": "Size", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    {
+      "id": "cols",
+      "type": "table",
+      "title": "Columns",
+      "action": "open",
+      "source": "columns",
+      "columns": [
+        { "key": "name", "label": "Column" },
+        { "key": "type", "label": "Kind" },
+        { "key": "blank", "label": "Blank" },
+        { "key": "different", "label": "Different" },
+        { "key": "smallest", "label": "Smallest" },
+        { "key": "largest", "label": "Largest" },
+        { "key": "sum", "label": "Sum", "format": "number" },
+        { "key": "sample", "label": "For example" }
+      ],
+      "empty": "This kind of file has no columns."
+    },
+    {
+      "id": "odd",
+      "type": "table",
+      "title": "To look at",
+      "action": "open",
+      "source": "odd",
+      "columns": [
+        { "key": "where", "label": "Where" },
+        { "key": "problem", "label": "What" }
+      ],
+      "empty": "Nothing odd found."
+    },
+    {
+      "id": "outline",
+      "type": "table",
+      "title": "What is in it",
+      "action": "open",
+      "source": "outline",
+      "columns": [
+        { "key": "name", "label": "Name" },
+        { "key": "value", "label": "Value" },
+        { "key": "note", "label": "Note" }
+      ],
+      "empty": "Shown as a table below."
+    },
+    {
+      "id": "rows",
+      "type": "table",
+      "title": "First rows",
+      "action": "open",
+      "source": "sample",
+      "columns": [],
+      "empty": "No rows."
+    },
+    { "id": "say-filter", "type": "text", "title": "", "action": "filter", "source": "answer" },
+    {
+      "id": "filter-t",
+      "type": "table",
+      "title": "Rows",
+      "action": "filter",
+      "source": "sample",
+      "columns": [],
+      "empty": "No row fits."
+    },
+    { "id": "say-ask", "type": "text", "title": "", "action": "ask", "source": "answer" },
+    {
+      "id": "ask-t",
+      "type": "table",
+      "title": "Rows",
+      "action": "ask",
+      "source": "sample",
+      "columns": [],
+      "empty": "No row fits."
+    },
+    { "id": "say-group", "type": "text", "title": "", "action": "group", "source": "answer" },
+    {
+      "id": "group-c",
+      "type": "chart",
+      "kind": "bar",
+      "title": "Chart",
+      "action": "group",
+      "source": "groups",
+      "x": "group",
+      "y": "result",
+      "format": "number",
+      "empty": "Nothing to add up."
+    },
+    {
+      "id": "group-t",
+      "type": "table",
+      "title": "Table",
+      "action": "group",
+      "source": "groups",
+      "columns": [
+        { "key": "group", "label": "Group" },
+        { "key": "result", "label": "Result", "format": "number" },
+        { "key": "rows", "label": "Rows" }
+      ],
+      "empty": "No group."
+    },
+    {
+      "id": "say-save_look",
+      "type": "text",
+      "title": "",
+      "action": "save_look",
+      "source": "answer"
+    },
+    {
+      "id": "save_look-c",
+      "type": "chart",
+      "kind": "bar",
+      "title": "Chart",
+      "action": "save_look",
+      "source": "groups",
+      "x": "group",
+      "y": "result",
+      "format": "number",
+      "empty": "Nothing to add up."
+    },
+    {
+      "id": "save_look-t",
+      "type": "table",
+      "title": "Table",
+      "action": "save_look",
+      "source": "groups",
+      "columns": [
+        { "key": "group", "label": "Group" },
+        { "key": "result", "label": "Result", "format": "number" },
+        { "key": "rows", "label": "Rows" }
+      ],
+      "empty": "No group."
+    },
+    { "id": "say-compare", "type": "text", "title": "", "action": "compare", "source": "answer" },
+    {
+      "id": "csum",
+      "type": "tiles",
+      "title": "Difference",
+      "action": "compare",
+      "tiles": [
+        { "label": "Added", "value": "added" },
+        { "label": "Removed", "value": "removed" },
+        { "label": "Changed", "value": "changed" }
+      ]
+    },
+    { "id": "cdiff", "type": "text", "title": "Lines", "action": "compare", "source": "text" },
+    {
+      "id": "crows",
+      "type": "table",
+      "title": "Rows",
+      "action": "compare",
+      "source": "rows",
+      "columns": [
+        { "key": "state", "label": "What" },
+        { "key": "row", "label": "Row" }
+      ],
+      "empty": "No row is different."
+    },
+    { "id": "say-gather", "type": "text", "title": "", "action": "gather", "source": "answer" },
+    {
+      "id": "gt",
+      "type": "table",
+      "title": "Found",
+      "action": "gather",
+      "source": "found",
+      "columns": [
+        { "key": "name", "label": "Found" },
+        { "key": "file", "label": "In file" },
+        { "key": "times", "label": "Times" },
+        { "key": "note", "label": "Note" }
+      ],
+      "empty": "Nothing of that is in the folder."
+    },
+    { "id": "say-save", "type": "text", "title": "", "action": "save", "source": "answer" },
+    { "id": "say-picture", "type": "text", "title": "", "action": "picture", "source": "answer" },
+    {
+      "id": "say-json_look",
+      "type": "text",
+      "title": "",
+      "action": "json_look",
+      "source": "answer"
+    },
+    { "id": "jl", "type": "text", "title": "Sorted", "action": "json_look", "source": "text" },
+    {
+      "id": "say-json_save",
+      "type": "text",
+      "title": "",
+      "action": "json_save",
+      "source": "answer"
+    },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [
+        { "label": "Files opened", "value": "data:files" },
+        { "label": "Kept questions", "value": "data:questions" }
+      ]
+    },
+    {
+      "id": "hist",
+      "type": "table",
+      "title": "Opened before",
+      "source": "data:files",
+      "columns": [
+        { "key": "name", "label": "File" },
+        { "key": "kind", "label": "Kind" },
+        { "key": "rows", "label": "Rows" },
+        { "key": "at", "label": "When", "format": "datetime" }
+      ],
+      "empty": "No file was opened yet."
+    },
+    {
+      "id": "qs",
+      "type": "table",
+      "title": "Kept questions",
+      "source": "data:questions",
+      "columns": [
+        { "key": "name", "label": "Name" },
+        { "key": "sql", "label": "SELECT" },
+        { "key": "path", "label": "File" }
+      ],
+      "empty": "No question is kept."
+    }
+  ],
+  "selfTest": { "export": "self_test", "input": {} }
+}

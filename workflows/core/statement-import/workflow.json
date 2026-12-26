@@ -1,0 +1,153 @@
+{
+  "schema": 2,
+  "id": "statement-import",
+  "name": "Bank statement import",
+  "version": "2.0.0",
+  "summary": "A statement in your Statements folder is read, shown by category and added to your books after your yes.",
+  "description": "A statement in your Statements folder is read, shown by category and added to your books after your yes.",
+  "category": "money",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["bank statement", "statement import"],
+  "phrases": [
+    "read my bank statement and add it after my yes",
+    "go through this bank statement with me",
+    "read my bank statement file",
+    "bank statement import karo",
+    "statement ko hisab me daal do",
+    "bank ka statement padh ke entry karo",
+    "बैंक स्टेटमेंट इंपोर्ट करो",
+    "बैंक स्टेटमेंट को हिसाब में डाल दो",
+    "बैंक का स्टेटमेंट पढ़कर एंट्री करो"
+  ],
+  "aliases": [
+    "workflows/saved/csv-expense-total-chain",
+    "workflows/saved/sheets-hisab-if-connected"
+  ],
+  "example": "hdfc.csv: 42 rows, 3 were there already.",
+  "inputs": [
+    {
+      "name": "file",
+      "label": "The statement (CSV or Excel)",
+      "type": "file",
+      "required": true,
+      "help": "Download it from your bank as CSV or Excel."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "file",
+      "folder": "Statements",
+      "pattern": "*.csv, *.xlsx",
+      "quietSeconds": 20
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "look",
+      "label": "Read the statement",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "import_preview",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "postcondition": "the file has no row FRIDAY can read",
+      "onError": "stop"
+    },
+    {
+      "id": "show",
+      "label": "Show what is in it",
+      "kind": "notify",
+      "title": "Statement read",
+      "text": "{{steps.look.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Import it",
+      "kind": "ask",
+      "question": "{{steps.look.count}} rows from {{steps.look.from}} to {{steps.look.to}} were read, {{steps.look.skippedCount || \"0\"}} were left out. Add them to your books?",
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "yes",
+      "label": "Did you say yes?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.answer}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "add",
+          "label": "Add the rows",
+          "kind": "tool",
+          "ref": "tools/productivity/money-desk",
+          "action": "import_statement",
+          "args": {
+            "path": "{{input.file}}"
+          },
+          "risk": "write",
+          "undo": "Take wrong rows out again with “fix entry” in Money Desk. The same file is never added twice.",
+          "onError": "stop"
+        },
+        {
+          "id": "month",
+          "label": "The month now",
+          "kind": "tool",
+          "ref": "tools/productivity/money-desk",
+          "action": "summary",
+          "args": {
+            "period": "month"
+          },
+          "risk": "safe",
+          "onError": "stop"
+        },
+        {
+          "id": "tell",
+          "label": "Say what was added",
+          "kind": "notify",
+          "title": "Statement added",
+          "text": "{{steps.add.answer}}\n{{steps.month.answer}}",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "no",
+          "label": "Left as it is",
+          "kind": "stop",
+          "message": "Nothing was added.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Bank statement import did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

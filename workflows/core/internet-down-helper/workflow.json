@@ -1,0 +1,257 @@
+{
+  "schema": 2,
+  "id": "internet-down-helper",
+  "name": "Internet down helper",
+  "version": "2.0.0",
+  "summary": "Says which part of the connection failed and what to do. Clears the DNS cache after your yes when that is the cause.",
+  "description": "Says which part of the connection failed and what to do. Clears the DNS cache after your yes when that is the cause.",
+  "category": "pc",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["internet down", "no internet", "net band"],
+  "phrases": [
+    "my internet stopped, tell me which part failed",
+    "internet is down, find out why",
+    "fix my internet connection",
+    "internet nahi chal raha dekho kyun",
+    "net band ho gaya kya hua",
+    "internet theek kar do",
+    "इंटरनेट नहीं चल रहा देखो क्यों",
+    "नेट बंद हो गया क्या हुआ",
+    "इंटरनेट ठीक कर दो"
+  ],
+  "example": "Wi-Fi is fine, addresses are not found: clear the DNS cache?",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "network",
+      "on": "offline",
+      "minutes": 2,
+      "minGapMinutes": 30
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "own",
+      "label": "Is this PC in a network",
+      "kind": "tool",
+      "ref": "tools/network/network-doctor",
+      "action": "local_ip",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "alone",
+      "label": "Has it no address?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.own.lan}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "wifi",
+          "label": "Say it is the Wi-Fi",
+          "kind": "notify",
+          "title": "This PC is in no network",
+          "text": "Wi-Fi is off or the cable is out. Switch Wi-Fi on, come nearer to the router, or plug the cable in.",
+          "level": "action",
+          "ref": "notify",
+          "risk": "safe"
+        },
+        {
+          "id": "end1",
+          "label": "The cause is found",
+          "kind": "stop",
+          "message": "This PC is in no network: Wi-Fi or the cable.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "line",
+      "label": "Reach the internet without names",
+      "kind": "tool",
+      "ref": "tools/network/network-doctor",
+      "action": "tcp_check",
+      "args": {
+        "host": "1.1.1.1",
+        "port": 443
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "names",
+      "label": "Look a name up",
+      "kind": "tool",
+      "ref": "tools/network/network-doctor",
+      "action": "dns",
+      "args": {
+        "host": "www.google.com"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "router",
+      "label": "Is the line dead?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "any": [
+              {
+                "value": "{{steps.line.open}}",
+                "op": "no"
+              },
+              {
+                "value": "{{steps.line}}",
+                "op": "empty"
+              }
+            ]
+          },
+          {
+            "value": "{{steps.names.addresses}}",
+            "op": "empty"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "provider",
+          "label": "Say it is the line",
+          "kind": "notify",
+          "title": "The line behind your router is down",
+          "text": "This PC reaches the router but not the internet. Switch the router off for 30 seconds. Still dead: call your provider, it is their side.",
+          "level": "action",
+          "ref": "notify",
+          "risk": "safe"
+        },
+        {
+          "id": "end2",
+          "label": "The cause is found",
+          "kind": "stop",
+          "message": "The router or the provider: this PC is in the network but reaches nothing.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "dns",
+      "label": "Are only the names dead?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.names.addresses}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "ok",
+          "label": "Clear the DNS cache",
+          "kind": "ask",
+          "question": "The line works, but names are not found. Clear the DNS cache of Windows? It changes nothing else.",
+          "ref": "ask",
+          "risk": "safe"
+        },
+        {
+          "id": "yes",
+          "label": "Did you say yes?",
+          "kind": "branch",
+          "if": {
+            "value": "{{steps.ok.answer}}",
+            "op": "yes"
+          },
+          "then": [
+            {
+              "id": "flush",
+              "label": "Clear it",
+              "kind": "tool",
+              "ref": "tools/system/windows-repair",
+              "action": "flush_dns",
+              "args": {},
+              "risk": "write",
+              "undo": "Nothing to undo: Windows fills it again.",
+              "onError": "stop"
+            },
+            {
+              "id": "again",
+              "label": "Look the name up again",
+              "kind": "tool",
+              "ref": "tools/network/network-doctor",
+              "action": "dns",
+              "args": {
+                "host": "www.google.com"
+              },
+              "risk": "safe",
+              "onError": "continue"
+            },
+            {
+              "id": "fixed",
+              "label": "Say it works",
+              "kind": "notify",
+              "title": "Names are found again",
+              "text": "The DNS cache was the cause.",
+              "if": {
+                "value": "{{steps.again.addresses}}",
+                "op": "not-empty"
+              },
+              "ref": "notify",
+              "risk": "safe"
+            },
+            {
+              "id": "still",
+              "label": "Say it did not help",
+              "kind": "notify",
+              "title": "Names are still not found",
+              "text": "Restart the router, or set another DNS server (1.1.1.1) in Windows network settings.",
+              "if": {
+                "value": "{{steps.again.addresses}}",
+                "op": "empty"
+              },
+              "level": "action",
+              "ref": "notify",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "works",
+          "label": "Say it works",
+          "kind": "notify",
+          "title": "The internet works",
+          "text": "This PC reaches the internet and finds names. If one site fails, it is that site.",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Internet down helper did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

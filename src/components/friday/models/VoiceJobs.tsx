@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { preferences, sanitizeSttSize } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { models } from "@/lib/friday/models-engine";
@@ -9,7 +9,6 @@ import { sttChoices } from "@/lib/friday/voice-engine/voice-choices";
 import { speakingPickOf } from "@/components/friday/settings/voice-engines-model";
 import { autoVoice, voicePickOptions, voicePickPatch, earOrder } from "@/lib/friday/models-voice";
 import type { SpeakingEngineId } from "@/lib/friday/tts-ladder";
-import { ModelPanel } from "./ModelPanel";
 import { useModelsJump } from "./use-models-jump";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
@@ -18,7 +17,7 @@ const SELECT =
   "friday-select h-8 w-full min-w-0 rounded-ctl border border-border bg-surface px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring @md:w-80";
 
 /**
- * Voice > Manage > Voice jobs: the two voice jobs. Speech to text picks the speech size voice mode loads (the stored
+ * Voice > Voice jobs: the two voice jobs. Speech to text picks the speech size voice mode loads (the stored
  * `voice.sttSize`, the same value as Settings > Voice, written through the model store exactly as the old task list
  * did); Text to speech picks the speaking voice (the same manual pick as Voices (speak)). Which ear or voice is used
  * for each language is chosen in the Ears and Voices lists above.
@@ -41,7 +40,7 @@ export function VoiceJobs() {
   const ready = (label: string) => label === "Ready";
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Voice jobs"
       hint="Speech to text and text to speech: the same choices as Settings > Voice"
     >
@@ -147,6 +146,6 @@ export function VoiceJobs() {
           </Button>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

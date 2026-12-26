@@ -20,13 +20,13 @@ never otherwise changed. Not wired into ``stt.py`` routing yet.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import friday_runtime
 import numpy as np
+import paths
 from shruti_files import DECODER, ENCODER, FRONTEND, MIN_BYTES, MODEL_DIR, REQUIRED, VOCAB
 
 SAMPLE_RATE = 16000
@@ -261,8 +261,7 @@ class ShrutiRunner:
 
 def model_dir() -> Path | None:
     """The folder with the four files on disk, or None. This does not download or open the model."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    folder = (Path(root) if root else Path.home() / ".friday") / "models" / MODEL_DIR
+    folder = paths.place("models", MODEL_DIR)
     try:
         for name in REQUIRED:
             if not (folder / name).is_file():

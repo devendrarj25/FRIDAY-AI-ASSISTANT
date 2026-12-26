@@ -1,0 +1,84 @@
+{
+  "id": "rsn-weighted-score",
+  "name": "Option scores",
+  "summary": "Adds up options against what matters and says what would turn the result",
+  "category": "reasoning",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["prompt", "text", "weights", "scores"],
+  "version": 2,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "triggers": [
+    "ke fayde aur nuksan",
+    "option scores",
+    "weighted option scoring",
+    "decision matrix",
+    "trade off table",
+    "pros and cons"
+  ],
+  "aliases": ["skills/custom/rsn-tradeoff-table", "skills/custom/rsn-pros-cons"],
+  "replaces": ["skills/custom/rsn-tradeoff-table", "skills/custom/rsn-pros-cons"],
+  "phrases": [
+    "make a decision matrix for these options",
+    "score these options by weight",
+    "pros and cons of {thing}",
+    "in options ka decision matrix banao",
+    "in options ko weight ke saath score karo",
+    "{thing} ke fayde aur nuksan likho",
+    "इन विकल्पों का डिसीज़न मैट्रिक्स बनाओ",
+    "इन विकल्पों को वज़न के साथ स्कोर करो",
+    "{thing} के फ़ायदे और नुकसान लिखो"
+  ],
+  "description": "Compares options by your own scores and weights: totals, a table, and which weight would have to change for another option to win. Also puts pros and cons side by side and adds up the weights you give them. It never makes up a score.",
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The options with their scores, one a line, like Pune: pay 8, growth 9."
+      },
+      "text": {
+        "type": "string",
+        "description": "The same lines."
+      },
+      "weights": {
+        "type": "object",
+        "description": "What matters and how much, like {\"pay\": 5}."
+      },
+      "scores": {
+        "type": "object",
+        "description": "Scores for each option, like {\"Pune\": {\"pay\": 8}}."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "weights: pay 5, growth 4, home 3\nPune: pay 8, growth 9, home 3\nJaipur: pay 6, growth 5, home 9"
+      },
+      "expect": {
+        "ranked": [
+          {
+            "option": "Pune",
+            "total": 85
+          },
+          {
+            "option": "Jaipur",
+            "total": 77
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "text": "Pros:\nmore money (4)\nCons:\nfar from home (5)"
+      },
+      "expect": {
+        "pros": ["more money (4)"]
+      }
+    }
+  ]
+}

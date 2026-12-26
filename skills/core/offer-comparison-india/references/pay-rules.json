@@ -1,0 +1,46 @@
+{
+  "about": "What is taken from a salary in India and the wage rule of the labour codes, by date.",
+  "checkedAt": "2026-12-26",
+  "providentFund": [
+    {
+      "from": "2014-09-01",
+      "to": "2026-09-16",
+      "rate": 12,
+      "ceiling": 15000,
+      "source": "https://www.businesstoday.in/personal-finance/story/from-rs-300-to-rs-25000-how-the-wage-ceiling-under-epfo-has-increased-over-the-years-555981-2026-09-16"
+    },
+    {
+      "from": "2026-09-17",
+      "to": null,
+      "rate": 12,
+      "ceiling": 25000,
+      "source": "https://www.nishithdesai.com/research-and-articles/hotline/hr-law-hotline/raising-the-epfo-bar-central-government-increases-the-wage-ceiling-to-inr-25000-15634"
+    }
+  ],
+  "wageShare": {
+    "from": "2025-11-21",
+    "to": null,
+    "percent": 50,
+    "rule": "Allowances that are left out of wages may be at most half of the whole pay; what is above that half counts as wages for PF, gratuity and bonus.",
+    "source": "https://ssrana.in/?p=45261"
+  },
+  "gratuityRate": 4.81,
+  "professionalTaxYear": 2500,
+  "hra": {
+    "from": "2026-04-01",
+    "to": null,
+    "metroPercent": 50,
+    "otherPercent": 40,
+    "metro": [
+      "Delhi",
+      "Mumbai",
+      "Kolkata",
+      "Chennai",
+      "Bengaluru",
+      "Hyderabad",
+      "Pune",
+      "Ahmedabad"
+    ],
+    "source": "https://www.businesstoday.in/personal-finance/tax/story/income-tax-2026-key-rule-changes-that-increase-salaried-take-home-pay-523501-2026-04-01"
+  }
+}

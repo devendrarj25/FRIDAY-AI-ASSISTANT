@@ -89,11 +89,11 @@ describe("which CUDA torch a card gets", () => {
     expect(kit.gpuTagCandidates({ cuda: "", cap: 7.5, policy })).toEqual([]);
   });
 
-  it("keeps Blackwell on cu128 or newer and a card below capability 7.5 on cu128 or older", () => {
+  it("keeps Blackwell on cu128 or newer and a card below capability 7.5 on cu126 (the last builds with kernels for it)", () => {
     const policy = kit.gpuTorchPolicy(real);
     expect(kit.gpuTagCandidates({ cuda: "12.6", cap: 12, policy })).toEqual([]);
     expect(kit.gpuTagCandidates({ cuda: "13.0", cap: 12, policy }).at(-1)).toBe("cu128");
-    expect(kit.gpuTagCandidates({ cuda: "13.2", cap: 6.1, policy })[0]).toBe("cu128");
+    expect(kit.gpuTagCandidates({ cuda: "13.2", cap: 6.1, policy })[0]).toBe("cu126");
   });
 
   it("asks the index with uv pip compile (no install) and needs the tag's own build in the answer", () => {

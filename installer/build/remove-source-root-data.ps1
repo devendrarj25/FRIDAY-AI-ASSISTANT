@@ -2,11 +2,11 @@
 #
 # "Delete all FRIDAY data" normally removes the whole FRIDAY folder. When that folder is the Git checkout FRIDAY
 # was built from, the folder also holds the owner's source code, Git history and build output, which are not FRIDAY
-# data and must never be deleted by an uninstall. This keeps every source and shared folder and removes only what
-# FRIDAY itself created: the data folders, downloaded model weights, the owner's settings and keys in config, and the
-# index files at the root. A .gitkeep file is left in place so the checkout still has the folder layout it tracks.
+# data and must never be deleted by an uninstall. This keeps the source and what the build made, and removes the rest of
+# FRIDAY's: the data folders, the owner's own items, models and installations, his settings and keys in config with their
+# safety copies, and the records at the root. A .gitkeep file of an older checkout is left in place.
 #
-# The folder lists below are pinned to electron/friday-contract.cjs (OWNERSHIP.data) and the config state files by
+# Every list below is held equal to the one table of folders (PATHS in electron/friday-contract.cjs) by
 # core/__tests__/uninstall-source-root.test.ts.
 #
 # -Folders "memory,database," (a checkout FRIDAY did not make): only those of FRIDAY's eight data folders are emptied, their
@@ -55,16 +55,47 @@ if ($self -and ($self.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exi
 $dataFolders = @(
   'memory', 'conversations', 'brain-data', 'database', 'security', 'voices', 'downloads', 'logs', 'backup',
   'backups', 'temporary', 'library', 'knowledge', 'data', 'state', 'preferences', 'tasks', 'projects',
-  'workspace', 'sandbox', 'browser', 'cache', 'runtime', 'updates', '.friday-dev'
+  'workspace', 'sandbox', 'browser', 'cache', 'runtime', 'updates', 'assets', 'glossary', '.friday-dev'
 )
+# What else is the owner's or was put here by FRIDAY, in folders that also hold source or that no data list names. Build output
+# (release, dist-desktop, node_modules, .venv, installer\installers) and the update records (system) stay with the code.
+$otherFolders = @(
+  '.cache', '.friday-trash', 'agents\custom', 'agents\installed', 'agents\manifests', 'Character',
+  'config\connector-imports', 'config\security', 'config\user', 'debug', 'engines',
+  'installer\logs', 'installer\packs', 'models', 'modules\ai', 'modules\custom', 'modules\manifests',
+  'modules\system\usage-analytics', 'modules\ui', 'plugins\data', 'plugins\disabled', 'plugins\installed',
+  'plugins\manifests', 'plugins\marketplace', 'plugins\sandbox', 'plugins\updates', 'reports',
+  'resources\assets', 'resources\fonts', 'resources\sounds', 'resources\voices', 'Restored', 'samples',
+  'skills\custom', 'skills\experimental', 'skills\installed', 'skills\manifests', 'tools\custom',
+  'tools\developer\log-tailer', 'tools\filesystem\fs-archive', 'tools\filesystem\fs-search', 'tools\manifests',
+  'tools\network\http-client', 'tools\system\clipboard', 'training', 'voice-eval', 'workflows\active',
+  'workflows\history', 'workflows\manifests', 'workflows\saved', 'workflows\schedules', 'workflows\templates'
+)
+# An older FRIDAY made these and never put anything in them: one goes only while no file is in it. A file in one is the owner's.
+$emptyFolders = @(
+  'ai', 'backend', 'experimental', 'frontend', 'providers'
+)
+# The data of FRIDAY Test goes too, unless FRIDAY Test is installed here or an update set its data aside.
+$testData = Join-Path $full 'profiles'
+$testStays = (Test-Path -LiteralPath (Join-Path $full 'TestApp\FRIDAY.exe')) -or
+  [bool](Get-ChildItem -LiteralPath $testData -Force | Where-Object { $_.Name -like '.test-keep-*' })
+if (-not $testStays) { $otherFolders += 'profiles' }
 $configState = @(
-  'build-root.json', 'capabilities.json', 'connectors.json', 'dev-changesets.json', 'first-run.json',
+  '.seed-state.json', 'build-root.json', 'builtins-last.json', 'capabilities.json', 'capability-packs.json',
+  'companion-features.json', 'companion.json', 'connectors.json', 'dev-changesets.json', 'feeds.json', 'first-run.json',
   'friday-camera.json', 'friday-preferences.json', 'friday-screen-vision.json', 'friday-settings.json',
-  'friday-storage.json', 'github.json', 'install-extensions.user.json', 'provider-access.json',
-  'provider-endpoints.json', 'provider-keys.json'
+  'friday-storage.json', 'friday.json', 'github.json', 'http-collections.json', 'install-extensions.user.json',
+  'mcp-servers.json', 'models.json', 'paths.json', 'permissions.json', 'provider-access.json', 'provider-endpoints.json',
+  'provider-keys.json', 'providers.json', 'radio-favourites.json', 'reading-list.json', 'services.json',
+  'voice-ear-usage.json', 'window-layouts.json', 'work-setups.json'
 )
-$configFolders = @('user', 'security')
-$rootFiles = @('inventory.json', 'integrity.json')
+$rootFiles = @(
+  '.friday-boot-probe', 'boot.json', 'friday.json', 'FRIDAY-FOLDERS.txt', 'integrity.json', 'inventory.json',
+  'manifest.json', 'permissions.json', 'registry.json', 'root.json', 'storage.json', 'transfers.json', 'version.json',
+  'workspace.json'
+)
+# A safety copy or a half-written file beside one of these holds the same keys and settings.
+$copyEnding = '(?:\.\d+){0,2}(?:\.(?:bak|partial|part|tmp|stale|swap|corrupt-.*))+$'
 $weightPatterns = @('*.gguf', '*.bin', '*.onnx', '*.safetensors')
 
 # Files go, except Git's placeholders (.gitkeep, .gitignore); folders go once they are empty, deepest first; a folder that still
@@ -127,6 +158,13 @@ function Get-LeftIn([string]$Folder, [bool]$WeightsOnly) {
   return $left
 }
 
+# The files of these names in a folder, each with its safety copies.
+function Get-Named([string]$Folder, [string[]]$Names) {
+  return @(Get-ChildItem -LiteralPath $Folder -Force | Where-Object {
+    (-not $_.PSIsContainer) -and ($Names -contains ($_.Name -replace $copyEnding, ''))
+  })
+}
+
 function Exit-WithVerdict($Left) {
   $all = @($Left)
   if ($all.Count -eq 0) { exit 0 }
@@ -152,20 +190,21 @@ if ($Folders) {
   Exit-WithVerdict $left
 }
 
-foreach ($name in $dataFolders) { Remove-Contents (Join-Path $full $name) }
-foreach ($name in $configFolders) { Remove-Contents (Join-Path $full "config\$name") }
-foreach ($name in $configState) { Remove-Item -LiteralPath (Join-Path $full "config\$name") -Force }
-foreach ($name in $rootFiles) { Remove-Item -LiteralPath (Join-Path $full $name) -Force }
-
-$models = Join-Path $full 'models'
-if (Test-Path -LiteralPath $models) {
-  if (-not (Test-Link (Get-Item -LiteralPath $models -Force))) { Remove-Weights $models }
+foreach ($name in ($dataFolders + $otherFolders)) { Remove-Contents (Join-Path $full $name) }
+foreach ($name in $emptyFolders) {
+  if (@(Get-LeftIn (Join-Path $full $name) $false).Count -eq 0) { Remove-Contents (Join-Path $full $name) }
+}
+$config = Join-Path $full 'config'
+# The owner's own list for the memory test, beside FRIDAY's.
+$bench = Join-Path $full 'testing\memory-bench'
+foreach ($item in (@(Get-Named $config $configState) + @(Get-Named $full $rootFiles))) {
+  Remove-Item -LiteralPath $item.FullName -Force
+}
+foreach ($item in @(Get-ChildItem -LiteralPath $bench -Filter 'owner*' -Force)) {
+  if (-not $item.PSIsContainer) { Remove-Item -LiteralPath $item.FullName -Force }
 }
 
 $left = @()
-foreach ($name in $dataFolders) { $left += @(Get-LeftIn (Join-Path $full $name) $false) }
-foreach ($name in $configFolders) { $left += @(Get-LeftIn (Join-Path $full "config\$name") $false) }
-foreach ($name in $configState) { $left += @(Get-LeftIn (Join-Path $full "config\$name") $false) }
-foreach ($name in $rootFiles) { $left += @(Get-LeftIn (Join-Path $full $name) $false) }
-$left += @(Get-LeftIn $models $true)
+foreach ($name in ($dataFolders + $otherFolders)) { $left += @(Get-LeftIn (Join-Path $full $name) $false) }
+foreach ($item in (@(Get-Named $config $configState) + @(Get-Named $full $rootFiles))) { $left += $item.FullName }
 Exit-WithVerdict $left

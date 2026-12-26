@@ -1,0 +1,837 @@
+{
+ "about": "What the owner says about workflows in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
+ "items": [
+  {
+   "id": "workflows/core/morning-briefing",
+   "name": "Morning briefing",
+   "phrases": [
+    "give me my morning briefing",
+    "subah ki briefing do",
+    "सुबह की ब्रीफिंग दो"
+   ],
+   "keywords": [
+    "morning briefing"
+   ]
+  },
+  {
+   "id": "workflows/saved/month-close",
+   "name": "Month close",
+   "phrases": [
+    "close the month in my books",
+    "is mahine ki books close karo",
+    "इस महीने की किताबें बंद करो"
+   ],
+   "keywords": [
+    "month end books"
+   ]
+  },
+  {
+   "id": "workflows/saved/site-report",
+   "name": "Site report",
+   "phrases": [
+    "make the daily site report",
+    "aaj ki site report banao",
+    "आज की साइट रिपोर्ट बनाओ"
+   ],
+   "keywords": [
+    "daily site report"
+   ]
+  },
+  {
+   "id": "workflows/saved/backup-week",
+   "name": "Weekly backup",
+   "phrases": [
+    "run my weekly backup",
+    "weekly backup chala do",
+    "साप्ताहिक बैकअप चला दो"
+   ],
+   "keywords": [
+    "weekly backup"
+   ]
+  },
+  {
+   "id": "workflows/core/statement-import",
+   "name": "Bank statement import",
+   "phrases": [
+    "read my bank statement and add it after my yes",
+    "go through this bank statement with me",
+    "read my bank statement file",
+    "bank statement import karo",
+    "statement ko hisab me daal do",
+    "bank ka statement padh ke entry karo",
+    "बैंक स्टेटमेंट इंपोर्ट करो",
+    "बैंक स्टेटमेंट को हिसाब में डाल दो",
+    "बैंक का स्टेटमेंट पढ़कर एंट्री करो"
+   ],
+   "keywords": [
+    "bank statement",
+    "statement import"
+   ]
+  },
+  {
+   "id": "workflows/core/gst-return-calendar",
+   "name": "GST return calendar",
+   "phrases": [
+    "which gst returns are due this month",
+    "set up my gst dates",
+    "gst return dates for this month",
+    "is mahine gst return kab bharna hai",
+    "gst ki tarikh batao aur task bana do",
+    "gst return ka calendar banao",
+    "इस महीने जीएसटी रिटर्न कब भरना है",
+    "जीएसटी की तारीख बताओ",
+    "जीएसटी रिटर्न का कैलेंडर बनाओ"
+   ],
+   "keywords": [
+    "gst return",
+    "gstr-1",
+    "gstr-3b",
+    "gst dates"
+   ]
+  },
+  {
+   "id": "workflows/core/downloads-auto-sort",
+   "name": "Downloads auto-sort",
+   "phrases": [
+    "sort this download",
+    "file new downloads by their kind",
+    "put my new download in the right folder",
+    "naya download sahi folder me daalo",
+    "download ko sort karo",
+    "jo download hua usko jagah pe rakho",
+    "नया डाउनलोड सही फोल्डर में डालो",
+    "डाउनलोड को सॉर्ट करो",
+    "जो डाउनलोड हुआ उसे जगह पर रखो"
+   ],
+   "keywords": [
+    "sort downloads",
+    "new download"
+   ]
+  },
+  {
+   "id": "workflows/core/weekly-pc-health",
+   "name": "Weekly PC health",
+   "phrases": [
+    "is my pc healthy",
+    "give me the weekly pc health card",
+    "check the health of this computer",
+    "mera pc theek hai kya check karo",
+    "pc ki health report do",
+    "computer ki sehat dekho",
+    "मेरा पीसी ठीक है क्या देखो",
+    "पीसी की हेल्थ रिपोर्ट दो",
+    "कंप्यूटर की सेहत देखो"
+   ],
+   "keywords": [
+    "pc health",
+    "computer health"
+   ]
+  },
+  {
+   "id": "workflows/core/fraud-first-hour",
+   "name": "Paisa kat gaya: first hour",
+   "phrases": [
+    "money was stolen from my account by fraud",
+    "i was scammed, what do i do now",
+    "someone took money from my upi by fraud",
+    "mere account se paisa kat gaya fraud hua",
+    "mere saath online fraud ho gaya kya karu",
+    "upi se paise ud gaye help karo",
+    "मेरे खाते से पैसा कट गया फ्रॉड हुआ",
+    "मेरे साथ ऑनलाइन ठगी हो गई क्या करूं",
+    "यूपीआई से पैसे उड़ गए मदद करो"
+   ],
+   "keywords": [
+    "cyber fraud",
+    "money stolen",
+    "1930",
+    "online fraud"
+   ]
+  },
+  {
+   "id": "workflows/core/tender-check",
+   "name": "Tender check",
+   "phrases": [
+    "check this tender for me",
+    "should i bid on this tender",
+    "read the tender pdf and tell me the dates",
+    "ye tender padh ke batao",
+    "tender me last date aur emd kya hai",
+    "tender bharna chahiye ya nahi dekho",
+    "यह टेंडर पढ़कर बताओ",
+    "टेंडर में लास्ट डेट और ईएमडी क्या है",
+    "टेंडर भरना चाहिए या नहीं देखो"
+   ],
+   "keywords": [
+    "tender check",
+    "emd",
+    "nit",
+    "bid"
+   ]
+  },
+  {
+   "id": "workflows/core/udhaar-follow-up",
+   "name": "Udhaar follow-up",
+   "phrases": [
+    "remind people who owe me money",
+    "who owes me money, draft a message to them",
+    "follow up on my udhaar",
+    "jinse udhaar lena hai unko message banao",
+    "udhaar ka taqaza kar do",
+    "udhaar wapas mangne ka message likho",
+    "जिनसे उधार लेना है उनको मैसेज बनाओ",
+    "उधार वालों को रिमाइंडर मैसेज बनाओ",
+    "उधार वापस मांगने का मैसेज लिखो"
+   ],
+   "keywords": [
+    "udhaar",
+    "owes me",
+    "lent money"
+   ]
+  },
+  {
+   "id": "workflows/core/recording-to-minutes",
+   "name": "Recording to minutes",
+   "phrases": [
+    "write minutes from this recording",
+    "turn my meeting recording into notes",
+    "make minutes of the recorded meeting",
+    "recording se meeting ke minutes banao",
+    "is recording ko likh do minutes me",
+    "meeting recording ka text aur task nikalo",
+    "रिकॉर्डिंग से मीटिंग के मिनट्स बनाओ",
+    "इस रिकॉर्डिंग को लिख दो",
+    "मीटिंग रिकॉर्डिंग से काम निकालो"
+   ],
+   "keywords": [
+    "meeting minutes",
+    "recording"
+   ]
+  }
+ ],
+ "requests": [
+  {
+   "say": "what workflows do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "tumhare paas kaun se workflows hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "सभी वर्कफ़्लो दिखाओ",
+   "lang": "hi",
+   "do": "list"
+  },
+  {
+   "say": "which workflows are off",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "kitne workflows on hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "how many workflows do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "turn off the morning briefing workflow",
+   "lang": "en",
+   "do": "disable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "morning briefing workflow band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो बंद करो",
+   "lang": "hi",
+   "do": "disable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "turn on the month close workflow",
+   "lang": "en",
+   "do": "enable",
+   "item": "month-close"
+  },
+  {
+   "say": "month close wala workflow chalu kar do",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "month-close"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो चालू करो",
+   "lang": "hi",
+   "do": "enable",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "workflow site-report on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "site-report"
+  },
+  {
+   "say": "what does the month close workflow do",
+   "lang": "en",
+   "do": "describe",
+   "item": "month-close"
+  },
+  {
+   "say": "site report workflow kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "site-report"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो क्या करता है",
+   "lang": "hi",
+   "do": "describe",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "run the morning briefing workflow",
+   "lang": "en",
+   "do": "run",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "weekly backup workflow chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "backup-week"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो चलाओ",
+   "lang": "hi",
+   "do": "run",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "why is the morning briefing workflow off",
+   "lang": "en",
+   "do": "why",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "month close workflow band kyun hai",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "month-close"
+  },
+  {
+   "say": "why did the site report workflow fail",
+   "lang": "en",
+   "do": "why",
+   "item": "site-report"
+  },
+  {
+   "say": "site report workflow kyun fail hua",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "site-report"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो क्यों बंद है",
+   "lang": "hi",
+   "do": "why",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "test the weekly backup workflow",
+   "lang": "en",
+   "do": "test",
+   "item": "backup-week"
+  },
+  {
+   "say": "weekly backup workflow test karo",
+   "lang": "hinglish",
+   "do": "test",
+   "item": "backup-week"
+  },
+  {
+   "say": "test workflow morning-briefing",
+   "lang": "en",
+   "do": "test",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "fix the morning briefing workflow",
+   "lang": "en",
+   "do": "repair",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "month close workflow theek karo",
+   "lang": "hinglish",
+   "do": "repair",
+   "item": "month-close"
+  },
+  {
+   "say": "fix my workflows",
+   "lang": "en",
+   "do": "repair-all"
+  },
+  {
+   "say": "delete the site report workflow",
+   "lang": "en",
+   "do": "remove",
+   "item": "site-report"
+  },
+  {
+   "say": "site report workflow hatao",
+   "lang": "hinglish",
+   "do": "remove",
+   "item": "site-report"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो हटाओ",
+   "lang": "hi",
+   "do": "remove",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "which workflows did you use today",
+   "lang": "en",
+   "do": "history"
+  },
+  {
+   "say": "aaj kaun se workflows use kiye",
+   "lang": "hinglish",
+   "do": "history"
+  },
+  {
+   "say": "which workflow failed today",
+   "lang": "en",
+   "do": "failed"
+  },
+  {
+   "say": "show the versions of the morning briefing workflow",
+   "lang": "en",
+   "do": "versions",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "roll back the morning briefing workflow",
+   "lang": "en",
+   "do": "rollback",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "month close workflow ko rollback karo",
+   "lang": "hinglish",
+   "do": "rollback",
+   "item": "month-close"
+  },
+  {
+   "say": "export the weekly backup workflow",
+   "lang": "en",
+   "do": "export",
+   "item": "backup-week"
+  },
+  {
+   "say": "weekly backup workflow export karo",
+   "lang": "hinglish",
+   "do": "export",
+   "item": "backup-week"
+  },
+  {
+   "say": "make a copy of the month close workflow",
+   "lang": "en",
+   "do": "duplicate",
+   "item": "month-close"
+  },
+  {
+   "say": "update the site report workflow",
+   "lang": "en",
+   "do": "update",
+   "item": "site-report"
+  },
+  {
+   "say": "update my workflows",
+   "lang": "en",
+   "do": "update-all"
+  },
+  {
+   "say": "pin the morning briefing workflow",
+   "lang": "en",
+   "do": "pin",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "reset the month close workflow",
+   "lang": "en",
+   "do": "reset",
+   "item": "month-close"
+  },
+  {
+   "say": "show the code of the month close workflow",
+   "lang": "en",
+   "do": "show-code",
+   "item": "month-close"
+  },
+  {
+   "say": "change my month close workflow to answer in hindi",
+   "lang": "en",
+   "do": "edit",
+   "item": "month-close"
+  },
+  {
+   "say": "month close workflow me hindi jawab add karo",
+   "lang": "hinglish",
+   "do": "edit",
+   "item": "month-close"
+  },
+  {
+   "say": "create a workflow that lists my downloads every evening",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek workflow banao jo roz shaam downloads ki list banaye",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक वर्कफ़्लो बनाओ जो रोज़ शाम डाउनलोड की सूची बनाए",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "create a workflow that reads the weather and my calendar",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek workflow banao jo mausam aur calendar padhe",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक वर्कफ़्लो बनाओ जो मौसम और कैलेंडर पढ़े",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "make a new workflow",
+   "lang": "en",
+   "do": "create-ask"
+  },
+  {
+   "say": "naya workflow banao",
+   "lang": "hinglish",
+   "do": "create-ask"
+  },
+  {
+   "say": "नया वर्कफ़्लो बनाओ",
+   "lang": "hi",
+   "do": "create-ask"
+  },
+  {
+   "say": "is my new workflow ready",
+   "lang": "en",
+   "do": "forge-status"
+  },
+  {
+   "say": "install workflows from https://github.com/owner/repo",
+   "lang": "en",
+   "do": "import"
+  },
+  {
+   "say": "open the workflows page",
+   "lang": "en",
+   "do": "open"
+  },
+  {
+   "say": "disable all workflows",
+   "lang": "en",
+   "do": "disable-all"
+  },
+  {
+   "say": "stop the morning briefing workflow",
+   "lang": "en",
+   "do": "stop",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "schedule the morning briefing workflow every day at 8 am",
+   "lang": "en",
+   "do": "schedule",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "weekly backup workflow har somvar chalao",
+   "lang": "hinglish",
+   "do": "schedule",
+   "item": "backup-week"
+  },
+  {
+   "say": "मॉर्निंग ब्रीफिंग वर्कफ़्लो रोज सुबह 8 बजे चलाओ",
+   "lang": "hi",
+   "do": "schedule",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "preview the morning briefing workflow",
+   "lang": "en",
+   "do": "preview",
+   "item": "morning-briefing"
+  },
+  {
+   "say": "give me my morning briefing",
+   "lang": "en",
+   "pick": "morning-briefing"
+  },
+  {
+   "say": "subah ki briefing do",
+   "lang": "hinglish",
+   "pick": "morning-briefing"
+  },
+  {
+   "say": "सुबह की ब्रीफिंग दो",
+   "lang": "hi",
+   "pick": "morning-briefing"
+  },
+  {
+   "say": "close the month in my books",
+   "lang": "en",
+   "pick": "month-close"
+  },
+  {
+   "say": "is mahine ki books close karo",
+   "lang": "hinglish",
+   "pick": "month-close"
+  },
+  {
+   "say": "इस महीने की किताबें बंद करो",
+   "lang": "hi",
+   "pick": "month-close"
+  },
+  {
+   "say": "make the daily site report",
+   "lang": "en",
+   "pick": "site-report"
+  },
+  {
+   "say": "aaj ki site report banao",
+   "lang": "hinglish",
+   "pick": "site-report"
+  },
+  {
+   "say": "आज की साइट रिपोर्ट बनाओ",
+   "lang": "hi",
+   "pick": "site-report"
+  },
+  {
+   "say": "run my weekly backup",
+   "lang": "en",
+   "pick": "backup-week"
+  },
+  {
+   "say": "weekly backup chala do",
+   "lang": "hinglish",
+   "pick": "backup-week"
+  },
+  {
+   "say": "साप्ताहिक बैकअप चला दो",
+   "lang": "hi",
+   "pick": "backup-week"
+  },
+  {
+   "say": "read my bank statement and add it after my yes",
+   "lang": "en",
+   "pick": "statement-import"
+  },
+  {
+   "say": "bank statement import karo",
+   "lang": "hinglish",
+   "pick": "statement-import"
+  },
+  {
+   "say": "बैंक स्टेटमेंट इंपोर्ट करो",
+   "lang": "hi",
+   "pick": "statement-import"
+  },
+  {
+   "say": "which gst returns are due this month",
+   "lang": "en",
+   "pick": "gst-return-calendar"
+  },
+  {
+   "say": "is mahine gst return kab bharna hai",
+   "lang": "hinglish",
+   "pick": "gst-return-calendar"
+  },
+  {
+   "say": "इस महीने जीएसटी रिटर्न कब भरना है",
+   "lang": "hi",
+   "pick": "gst-return-calendar"
+  },
+  {
+   "say": "sort this download",
+   "lang": "en",
+   "pick": "downloads-auto-sort"
+  },
+  {
+   "say": "naya download sahi folder me daalo",
+   "lang": "hinglish",
+   "pick": "downloads-auto-sort"
+  },
+  {
+   "say": "नया डाउनलोड सही फोल्डर में डालो",
+   "lang": "hi",
+   "pick": "downloads-auto-sort"
+  },
+  {
+   "say": "is my pc healthy",
+   "lang": "en",
+   "pick": "weekly-pc-health"
+  },
+  {
+   "say": "mera pc theek hai kya check karo",
+   "lang": "hinglish",
+   "pick": "weekly-pc-health"
+  },
+  {
+   "say": "मेरा पीसी ठीक है क्या देखो",
+   "lang": "hi",
+   "pick": "weekly-pc-health"
+  },
+  {
+   "say": "money was stolen from my account by fraud",
+   "lang": "en",
+   "pick": "fraud-first-hour"
+  },
+  {
+   "say": "mere account se paisa kat gaya fraud hua",
+   "lang": "hinglish",
+   "pick": "fraud-first-hour"
+  },
+  {
+   "say": "मेरे खाते से पैसा कट गया फ्रॉड हुआ",
+   "lang": "hi",
+   "pick": "fraud-first-hour"
+  },
+  {
+   "say": "check this tender for me",
+   "lang": "en",
+   "pick": "tender-check"
+  },
+  {
+   "say": "ye tender padh ke batao",
+   "lang": "hinglish",
+   "pick": "tender-check"
+  },
+  {
+   "say": "यह टेंडर पढ़कर बताओ",
+   "lang": "hi",
+   "pick": "tender-check"
+  },
+  {
+   "say": "remind people who owe me money",
+   "lang": "en",
+   "pick": "udhaar-follow-up"
+  },
+  {
+   "say": "jinse udhaar lena hai unko message banao",
+   "lang": "hinglish",
+   "pick": "udhaar-follow-up"
+  },
+  {
+   "say": "जिनसे उधार लेना है उनको मैसेज बनाओ",
+   "lang": "hi",
+   "pick": "udhaar-follow-up"
+  },
+  {
+   "say": "write minutes from this recording",
+   "lang": "en",
+   "pick": "recording-to-minutes"
+  },
+  {
+   "say": "recording se meeting ke minutes banao",
+   "lang": "hinglish",
+   "pick": "recording-to-minutes"
+  },
+  {
+   "say": "रिकॉर्डिंग से मीटिंग के मिनट्स बनाओ",
+   "lang": "hi",
+   "pick": "recording-to-minutes"
+  },
+  {
+   "say": "run the gst return calendar workflow",
+   "lang": "en",
+   "do": "run",
+   "item": "gst-return-calendar"
+  },
+  {
+   "say": "downloads auto-sort workflow chalu karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "downloads-auto-sort"
+  },
+  {
+   "say": "tender check workflow kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "tender-check"
+  },
+  {
+   "say": "why did the bank statement import workflow fail",
+   "lang": "en",
+   "do": "why",
+   "item": "statement-import"
+  }
+ ],
+ "talk": [
+  "what is the workflow of a hospital",
+  "our office workflow is slow",
+  "how do big companies design a workflow",
+  "a good workflow saves time",
+  "github actions workflow syntax kya hai",
+  "workflow diagram kaise banate hain",
+  "the workflow in our team changed",
+  "is notion good for workflow management",
+  "design workflow vs development workflow",
+  "my video editing workflow is messy",
+  "ऑफिस का वर्कफ़्लो बहुत धीमा है",
+  "वर्कफ़्लो का मतलब क्या है",
+  "कंपनी का वर्कफ़्लो बदल गया",
+  "what is agile workflow",
+  "photographers talk about workflow all day",
+  "hospital me workflow kaise hota hai",
+  "workflow engineer ki salary",
+  "the approval workflow at the bank",
+  "book on workflow design",
+  "workflow is a buzzword",
+  "sap workflow tutorial for college",
+  "who invented the word workflow",
+  "jira workflow for my company",
+  "a workflow without people is nothing",
+  "good afternoon",
+  "mujhe neend aa rahi hai",
+  "what a day",
+  "khana kha liya",
+  "my boss loves the word workflow",
+  "ci workflow ka matlab",
+  "my bank sent a statement yesterday",
+  "gst is confusing for small shops",
+  "he lost money in a scam last year",
+  "the tender was cancelled",
+  "downloads are slow today",
+  "udhaar lena achhi baat nahi",
+  "meeting bahut lambi thi",
+  "जीएसटी की वजह से दाम बढ़ गए",
+  "मेरा पीसी पुराना है"
+ ]
+}

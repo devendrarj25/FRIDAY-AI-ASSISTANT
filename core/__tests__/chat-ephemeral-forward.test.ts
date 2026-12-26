@@ -20,6 +20,8 @@ describe("a Brain draft reaches the kernel as an ephemeral, text-only turn", () 
     const params = main.slice(main.indexOf('method: "chat.stream"'));
     const forwarded = params.slice(0, params.indexOf("runId: request.runId"));
     expect(forwarded).toContain("ephemeral: request.draft === true,");
+    // A guest's words: the kernel leaves out the owner's memory and rule book.
+    expect(forwarded).toContain("...(request.guest === true ? { guest: true } : {}),");
     // Never a truthy coercion: "true", 1 or an object must not make a stored turn ephemeral.
     expect(main).not.toMatch(/ephemeral:\s*(Boolean\(|!!|request\.draft\s*[,}])/);
   });

@@ -1,0 +1,163 @@
+{
+  "schema": 2,
+  "id": "iso-naming-audit",
+  "name": "Clean file names",
+  "version": "2.0.0",
+  "summary": "Shows file names with odd signs, double spaces and brackets as clean names, and renames after your yes. Undo puts them back.",
+  "description": "Shows file names with odd signs, double spaces and brackets as clean names, and renames after your yes. Undo puts them back.",
+  "category": "files",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["clean file names", "file naming"],
+  "phrases": [
+    "clean up the file names in a folder",
+    "make my file names tidy",
+    "fix messy file names",
+    "files ke ajeeb naam theek karo",
+    "folder me files ke naam theek karo",
+    "ulte seedhe file naam sudharo",
+    "फाइलों के अजीब नाम ठीक करो",
+    "फोल्डर में फाइलों के नाम ठीक करो",
+    "गड़बड़ फाइल नाम सुधारो"
+  ],
+  "aliases": ["workflows/saved/drawing-revision-pass"],
+  "example": "“plan (final)__v2 .pdf” becomes “plan final v2.pdf”.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "The folder",
+      "type": "folder",
+      "required": true
+    },
+    {
+      "name": "style",
+      "label": "Between the words",
+      "type": "choice",
+      "options": ["space", "dash", "underscore"],
+      "default": "space",
+      "required": true
+    }
+  ],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "plan",
+      "label": "The new names",
+      "kind": "tool",
+      "ref": "tools/filesystem/bulk-rename",
+      "action": "preview",
+      "args": {
+        "folder": "{{input.folder}}",
+        "rule": "clean_names",
+        "separator": "{{input.style}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "fine",
+      "label": "Are they clean?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.plan.count}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "fine_end",
+          "label": "Nothing to do",
+          "kind": "stop",
+          "message": "Every name in {{input.folder}} is clean.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "show",
+      "label": "Show them",
+      "kind": "notify",
+      "title": "{{steps.plan.count}} name(s) would change",
+      "text": "{{steps.plan.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Rename",
+      "kind": "ask",
+      "question": "Rename {{steps.plan.count}} file(s) in {{input.folder}}?",
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "yes",
+      "label": "Did you say yes?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.answer}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "do",
+          "label": "Rename them",
+          "kind": "tool",
+          "ref": "tools/filesystem/bulk-rename",
+          "action": "clean_names",
+          "args": {
+            "folder": "{{input.folder}}",
+            "separator": "{{input.style}}",
+            "onConflict": "number"
+          },
+          "risk": "write",
+          "undo": "Put the old names back.",
+          "undoStep": {
+            "ref": "tools/filesystem/bulk-rename",
+            "action": "undo_last",
+            "args": {}
+          },
+          "onError": "stop"
+        },
+        {
+          "id": "tell",
+          "label": "Say it is done",
+          "kind": "notify",
+          "title": "Names are clean",
+          "text": "{{steps.do.answer}}",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "no",
+          "label": "Left as they are",
+          "kind": "stop",
+          "message": "No name was changed.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Clean file names did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

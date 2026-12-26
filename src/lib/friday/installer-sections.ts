@@ -29,12 +29,41 @@ export const INSTALL_SECTIONS = [
   { key: "catalog", label: "Catalog" },
   { key: "queue", label: "Queue & Activity" },
   { key: "services", label: "Services" },
-  { key: "own", label: "Your own tools" },
   { key: "maintenance", label: "Health & Maintenance" },
-  { key: "ask", label: "Ask FRIDAY" },
 ] as const;
 
 export type InstallSection = (typeof INSTALL_SECTIONS)[number]["key"];
+
+/** The page's own address for its tab row. */
+export const INSTALL_TABS = {
+  path: "/install-manager",
+  sections: INSTALL_SECTIONS,
+  isSection: isInstallSection,
+} as const;
+
+/** The sub-tabs of a section that holds more than one job; the first one opens with it. */
+export const INSTALL_VIEWS: Readonly<
+  Partial<Record<InstallSection, readonly { readonly key: string; readonly label: string }[]>>
+> = {
+  overview: [
+    { key: "bundles", label: "Bundles" },
+    { key: "downloads", label: "Everything by fit" },
+  ],
+  catalog: [
+    { key: "all", label: "All software" },
+    { key: "own", label: "Your own tools" },
+  ],
+  maintenance: [
+    { key: "care", label: "Repair & clean" },
+    { key: "versions", label: "Versions & abilities" },
+  ],
+};
+
+/** The sub-tab an address opens: the one it names, else the first; "" for a section without sub-tabs. Pure. */
+export function installViewOf(section: InstallSection, view: unknown): string {
+  const views = INSTALL_VIEWS[section] ?? [];
+  return (views.find((entry) => entry.key === view) ?? views[0])?.key ?? "";
+}
 
 export const DEFAULT_INSTALL_SECTION: InstallSection = "overview";
 
@@ -55,21 +84,32 @@ export function isListSection(value: unknown): value is ListSection {
   return (LIST_SECTIONS as readonly unknown[]).includes(value);
 }
 
-/** Keys of the six-tab page, with the section that took each one's place, so a saved link still lands. */
+/** Keys of older pages, with the section that took each one's place, so a saved link still lands. */
 export const LEGACY_INSTALL_SECTIONS: Readonly<Record<string, InstallSection>> = {
   software: "catalog",
   health: "maintenance",
   activity: "queue",
+  own: "catalog",
+  // Ask FRIDAY is the last panel of every section now.
+  ask: "overview",
 };
 
-export type InstallLink = { section?: InstallSection | undefined; item?: string | undefined };
+export type InstallLink = {
+  section?: InstallSection | undefined;
+  /** A sub-tab of the section. */
+  view?: string | undefined;
+  /** The Catalog's status filter. */
+  status?: CatalogStatusFilter | undefined;
+  /** One catalogue row, opened in the details sheet. */
+  item?: string | undefined;
+};
 
 /** Longest package name a link may carry; anything longer is not a catalogue row. */
 const ITEM_MAX = 120;
 
 /**
- * `?section=` and `?item=` of an /install-manager link: today's key, an old key mapped, anything else dropped. `item`
- * names one catalogue row (the Tools page's "Install" and "Open Install Manager"); with no section it opens the
+ * `?section=&view=&status=&item=` of an /install-manager link: today's key, an old key mapped, anything else dropped.
+ * `item` names one catalogue row (the Tools page's "Install" and "Open Install Manager"); with no section it opens the
  * Catalog, where every row is listed. Pure.
  */
 export function parseInstallSearch(raw: Record<string, unknown>): InstallLink {
@@ -81,34 +121,47 @@ export function parseInstallSearch(raw: Record<string, unknown>): InstallLink {
     : isInstallSection(value)
       ? value
       : LEGACY_INSTALL_SECTIONS[value];
-  if (item) return { section: section && isListSection(section) ? section : "catalog", item };
-  return section ? { section } : {};
+  if (!section && !item) return {};
+  const at = item && !(section && isListSection(section)) ? "catalog" : section!;
+  const link: InstallLink = { section: at };
+  const view = value === "own" ? "own" : raw["view"];
+  if (INSTALL_VIEWS[at]?.some((entry) => entry.key === view)) link.view = view as string;
+  const status = CATALOG_FILTERS.find((filter) => filter.key === raw["status"]);
+  if (at === "catalog" && status) link.status = status.key;
+  if (item) link.item = item;
+  return link;
 }
 
 /** Which section every panel title lives under (kept in step with the page by a test). */
-export const PANEL_SECTIONS: Record<string, InstallSection | "always" | "lists"> = {
-  // Above the section tabs, so the counts are in view whichever section is open.
-  "Environment Summary": "always",
+export const PANEL_SECTIONS: Record<string, InstallSection | "always"> = {
   "Bundles for this PC": "overview",
   "Installed software": "installed",
   "Updates available": "updates",
-  "Update Manager": "updates",
+  "Update Manager": "maintenance",
   "Software Catalog": "catalog",
-  // Opened from a row of any list, under that list.
-  "Package details": "lists",
   "Install Queue": "queue",
   "Installer Log": "queue",
   "Install History": "queue",
   "Background services": "services",
-  "Your own tools": "own",
-  "Coverage by Category": "maintenance",
+  "Your own tools": "catalog",
+  "Coverage by Category": "overview",
   "Installer Capabilities": "maintenance",
   Maintenance: "maintenance",
-  "Ask FRIDAY": "ask",
+  // The last panel of the page, whichever section is open.
+  "Ask FRIDAY": "always",
 };
 
 /** The status filter of the Catalog list. */
-export type CatalogStatusFilter = "all" | "installed" | "updates" | "missing" | "required";
+export const CATALOG_FILTERS = [
+  { key: "all", label: "All" },
+  { key: "installed", label: "Installed" },
+  { key: "updates", label: "Updates" },
+  { key: "missing", label: "Not installed" },
+  { key: "required", label: "Required" },
+  { key: "blocking", label: "Required, missing" },
+] as const;
+
+export type CatalogStatusFilter = (typeof CATALOG_FILTERS)[number]["key"];
 
 /** Whether a row belongs in a list section (and, for the Catalog, under its status filter). Pure. */
 export function inList(
@@ -128,6 +181,8 @@ export function inList(
       return status === "Not installed";
     case "required":
       return entry.requirement === "required";
+    case "blocking":
+      return entry.requirement === "required" && status === "Not installed";
     default:
       return true;
   }
@@ -212,9 +267,9 @@ export function queueRate(concurrency: number, parallelSupported: boolean): stri
 
 /** The columns of each list: what that list is for, and no more. */
 export const LIST_COLUMNS: Record<ListSection, string[]> = {
-  installed: ["Package", "Version", "Location", "Status", "Actions"],
+  installed: ["Package", "Version", "Status", "Location", "Actions"],
   updates: ["Package", "Installed → Newest", "Source", "Checked", "Size", "Actions"],
-  catalog: ["Package", "Category", "Method", "Size", "Source", "Status", "Actions"],
+  catalog: ["Package", "Category", "Status", "Method", "Size", "Source", "Actions"],
 };
 
 /** The newest job of a package: the active one, else the last that ended. */
@@ -262,13 +317,3 @@ export function listedServices<T extends ServiceRow>(
 
 /** "1 job waits" / "3 jobs wait": the jobs that wait for the owner's OK, in a sentence that agrees with its number. */
 export const jobsWaitText = (n: number): string => (n === 1 ? "1 job waits" : `${n} jobs wait`);
-
-/**
- * The lines the Ask FRIDAY panel shows: the newest `limit` turns of the shared thread, from the first question on. The
- * FRIDAY lines before any question (the greeting the chat opens with) are not shown, so the panel stays empty until
- * something is asked. Pure.
- */
-export function askLines<T extends { role: string }>(messages: readonly T[], limit = 8): T[] {
-  const first = messages.findIndex((message) => message.role === "user");
-  return first < 0 ? [] : messages.slice(first).slice(-limit);
-}

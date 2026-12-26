@@ -321,6 +321,35 @@ const CHECKS = {
   aadhaar: checkAadhaar,
 };
 
+/** The type a sentence names, with what is left to check: "Aadhaar 1234 5678 9012", "pan number ABCPE1234F". */
+const NAMED = [
+  ["aadhaar", /\baa?dh?aa?r\b|आधार/i],
+  ["gstin", /\bgst(?:in)?\b|जीएसटी/i],
+  ["pan", /\bpan\b|पैन/i],
+  ["ifsc", /\bifsc\b/i],
+  ["upi", /\bupi\b|\bvpa\b|यूपीआई/i],
+  ["mobile", /\b(?:mobile|phone)\b|मोबाइल|फ़?ोन/i],
+  ["pin", /\bpin\b|पिन/i],
+];
+/** The part of a sentence that can be the number of a type: the longest run of the signs it is made of. */
+const SHAPE = {
+  aadhaar: /\d[\d\s-]{6,}\d/,
+  gstin: /\b\d{2}[0-9A-Z]{8,}\b/i,
+  pan: /\b[A-Z]{3,6}\s?\d{3,5}\s?[A-Z]?\b/i,
+  ifsc: /\b[A-Z]{3,5}[0-9A-Z]{5,8}\b/i,
+  upi: /[^\s,;]*@[^\s,;]*/,
+  mobile: /\+?\d[\d\s()-]{5,}\d/,
+  pin: /\b\d[\d\s]{3,7}\d\b/,
+};
+function namedNumber(text) {
+  for (const [type, word] of NAMED) {
+    if (!word.test(text)) continue;
+    const found = SHAPE[type].exec(text.replace(word, " "));
+    if (found) return { type, value: found[0].trim() };
+  }
+  return null;
+}
+
 export async function run(input = {}) {
   const forced = String(input?.type ?? "").toLowerCase();
   const text = String(input?.value ?? input?.id ?? input?.text ?? input?.prompt ?? "");
@@ -342,7 +371,8 @@ export async function run(input = {}) {
     for (const c of candidates) {
       const words = c.split(/\s+/);
       const whole = detect(c);
-      if (whole) {
+      // A UPI id with words around it is the word that holds the @.
+      if (whole && !(whole === "upi" && words.length > 1)) {
         items.push(CHECKS[whole](c));
         continue;
       }
@@ -352,9 +382,16 @@ export async function run(input = {}) {
       }
     }
   }
+  // Nothing was recognised as it stands, but the type is said: that number is checked and the fault in it is named.
+  if (!items.length) {
+    const named = namedNumber(text);
+    if (named) items.push(CHECKS[named.type](named.value));
+  }
   if (!items.length)
     return {
       ok: false,
+      // A number that is there but fits no type is said so; only a missing one is asked for.
+      ...(/\d{3}/.test(String(input?.prompt ?? "")) ? {} : { needsInput: ["value"] }),
       error:
         "Could not tell what kind of number this is. Say the type: PAN, GSTIN, IFSC, PIN, UPI, mobile or Aadhaar.",
     };

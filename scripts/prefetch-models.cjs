@@ -220,6 +220,9 @@ const PLAN_JSON = "FRIDAY_SETUP_PLAN_JSON ";
 /** Ollama is the local engine FRIDAY starts and stops; the light chat model is pulled through it. */
 const OLLAMA_API = "http://127.0.0.1:11434";
 const OLLAMA_MODELS = localLibrary.ollamaModels();
+/** The stores of Ollama and Hugging Face for this run and everything it starts (electron/tool-places.cjs). */
+const applyToolPlaces = () =>
+  electronModule.load("tool-places.cjs").applyToolPlaces({ root: process.env.FRIDAY_ROOT });
 
 /** Speech sizes: base starts listening fast, small is the Hindi/Hinglish default. */
 const STT_SIZES = ["base", "small"];
@@ -8926,6 +8929,9 @@ function gpuLibsOnDisk(env = process.env, deps = {}) {
     const sites = venvSitePackages(python);
     for (const id of Object.keys(none))
       if (engineInstall.bundleInstalled(id, sites)) found[id] = true;
+    // The pair is on disk but not whole (the CUDA 13 cuDNN wrote over it): the plan installs it again.
+    const fault = engineInstall.cudaPairFault(sites);
+    if (fault) Object.assign(found, { "cuda-libs": false, cudaPairFault: fault });
     for (const site of sites) {
       const nvidia = path.join(site, "nvidia");
       if (!fs.existsSync(nvidia)) continue;
@@ -8933,7 +8939,7 @@ function gpuLibsOnDisk(env = process.env, deps = {}) {
         fs.existsSync(path.join(nvidia, "cublas", "bin", "cublas64_12.dll")) &&
         fs.existsSync(path.join(nvidia, "cudnn", "bin", "cudnn64_9.dll"))
       )
-        found["cuda-libs"] = true;
+        found["cuda-libs"] = !fault;
       if (fileBelow(nvidia, /^cudart64_13.*\.dll$/i)) found["cuda13-libs"] = true;
       if (fileBelow(nvidia, /^cudart64_12.*\.dll$/i)) found["cuda12-ort-libs"] = true;
     }
@@ -9934,7 +9940,8 @@ async function thisPcPlan(root, options = {}) {
       onnxruntime: onnxruntimeInstalled(env, { spawnSync: options.spawnSync }),
       onnxruntimeGpu: onnxruntimeGpuReady(env, { spawnSync: options.spawnSync }),
       llama: llamaHeld,
-      "cuda-libs": ledgerHas("cuda-libs") || gpuLibs["cuda-libs"],
+      "cuda-libs": !gpuLibs.cudaPairFault && (ledgerHas("cuda-libs") || gpuLibs["cuda-libs"]),
+      ...(gpuLibs.cudaPairFault ? { cudaPairFault: gpuLibs.cudaPairFault } : {}),
       // The ONNX Runtime library bundles (CUDA 13 / CUDA 12) have no ledger item: their files are the answer.
       "cuda13-libs": gpuLibs["cuda13-libs"],
       "cuda12-ort-libs": gpuLibs["cuda12-ort-libs"],
@@ -10378,6 +10385,7 @@ if (require.main === module && process.argv.includes("--plan")) {
   // The plan reads what is installed in the kernel venv (CUDA libraries, ONNX Runtime) the same way the download phases
   // do: setup never names FRIDAY_PYTHON, so without this every opening plan counted installed GPU libraries as downloads.
   process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;
+  applyToolPlaces();
   adoptVenvPython(process.env);
   // When this PC was measured: read from the durable record BEFORE the plan, so the line below says the truth.
   const measuredBefore = json ? null : (readStoredPcRecord(picked.root)?.at ?? null);
@@ -10428,6 +10436,7 @@ if (require.main === module && process.argv.includes("--plan")) {
   const picked = require("./friday-root.cjs").workspaceRootOrDev({ record: false });
   const dry = process.argv.includes("--dry-run");
   process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;
+  applyToolPlaces();
   prefetchCore(picked.root, { dryRun: dry }).then(
     (rows) => {
       if (!dry) {
@@ -10485,6 +10494,7 @@ if (require.main === module && process.argv.includes("--plan")) {
       });
     }
     process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;
+    applyToolPlaces();
     // A FRIDAY_PYTHON that points nowhere is dropped; the kernel virtual environment is used instead (none: Moonshine
     // is then skipped with a note, as before).
     adoptVenvPython(process.env);

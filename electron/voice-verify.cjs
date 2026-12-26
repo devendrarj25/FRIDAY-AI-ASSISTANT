@@ -52,7 +52,7 @@ function run(exe, args, timeout = 120000, env) {
         maxBuffer: 8 * 1024 * 1024,
         env: {
           ...process.env,
-          FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
+          ...paths.rootEnv(),
           ...(env || {}),
         },
       },

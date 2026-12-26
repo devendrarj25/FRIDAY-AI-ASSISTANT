@@ -18,7 +18,9 @@ describe("the folder rules setup's preflight warns about reach Doctor too", () =
     const accented = advice.assess("C:\\Users\\D\u00e9v\u00e9\\FRIDAY");
     expect(accented).toMatchObject({ ok: false });
     expect(accented.note).toMatch(/letters outside plain ASCII/);
-    expect(accented.fix).toMatch(/Move FRIDAY to a folder with an ASCII name/);
+    // Any name is his to choose: the line says what is not proven, and never tells him to move.
+    expect(accented.note).toMatch(/any name works for FRIDAY/);
+    expect(accented.fix).toMatch(/^Nothing has to be moved\./);
     const long = `C:\\${"a".repeat(78)}`;
     expect(long.length).toBe(81);
     const longRow = advice.assess(long);

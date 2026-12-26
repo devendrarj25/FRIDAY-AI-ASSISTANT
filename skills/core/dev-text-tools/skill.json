@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "prompt", "pattern", "flags", "sample", "before", "after", "ignoreWhitespace"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -15,8 +15,9 @@
     "regular expression",
     "text diff",
     "compare two texts",
-    "diff",
-    "regex tester"
+    "text difference",
+    "regex tester",
+    "explain regex"
   ],
   "parts": [
     {
@@ -26,7 +27,75 @@
     {
       "id": "dev-text-diff",
       "name": "Text diff"
+    },
+    {
+      "id": "code-regex-explain",
+      "name": "Regex explainer"
     }
   ],
-  "description": "Regular expression testing and text comparison. It holds 2 tools and picks the right one from what you ask. Regex tester: Runs a JavaScript regular expression against sample text and returns each match with its position, numbered and named groups and a count, so a pattern is proven rather than guessed. Accepts /pattern/flags on text in one sentence. Stops a pattern that backtracks for too long. Other engines (Python, .NET, PCRE) differ in lookbehind, named groups and flags. Text diff: Compares two texts line by line with a longest-common-subsequence diff and returns a unified-style listing with context lines, counts of added, removed and unchanged lines and a similarity percentage. Can ignore whitespace differences. Takes before and after, or one text split by a line of dashes. Text only, no files."
+  "description": "Regular expression testing and text comparison. It holds 3 tools and picks the right one from what you ask. Regex tester: Runs a JavaScript regular expression against sample text and returns each match with its position, numbered and named groups and a count, so a pattern is proven rather than guessed. Accepts /pattern/flags on text in one sentence. Stops a pattern that backtracks for too long. Other engines (Python, .NET, PCRE) differ in lookbehind, named groups and flags. Text diff: Compares two texts line by line with a longest-common-subsequence diff and returns a unified-style listing with context lines, counts of added, removed and unchanged lines and a similarity percentage. Can ignore whitespace differences. Takes before and after, or one text split by a line of dashes. Text only, no files. It also does: regex explainer.",
+  "aliases": ["skills/custom/code-regex-explain"],
+  "replaces": ["skills/custom/code-regex-explain"],
+  "phrases": [
+    "test this regex on {text}",
+    "explain this regex",
+    "compare these two texts and show the diff",
+    "is regex ko test karo",
+    "ye regex samjhao",
+    "in do texts ka diff dikhao",
+    "इस रेजेक्स को टेस्ट करो",
+    "यह रेजेक्स समझाओ",
+    "इन दो टेक्स्ट का डिफ दिखाओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["dev-regex-test", "dev-text-diff", "code-regex-explain"]
+      },
+      "pattern": {
+        "type": "string",
+        "description": "The regular expression."
+      },
+      "flags": {
+        "type": "string",
+        "description": "Its flags, like gi."
+      },
+      "sample": {
+        "type": "string",
+        "description": "A text to try it on."
+      },
+      "before": {
+        "type": "string",
+        "description": "The old text."
+      },
+      "after": {
+        "type": "string",
+        "description": "The new text."
+      },
+      "ignoreWhitespace": {
+        "type": "boolean",
+        "description": "Leave spaces out of the comparison."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "part": "code-regex-explain",
+        "pattern": "^\\d{6}$",
+        "sample": "302001"
+      },
+      "expect": {
+        "matched": true
+      }
+    }
+  ]
 }

@@ -15,10 +15,11 @@ import {
   ON_BY_DEFAULT_HINT,
 } from "../../src/components/friday/settings/voice-settings-model";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (rel: string) => readFileSync(resolve(root, rel), "utf8").replace(/\r\n/g, "\n");
-const source = read("src/components/friday/settings/VoiceSettings.tsx");
+const source = voiceSettingsSource();
 
 describe("deleteVoiceDataOutcome", () => {
   it("says how many files went", () => {
@@ -121,18 +122,18 @@ describe("Settings, Voice rows", () => {
     expect(hfRow).not.toMatch(/on by default/i);
   });
   it("Delete voice data confirms, reports the outcome, offers Retry and catches a rejection", () => {
-    expect(source).toContain("window.confirm(");
+    // What the question does with a yes and a no is pressed in settings-page.test.ts.
+    expect(source).toContain("await askConfirm({");
     expect(source).toContain("deleteVoiceDataOutcome(");
     expect(source).toContain("deleteVoiceDataFailure(");
     expect(source).toMatch(/action: \{ label: "Retry"/);
     expect(source).toMatch(/clearVoiceprint[\s\S]{0,400}catch/);
   });
-  it("the local voice picker sits beside the FRIDAY voice row under the committed label", () => {
-    expect(source).toContain("FRIDAY voice (default)");
-    const picker = source.indexOf("<LocalVoicePicker />");
-    const friday = source.indexOf("<FridayVoice />");
-    expect(picker).toBeGreaterThan(friday);
-    expect(picker - friday).toBeLessThan(200);
+  it("the local voice picker stands first in Voices & words under the committed label", () => {
+    const tab = read("src/components/friday/settings/voice/VoiceLibraryTab.tsx");
+    expect(tab).toContain("FRIDAY voice (default)");
+    expect(tab.indexOf("<LocalVoicePicker />")).toBeGreaterThan(0);
+    expect(tab.indexOf("<LocalVoicePicker />")).toBeLessThan(tab.indexOf("<VoiceLibraryPanel />"));
     expect(source.match(/<LocalVoicePicker \/>/g)?.length).toBe(1);
   });
 });

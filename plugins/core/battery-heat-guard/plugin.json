@@ -1,0 +1,170 @@
+{
+  "id": "battery-heat-guard",
+  "name": "Battery and Heat Guard",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": true,
+  "author": "Devendra Singh Meena",
+  "category": "system",
+  "summary": "A word at 20 and at 80 percent, how long the charge lasts, how hot the PC is and what uses the power.",
+  "description": "Reads the battery and the temperature every ten minutes on battery and every half hour on the mains, keeps the curve of 30 days and says when to plug in or out, when it is too hot, and which program works the hardest. It changes nothing. A PC without a battery is asked once a day and only its heat is watched.",
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/system/windows-settings#battery",
+    "tools/system/system-monitor#sensors",
+    "tools/system/task-manager#top"
+  ],
+  "insight": true,
+  "hooks": ["on-power", "on-schedule"],
+  "schedule": [
+    {
+      "id": "look",
+      "everyMinutes": 10
+    }
+  ],
+  "keywords": ["battery", "heat", "temperature", "charge", "power"],
+  "phrases": ["how is my battery", "battery kaisi hai", "बैटरी कैसी है"],
+  "settings": {
+    "low": {
+      "type": "number",
+      "label": "Low at (percent)",
+      "default": 20,
+      "min": 5,
+      "max": 50
+    },
+    "high": {
+      "type": "number",
+      "label": "Full enough at (percent)",
+      "default": 80,
+      "min": 50,
+      "max": 100
+    },
+    "unplug": {
+      "type": "boolean",
+      "label": "Tell me to unplug it",
+      "default": true
+    },
+    "heat": {
+      "type": "number",
+      "label": "Too hot at (°C)",
+      "default": 90,
+      "min": 60,
+      "max": 110
+    },
+    "notices": {
+      "type": "boolean",
+      "label": "Notices",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "battery_now",
+      "label": "Battery now",
+      "summary": "Say the charge, the time left and the temperature",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "how long will my battery last",
+        "is the PC too hot",
+        "battery kitni der chalegi",
+        "laptop garam ho raha hai kya",
+        "बैटरी कितनी देर चलेगी",
+        "लैपटॉप गरम हो रहा है क्या"
+      ],
+      "keywords": ["battery left", "charge", "temperature"]
+    },
+    {
+      "name": "power_eaters",
+      "label": "What uses the power",
+      "summary": "Say which programs work the hardest right now",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["what is eating my battery", "battery kaun kha raha hai", "बैटरी कौन खा रहा है"],
+      "keywords": ["battery drain"]
+    },
+    {
+      "name": "battery_report",
+      "label": "Battery report",
+      "summary": "Show how fast the battery drains and charges, its health and the hottest moment",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days.",
+            "minimum": 1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "phrases": ["show my battery report", "battery ki report dikhao", "बैटरी की रिपोर्ट दिखाओ"],
+      "keywords": ["battery health", "drain"]
+    },
+    {
+      "name": "saver_plan",
+      "label": "Save power",
+      "summary": "Give the steps that make the battery last longer now",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "how can I make the battery last longer",
+        "battery bachane ka tarika batao",
+        "बैटरी बचाने का तरीका बताओ"
+      ],
+      "keywords": ["save battery"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Battery and Heat Guard has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Battery and Heat Guard has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Battery and Heat Guard” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

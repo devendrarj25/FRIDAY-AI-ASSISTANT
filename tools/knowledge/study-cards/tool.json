@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "category": "knowledge",
   "summary": "Flash-card decks that stay on this PC: daily review with spaced repetition, quizzes and draft cards from your notes.",
-  "description": "Make decks, add cards, or get draft cards from your own notes or a PDF and keep the good ones. Each day it shows the cards that are due; grade one again, hard, good or easy and it comes back at the right time (SM-2). Quizzes in multiple choice or short answer, progress with your streak and weak cards, and CSV in and out (an Anki text export works too).",
+  "description": "Make decks, add cards, or get draft cards from your own notes or a PDF and keep the good ones. Each day it shows the cards that are due; grade one again, hard, good or easy and it comes back at the right time (FSRS, fewer reviews for the same memory). Quizzes in multiple choice or short answer, progress with your streak and weak cards, and CSV in and out (an Anki text export works too).",
   "entry": "index.cjs",
   "enabled": true,
   "permissions": ["fs.write"],

@@ -1,0 +1,311 @@
+{
+  "schema": 2,
+  "name": "Data Analyst",
+  "version": "1.0.0",
+  "summary": "Reads a sheet you name and says its size, totals, groups and double rows, with the rows counted a second way",
+  "description": "Opens an Excel or CSV file and says what it holds: columns, rows, first lines, rows that are there twice, and for CSV files the row count again by a database query. With a model it goes on to totals, groups and a chart. The file itself is never changed.",
+  "category": "data",
+  "role": "Reads a sheet and says what stands out",
+  "goal": "What the sheet holds is told with figures that a second count confirms",
+  "instructions": "Look at the columns first, then choose at most three questions that matter for this sheet.\nWork out each figure with a tool, never in your head. Check one of them a second way.\nName what limits the answer: empty cells, text in number columns, few rows.\nDraw a chart only when it says more than the figures, and ask first.",
+  "tools": [
+    "tools/documents/spreadsheets#sheets",
+    "tools/documents/spreadsheets#read",
+    "tools/documents/spreadsheets#stats",
+    "tools/documents/spreadsheets#pivot",
+    "tools/documents/spreadsheets#filter",
+    "tools/documents/spreadsheets#dedupe_preview",
+    "tools/data/database#csv_query",
+    "tools/data/charts#chart_from_csv",
+    "tools/math/math-units#regression"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Data Analyst shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "sheets",
+      "use": "tools/documents/spreadsheets#sheets",
+      "title": "The sheets",
+      "args": {
+        "path": "{{input.folder}}"
+      }
+    },
+    {
+      "id": "rows",
+      "use": "tools/documents/spreadsheets#read",
+      "title": "The first rows",
+      "args": {
+        "path": "{{input.folder}}",
+        "limit": 10
+      },
+      "after": ["sheets"]
+    },
+    {
+      "id": "double",
+      "use": "tools/documents/spreadsheets#dedupe_preview",
+      "title": "Rows that are there twice",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["sheets"],
+      "optional": true
+    },
+    {
+      "id": "count",
+      "use": "tools/data/database#csv_query",
+      "title": "Counted a second way",
+      "args": {
+        "csvPath": "{{input.folder}}",
+        "sql": "SELECT count(*) AS rows FROM t"
+      },
+      "after": ["sheets"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".csv"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".CSV"
+          }
+        ]
+      }
+    },
+    {
+      "id": "last",
+      "use": "tools/documents/spreadsheets#stats",
+      "title": "The second column",
+      "args": {
+        "path": "{{input.folder}}",
+        "column": "{{steps.sheets.sheets.0.header.1}}"
+      },
+      "after": ["sheets"],
+      "optional": true
+    },
+    {
+      "id": "group",
+      "use": "tools/documents/spreadsheets#pivot",
+      "title": "The second column by the first",
+      "args": {
+        "path": "{{input.folder}}",
+        "rows": "{{steps.sheets.sheets.0.header.0}}",
+        "values": "{{steps.sheets.sheets.0.header.1}}",
+        "agg": "sum"
+      },
+      "after": ["last"],
+      "if": {
+        "value": "{{steps.last.numeric}}",
+        "op": "greater",
+        "than": 0
+      },
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "sheets",
+      "path": "sheets"
+    },
+    {
+      "type": "has",
+      "step": "rows",
+      "path": "rows"
+    },
+    {
+      "type": "has",
+      "step": "count",
+      "path": "rows"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "data-analyst",
+    "keep": 20
+  },
+  "folders": {
+    "ask": true
+  },
+  "phrases": [
+    "analyse the sheet {file}",
+    "what stands out in {file}",
+    "find the main points in the data of {file}",
+    "{file} ka data samjhao",
+    "{file} me khaas kya hai batao",
+    "{file} का डेटा समझाओ",
+    "{file} में खास क्या है बताओ",
+    "{file} ke data ki main baatein batao",
+    "{file} के डेटा की मुख्य बातें बताओ"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/data-desk", "agents/installed/data-agent"],
+  "replaces": ["agents/system/data-desk"],
+  "evals": [
+    {
+      "name": "a CSV file is counted twice",
+      "prompt": "analyse D:\\Work\\sales.csv",
+      "answers": {
+        "tools/documents/spreadsheets#sheets": {
+          "value": {
+            "sheets": [
+              {
+                "name": "sales",
+                "rows": 5,
+                "header": ["city", "amount"]
+              }
+            ],
+            "summary": "1 sheet"
+          }
+        },
+        "tools/documents/spreadsheets#read": {
+          "value": {
+            "rows": [1, 2, 3, 4],
+            "summary": "4 rows"
+          }
+        },
+        "tools/documents/spreadsheets#dedupe_preview": {
+          "value": {
+            "extraRows": 0,
+            "summary": "no double rows"
+          }
+        },
+        "tools/data/database#csv_query": {
+          "value": {
+            "rows": [[4]],
+            "summary": "4 rows by query"
+          }
+        },
+        "tools/documents/spreadsheets#stats": {
+          "value": {
+            "numeric": 4,
+            "sum": 400,
+            "summary": "sum 400"
+          }
+        },
+        "tools/documents/spreadsheets#pivot": {
+          "value": {
+            "table": [1],
+            "summary": "Jaipur 250"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/data/database#csv_query", "tools/documents/spreadsheets#pivot"],
+        "never": ["tools/data/charts#chart_from_csv"],
+        "says": ["4 rows by query", "sum 400", "Jaipur 250"]
+      }
+    },
+    {
+      "name": "no file asks for one",
+      "prompt": "what stands out in my data",
+      "answers": {},
+      "expect": {
+        "status": "waiting",
+        "never": ["tools/documents/spreadsheets#sheets"]
+      }
+    },
+    {
+      "name": "a workbook has no second query",
+      "prompt": "analyse D:\\Work\\sales.xlsx",
+      "answers": {
+        "tools/documents/spreadsheets#sheets": {
+          "value": {
+            "sheets": [
+              {
+                "header": ["a", "b"]
+              }
+            ],
+            "summary": "1 sheet"
+          }
+        },
+        "tools/documents/spreadsheets#read": {
+          "value": {
+            "rows": [1],
+            "summary": "1 row"
+          }
+        },
+        "tools/documents/spreadsheets#dedupe_preview": {
+          "value": {
+            "summary": "none"
+          }
+        },
+        "tools/documents/spreadsheets#stats": {
+          "value": {
+            "numeric": 0,
+            "summary": "no numbers"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "never": ["tools/data/database#csv_query", "tools/documents/spreadsheets#pivot"]
+      }
+    },
+    {
+      "name": "a file that is not there",
+      "prompt": "analyse D:\\Work\\none.csv",
+      "answers": {
+        "tools/documents/spreadsheets#sheets": {
+          "ok": false,
+          "error": "There is no file none.csv."
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "says": ["no file none.csv"]
+      }
+    },
+    {
+      "name": "an empty sheet is not analysed",
+      "prompt": "analyse D:\\Work\\empty.csv",
+      "answers": {
+        "tools/documents/spreadsheets#sheets": {
+          "value": {
+            "sheets": [
+              {
+                "header": ["a"]
+              }
+            ],
+            "summary": "1 sheet"
+          }
+        },
+        "tools/documents/spreadsheets#read": {
+          "value": {
+            "rows": [],
+            "summary": "0 rows"
+          }
+        },
+        "tools/documents/spreadsheets#dedupe_preview": {
+          "value": {
+            "summary": "none"
+          }
+        },
+        "tools/data/database#csv_query": {
+          "value": {
+            "rows": [[0]]
+          }
+        },
+        "tools/documents/spreadsheets#stats": {
+          "ok": false,
+          "error": "no such column"
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["at least 1 expected"]
+      }
+    }
+  ]
+}

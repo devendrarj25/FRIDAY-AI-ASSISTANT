@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, FilterTabs } from "@/components/friday/ui";
+import { EmptyState, FilterTabs, HudPanel } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
@@ -12,7 +12,6 @@ import {
   voiceRows,
   type VoiceFilter,
 } from "@/lib/friday/models-voice";
-import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
 import { VoiceRowGroups, VoiceRowItem } from "./voice/VoiceRows";
@@ -37,7 +36,7 @@ export function VoiceVoices() {
   const gate = preview.stateOf({ previewLang: "en", reason: "" });
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Voices (speak)"
       hint={`${rows.length} voice${rows.length === 1 ? "" : "s"} listed for ${filterLabel}`}
     >
@@ -101,6 +100,6 @@ export function VoiceVoices() {
           </Button>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

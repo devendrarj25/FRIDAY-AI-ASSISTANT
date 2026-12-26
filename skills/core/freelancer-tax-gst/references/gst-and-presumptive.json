@@ -1,0 +1,67 @@
+{
+  "about": "When a small business or freelancer in India must register for GST, and the presumptive option of income tax.",
+  "checkedAt": "2026-12-26",
+  "gstRegistration": {
+    "from": "2019-04-01",
+    "to": null,
+    "goods": 4000000,
+    "services": 2000000,
+    "goodsSpecialStates": 2000000,
+    "servicesSpecialStates": 1000000,
+    "specialStates": ["Manipur", "Mizoram", "Nagaland", "Tripura"],
+    "goodsTwentyLakh": [
+      "Arunachal Pradesh",
+      "Manipur",
+      "Meghalaya",
+      "Mizoram",
+      "Nagaland",
+      "Puducherry",
+      "Sikkim",
+      "Telangana",
+      "Tripura",
+      "Uttarakhand"
+    ],
+    "alwaysNeeded": [
+      "goods sold to another state",
+      "own online services to private persons from abroad (OIDAR)",
+      "tax payable on reverse charge as a business"
+    ],
+    "source": "https://cleartax.in/s/gst-registration-limits-increased"
+  },
+  "presumptive": [
+    {
+      "kind": "profession",
+      "from": "2023-04-01",
+      "to": null,
+      "sections": "44ADA; section 58 table row 3 from 1 April 2026",
+      "limit": 5000000,
+      "digitalLimit": 7500000,
+      "profitPercent": 50,
+      "who": [
+        "engineer",
+        "architect",
+        "accountant",
+        "lawyer",
+        "doctor",
+        "interior decorator",
+        "technical consultant",
+        "film artist",
+        "company secretary",
+        "information technology"
+      ],
+      "source": "https://taxguru.in/income-tax/analysis-presumptive-taxation-section-58-income-tax-act-2025.html"
+    },
+    {
+      "kind": "business",
+      "from": "2023-04-01",
+      "to": null,
+      "sections": "44AD; section 58 table row 1 from 1 April 2026",
+      "limit": 20000000,
+      "digitalLimit": 30000000,
+      "profitPercent": 8,
+      "digitalProfitPercent": 6,
+      "source": "https://taxguru.in/income-tax/presumptive-taxation-residents-1961-act-via-a-vis-2025-act.html"
+    }
+  ],
+  "digitalMeans": "The higher limit holds when at most 5 percent of the receipts came in cash."
+}

@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
-from failure_guard import restore_database_file
+from failure_guard import (
+    close_damaged,
+    daily_database_copy,
+    database_copies,
+    database_was_lost,
+    restore_database,
+    set_database_aside,
+)
 
 # Columns added after the first release. Adding them here (instead of rewriting SCHEMA) keeps every existing
 # friday.db upgradeable in place.
@@ -81,6 +89,7 @@ BUSY_TIMEOUT_MS = 5000
 # PRAGMA quick_check reads the whole file. Up to this size it runs on every boot; above it only after a start that
 # did not follow a clean shutdown (see Storage.mark_clean), and otherwise a read of the first page and the schema.
 QUICK_CHECK_MAX_BYTES = 64 * 1024 * 1024
+COPY_PREFIX = "friday-"
 
 
 def _locked(method):
@@ -92,20 +101,29 @@ def _locked(method):
     return run
 
 
+def _own_connection(method):
+    """The method opens a connection of its own, so it does not hold up the others for as long as it runs."""
+    method.own_connection = True
+    return method
+
+
 def _serialised(cls):
     """One connection is shared by every worker thread (asyncio.to_thread), so every public method takes the lock."""
     for name, member in list(vars(cls).items()):
-        if not name.startswith("_") and callable(member):
+        if not name.startswith("_") and callable(member) and not hasattr(member, "own_connection"):
             setattr(cls, name, _locked(member))
     return cls
 
 
 @_serialised
 class Storage:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, copies: Path | None = None) -> None:
+        """``copies`` is the folder of the daily copies (``backup/database``); without it only the ``.bak`` is known."""
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
+        self.copies = copies
         self._lock = threading.RLock()
+        self._copies_lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         self._memory_only = False
         self._health: dict = {"state": "ok", "corruptPath": None, "storedVersion": None}
@@ -181,54 +199,50 @@ class Storage:
         return self._passes_quick_check(conn)
 
     def _set_aside(self) -> Path | None:
-        """Rename the damaged file (and its journal files) to `<name>.corrupt-<stamp>`; the bytes are kept.
+        """The damaged file under another name, or None when Windows refuses (file in use): then nothing changed."""
+        return set_database_aside(self.path, time.strftime("%Y%m%d-%H%M%S"))
 
-        Returns None when Windows refuses (file in use): the caller degrades instead of raising at import."""
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        aside = Path(f"{self.path}.corrupt-{stamp}")
-        count = 1
-        while aside.exists():
-            count += 1
-            aside = Path(f"{self.path}.corrupt-{stamp}-{count}")
-        try:
-            self.path.replace(aside)
-        except OSError:
-            return None
-        for suffix in ("-wal", "-shm"):
-            leftover = Path(str(self.path) + suffix)
-            try:
-                if leftover.exists():
-                    leftover.replace(Path(str(aside) + suffix))
-            except OSError:  # noqa: S112 — a journal file still in use is harmless once the main file moved
-                continue
-        return aside
+    def _copies(self) -> list[Path]:
+        """Every copy a damaged file can come back from, the best first: the daily ones, then the ``.bak`` (it is of
+        the day the tables last changed, and of an empty database on a PC that never saw such a day)."""
+        return [*reversed(self._daily_copies()), Path(str(self.path) + ".bak")]
+
+    def _daily_copies(self) -> list[Path]:
+        return database_copies(self.copies, COPY_PREFIX) if self.copies else []
+
+    def _serve_from_memory(self, aside: Path | None) -> None:
+        """Run on a throw-away database until the next start; Doctor says so."""
+        self._memory_only = True
+        self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        kept = str(aside) if aside and aside.exists() else None
+        self._health = {"state": "unavailable", "corruptPath": kept, "storedVersion": None}
 
     def _open(self) -> None:
+        lost = database_was_lost(self.path, self._copies())
         conn = self._connect()
-        if not self._boot_check(conn):
+        if lost or not self._boot_check(conn):
             # Never stop the kernel at import for a damaged file: keep it, then restore the backup or start fresh.
-            conn.close()
+            close_damaged(conn)
             aside = self._set_aside()
             if aside is None:
-                # The file cannot be moved: keep it untouched and run on a throw-away in-memory database.
-                self._memory_only = True
-                conn = sqlite3.connect(":memory:", check_same_thread=False)
-                conn.row_factory = sqlite3.Row
-                self._health = {"state": "unavailable", "corruptPath": None, "storedVersion": None}
-                self._conn = conn
+                self._serve_from_memory(None)  # the file cannot be moved: keep it untouched
                 return
-            state = "recreated"
-            if restore_database_file(self.path):
-                conn = self._connect()
-                if self._passes_quick_check(conn):
-                    state = "restored"
-                else:
-                    conn.close()
-                    self.path.unlink(missing_ok=True)
-                    conn = self._connect()
-            else:
-                conn = self._connect()
-            self._health = {"state": state, "corruptPath": str(aside), "storedVersion": None}
+            try:
+                restored = restore_database(self.path, self._copies())
+            except OSError as error:
+                print(f"[data] the database could not be put back from its copy yet: {error}", flush=True)
+                self._serve_from_memory(aside)  # nothing stands in its place, so the next start tries again
+                return
+            state = "restored" if restored else "recreated"
+            conn = self._connect()
+            self._health = {
+                "state": state,
+                "corruptPath": str(aside) if aside.exists() else None,
+                "storedVersion": None,
+            }
+            if restored:
+                self._health["restoredFrom"] = restored.name
         self._conn = conn
         try:
             # WAL: a reader never blocks the writer. busy_timeout: a short overlap waits instead of failing.
@@ -273,27 +287,91 @@ class Storage:
         dest = Path(str(self.path) + ".bak")
         # Written beside, then swapped in: a cut-off backup never replaces the last good one, and a damaged
         # old backup cannot make the new one fail.
-        fresh = Path(str(dest) + ".tmp")
+        fresh = Path(f"{dest}.{os.getpid()}.tmp")  # a second service that starts now writes its own
         fresh.unlink(missing_ok=True)
         bak = sqlite3.connect(fresh)
         try:
-            conn.backup(bak)
+            try:
+                conn.backup(bak)
+            finally:
+                bak.close()
+            fresh.replace(dest)
         finally:
-            bak.close()
-        fresh.replace(dest)
+            fresh.unlink(missing_ok=True)
         return str(dest)
+
+    @_own_connection
+    def daily_copy(self, day: str | None = None) -> str:
+        """One checked copy a day in ``backup/database``, the newest seven kept. "" when today's is there or it did not
+        work out; the copies before it then stay as they are.
+
+        It reads through its own connection, in one step and one snapshot, so chat goes on writing meanwhile."""
+        if self.copies is None or self._memory_only or self._conn is None:
+            return ""
+        today = day or time.strftime("%Y-%m-%d")
+        if any(copy.stem == f"{COPY_PREFIX}{today}" for copy in self._daily_copies()):
+            return ""
+        with self._copies_lock:
+            source = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000)
+            try:
+                made = daily_database_copy(source, self.copies, COPY_PREFIX, today)
+            except (sqlite3.Error, OSError) as error:
+                print(f"[data] the daily copy of the database was not made: {error}", flush=True)
+                return ""
+            finally:
+                source.close()
+        return made.name if made else ""
+
+    @_own_connection
+    def forget_chat_in_copies(self, session: str, texts: list[str] | None = None) -> int:
+        """A conversation the owner deleted leaves the copies too: all of it, or the rows with one of ``texts`` (a saved
+        chat that is not the open one). Returns the rows removed."""
+        wanted = sorted({text.strip() for text in texts or [] if text.strip()})
+        parts = [wanted[at : at + 500] for at in range(0, len(wanted), 500)]
+        removed = 0
+        with self._copies_lock:  # a copy that is being written still holds the conversation
+            for copy in self._copies():
+                if not copy.is_file():
+                    continue
+                try:
+                    conn = sqlite3.connect(copy, timeout=BUSY_TIMEOUT_MS / 1000)
+                    try:
+                        conn.execute("PRAGMA secure_delete=ON").fetchone()
+                        with conn:
+                            if texts is None:
+                                removed += conn.execute("DELETE FROM chats WHERE session=?", (session,)).rowcount
+                            for part in parts:
+                                marks = ",".join("?" * len(part))
+                                removed += conn.execute(
+                                    f"DELETE FROM chats WHERE session=? AND trim(text, char(32,9,10,13)) IN ({marks})",  # noqa: S608
+                                    (session, *part),
+                                ).rowcount
+                    finally:
+                        conn.close()
+                except sqlite3.Error as error:
+                    print(f"[data] {copy.name} still holds a deleted conversation: {error}", flush=True)
+        return removed
+
+    def _has_column(self, table: str, column: str) -> bool:
+        return any(row["name"] == column for row in self.conn.execute(f"PRAGMA table_info({table})").fetchall())
 
     def migrate(self) -> None:
         self.conn.executescript(SCHEMA)
-        pending = []
-        for table, column, decl in self.ADDED_COLUMNS:
-            have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
-            if column not in have:
-                pending.append((table, column, decl))
+        pending = [row for row in self.ADDED_COLUMNS if not self._has_column(*row[:2])]
         if pending:
-            self.backup_database()
+            try:
+                self.backup_database()
+            except OSError:
+                # Windows: a second service that starts at this moment has the old backup open.
+                time.sleep(0.5)
+                if not all(self._has_column(*row[:2]) for row in pending):
+                    raise
             for table, column, decl in pending:
-                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                try:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                except sqlite3.OperationalError:
+                    if not self._has_column(table, column):  # else the second service was quicker
+                        raise
         stored = self.settings().get("schema_version")
         if isinstance(stored, int) and stored > SCHEMA_VERSION:
             # A newer build wrote this file (the owner rolled back). Keep working, never write the number down.

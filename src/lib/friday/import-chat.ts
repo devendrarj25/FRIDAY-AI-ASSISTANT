@@ -70,10 +70,9 @@ export function describeImportSession(items: ImportItem[]): string {
     .join("\n\n");
 }
 
+/** The import the owner means when he names none: the newest one that was read (the list is newest first). */
 function latestReady(items: ImportItem[]): ImportItem | undefined {
-  return (
-    [...items].reverse().find((i) => i.status === "ready" || i.status === "error") ?? items.at(-1)
-  );
+  return items.find((i) => i.status === "ready" || i.status === "error") ?? items[0];
 }
 
 export function parseImportAreas(text: string): string[] | undefined {
@@ -295,13 +294,13 @@ export async function handleImportIntent(
           .map((p) => `${p.kind} (${p.detail || "error"})`)
           .join(
             "; ",
-          )}. Chat will not invent a fix. Re-export a valid pack, or use Upgrade on this page when the scan is upgrade-ready.`,
+          )}. Chat will not invent a fix. Re-export a valid pack, or start its upgrade under Sources: that run lists every fault and repairs the ones that need no guess.`,
         action: { type: "fix", itemId: item.id },
         grounded: true,
       };
     }
     return {
-      text: `${item.name} has no recorded sandbox failure. Run Verify first, or use the Upgrade control on this page (same upgrade engine as the rest of FRIDAY). Chat cannot silently rewrite a pack.`,
+      text: `${item.name} has no recorded sandbox failure. Press Upgrade under Sources: that run reads every file for faults, repairs the ones that need no guess and tests the rest.`,
       action: { type: "fix", itemId: item.id },
       grounded: true,
     };
@@ -311,10 +310,21 @@ export async function handleImportIntent(
     if (!item) {
       return { text: "Nothing is staged to install.", action: intent, grounded: true };
     }
-    await imports.installNow(item.id, {
+    const done = await imports.installNow(item.id, {
       ...(intent.areas ? { areas: intent.areas } : {}),
       actor: "friday",
     });
+    if ("pending" in done && done.pending) {
+      return {
+        text: `${item.name} passed its test and waits for your yes: the approval stands at the top of this page and under Tasks, Waiting for your yes. Nothing is copied before it.`,
+        action: {
+          type: "install",
+          itemId: item.id,
+          ...(intent.areas ? { areas: intent.areas } : {}),
+        },
+        grounded: true,
+      };
+    }
     const after = imports.list().find((i) => i.id === item.id);
     const gone = !after;
     const msg = gone

@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -29,8 +29,20 @@ writeFileSync(
   path.join(folder("installed", "notes-sync"), "plugin.json"),
   JSON.stringify({ id: "notes-sync", name: "Notes Sync", version: "0.2.0" }),
 );
+writeFileSync(
+  path.join(folder("installed", "notes-sync"), "index.cjs"),
+  "module.exports = { register(ctx) { ctx.tools.register('ping', () => 1); } };",
+);
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const services = {
+  log: () => {},
+  emit: () => {},
+  on: () => () => {},
+  kernel: async () => ({}),
+  workspaceRoot: () => root,
+};
 
 describe("workspace plugin discovery", () => {
   it("never treats organisational folders as plugins", () => {
@@ -41,29 +53,24 @@ describe("workspace plugin discovery", () => {
     expect(ids).not.toContain("marketplace");
   });
 
-  it("finds real plugins at the top level and inside container folders", () => {
-    const ids = plugins.list(root).map((p: { id: string }) => p.id);
-    expect(ids).toEqual(["hello-world", "notes-sync"]);
-  });
-
-  it("resolves a nested plugin folder by id", () => {
-    expect(plugins.findDir?.(root, "notes-sync") ?? null).toBeNull(); // findDir stays internal
-    const nested = plugins.list(root).find((p: { id: string }) => p.id === "notes-sync");
-    expect(nested.path).toContain(path.join("installed", "notes-sync"));
-  });
-
-  it("loads only manifest-bearing plugins, so boot reports no phantom failures", async () => {
-    const services = {
-      log: () => {},
-      emit: () => {},
-      on: () => () => {},
-      kernel: async () => ({}),
-      workspaceRoot: () => root,
-    };
+  it("moves a plugin an old FRIDAY kept at the top level to where the list and the checks are", async () => {
     const results = await plugins.loadEnabled(root, services);
-    expect(results.map((r: { id: string }) => r.id)).toEqual(["hello-world", "notes-sync"]);
-    // Both fail only because their entry file is absent in this fixture —
-    // never because a container folder was mistaken for a plugin.
-    for (const result of results) expect(String(result.error)).toMatch(/entry is missing/);
+    expect(existsSync(path.join(dir, "hello-world"))).toBe(false);
+    expect(existsSync(path.join(dir, "installed", "hello-world", "manifest.json"))).toBe(true);
+    const rows = plugins.list(root) as { id: string; enabled: boolean; path: string }[];
+    expect(rows.map((row) => row.id)).toEqual([
+      "plugins/installed/hello-world",
+      "plugins/installed/notes-sync",
+    ]);
+    // Nobody tested either of them, so neither runs, whatever its own file says.
+    expect(rows.map((row) => row.enabled)).toEqual([false, false]);
+    expect(results).toEqual([]);
+    expect(rows[1]!.path).toContain(path.join("installed", "notes-sync"));
+  });
+
+  it("says why a folder nobody tested does not run", async () => {
+    const answer = await plugins.invoke(root, "notes-sync", "ping", {}, services);
+    expect(answer.ok).toBe(false);
+    expect(answer.error).toMatch(/test/i);
   });
 });

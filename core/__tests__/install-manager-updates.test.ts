@@ -3,6 +3,7 @@
  * and again, a cancelled job frees the queue, a silent job is stopped, and a new tool is one JSON entry.
  * No network, no installer and no Windows: the store is driven with injected state.
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -503,12 +504,18 @@ describe("a new tool is one JSON entry", () => {
     expect(kit.pending).toEqual([]);
     expect(readFileSync(path.join(root, "kernel/runner.py"), "utf8")).toContain('"g++"');
     expect(readFileSync(path.join(root, "kernel/stt.py"), "utf8")).toContain('"espeak-ng"');
-    expect(readFileSync(path.join(root, ".gitignore"), "utf8")).toContain(
-      "/config/install-extensions.user.json",
-    );
-    expect(readFileSync(path.join(root, "electron-builder.yml"), "utf8")).toContain(
-      '"!install-extensions.user.json"',
-    );
+    const { isHers, packList, ignoreList } = createRequire(import.meta.url)(
+      path.join(root, "electron/friday-contract.cjs"),
+    ) as {
+      isHers: (rel: string) => boolean;
+      packList: (top: string) => string[];
+      ignoreList: () => string[];
+    };
+    expect(isHers("config/install-extensions.user.json")).toBe(false);
+    expect(packList("config")).not.toContain("install-extensions.user.json");
+    expect(packList("config")).toContain("install-extensions.json");
+    expect(ignoreList()).toContain("/config/*");
+    expect(ignoreList()).not.toContain("!/config/install-extensions.user.json");
   });
 });
 
@@ -601,7 +608,7 @@ describe("adding and removing your own tool", () => {
         `"${channel}"`,
       );
     }
-    const page = readFileSync(path.join(root, "src/routes/install-manager.tsx"), "utf8");
+    const page = installPageSource();
     expect(page).toContain('<OwnToolsPanel title="Your own tools" />');
     const panel = readFileSync(path.join(root, "src/components/friday/OwnToolsPanel.tsx"), "utf8");
     expect(panel).toContain("installer.addOwnTool(entry)");

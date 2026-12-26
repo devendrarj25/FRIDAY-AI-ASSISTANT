@@ -31,6 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import language_segmenter
+import paths
 import win_console
 from la2_partials import roman_hindi, script_of
 
@@ -52,8 +53,7 @@ def _norm(value: str) -> str:
 
 def model_dir(ear_id: str) -> Path | None:
     """The folder with every pinned file on disk, or None. This does not download or open the model."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    folder = (Path(root) if root else Path.home() / ".friday") / "models" / ear_id
+    folder = paths.place("models", ear_id)
     try:
         for name in REQUIRED:
             if not (folder / name).is_file():
@@ -187,8 +187,7 @@ def _marker_in_vocabulary(folder: Path) -> bool:
 
 def trelis_dir() -> Path | None:
     """The int8 folder with every pinned file at its pinned size and the marker in its vocabulary, or None."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    folder = (Path(root) if root else Path.home() / ".friday") / "models" / TRELIS_ID / TRELIS_SUBDIR
+    folder = paths.place("models", TRELIS_ID, TRELIS_SUBDIR)
     try:
         for name, size in TRELIS_FILES.items():
             if not (folder / name).is_file() or (folder / name).stat().st_size != size:

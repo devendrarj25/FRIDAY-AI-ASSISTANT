@@ -52,6 +52,7 @@ import ear_pick  # noqa: E402
 import glossary_learn  # noqa: E402
 import gpu_budget  # noqa: E402
 import hindi_ear  # noqa: E402
+import paths  # noqa: E402
 import shruti_files  # noqa: E402
 import speech_segments  # noqa: E402
 import stream_ear  # noqa: E402
@@ -535,9 +536,7 @@ _fast: dict[str, Any] = {"model": None, "name": "", "failed": False}
 
 def fast_size_dir(size: str) -> Path | None:
     """The folder of a speech size whose weights are on disk (no folder is made), or None."""
-    root = os.environ.get("FRIDAY_ROOT")
-    base = Path(root) / "cache" / "stt" if root else Path.home() / ".friday" / "cache" / "stt"
-    folder = base / size
+    folder = paths.place("cache", "stt", size)
     try:
         if (folder / "config.json").is_file() and (folder / "model.bin").is_file():
             return folder
@@ -657,10 +656,8 @@ def cpu_bench_record(ram_gb: float) -> dict | None:
     """The bench of large-v3-turbo int8 recorded for THIS PC (`<root>/runtime/stt-cpu-bench.json`): `{rtf, cores}`
     or None. It counts only when its RAM is within 2 GB of this PC's and the PC still has that many logical
     processors."""
-    root = os.environ.get("FRIDAY_ROOT")
-    base = Path(root) if root else Path.home() / ".friday"
     try:
-        rec = json.loads((base / "runtime" / CPU_BENCH_RECORD).read_text(encoding="utf-8"))
+        rec = json.loads(paths.place("runtime", CPU_BENCH_RECORD).read_text(encoding="utf-8"))
         rtf, cores = float(rec["rtf"]), int(rec["cores"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -835,8 +832,7 @@ def cuda_load_plan(
 
 def _stt_base() -> Path:
     """The speech weights folder (cache_dir without creating it)."""
-    root = os.environ.get("FRIDAY_ROOT")
-    return Path(root) / "cache" / "stt" if root else Path.home() / ".friday" / "cache" / "stt"
+    return paths.place("cache", "stt")
 
 
 def small_ear_target(wanted: str) -> str:
@@ -1483,8 +1479,7 @@ def plan_partials(duration_s: float, window_s: float = 2.0, hop_s: float = 1.0) 
 
 
 def cache_dir() -> str:
-    root = os.environ.get("FRIDAY_ROOT")
-    base = Path(root) / "cache" / "stt" if root else Path.home() / ".friday" / "cache" / "stt"
+    base = _stt_base()
     base.mkdir(parents=True, exist_ok=True)
     return str(base)
 
@@ -2067,9 +2062,7 @@ def wants_english_stream(language: str, speech_pref: str) -> bool:
 
 def moonshine_model_dir() -> str | None:
     """English streaming weights already on disk. This does not download."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    base = Path(root) if root else Path.home() / ".friday"
-    folder = base / "models" / "moonshine-en"
+    folder = paths.place("models", "moonshine-en")
     if not folder.is_dir():
         return None
     parents: dict[Path, int] = {}
@@ -2564,8 +2557,7 @@ _markers: dict[str, tuple[tuple[int, int], dict | None]] = {}
 
 
 def _models_root() -> Path:
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    return (Path(root) if root else Path.home() / ".friday") / "models"
+    return paths.place("models")
 
 
 def _pin_marker(root: Path) -> dict | None:
@@ -3849,10 +3841,9 @@ def _finish_hearing(hearing: dict, pass_row: dict, hint: str, passes: list[str])
 
 def _record_hearing(hearing: dict, original, cleaned, keep_wav: bool) -> None:
     """One JSON line per utterance. WAVs stay off unless the owner asks."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    if not root:
+    if paths.known_root() is None:
         return
-    folder = Path(root) / "debug" / "reports"
+    folder = paths.place("debug", "reports")
     try:
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "voice-hearing.jsonl"
@@ -5386,31 +5377,35 @@ def serve() -> int:
         pass
     _utf8_streams()
     expose_ort_cuda_dirs()
-    start_idle_watch()
+    done = threading.Event()
+    start_idle_watch(stop=done)
     # Input is read on its own thread, so a cancel is answered while a decode holds this one. Every other request
     # waits in order; only "cancel" jumps the line, and it only sets a flag.
     inbox: queue.Queue = queue.Queue()
     threading.Thread(target=_read_requests, args=(inbox,), name="stt-reader", daemon=True).start()
-    while True:
-        req = inbox.get()
-        if req is None:
-            return 0
-        rid = req.get("id")
-        if str(req.get("op") or "") == stream_ear.WARM_OP:
-            # A first load can take minutes: it runs beside this loop, so a transcribe or a status is still answered.
-            configure_idle(req)
-            _warm_in_background(req)
-            continue
-        try:
-            with _cache_lock:
-                result = handle_request(req)
-        except Exception as exc:  # noqa: BLE001 — one bad request never stops the worker
-            result = {"ok": False, "reason": "worker-error", "error": voice_runtime._safe_error(exc)}
-        if rid is not None:
-            result = {"id": rid, **result}
-        emit(result)
-        if str(req.get("op") or "") == "shutdown":
-            return 0
+    try:
+        while True:
+            req = inbox.get()
+            if req is None:
+                return 0
+            rid = req.get("id")
+            if str(req.get("op") or "") == stream_ear.WARM_OP:
+                # A first load can take minutes: it runs beside this loop, so a transcribe or a status is answered.
+                configure_idle(req)
+                _warm_in_background(req)
+                continue
+            try:
+                with _cache_lock:
+                    result = handle_request(req)
+            except Exception as exc:  # noqa: BLE001 — one bad request never stops the worker
+                result = {"ok": False, "reason": "worker-error", "error": voice_runtime._safe_error(exc)}
+            if rid is not None:
+                result = {"id": rid, **result}
+            emit(result)
+            if str(req.get("op") or "") == "shutdown":
+                return 0
+    finally:
+        done.set()  # the watch ends with the loop it belongs to, wherever that loop ran
 
 
 def serve_guarded() -> int:
