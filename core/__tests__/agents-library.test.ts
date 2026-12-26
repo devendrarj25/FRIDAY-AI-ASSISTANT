@@ -134,10 +134,12 @@ describe("what ships", () => {
 
 describe("the ids of before", () => {
   const old = listed.flatMap((item) => item.aliases.map((alias) => [alias, item.id] as const));
-  it("all 121 still answer, each by one agent", () => {
+  it("all 127 still answer, each by one agent", () => {
     expect(old.filter(([alias]) => alias.startsWith("agents/system/"))).toHaveLength(24);
     expect(old.filter(([alias]) => alias.startsWith("agents/core/"))).toHaveLength(97);
-    expect(new Set(old.map(([alias]) => alias)).size).toBe(121);
+    // The six example agents of the first versions.
+    expect(old.filter(([alias]) => alias.startsWith("agents/installed/"))).toHaveLength(6);
+    expect(new Set(old.map(([alias]) => alias)).size).toBe(127);
     for (const [alias, id] of old) {
       expect(fs.existsSync(path.join(ROOT, alias)), alias).toBe(false);
       expect(agents.find(roots, alias)?.id, alias).toBe(id);

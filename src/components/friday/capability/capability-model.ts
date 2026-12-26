@@ -15,6 +15,26 @@ export type CapabilityView = ToolkitView & {
 /** Kinds that keep something for the owner in a place of their own (notes, counters, records). */
 export const KEEPS_DATA: ReadonlySet<CapabilityTree> = new Set(["plugins", "modules"]);
 
+/** Words the packs of one kind use for the same thing: one group each in the list, so nothing hides under its twin. */
+const SAME_CATEGORY: Readonly<Record<string, string>> = {
+  dev: "developer",
+  code: "developer",
+  coding: "developer",
+  doc: "documents",
+  filesystem: "files",
+  ops: "system",
+  finance: "money",
+  markets: "money",
+  legal: "law",
+  office: "work",
+  security: "safety",
+  communication: "writing",
+};
+
+/** The group an item stands in on its page. Pure. */
+export const categoryOf = (category: string): string =>
+  SAME_CATEGORY[category.toLowerCase()] ?? category;
+
 const singular = (kind: string) => kind.replace(/s$/, "");
 
 export function capabilityView(item: CapabilityItem): CapabilityView {
@@ -24,6 +44,9 @@ export function capabilityView(item: CapabilityItem): CapabilityView {
     item.summary || item.description ? view.summary : `${item.segment} ${singular(item.tree)}`;
   return {
     ...view,
+    category: categoryOf(view.category),
+    // The word of its own manifest still finds it.
+    keywords: [...new Set([...view.keywords, view.category])],
     summary,
     requires: view.requires.length ? view.requires : needsOf(item),
     ...(item.recommended ? { recommended: true } : {}),

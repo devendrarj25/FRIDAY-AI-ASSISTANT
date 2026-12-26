@@ -174,9 +174,11 @@ const which = async (cmd) => {
   return first ? first.trim() : null;
 };
 
-const semver = (text) => {
-  if (!text) return null;
-  const m = /(\d+\.\d+(?:\.\d+)?)/.exec(String(text).split(/\r?\n/)[0] || "");
+const semver = (answer) => {
+  if (!answer) return null;
+  // Java first names the options it was given ("Picked up JAVA_TOOL_OPTIONS: ...127.0.0.1").
+  const text = String(answer).replace(/^Picked up \w+:.*(?:\r?\n|$)/gm, "");
+  const m = /(\d+\.\d+(?:\.\d+)?)/.exec(text.split(/\r?\n/)[0] || "");
   return m ? m[1] : null;
 };
 

@@ -4,16 +4,15 @@
  */
 import { applySelectionMode, pinManualModel } from "./model-modes";
 import { modelRegistry } from "./model-registry";
-import { readLocalState, writeState } from "./persist";
+import { readLocalState, restoreFromDisk, writeState } from "./persist";
 import { preferences } from "./preferences";
 
 const KEY = "friday.work-setup-before.v1";
+// The FRIDAY folder is the store and the browser copy its cache: a new browser profile (a reinstall) reads it back.
+restoreFromDisk(KEY, () => undefined);
 type RouteMode = ReturnType<typeof modelRegistry.getSnapshot>["routeMode"];
 type Before = { name: string; quiet?: boolean; model?: { mode: RouteMode; selected: string[] } };
 type Answer = { ok: boolean; error?: string; [key: string]: unknown };
-
-/** The setup that is in use and changed something of hers, or "". */
-export const setupInUse = (): string => readLocalState<Before>(KEY)?.name ?? "";
 
 export async function applySetupParts(input: Record<string, unknown>): Promise<Answer> {
   const name = String(input["name"] ?? "").trim();

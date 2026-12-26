@@ -549,7 +549,7 @@ export function loadedRows(input: {
     if (seen.has(res) || input.isKnownResident(res)) continue;
     rows.push({
       id: res.id,
-      name: res.id,
+      name: input.nameOf(res.id),
       size: "",
       device: "",
       ctx: "",

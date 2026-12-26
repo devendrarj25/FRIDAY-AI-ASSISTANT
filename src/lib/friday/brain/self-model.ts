@@ -600,7 +600,7 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
         `last routing: ${last.modelIds[0] ?? "no model"} (${clip(last.routing, 100)}), ${ageText(last.at, deps.now())}`,
       );
     }
-    lines.push(`waiting for your approval: ${governance.pending().length}`);
+    lines.push(`waiting for your approval: ${governance.waiting().length}`);
     return { source: "task ledger, decision trace, governance queue", readAt: deps.now(), lines };
   },
   docs: async () => {

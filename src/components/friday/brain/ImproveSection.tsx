@@ -208,6 +208,7 @@ function Updates() {
             size="sm"
             variant="outline"
             disabled={checkingUpdates}
+            title={checkingUpdates ? "The check is running" : undefined}
             onClick={() => brain.checkUpdates()}
           >
             <RefreshCw className={cn("size-4", checkingUpdates && "animate-spin")} /> Check now

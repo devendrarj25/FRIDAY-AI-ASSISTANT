@@ -1384,6 +1384,33 @@ export function usageFromRuns(runs: readonly ToolRun[], now: number): ToolUsage 
   return { toolkits, today: runs.filter((run) => run.at >= from).length };
 }
 
+const DECISION_WORDS: Readonly<Record<string, string>> = {
+  allow: "allowed",
+  asked: "asked you",
+  ask: "asked you",
+  deny: "denied",
+  denied: "denied",
+};
+
+/** What the gate decided about a run, in plain words; "" when the log does not say. */
+export const decisionWords = (decision: string): string => DECISION_WORDS[decision] ?? decision;
+
+/** Who asked for a run, in plain words: another item by its name, a model, or an app connected through MCP. Pure. */
+export function askerWords(via: string, nameOf: (id: string) => string): string {
+  if (via === "model") return "asked by the model";
+  if (via === "mcp") return "asked by a connected app";
+  const name = nameOf(via) || (via.split("/").pop() ?? via).replace(/[-_]+/g, " ");
+  return `asked by ${name}`;
+}
+
+/** How long a run took: "98 ms", "4.2 s", "3 min 5 s". */
+export function tookWords(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(1)} s`;
+  const seconds = Math.round(ms / 1000);
+  return seconds % 60 ? `${Math.floor(seconds / 60)} min ${seconds % 60} s` : `${seconds / 60} min`;
+}
+
 /** "just now", "5 min ago", "3 h ago", "2 d ago". Pure. */
 export function relativeTime(at: number | null, now: number): string {
   if (!at) return "never";

@@ -39,6 +39,7 @@ import {
   type InstallLink,
   type InstallSection,
 } from "@/lib/friday/installer-sections";
+import { useCapabilities } from "@/lib/friday/capability-trees";
 import { packsForTree } from "@/lib/friday/marketplace";
 import { autonomy } from "@/lib/friday/self/autonomy";
 import { useUpdateStore } from "@/lib/friday/update-store";
@@ -176,7 +177,12 @@ export function useInstallPage(ask: (prompt: string) => void) {
 
   // The app update channel's own state (Settings › Updates), so the Application row reads the real check.
   const appUpdate = useUpdateStore();
+  // What is really installed; the built-in lists stand in only until the desktop app has answered.
+  const { items } = useCapabilities();
   const scopes = useMemo(() => {
+    const listed = (tree: "plugins" | "modules" | "skills" | "agents") =>
+      items.filter((item) => item.tree === tree && !item.hidden).length ||
+      packsForTree(tree).length;
     // Cloud providers are the Models page's rows; their keys are still counted for the Update Manager.
     const providers = installer.modelEntries().filter((e) => e.method === "api-key");
     return liveUpdateScopes({
@@ -187,15 +193,22 @@ export function useInstallPage(ask: (prompt: string) => void) {
       requiredMissing: counts.required,
       providersConfigured: providers.filter((e) => state.installed[e.pkg]).length,
       providersTotal: providers.length,
-      plugins: packsForTree("plugins").length,
-      modules: packsForTree("modules").length,
-      skills: packsForTree("skills").length,
-      agents: packsForTree("agents").length,
+      plugins: listed("plugins"),
+      modules: listed("modules"),
+      skills: listed("skills"),
+      agents: listed("agents"),
       themes: THEMES.length,
       app: { check: appUpdate.lastCheck, failure: appUpdate.lastFailure },
       lastScanAt: state.lastScanAt,
     });
-  }, [counts, state.installed, state.lastScanAt, appUpdate.lastCheck, appUpdate.lastFailure]);
+  }, [
+    items,
+    counts,
+    state.installed,
+    state.lastScanAt,
+    appUpdate.lastCheck,
+    appUpdate.lastFailure,
+  ]);
 
   const activeJobs = state.jobs.filter((j) => isJobActive(j.phase));
   const waitingJobs = state.jobs.filter((j) => j.phase === "Needs OK");

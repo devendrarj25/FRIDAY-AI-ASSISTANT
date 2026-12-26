@@ -5147,6 +5147,8 @@ async function streamOnceRaw({
                 // A Brain draft (a speculative text-only guess) is stored nowhere and runs no tool.
                 // Strict boolean: anything but `true` is a normal turn.
                 ephemeral: request.draft === true,
+                // Asked for a guest of a channel: nothing of the owner's goes with it.
+                ...(request.guest === true ? { guest: true } : {}),
                 // Private is a hard local filter. The kernel must not widen it.
                 privacy:
                   request.requirements?.privacy || request.routingContract?.requirements?.privacy,
@@ -5404,8 +5406,8 @@ function noteChatLegSuccess({ requestId, model, result }) {
 /**
  * Progressive answering (electron/model-prewarm.cjs chooseProgressive): when the model the route chose is not loaded and
  * a faster local model is, a quick typed turn or a spoken one starts on the loaded model instead of waiting for the cold
- * load, and a model the owner picked by hand is never replaced. A hard task keeps its model. Either way the window gets
- * `chat:model-loading` as data (no new text) so it can show that a model is loading. Never throws.
+ * load, and a model the owner picked by hand is never replaced. A hard task keeps its model. When the turn does wait for
+ * a load the window gets `chat:model-loading` and says so. Never throws.
  */
 function settleColdStart({ candidates, request, task, wanted, prompt }) {
   try {
@@ -5437,12 +5439,17 @@ function settleColdStart({ candidates, request, task, wanted, prompt }) {
       voice,
       coldLoadMsOfResident: coldLoadStats.median(loaded[0]?.meta?.modelName),
     });
-    if (choice.loading) {
-      send("chat:model-loading", { requestId: request.requestId, ...choice.loading });
-    }
     if (choice.model && choice.model !== first.id && (!hard || voice)) {
       const swap = candidates.find((m) => m.id === choice.model);
+      // The loaded model answers: nothing is being loaded, so nothing is said about it.
       if (swap) return [swap, ...candidates.filter((m) => m !== swap)];
+    }
+    if (choice.loading) {
+      send("chat:model-loading", {
+        requestId: request.requestId,
+        ...choice.loading,
+        model: first.displayName || first.label || tag,
+      });
     }
   } catch {
     /* the route's own order stands */
@@ -8731,6 +8738,24 @@ function strictestStoredChoice(keys, policy) {
   return "";
 }
 
+/**
+ * A "never" or "ask me" the owner gave to an item that a bigger one took over since: the bigger one does more than he
+ * said no to, so it asks. A rule on what ships today says more and wins. "" when there is none.
+ */
+function ruleOfOldName(keys, policy) {
+  const roots = capabilityRoots();
+  const old = Object.keys(policy).filter((id) => policy[id] !== "allow" && !keys.includes(id));
+  return old.some((id) =>
+    // Skills were asked about by their short id.
+    (id.includes("/") ? [id] : [`skills/custom/${id}`, `skills/core/${id}`]).some((full) => {
+      const now = capabilityIndex.currentId(roots, full);
+      return now !== full && keys.includes(now);
+    }),
+  )
+    ? "ask"
+    : "";
+}
+
 /** Set around a call nobody is watching: `granted` is the one action the owner allowed it, or "", `by` who makes it. */
 const unwatchedCall = new (require("node:async_hooks").AsyncLocalStorage)();
 
@@ -8741,7 +8766,7 @@ function weighToolCall(name, risk, policyKeys = []) {
     ...new Set([name, ...(Array.isArray(policyKeys) ? policyKeys : [])].map(String)),
   ].filter(Boolean);
   const policy = toolPolicy();
-  const stored = strictestStoredChoice(keys, policy);
+  const stored = strictestStoredChoice(keys, policy) || ruleOfOldName(keys, policy);
   let owned = toolAuthority.decide(name, tier, stored ? { [name]: stored } : {});
   for (const key of keys) owned = applyOwnerPermissionOverlay(key, tier, owned);
   const state = ownerAutonomyState();
@@ -8783,9 +8808,10 @@ async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", pl
   if (gated.decision === "ask" && alone) {
     // Work nobody is watching (a plugin that heard an event) opens no question. What the owner allowed for exactly this
     // action when he switched the plugin on covers a change of a file or a setting; never a program, never a control of
-    // the PC, never an action he set to ask, and never another action that this one starts.
+    // the PC, never an action he set to ask, never under "Ask every time", and never another action that this one starts.
     const covered =
       Boolean(alone.granted) &&
+      ownerAutonomyState().dial !== "ask" &&
       keys.includes(alone.granted) &&
       tier === "write" &&
       stored !== "ask" &&
@@ -15828,8 +15854,10 @@ ipcMain.handle("collections:load-file", async (e) => {
   try {
     if (fs.statSync(picked.filePaths[0]).size > 8 * 1024 * 1024)
       return { ok: false, error: "That file is too big to be a list of collections." };
+    // A file can come from anybody: its sets come in, and the owner gives them to a chat or an agent himself.
     return await fridayCollections.importAll(
       JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8")),
+      { given: false },
     );
   } catch {
     return { ok: false, error: "That file could not be read as a list of collections." };
@@ -15962,14 +15990,16 @@ async function runDataBootSteps(root, state = builtinsBoot) {
     if (tidied.moved.length)
       log(`old copies of built-ins moved to backup: ${tidied.moved.join(", ")}`);
     for (const row of tidied.problems) log(`old copy ${row.id} was left: ${row.error}`, "warn");
-    // And the empty workflows its starter kit wrote and switched on.
+    // And the empty workflows and agents its starter kit wrote and switched on.
     const seeds = require("./workflow-seeds.cjs").retireSeeds(root, (id) =>
       capabilityIndex.editState(root, (record) => {
+        // An "on" was the starter kit's own; an "off" is his word, and the shipped one that took over reads it.
+        if (record[id] !== true) return false;
         delete record[id];
+        return true;
       }),
     );
-    if (seeds.moved.length)
-      log(`empty starter workflows moved to backup: ${seeds.moved.join(", ")}`);
+    if (seeds.moved.length) log(`empty starter items moved to backup: ${seeds.moved.join(", ")}`);
     // Stop everything also refuses what has not started yet, of every kind that runs in the sandbox.
     toolLifecycle.setHalted(
       () => Boolean(governor?.status?.().halted) || ownerAutonomyState().halted === true,
@@ -17704,12 +17734,24 @@ ipcMain.handle(
   "skills:verify",
   toolLifeHandler((candidate) => fridaySkills.verifyCandidate(getWorkspaceRoot(), candidate || {})),
 );
+/**
+ * An added item of any kind that asked for the internet owes the question every added tool owes (tools.cjs
+ * firstRunPending): FRIDAY cannot tell what it sends, so its first run asks once although its code only reads. `online`:
+ * this very action goes online, whatever the item's own list of permissions says.
+ */
+function firstRunRisk(id, risk, online = false) {
+  const item = capabilityIndex.getById(capabilityRoots(), id);
+  const asks = online && item ? { ...item, permissions: ["network"] } : item;
+  return fridayTools.firstRunPending(getWorkspaceRoot(), asks)
+    ? capabilityIndex.maxRisk(risk, "write")
+    : risk;
+}
 ipcMain.handle("skills:invoke", async (event, id, input, options) => {
   const roots = capabilityRoots();
   const args = input && typeof input === "object" && !Array.isArray(input) ? input : {};
   const skill = fridaySkills.find(roots, id);
   // The tier of exactly this call: a script of an instruction skill has its own.
-  const risk = fridaySkills.riskOf(roots, id, args);
+  const risk = firstRunRisk(skill?.capabilityId, fridaySkills.riskOf(roots, id, args));
   const trigger = ["chat", "voice", "page", "schedule", "event", "agent", "workflow"].includes(
     options?.trigger,
   )
@@ -17723,7 +17765,7 @@ ipcMain.handle("skills:invoke", async (event, id, input, options) => {
     return { ok: false, id: skill.id, disabled: true, error: "Skill is disabled." };
   // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
   const verdict = await gateToolCall(skill?.id || String(id || ""), risk, args, {
-    policyKeys: skill ? [skill.capabilityId] : [],
+    policyKeys: skill ? [skill.capabilityId, String(id)] : [],
   });
   if (!verdict.allowed) {
     const refused = { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
@@ -18990,7 +19032,7 @@ ipcMain.handle(
       return { ok: false, halted: true, error: "Stop everything is on. Resume FRIDAY to run it." };
     if (answer.granted !== true)
       return { ok: true, granted: false, ...(answer.timedOut ? { timedOut: true } : {}) };
-    workflowPlans.grant(asked);
+    workflowPlans.grant(asked, plan?.runId);
     return { ok: true, granted: true };
   }),
 );
@@ -18999,6 +19041,7 @@ ipcMain.handle(
   "workflows:run-save",
   toolLifeHandler((run) => {
     const saved = workflowRuns.save(getWorkspaceRoot(), run);
+    if (run?.endedAt) workflowPlans.forget(run.runId);
     const row = saved.ended ? workflowRuns.logRow(run) : null;
     if (row) recordCatalogRun(row);
     return saved;
@@ -19099,7 +19142,8 @@ async function callAgent(event, method, id, input, options) {
     return result;
   };
   if (!changes) {
-    const verdict = await gateToolCall(agentId, "safe", args);
+    const item = fridayAgents.find(capabilityRoots(), agentId);
+    const verdict = await gateToolCall(agentId, firstRunRisk(item?.id, "safe"), args);
     if (!verdict.allowed)
       return row(
         {
@@ -19129,6 +19173,7 @@ ipcMain.handle("agents:run", (e, id, input, options) => callAgent(e, "run", id, 
 ipcMain.handle("agents:record", (e, row) => {
   const agent = fromMainWindow(e) ? fridayAgents.find(capabilityRoots(), row?.id) : null;
   if (!agent) return { ok: false, error: "That is no agent." };
+  workflowPlans.forget(row.runId);
   recordCatalogRun({
     at: Date.now() - (Number(row.ms) || 0),
     id: agent.id,
@@ -19240,7 +19285,9 @@ ipcMain.handle("modules:invoke", async (e, id, input, options) =>
       approve: ({ item, action, args }) =>
         gateToolCall(
           `${item.id}#${action.name}`,
-          moduleTools.onlyAsksTools(item, action) ? "safe" : action.risk,
+          moduleTools.onlyAsksTools(item, action)
+            ? "safe"
+            : firstRunRisk(item.id, action.risk, action.network),
           args,
           {
             policyKeys: [item.id],

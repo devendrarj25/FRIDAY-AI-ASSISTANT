@@ -94,6 +94,45 @@ export const plain = (text: string): string =>
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
 
+/** Everyday names of a subject, in the word FRIDAY's parts are described with. */
+const SUBJECTS: Record<string, string> = {
+  padhai: "study",
+  padhaai: "study",
+  पढ़ाई: "study",
+  पढाई: "study",
+  paisa: "money",
+  paise: "money",
+  पैसे: "money",
+  पैसा: "money",
+  shop: "business",
+  dukan: "business",
+  dukaan: "business",
+  dukandari: "business",
+  vyapar: "business",
+  karobar: "business",
+  दुकान: "business",
+  व्यापार: "business",
+  kharcha: "expense",
+  kharche: "expense",
+  खर्चा: "expense",
+  naukri: "job",
+  नौकरी: "job",
+  safar: "travel",
+  yatra: "travel",
+  यात्रा: "travel",
+  khana: "kitchen",
+  खाना: "kitchen",
+  sehat: "health",
+  सेहत: "health",
+  chutti: "leave",
+  बैटरी: "battery",
+  मेल: "mail",
+  बिल: "bill",
+  फाइल: "file",
+  फ़ाइल: "file",
+};
+export const subjectWord = (word: string): string => SUBJECTS[word.toLowerCase()] ?? word;
+
 /** The polite start of an order goes; what is left begins with the order itself. */
 export const ordered = (line: string): string =>
   folded(line)

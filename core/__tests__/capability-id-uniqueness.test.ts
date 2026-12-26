@@ -157,8 +157,10 @@ describe("combined capability ids and fresh-install listing", () => {
     const answered = items.flatMap((item) =>
       item.tree === "agents" ? ((item as { aliases?: string[] }).aliases ?? []) : [],
     );
-    expect(new Set(answered).size).toBe(121);
-    expect(answered.length).toBe(121);
+    // Six of them are the empty agents an older starter kit put in the workspace (workflow-seeds.cjs).
+    expect(new Set(answered).size).toBe(127);
+    expect(answered.length).toBe(127);
+    expect(answered.filter((id) => id.startsWith("agents/installed/"))).toHaveLength(6);
     const ids = items.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
     // The safe skill catalog ships on (it is FRIDAY's built-in skill set); background agents stay off.

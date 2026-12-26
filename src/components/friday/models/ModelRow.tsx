@@ -157,7 +157,7 @@ export function ModelRowList({
             <div
               aria-hidden="true"
               className={cn(
-                "label-xs hidden gap-x-3 border-b border-primary/15 px-2 pb-1.5 text-primary/70 @4xl:grid",
+                "label-xs hidden gap-x-3 border-b border-primary/15 px-2 pb-1.5 text-primary/70 @5xl:grid",
                 hasSelection ? GRID_WITH_SELECT : GRID_PLAIN,
               )}
             >
@@ -180,9 +180,9 @@ export function ModelRowList({
   );
 }
 
-const GRID_PLAIN = "@4xl:grid-cols-[1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_11rem]";
+const GRID_PLAIN = "@5xl:grid-cols-[1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_11rem]";
 const GRID_WITH_SELECT =
-  "@4xl:grid-cols-[1.5rem_1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_11rem]";
+  "@5xl:grid-cols-[1.5rem_1.75rem_minmax(0,1fr)_6.5rem_9.5rem_7.5rem_12rem_11rem]";
 
 /* --------------------------------------------------------------- favourite */
 
@@ -342,8 +342,8 @@ function ModelRowImpl({
       </span>
 
       <div className="min-w-0">
-        <div className="flex min-w-0 items-center gap-x-2">
-          <span className="min-w-0 truncate font-medium" title={name}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="max-w-full truncate font-medium" title={name}>
             {name}
           </span>
           {row.words.map((word) => (
@@ -359,9 +359,9 @@ function ModelRowImpl({
 
       <div
         className={cn(
-          "flex shrink-0 items-center justify-end gap-1.5 @4xl:row-start-1",
+          "flex shrink-0 items-center justify-end gap-1.5 @5xl:row-start-1",
           // Pinned to the last column of the first row, so a reason or note line below never pushes it to a new row.
-          hasSelectColumn ? "@4xl:col-start-8" : "@4xl:col-start-7",
+          hasSelectColumn ? "@5xl:col-start-8" : "@5xl:col-start-7",
         )}
       >
         {row.inUse ? (
@@ -454,12 +454,12 @@ function ModelRowImpl({
 
       <div
         className={cn(
-          "col-span-full flex flex-wrap items-center gap-1.5 @4xl:contents",
+          "col-span-full flex flex-wrap items-center gap-1.5 @5xl:contents",
           // The narrow layout indents the chips under the name, past the star (and the select box).
           hasSelectColumn ? "pl-14" : "pl-8",
         )}
       >
-        <span className="@4xl:justify-self-start">
+        <span className="@5xl:justify-self-start">
           <ModelChipPill chip={chips.place} />
         </span>
         <span>
@@ -469,7 +469,7 @@ function ModelRowImpl({
           {chips.fit ? (
             <ModelChipPill chip={chips.fit} />
           ) : (
-            <span aria-hidden="true" className="hidden text-muted-foreground @4xl:inline">
+            <span aria-hidden="true" className="hidden text-muted-foreground @5xl:inline">
               -
             </span>
           )}

@@ -1074,7 +1074,7 @@ const folderWord = (value: string): string | undefined =>
 
 /** Words that are no program, window or thing to act on, whatever verb is said with them. */
 const NOT_A_NAME =
-  /^(?:(?:all|every|any|some|saari|saare|sab)(?:\s.*)?|it|this|that|them|everything|light|lights|tv|fan|ac|door|gate|window|music|song|gaana|gana|bakwas|mazak|natak|shor|baat|baatein|book|eyes|mouth|muh|aankhen|darwaza|darwaja|khidki|pankha|batti|dukaan|time|yourself|myself|himself|herself|chal|chala|chalti|chalta|screen|laptop|computer|pc|life|love|zindagi|pyar|aaj|kal|today|tomorrow|latest|new|enough|up|down|wifi|bluetooth|internet|net|by|to|all|आज|कल)$/iu;
+  /^(?:(?:all|every|any|some|saari|saare|sab)(?:\s.*)?|it|this|that|them|everything|light|lights|tv|fan|ac|door|gate|window|music|song|gaana|gana|bakwas|mazak|natak|shor|baat|baatein|book|eyes|mouth|muh|aankhen|darwaza|darwaja|khidki|pankha|batti|dukaan|time|yourself|myself|himself|herself|chal|chala|chalti|chalta|screen|mic|mike|microphone|notifications?|(?:kuch|koi)(?:\s.*)?|laptop|computer|pc|life|love|zindagi|pyar|aaj|kal|today|tomorrow|latest|new|enough|up|down|wifi|bluetooth|internet|net|by|to|all|आज|कल)$/iu;
 
 /** The same, by meaning: "गाना band karo", "timer band karo", "brightness kholo" name no program. */
 const NO_PROGRAM = new Set(
@@ -1851,7 +1851,13 @@ export function proposeAction(
   const top = ranked.find((pick) => changesThings(pick) || routableEntry(pick));
   if (!top?.action || !changesThings(top) || top.action.sensitive) return null;
   if (top.tool.warnings?.length) return null;
-  if (top.tool.runnable === false || (top.close ?? 0) < MIN_ORDER_SCORE) return null;
+  // "Mute" and nothing else is one of its own phrases, word for word: how rare that word is does not matter then.
+  const whole = (line: string) =>
+    foldScript(line)
+      .replace(/[\s.!?।]+/gu, " ")
+      .trim();
+  const word = phrasesOf(top.action).some((phrase) => whole(phrase) === whole(command));
+  if (top.tool.runnable === false || (!word && (top.close ?? 0) < MIN_ORDER_SCORE)) return null;
   // "Do not let the pc sleep" is an order because the action's own phrase says it that way; any other "not" is none.
   // "I spent 450 on groceries" is one the same way, when it names an amount of money.
   const saidSo =

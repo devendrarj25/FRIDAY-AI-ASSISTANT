@@ -11,6 +11,7 @@
  */
 
 import { foldScript, opensWithQuestion, routable } from "./lexicon";
+import { saysNotTo } from "./capability-words";
 import { considerCollaboration } from "./multi-model";
 import {
   listWorkflowPacks,
@@ -417,11 +418,17 @@ async function nearestWorkflow(
   return pool.find((item) => item.id === best?.id) ?? null;
 }
 
-export async function routeWorkflows(prompt: string): Promise<WorkflowChatRun[]> {
+/** `readOnly`: the words are not the owner's (a message, a page), so a workflow that changes something is not looked at. */
+export async function routeWorkflows(
+  prompt: string,
+  { readOnly = false }: { readOnly?: boolean } = {},
+): Promise<WorkflowChatRun[]> {
+  if (saysNotTo(prompt)) return [];
   turnMark("workflow", "list");
   let workflows: WorkflowPackManifest[];
   try {
     workflows = listHost ? await listHost() : await listWorkflowPacks();
+    if (readOnly) workflows = workflows.filter(readsOnly);
   } catch {
     turnDone("workflow", "list", "failed");
     return [];

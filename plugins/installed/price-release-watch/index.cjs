@@ -276,6 +276,12 @@ module.exports = {
       if (error) return { ok: false, error };
       const at = Date.now();
       const first = await lookAt(ctx, item, at);
+      // A name that is on no list would never tell anything.
+      if (
+        !first.ok &&
+        /^(?:No fund matches|There is no package called)|does not cover "/.test(item.error || "")
+      )
+        return { ok: false, error: item.error };
       const done = await change(ctx, (state) => {
         const left = state.items.filter((one) => one.id !== item.id);
         if (left.length >= MAX_ITEMS)
@@ -289,7 +295,14 @@ module.exports = {
         id: item.id,
         now: item.note || null,
         answer: first.ok
-          ? `I watch ${nameOf(item)}. Now: ${item.note}.`
+          ? `I watch ${nameOf(item)}. Now: ${item.note}.${
+              // Only a crossing is told later, so a mark that is passed already is said now.
+              item.above && item.value >= item.above
+                ? ` It is above ₹${item.above} already; I tell you when it falls below and rises over it again.`
+                : item.below && item.value <= item.below
+                  ? ` It is below ₹${item.below} already; I tell you when it rises over it and falls below again.`
+                  : ""
+            }`
           : `I watch ${nameOf(item)}, but could not read it yet (${item.error}). I try again at the next look.`,
       };
     });

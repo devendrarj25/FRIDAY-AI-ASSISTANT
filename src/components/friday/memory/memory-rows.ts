@@ -1,92 +1,21 @@
 /**
- * One list out of the two stores the owner sees as "her memory": the six-tier store, and the quick recall list of the
- * brain. A record that stands in both is shown once, as the durable one. What can be done to a row, and how a single
- * forget is taken back, is here too.
+ * What the Memory page does with a row of the owner's memory (memory-list.ts joins the two stores): finding, sorting,
+ * pinning, keeping, and how a single forget is taken back.
  */
-import { brain, type MemoryRecord } from "@/lib/friday/brain-engine";
+import { brain } from "@/lib/friday/brain-engine";
 import { forgetEverywhere } from "@/lib/friday/brain/memory-fabric";
 import { meaningWords } from "@/lib/friday/brain/tool-phrases";
 import type { MemoryLayer } from "@/lib/friday/brain-catalog";
-import {
-  memory,
-  memoryTiers,
-  type MemoryItem,
-  type MemoryTier,
-} from "@/lib/friday/self/memory-engine";
+import type { MemoryRow } from "@/lib/friday/memory-list";
+import { memory, type MemoryItem, type MemoryTier } from "@/lib/friday/self/memory-engine";
 import { searchDurable, teachDurable } from "@/lib/friday/self/memory-teach";
 import type { MemoryStatus } from "@/lib/friday/memory-sections";
 
-export type MemoryRow = {
-  id: string;
-  title: string;
-  text: string;
-  /** Where it is kept, in words: "Semantic", "Quick recall". */
-  place: string;
-  kind: string;
-  pinned: boolean;
-  verified: boolean;
-  contradiction: boolean;
-  sensitive: boolean;
-  source: string;
-  uses: number;
-  at: number;
-  /** The durable record; absent for one that is only in the quick list. */
-  item?: MemoryItem;
-};
+export { memoryRows, QUICK, type MemoryRow } from "@/lib/friday/memory-list";
 
 /** A tier, "recall" for the quick list alone, or everything. */
 export type MemoryPlace = MemoryTier | "recall" | "all";
 export type MemorySort = "newest" | "used" | "title";
-
-export const QUICK = "Quick recall";
-const TIER_LABEL = new Map(memoryTiers.map((tier) => [tier.id, tier.label]));
-const squash = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
-
-export const rowOfItem = (item: MemoryItem): MemoryRow => ({
-  id: item.id,
-  title: item.title,
-  text: item.text,
-  place: TIER_LABEL.get(item.tier) ?? item.tier,
-  kind: item.kind ?? "",
-  pinned: item.pinned,
-  verified: item.verified === true,
-  // Notes FRIDAY keeps on her own runs differ from each other by nature: only a fact is the owner's to settle.
-  contradiction: item.contradiction === true && !item.source.startsWith("task/"),
-  sensitive: item.sensitivity === "sensitive",
-  source: item.source,
-  uses: item.uses,
-  at: item.updatedAt,
-  item,
-});
-
-export const rowOfRecord = (record: MemoryRecord): MemoryRow => ({
-  id: record.id,
-  title: record.title,
-  text: record.snippet,
-  place: QUICK,
-  kind: record.layer,
-  pinned: record.pinned,
-  verified: false,
-  contradiction: false,
-  sensitive: false,
-  source: "quick recall",
-  uses: 0,
-  at: record.at,
-});
-
-/** Every record once: the durable ones, then what stands only in the quick list. */
-export function memoryRows(
-  items: readonly MemoryItem[],
-  records: readonly MemoryRecord[],
-): MemoryRow[] {
-  const held = new Set(items.map((item) => squash(`${item.title} ${item.text}`)));
-  return [
-    ...items.map(rowOfItem),
-    ...records
-      .filter((record) => !held.has(squash(`${record.title} ${record.snippet}`)))
-      .map(rowOfRecord),
-  ];
-}
 
 export const hasMemoryStatus = (row: MemoryRow, status: MemoryStatus): boolean => {
   if (status === "pinned") return row.pinned;

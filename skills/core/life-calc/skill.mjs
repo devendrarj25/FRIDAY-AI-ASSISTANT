@@ -47,7 +47,11 @@ const PARTS = [
             "price",
             /(?:petrol|diesel|fuel|cng)?\s*(?:price|rate|at)?\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:\/\s*l|per l\w*|a litre|\/litre)/,
           ) || Number((/(?:petrol|diesel|fuel|price)\D{0,12}(\d+(?:\.\d+)?)/.exec(t) ?? [])[1]);
-        const people = get("people", /(\d+)\s*(?:people|persons?|friends|passengers|members)/) || 1;
+        const people =
+          get(
+            "people",
+            /(\d+)\s*(?:people|persons?|friends|passengers|members|log|logon|jan|लोग)(?![a-z])/,
+          ) || 1;
         const tolls = get("tolls", /tolls?\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)/) || 0;
         const roundTrip = /round.?trip|return|both ways|up and down/.test(t) || input.roundTrip;
         if (![km, mileage, price].every((x) => Number.isFinite(x) && x > 0)) {
@@ -70,7 +74,7 @@ const PARTS = [
           totalCost: r2(total),
           perPerson: r2(total / people),
           costPerKm: r2(total / dist),
-          answer: `${dist} km${roundTrip ? " (round trip)" : ""} at ${mileage} km/l needs ${r2(litres)} litres: ${tolls ? `fuel ${r2(fuel)} + tolls ${tolls} = ` : ""}${r2(total)}; ${r2(total / people)} each for ${people}.`,
+          answer: `${dist} km${roundTrip ? " (round trip)" : ""} at ${mileage} km/l needs ${r2(litres)} litres: ${tolls ? `fuel ₹${r2(fuel)} + tolls ₹${tolls} = ` : ""}₹${r2(total)}${people > 1 ? `; ₹${r2(total / people)} each for ${people}` : ""}.`,
         };
       }
 
@@ -79,7 +83,7 @@ const PARTS = [
   },
   {
     id: "power-cost",
-    lead: /electricity|\bbijli\b|kwh|बिजली/,
+    lead: /electricity|\bbijli\b|kwh|बिजली|\d\s*units?\b.*\bbill\b|\bbill\b.*\d\s*units?\b/,
     gate: /electricity|power cost|kwh|watts?|units? consumed|energy cost|bijli|light bill|\bac\b|\bfan\b|geyser|heater|fridge|tariff|per unit|appliance/,
     run: (() => {
       // Electricity cost: units (kWh) and rupees for an appliance by its power rating or a typical wattage.
@@ -138,20 +142,33 @@ const PARTS = [
           input.hoursPerDay != null
             ? Number(input.hoursPerDay)
             : Number((/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b/.exec(t) ?? [])[1]);
-        const rate =
-          input.rate != null
-            ? Number(input.rate)
-            : Number(
-                (/(?:rate|tariff|at|price)?\s*(\d+(?:\.\d+)?)\s*(?:\/\s*unit|per unit|a unit|\/kwh|per kwh)/.exec(
-                  t,
-                ) ?? [])[1],
-              ) ||
-              Number((/(?:rate|tariff)\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)/.exec(t) ?? [])[1]) ||
-              8;
-        const days =
-          input.days != null
-            ? Number(input.days)
-            : Number((/(\d+)\s*days?/.exec(t) ?? [])[1]) || (/month/.test(t) ? 30 : 1);
+        // "8 per unit", "6.5 rs unit", "8 rupaye unit", "rate 7", "at 7.5": the price of one unit in the ways it is said.
+        const saidRate = Number(
+          input.rate ??
+            [
+              /(\d+(?:\.\d+)?)\s*(?:rupees?|rupaye?|रुपये)?\s*(?:\/\s*unit|per unit|a unit|prati unit|\/kwh|per kwh|unit\b(?!s))/,
+              /(?:rate|tariff|unit price)\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)/,
+              /\bat\s+(\d+(?:\.\d+)?)(?!\s*(?:hours?|hrs?|h\b|days?|w\b|watts?|:|am|pm))/,
+            ]
+              .map((one) => one.exec(t)?.[1])
+              .find(Boolean) ??
+            NaN,
+        );
+        const rate = saidRate > 0 ? saidRate : 8;
+        const assumed =
+          saidRate > 0 ? "" : " (a usual rate, not yours; the rate stands on your bill)";
+        const used = Number(input.units ?? /(\d+(?:\.\d+)?)\s*(?:units?|kwh)\b/.exec(t)?.[1]);
+        // "250 units ka bill": the units are known already.
+        if (!(watts > 0) && !(hours > 0) && used > 0 && used !== saidRate)
+          return {
+            ok: true,
+            kwh: used,
+            cost: r2(used * rate),
+            ratePerUnit: rate,
+            answer: `${used} units at ₹${rate} a unit are ₹${r2(used * rate)}${assumed}. A real bill adds a fixed charge and duty, and most states charge by slabs.`,
+          };
+        const saidDays = Number(input.days ?? /(\d+)\s*days?/.exec(t)?.[1]) || 0;
+        const days = saidDays || (/month/.test(t) ? 30 : 1);
         if (!(watts > 0) || !(hours > 0))
           return {
             ok: false,
@@ -167,7 +184,7 @@ const PARTS = [
           cost: r2(units * rate),
           ratePerUnit: rate,
           days,
-          answer: `${name ? `A typical ${name} draws about ${watts} W. ` : ""}${watts} W for ${hours} h x ${days} day(s) = ${r2(units)} units (kWh), about ${r2(units * rate)} at ${rate} per unit${/per unit|tariff|rate/.test(t) ? "" : " (rate assumed; give yours)"}.`,
+          answer: `${name ? `A typical ${name.replace(/\bac\b/, "AC")} draws about ${watts} W. ` : ""}${watts} W for ${hours} h${days > 1 ? ` a day, ${days} days` : ""} = ${r2(units)} units (kWh), about ₹${r2(units * rate)} at ₹${rate} a unit${assumed}.${days === 1 ? ` In 30 days: ${r2(units * 30)} units, about ₹${r2(units * 30 * rate)}.` : ""}`,
         };
       }
 
@@ -321,7 +338,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Fuel and trip cost, electricity cost of appliances: that is what this skill does. Say it like: trip budget 15000 for 3 days.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -368,9 +395,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

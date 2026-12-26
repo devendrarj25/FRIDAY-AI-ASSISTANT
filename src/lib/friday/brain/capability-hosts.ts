@@ -675,6 +675,8 @@ export async function runChosen(
     // An agent's steps have tiers of their own, so its word for itself is not asked: one that only reads just ends.
     ...(item.risk === "safe" && tree !== "agents" ? {} : { preview: true }),
   });
+  // "Bijli bill kitna tha" is no order for a sum: nothing is asked back.
+  if (run.asks && (await import("./skill-match")).noSum(words)) return null;
   return run.later
     ? { ...run, value: `${tool.name} is still working; its result follows by itself.` }
     : run;

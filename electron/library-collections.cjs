@@ -1195,8 +1195,11 @@ function createCollections(deps) {
       },
     };
   }
-  /** Brings saved sets back. One with a taken name is left as it is; the words are read again when they are needed. */
-  async function importAll(data) {
+  /**
+   * Brings saved sets back. One with a taken name is left as it is; the words are read again when they are needed.
+   * `given: false` for a file that is no backup of his own: nobody gets such a set before the owner gives it.
+   */
+  async function importAll(data, { given: keepGiven = true } = {}) {
     if (data?.kind !== "friday-collections" || !Array.isArray(data.items))
       return fail("That is not a file of saved collections.");
     const work = line_.then(async () => {
@@ -1221,7 +1224,13 @@ function createCollections(deps) {
             });
           else lost.push(`${source.title}: ${made.error}`);
         }
-        store.items.push({ ...row, sources, id: newId(row.name, store), updatedAt: now() });
+        store.items.push({
+          ...row,
+          sources,
+          given: keepGiven ? row.given : [],
+          id: newId(row.name, store),
+          updatedAt: now(),
+        });
         added.push(row.name);
       }
       if (added.length) writeStore(store);

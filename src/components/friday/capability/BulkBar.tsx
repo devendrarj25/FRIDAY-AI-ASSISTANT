@@ -98,14 +98,19 @@ export function BulkBar({
             {/* A disabled button shows no tooltip, so the reason sits on its wrapper. */}
             <span
               className={action.end ? "ml-auto inline-flex" : "inline-flex"}
-              title={action.waits}
+              title={
+                action.waits ?? (action.ticked && !selected ? "Tick at least one first" : undefined)
+              }
             >
               <Button
                 size="sm"
                 variant={variant}
                 className={SMALL_BUTTON}
                 disabled={off || Boolean(action.waits) || (action.ticked === true && !selected)}
-                title={action.waits ?? action.title}
+                title={
+                  action.waits ??
+                  (action.ticked && !selected ? "Tick at least one first" : action.title)
+                }
                 onClick={() => action.run()}
               >
                 {busy === action.key ? (

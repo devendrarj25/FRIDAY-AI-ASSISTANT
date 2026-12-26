@@ -137,7 +137,7 @@ export function ServicesSection({
       ) : (
         <DataTable
           pinLast
-          step={25}
+          step={20}
           rowKey={(index) => rows[index]!.id}
           columns={["Service", "Category", "State", "Last used", "Do"]}
           rows={rows.map((row) => {

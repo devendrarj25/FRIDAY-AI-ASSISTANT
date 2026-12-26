@@ -14,7 +14,6 @@ import {
 } from "./connectors";
 import { n8nSettings } from "./n8n-settings";
 import { readLocalState, writeState } from "./persist";
-import { autonomy } from "./self/autonomy";
 
 const RUNS_KEY = "friday.n8n.runs.v1";
 const MAX_RUNS = 50;
@@ -99,9 +98,6 @@ export const n8nRuns = (): N8nRun[] => {
   const stored = readLocalState<N8nRun[]>(RUNS_KEY);
   return Array.isArray(stored) ? stored : [];
 };
-
-/** A run asks first unless the autonomy dial is on Full; there is no separate switch that goes round it. */
-export const n8nRunsWithoutAsking = (): boolean => autonomy.getSnapshot().approvalLevel === "full";
 
 /* --------------------------------------------------------------------- templates */
 

@@ -496,6 +496,7 @@ module.exports = {
   shadowHashAsync: (target, options, slicing) =>
     runSliced(shadowHashSteps(target, options), slicing),
   readBuiltins,
+  readSnapshot,
   run,
   runAsync,
   doctorRow,

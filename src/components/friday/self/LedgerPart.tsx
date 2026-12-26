@@ -84,13 +84,20 @@ function TaskLedgerPanel({ now }: { now: number }) {
             label={`${running.length} running`}
             tone={running.length ? "warning" : "accent"}
           />
-          <Button size="sm" variant="ghost" disabled={!running.length} onClick={() => cancelAll()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!running.length}
+            title={!running.length ? "Nothing is running" : undefined}
+            onClick={() => cancelAll()}
+          >
             Cancel all
           </Button>
           <Button
             size="sm"
             variant="ghost"
             disabled={tasks.length === running.length}
+            title={tasks.length === running.length ? "No finished work to clear" : undefined}
             onClick={() => clear()}
           >
             Clear history
@@ -99,6 +106,7 @@ function TaskLedgerPanel({ now }: { now: number }) {
             size="sm"
             variant="ghost"
             disabled={!tasks.length}
+            title={!tasks.length ? "Nothing is recorded yet" : undefined}
             onClick={async () =>
               (await copyText(JSON.stringify(tasks, null, 2)))
                 ? toast.success("Ledger copied")

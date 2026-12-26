@@ -8,9 +8,9 @@ import { CAPABILITY_STATUSES, sectionLink, type CapabilityStatusKey } from "./se
 
 export const TOOL_SECTIONS = [
   { key: "tools", label: "Tools" },
+  { key: "runtimes", label: "Runtimes" },
   { key: "create", label: "Add & create" },
   { key: "activity", label: "Activity" },
-  { key: "runtimes", label: "Runtimes" },
 ] as const;
 
 export type ToolSection = (typeof TOOL_SECTIONS)[number]["key"];

@@ -74,7 +74,7 @@ export function CapabilityToolbar({
               <select
                 value={select.value}
                 onChange={(event) => select.onChange(event.target.value)}
-                className={SELECT_CLASS}
+                className={`${SELECT_CLASS} max-w-[11rem]`}
               >
                 {select.options.map((option) => (
                   <option key={option.key} value={option.key}>

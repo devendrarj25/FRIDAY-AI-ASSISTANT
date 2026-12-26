@@ -6,6 +6,7 @@
 import { useId, useState } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { GrowingText } from "@/components/friday/GrowingText";
 import { SELECT_CLASS, argField, withArg, type Param } from "../tools/tool-args";
 import { parseArgs, type ToolActionView } from "../tools/tool-model";
 
@@ -143,14 +144,13 @@ export function ArgsForm({
                   onChange={set}
                 />
               ) : (
-                <Input
+                <GrowingText
                   id={id}
                   value={
                     typeof value === "string" ? value : value === undefined ? "" : String(value)
                   }
                   placeholder={param?.description ?? ""}
                   disabled={disabled}
-                  className="h-8 text-xs"
                   onChange={(event) => set(event.target.value)}
                 />
               )}

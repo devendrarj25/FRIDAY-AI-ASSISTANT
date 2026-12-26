@@ -362,9 +362,12 @@ module.exports = {
           `The FRIDAY folder ${facts.kinds.length ? `is a ${facts.kinds.join(", ")} project` : "is not a code project I recognise"}${facts.name ? ` called ${facts.name}` : ""}.`,
           facts.scripts.length ? `Scripts: ${facts.scripts.join(", ")}.` : "",
           `${facts.codeFiles} code files, ${facts.tests} of them tests${facts.workflows.length ? `, ${facts.workflows.length} GitHub workflow(s)` : ""}.`,
-          facts.advice.length
-            ? `Worth doing: ${facts.advice.join("; ")}.`
-            : "Nothing is missing that I know of.",
+          // A folder that holds no project lacks no licence.
+          !facts.kinds.length && !facts.codeFiles
+            ? "Open a project as the FRIDAY folder to see its scripts, tests and gaps."
+            : facts.advice.length
+              ? `Worth doing: ${facts.advice.join("; ")}.`
+              : "Nothing is missing that I know of.",
         ]
           .filter(Boolean)
           .join("\n"),

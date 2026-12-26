@@ -51,7 +51,12 @@ export function ProjectKnowledge({ row }: { row: ProjectWorkspace }) {
           placeholder="Fact for this project only"
           className="h-8 min-w-[200px] flex-1 text-meta"
         />
-        <Button size="sm" type="submit" disabled={!text.trim()}>
+        <Button
+          size="sm"
+          type="submit"
+          disabled={!text.trim()}
+          title={text.trim() ? undefined : "Write the fact first"}
+        >
           Add + use in chat
         </Button>
       </form>

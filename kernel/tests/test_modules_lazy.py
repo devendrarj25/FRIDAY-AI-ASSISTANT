@@ -43,7 +43,7 @@ def test_toggle_only_remembers_the_switch(tmp_path):
     assert registry.toggle("a", False) == {"ok": True, "enabled": False}
     assert registry.toggle("nope", True) == {"ok": False, "error": "unknown module"}
     assert not [name for name in set(sys.modules) - before if "friday_module" in name]
-    source = Path(modules.__file__).read_text(encoding="utf-8")
+    source = Path(str(modules.__file__)).read_text(encoding="utf-8")
     assert "exec_module" not in source and "importlib" not in source
 
 

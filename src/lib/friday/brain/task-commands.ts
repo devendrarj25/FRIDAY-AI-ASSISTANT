@@ -5,6 +5,9 @@
  * task …", "plan my day") are the task-planner toolkit's.
  */
 import { folded, plain } from "./section-words";
+import { thingToKeep, thingsToNote } from "./task-keep";
+
+export { keepsTask } from "./task-keep";
 
 export type TaskCommand =
   | { kind: "add"; items: string[]; list: string; when: string }
@@ -27,6 +30,12 @@ export type TaskCommand =
   | { kind: "remind"; text: string }
   /** Something only he can do, or a meeting he told of: offered as a to-do. */
   | { kind: "offer"; text: string; told?: true }
+  /** Off the list. An empty title is the one added or spoken of last. */
+  | { kind: "remove"; title: string }
+  /** Every reminder: asked about first. */
+  | { kind: "remove-reminders" }
+  /** "Exam 15 january ko hai, ek din pehle yaad dilana". */
+  | { kind: "before"; text: string; days: number }
   | { kind: "first" }
   | { kind: "left"; range: "today" | "all" }
   | { kind: "finished"; range: "today" | "yesterday" | "week" };
@@ -137,15 +146,18 @@ const WAITS = [
 const WAITING =
   /^(?:(?:which|what)\s+(?:tasks?|to-?dos?|of my tasks)\s+(?:waits?|(?:is|are)\s+waiting)\s+(?:for|on)\s+(?:somebody|someone|others|other people|anyone)(?:\s+else)?|who\s+am\s+i\s+waiting\s+(?:for|on)|what\s+am\s+i\s+waiting\s+for|kaunse\s+(?:kaam|tasks?)\s+(?:kisi|dusron|doosron)\s+(?:ke liye|par|pe|ki wajah se)\s+(?:ruke|atke)(?:\s+hai)?|कौन से काम (?:किसी|दूसरों) (?:के लिए|पर) (?:रुके|अटके) हैं)$/iu;
 const OVERDUE =
-  /^(?:what(?:'s| is| all is)|which(?: tasks)?(?: are)?|show(?: me)?|list)\s+(?:my\s+)?overdue(?:\s+(?:tasks|to-?dos))?$/i;
+  /^(?:what(?:'s| is| all is)|which(?: tasks)?(?: are)?|show(?: me)?|list)\s+(?:my\s+)?overdue(?:\s+(?:tasks|to-?dos))?$|^(?:mere\s+)?(?:overdue|late)\s+(?:kaam\s+|tasks?\s+)?(?:kya(?:\s+kya)?|kaun\s*s[aei]|kitne)\s+(?:hai|hain)$|^(?:kya(?:\s+kya)?|kaun\s*s[aei]\s+(?:kaam|tasks?))\s+(?:overdue|late)\s+(?:hai|hain)$/i;
 const CLEAR_DONE =
   /^(?:clear|clean up|tidy(?: up)?)\s+my\s+(?:to-?do\s+|task\s+)?list$|^(?:meri|mere|apni)\s+(?:to-?do\s+|task\s+)?list\s+(?:ko\s+)?(?:saaf|clean|clear)\s+(?:karo|kar\s*do)$|^मेरी\s+लिस्ट\s+(?:को\s+)?साफ़?\s+(?:करो|कर दो)$|^(?:delete|clear|remove|clean up)\s+(?:all\s+)?(?:(?:of\s+)?(?:the|my)\s+)?(?:done|finished|completed)\s+(?:tasks|to-?dos)$|^(?:mere\s+)?(?:sab\s+|saare\s+)?(?:done|pure|poore|khatam)\s+(?:hue\s+|ho chuke\s+)?(?:tasks?|kaam)\s+(?:hatao|hata\s*do|delete\s+kar(?:o|\s*do)|saaf\s+kar(?:o|\s*do))$|^(?:सब\s+|सारे\s+)?पूरे\s+(?:हुए\s+|हो चुके\s+)?काम\s+(?:हटाओ|हटा दो)$/iu;
 
 const EVERY_FEW =
-  /(?:\b(?:har|every)|हर)\s+[\d०-९]{1,4}\s*(?:min(?:ute)?s?|ghant[ae]|hours?|hrs?|मिनट|घंटे|घंटा)(?![\p{L}\p{M}])/iu;
+  /(?:\b(?:har|every)|हर)\s+(?:[\d०-९]{1,4}\s*)?(?:min(?:ute)?s?|ghant[ae]|hours?|hrs?|मिनट|घंटे|घंटा)(?![\p{L}\p{M}])/iu;
 const REMINDS = /\b(?:yaad\s+dila\w*|remind me)\b|याद\s+दिला/iu;
+/** "Har ghante pani pine ko bolo" asks for the same. */
+const TELLS =
+  /(\p{L}*n[ae]|[\p{L}\p{M}]+ने)\s+(?:ko\s+(?:bolo|bolna|bol\s+dena|kehna|kaho)|को\s+(?:बोलो|बोलना|कहो|कहना))$/iu;
 const PRIORITY =
-  /^(?:mere\s+)?(high|low|zaroori|sabse zaroori|urgent)\s*(?:priority\s+)?(?:wale\s+)?(?:kaam|tasks?)\s+(?:dikhao|batao|sunao|kya\s+(?:hai|hain)|kaunse\s+hai)$/i;
+  /^(?:mere\s+)?(high|low|zaroori|sabse zaroori|urgent)\s*(?:priority\s+)?(?:wale\s+)?(?:kaam|tasks?)\s+(?:pehle\s+)?(?:dikhao|batao|sunao|kya\s+(?:hai|hain)|kaunse\s+hai)$/i;
 const NOTE = [
   /^(?:task|kaam)\s+(.+?)\s+(?:me|mein|par|pe)\s+note\s+(?:likho|karo|add karo|daalo|jodo)\s*[:,-]?\s*(?:ki\s+)?(.+)$/i,
   /^add\s+(?:a\s+|the\s+)?note\s+to\s+(?:the\s+)?(?:task\s+)?(.+?)\s*(?:task\s*)?[:,-]\s*(.+)$/i,
@@ -153,6 +165,33 @@ const NOTE = [
 /** "Kal 11 baje client call hai": told, not ordered. */
 const TOLD =
   /^(?=.*(?:\b(?:aaj|kal|parso|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|somvar|mangalvar|budhvar|guruvar|shukravar|shanivar|ravivar)\b|आज|कल|परसों))(?=.*(?:\d|baje|बजे)).*(?:meeting|call|appointment|interview|exam|flight|train|visit|मीटिंग|कॉल|अपॉइंटमेंट|इंटरव्यू|परीक्षा)\s+(?:hai|है)$/iu;
+
+/** "Doodh wale ko 1200 dena hai parso", "रविवार को मम्मी को डॉक्टर के पास ले जाना है": a thing of his, with its day. */
+const TO_DO_OF_HIS =
+  /^(?=.*(?:\b(?:aaj|kal|parso|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|somvar|mangalvar|budhvar|guruvar|shukravar|shanivar|ravivar|itwar)\b|आज|कल|परसों|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार|इतवार))(.+\s(?:\p{L}*n[aie]|[\p{L}\p{M}]*(?:ना|नी|ने)))\s+(?:hai|है)((?:\s+(?:aaj|kal|parso|subah|shaam|raat|ko|tak|आज|कल|परसों|को|तक))*)$/iu;
+const BEFORE =
+  /^(.+?)\s+(?:ko\s+)?hai[\s,]+(?:(?:yaad\s+dila\s*(?:na|dena|do)|remind\s+me)\s+(ek|do|teen|\d)\s+din\s+pehle(?:\s+se)?|(ek|do|teen|\d)\s+din\s+pehle\s+(?:yaad\s+dila\s*(?:na|dena|do)|remind\s+(?:me|karna)))$/iu;
+/** The word that says an order to take something away is about his list, not about files or programs. */
+const OF_LIST = "(?:reminders?|tasks?|to-?dos?|alarms?|kaam|रिमाइंडर|टास्क|काम|अलार्म)";
+const REMOVE = [
+  new RegExp(
+    `^(?:cancel|delete|remove|drop)\\s+(?:the\\s+|my\\s+)?(.+?)\\s+${OF_LIST}$|^(?:cancel|delete|remove|drop)\\s+(?:the\\s+|my\\s+)?(?:${OF_LIST}\\s+)?(?:for\\s+|to\\s+|about\\s+)?(.+)$`,
+    "iu",
+  ),
+  new RegExp(
+    `^(.+?)\\s+(?:wal[aie]\\s+|वाल[ाीे]\\s+|ka\\s+|का\\s+)?(?:${OF_LIST}\\s+)?(?:ko\\s+|को\\s+)?(?:hata\\s*(?:o|do)|cancel\\s+kar(?:o|\\s*do)|delete\\s+kar(?:o|\\s*do)|हटाओ|हटा\\s*दो|कैंसल\\s+(?:करो|कर\\s*दो))$`,
+    "iu",
+  ),
+];
+/** "Cancel that reminder", "wo reminder hata do": the last one. */
+const REMOVE_LAST = new RegExp(
+  `^(?:cancel|delete|remove)\\s+(?:that|this|the\\s+last|the)\\s+${OF_LIST}$|^(?:wo|ye|is|us|last|pichhla|वो|ये)\\s+${OF_LIST}\\s+(?:ko\\s+)?(?:hata\\s*(?:o|do)|cancel\\s+kar(?:o|\\s*do)|delete\\s+kar(?:o|\\s*do)|हटाओ|हटा\\s*दो)$`,
+  "iu",
+);
+const REMOVE_ALL =
+  /^(?:(?:mere|मेरे)\s+)?(?:sab|saare|sare|sabhi|सब|सारे|सभी)\s+(?:reminders?|alarms?|रिमाइंडर)\s+(?:ko\s+|को\s+)?(?:hata\s*(?:o|do)|cancel\s+kar(?:o|\s*do)|delete\s+kar(?:o|\s*do)|हटाओ|हटा\s*दो)$|^(?:cancel|delete|remove|clear)\s+(?:all\s+)(?:of\s+)?(?:my\s+|the\s+)?(?:reminders|alarms)$/iu;
+const WHOLE_LIST =
+  /^(?:(?:meri|mere|apni)\s+)?(?:to-?do\s+)?list\s+(?:me|mein)\s+(?:abhi\s+)?kya(?:\s+kya)?\s+(?:bach[ae]\s+)?hai$|^(?:मेरी\s+)?लिस्ट\s+में\s+क्या(?:\s+क्या)?\s+(?:बचा\s+)?है$/iu;
 
 const FIRST =
   /^(?:aaj\s+)?(?:ka\s+)?(?:sabse\s+)?(?:pehl[ae]|zaroori)\s+(?:kaam|task)(?:\s+(?:kya|kaunse)\s+hai)?$|^(?:(?:mera|mere|मेरा)\s+)?(?:sabse|सबसे)\s+(?:zaroori|jaruri|important|ज़रूरी|जरूरी)\s+(?:kaam|task|काम)(?:\s+(?:kya|kaunse|कौन सा|क्या)\s+(?:hai|है))?$|^what(?:'s| is) my most (?:important|urgent) (?:task|work|to-?do)$|^(?:what|which(?: task| one)?)\s+(?:should|do|must)\s+i\s+(?:do|start|finish|take up|begin with)\s+(?:first|next)(?:\s+(?:today|now|this morning))?$|^what(?:'s| is)\s+(?:next|first)\s+(?:on my (?:list|to-?do(?: list)?)|for me)(?: today)?$|^(?:aaj\s+)?(?:mujhe\s+)?(?:sabse\s+)?pehle\s+(?:kya|kaunse\s+(?:kaam|task))\s+(?:karu+n?|karna(?:\s+(?:hai|chahiye))?|karo)$|^(?:आज\s+)?(?:मुझे\s+)?(?:सबसे\s+)?पहले\s+(?:क्या|कौन सा काम|kya|kaunse काम)\s+(?:करूँ|करूं|करना(?:\s+(?:है|चाहिए|hai))?)$/iu;
@@ -218,9 +257,48 @@ export function parseTaskCommand(
       };
     }
 
-  if (EVERY_FEW.test(line) && REMINDS.test(line)) return { kind: "remind", text: line };
+  const early = BEFORE.exec(line);
+  if (early) {
+    const said = (early[2] ?? early[3])!.toLowerCase();
+    return {
+      kind: "before",
+      text: early[1]!,
+      days: ({ ek: 1, do: 2, teen: 3 } as Record<string, number>)[said] ?? Number(said),
+    };
+  }
+  if (EVERY_FEW.test(line) && (REMINDS.test(line) || TELLS.test(line)))
+    return { kind: "remind", text: line.replace(TELLS, "$1 yaad dilana") };
   if (TOLD.test(line) && !/\?\s*$/.test(raw) && !/\b(?:kya|kab|kaun)\b/i.test(line))
     return { kind: "offer", text: line.replace(/\s+(?:hai|है)$/iu, ""), told: true };
+  const asks =
+    /\?\s*$/.test(raw) ||
+    /\b(?:kya|kab|kaun\w*|kaise|kitn[ae]|kahan|kyu\w*)\b|क्या|कैसे|कब/iu.test(line);
+  const things = thingsToNote(line);
+  if (things)
+    return {
+      kind: "add",
+      items: things.split(/\s*(?:,|\s(?:and|aur|और)\s)\s*/iu).filter(Boolean),
+      list: "",
+      when: "",
+    };
+  const kept = asks ? undefined : thingToKeep(line);
+  if (kept) return { kind: "add", items: [kept], list: "", when: "" };
+  const his = asks || line.split(/\s+/).length > 14 ? null : TO_DO_OF_HIS.exec(line);
+  if (his) return { kind: "offer", text: `${his[1]} ${his[2]!.trim()}`.trim(), told: true };
+  if (WHOLE_LIST.test(line)) return { kind: "left", range: "all" };
+  if (REMOVE_ALL.test(line)) return { kind: "remove-reminders" };
+  if (REMOVE_LAST.test(line)) return { kind: "remove", title: "" };
+  for (const pattern of REMOVE) {
+    const hit = pattern.exec(line);
+    const name = hit?.[1] ?? hit?.[2];
+    // Without a word of the list only its whole title counts: "delete old photos" is work, not a to-do.
+    const task =
+      name &&
+      (new RegExp(`(?<![\\p{L}\\p{M}])${OF_LIST}(?![\\p{L}\\p{M}])`, "iu").test(line)
+        ? titleSaid(name, titles)
+        : titles.find((title) => plain(title) === plain(name)));
+    if (task) return { kind: "remove", title: task };
+  }
   const level = PRIORITY.exec(said)?.[1];
   if (level) return { kind: "priority", level: /^low$/i.test(level) ? "low" : "high" };
   for (const pattern of NOTE) {
@@ -271,6 +349,13 @@ export function parseTaskCommand(
       when: "",
     };
   }
+  // "Doodh aur bread list me daal do": his one list, when no other is named.
+  const put =
+    /^(.+?)\s+(?:ko\s+)?list\s+(?:me|mein)\s+(?:daa?lo|daa?l\s*do|jodo|jod\s*do|likho|likh\s*(?:do|lo)|add\s+kar(?:o|\s*do))$/iu.exec(
+      line,
+    )?.[1];
+  if (put && !OTHER_LIST.test(put.split(/\s+/).at(-1)!))
+    return { kind: "add", items: itemsIn(put), list: "", when: "" };
   for (const pattern of HEADED) {
     const hit = pattern.exec(line);
     if (hit) return { kind: "add", items: itemsIn(hit[2]!), list: "", when: hit[1]! };

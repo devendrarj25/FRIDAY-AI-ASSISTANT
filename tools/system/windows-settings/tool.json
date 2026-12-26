@@ -134,6 +134,7 @@
       },
       "approvalPrompt": "FRIDAY wants to mute or unmute this PC's speakers. Allow this?",
       "phrases": [
+        "mute",
         "mute the speakers",
         "awaaz band karo",
         "unmute",

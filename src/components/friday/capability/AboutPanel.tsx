@@ -15,13 +15,20 @@ function Field({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 
-export function AboutPanel({ row }: { row: CapabilityView }) {
+export function AboutPanel({
+  row,
+  mayDo = permissionLines(row),
+}: {
+  row: CapabilityView;
+  /** What it may do, where the kind knows more than its list row says. */
+  mayDo?: readonly string[] | undefined;
+}) {
   const check = row.verification;
   return (
     <dl className="divide-y divide-border/60 text-meta">
       <Field name="What it may do">
         <ul className="list-disc space-y-0.5 pl-4">
-          {permissionLines(row).map((line) => (
+          {mayDo.map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>

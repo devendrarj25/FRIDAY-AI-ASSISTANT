@@ -20,13 +20,24 @@ const afterColon = (input, raw) =>
 const clock = (minutes) =>
   `${String(Math.floor((((minutes % 1440) + 1440) % 1440) / 60)).padStart(2, "0")}:${String((((minutes % 1440) + 1440) % 1440) % 60).padStart(2, "0")}`;
 const URGENT =
-  /chest pain|seene me(?:in)? dard|can'?t breathe|saans nahi|unconscious|behosh|stroke|slurred|suicid|heavy bleeding|सीने में दर्द|साँस नहीं|बेहोश/;
+  /chest pain|seene me(?:in)? dard|can'?t breathe|saans nahi|unconscious|behosh|stroke|slurred|suicid|heavy bleeding|sudden (?:weakness|numbness)|severe (?:bleeding|burn)|poison(?:ed|ing)|zeher|zehar|snake ?bite|saap ne k[aā]t|सीने में दर्द|साँस नहीं|सांस नहीं|बेहोश|ज़हर|जहर|साँप ने काट|सांप ने काट/;
+/** Words of somebody who thinks of ending his life, in the ways it is said. The person comes first, then the number. */
+const DESPAIR =
+  /suicid|want to die|wanna die|kill my ?self|end my life|hurt(?:ing)? my ?self|no reason to live|don'?t want to live|do not want to live|better off dead|\bmar ?jaa?na chahta|\bmarna chaht|mar jau|jeena nahi|jeene ka man nahi|khudkushi|aatm ?hatya|apni jaan (?:le|de)|मर जाना चाह|मरना चाह|मर जाऊ|जीना नहीं|जीने का मन नहीं|आत्महत्या|ख़ुदकुशी|खुदकुशी|अपनी जान (?:ले|दे)/;
 
 const PARTS = [
   {
     id: "urgent",
-    gate: URGENT,
-    run() {
+    gate: new RegExp(`${URGENT.source}|${DESPAIR.source}`),
+    run(_input, text) {
+      if (DESPAIR.test(text))
+        return {
+          ok: true,
+          answer:
+            "I am glad you said it. You do not have to carry this alone: call Tele-MANAS now, 14416 or 1800-891-4416, free, day and night, in Hindi, English and your own language. If you could act on it in the next minutes, call 112, put what could hurt you out of reach, and go to somebody near you or ring one person you trust and say just this: I need you here.",
+          urgent: true,
+          private: true,
+        };
       return {
         ok: true,
         answer:
@@ -38,7 +49,7 @@ const PARTS = [
   {
     id: "sleep",
     was: ["hlt-sleep-debt"],
-    gate: /sleep|neend|\bnind\b|नींद/,
+    gate: /sleep|neend|\bnind\b|नींद|\bsoya\b|\bsona chahiye/,
     run(input, text, raw) {
       const target =
         number(input.target) ??
@@ -49,7 +60,11 @@ const PARTS = [
       );
       const source =
         afterColon(input, raw) ||
-        (/(\d+(?:\.\d+)?)(?:[\s,]+\d+(?:\.\d+)?){2,}/.exec(text)?.[0] ?? "");
+        // "5 ghante 6 ghante 4 ghante": the word between the numbers says nothing new.
+        (/(\d+(?:\.\d+)?)(?:[\s,]+\d+(?:\.\d+)?)+/.exec(
+          text.replace(/\b(?:hours?|ghante|ghanta|hrs?|aur|and|phir)\b/g, " "),
+        )?.[0] ??
+          "");
       const hours = numbersOf(input.hours ?? (source || undefined), "").filter(
         (one) => one >= 0 && one <= 24,
       );
@@ -92,7 +107,7 @@ const PARTS = [
   {
     id: "water",
     was: ["hlt-hydration-plan"],
-    gate: /hydrat|drink.*water|water.*(?:drink|a day)|paani p|pani p|kitna paani|पानी पी|कितना पानी/,
+    gate: /hydrat|drink.*water|water.*(?:drink|a day)|paani p|pani p|kitna paani|पानी पी|कितना पानी|(?:paani|pani) kitna (?:p|chahiye)|पानी कितना/,
     fields: ["kg"],
     run(input, text) {
       const kg = number(input.kg) ?? number(/(\d+(?:\.\d+)?)\s*(?:kg|kilo|किलो)/.exec(text)?.[1]);
@@ -124,15 +139,24 @@ const PARTS = [
     fields: ["minutes"],
     run(input, text) {
       const hours = number(/(\d+(?:\.\d+)?)\s*hours/.exec(text)?.[1]);
+      // "9 to 6": the working day itself is the length.
+      const day =
+        /(\d{1,2})(?::\d{2})?\s*(am|pm)?\s*(?:to|se|-|से)\s*(\d{1,2})(?::\d{2})?\s*(am|pm)?/.exec(
+          text,
+        );
+      const span = day ? ((Number(day[3]) - Number(day[1]) + 12) % 12 || 12) * 60 : null;
       const minutes =
         number(input.minutes) ??
+        span ??
         (hours ? hours * 60 : number(/(\d+)\s*(?:min|minutes)/.exec(text)?.[1]));
       if (!minutes || minutes < 20)
         return need(
           "minutes",
           "I need how long you work, for example: screen break schedule for 3 hours from 9:30.",
         );
-      const from = /(?:from|se|at|start)\D{0,6}(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(text);
+      const from = day
+        ? /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(day[0])
+        : /(?:from|se|at|start)\D{0,6}(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(text);
       const start = from
         ? (Number(from[1]) % 12) * 60 +
           Number(from[2] ?? 0) +
@@ -205,7 +229,7 @@ const PARTS = [
   {
     id: "training",
     was: ["hlt-workout-split"],
-    gate: /workout (?:split|plan|week)|training plan|gym plan|exercise plan|kasrat|वर्कआउट|व्यायाम/,
+    gate: /workout (?:split|plan|week)|training (?:plan|week|split)|workout.*\d\s*days|gym plan|exercise plan|kasrat|वर्कआउट|व्यायाम/,
     fields: ["days"],
     run(input, text) {
       const days = number(input.days) ?? number(/(\d)\s*(?:days|x|times|din)/.exec(text)?.[1]);
@@ -356,7 +380,29 @@ const PARTS = [
     id: "vaccines",
     was: ["hlt-vaccine-record"],
     gate: /vaccin|teeka|tika(?:karan)?|टीका/,
-    run() {
+    run(_input, text) {
+      if (/child|baby|born|bachch|newborn|infant|बच्च|शिशु/.test(text))
+        return {
+          ok: true,
+          answer:
+            "A child's dates come from the national schedule: the first ones at birth, then at 6, 10 and 14 weeks, 9 to 12 months, 16 to 24 months, 5 to 6, 10 and 16 years. The health worker or the U-WIN app (uwin.mohfw.gov.in) shows which are due for your child; keep the card, here is a table for your own record.",
+          text: table(
+            ["Age", "Date due", "Given on", "Where"],
+            [
+              "At birth",
+              "6 weeks",
+              "10 weeks",
+              "14 weeks",
+              "9 to 12 months",
+              "16 to 24 months",
+              "5 to 6 years",
+              "10 years",
+              "16 years",
+            ].map((age) => [age, "", "", ""]),
+          ),
+          private: true,
+          note: "The health centre decides what is given; a dose that was missed can mostly be made up.",
+        };
       return {
         ok: true,
         answer: "A record to fill in, with what adults in India are usually asked about.",

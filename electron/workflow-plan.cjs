@@ -21,11 +21,20 @@ function createWorkflowPlans({ now = Date.now, ttlMs = TTL_MS } = {}) {
     return grants;
   };
   return {
-    /** `calls`: `{ name, args }` of what the owner just said yes to. */
-    grant(calls) {
+    /** `calls`: `{ name, args }` of what the owner just said yes to, for the run `runId`. */
+    grant(calls, runId = "") {
       const until = now() + ttlMs;
       for (const call of calls)
-        grants.push({ name: String(call.name), args: canonical(call.args || {}), until });
+        grants.push({
+          name: String(call.name),
+          args: canonical(call.args || {}),
+          until,
+          run: String(runId),
+        });
+    },
+    /** The run is over: what it did not use of its yes is no yes for anybody else. */
+    forget(runId) {
+      if (runId) grants = grants.filter((grant) => grant.run !== String(runId));
     },
     /** Uses up one yes for this very call. `keys` are the names the call goes by. */
     take(keys, args) {

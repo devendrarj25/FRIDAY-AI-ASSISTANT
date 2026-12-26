@@ -387,6 +387,12 @@ const ingestKnowledge = (
 let loadedSkillRouter: typeof import("./skill-router") | null = null;
 const routeSkillsRaw = (prompt: string) =>
   import("./skill-router").then((router) => (loadedSkillRouter = router).routeSkills(prompt));
+/**
+ * A text FRIDAY was given (a page, a message) starts nothing that changes something, at no autonomy dial. The routers of
+ * skills and connectors only ever start what reads.
+ */
+type ReadOnly = { readOnly: boolean };
+const readOnlyFor = (origin?: RequestOrigin): ReadOnly => ({ readOnly: origin === "content" });
 /** The two actions a model opens a near skill with. */
 const SKILL_LIBRARY = [
   "tools/productivity/skill-library#open",
@@ -394,10 +400,10 @@ const SKILL_LIBRARY = [
 ];
 const routeAgentsRaw = (prompt: string, options?: { trigger: "voice"; waitMs: number }) =>
   import("./agent-router").then((router) => router.routeAgents(prompt, options));
-const routeModulesRaw = (prompt: string) =>
-  import("./module-router").then((router) => router.routeModules(prompt));
-const routeWorkflowsRaw = (prompt: string) =>
-  import("./workflow-router").then((router) => router.routeWorkflows(prompt));
+const routeModulesRaw = (prompt: string, only?: ReadOnly) =>
+  import("./module-router").then((router) => router.routeModules(prompt, only));
+const routeWorkflowsRaw = (prompt: string, only?: ReadOnly) =>
+  import("./workflow-router").then((router) => router.routeWorkflows(prompt, only));
 
 /** A typed live fact waits this long for its toolkit answer before it falls back to the web. */
 export const LIVE_FACT_TOOL_DEADLINE_MS = 12_000;
@@ -637,6 +643,7 @@ function togetherRouters(
     return [];
   };
   const none = Promise.resolve([]);
+  const only = readOnlyFor(origin);
   const skills = wants("skills") ? bound("skill-route", routeSkillsRaw(prompt)) : none;
   const agents = wants("agents")
     ? bound(
@@ -646,9 +653,11 @@ function togetherRouters(
       )
     : none;
   const tools = wants("tools") ? boundTools() : none;
-  const modules = wants("modules") ? bound("module-route", routeModulesRaw(prompt)) : none;
+  const modules = wants("modules") ? bound("module-route", routeModulesRaw(prompt, only)) : none;
   const connectors = managed ? none : bound("connector-route", routeConnectorsRaw(prompt));
-  const workflows = wants("workflows") ? bound("workflow-route", routeWorkflowsRaw(prompt)) : none;
+  const workflows = wants("workflows")
+    ? bound("workflow-route", routeWorkflowsRaw(prompt, only))
+    : none;
   return {
     routeSkills: (_prompt: string) => skills,
     routeAgents: (_prompt: string) => agents,
@@ -1667,9 +1676,9 @@ class CoreBrain {
             routeSkills: routeSkillsRaw,
             routeAgents: (text: string) => routeAgentsRaw(text),
             routeTools: (text: string) => routeToolsRaw(text, options.origin),
-            routeModules: routeModulesRaw,
+            routeModules: (text: string) => routeModulesRaw(text, readOnlyFor(options.origin)),
             routeConnectors: routeConnectorsRaw,
-            routeWorkflows: routeWorkflowsRaw,
+            routeWorkflows: (text: string) => routeWorkflowsRaw(text, readOnlyFor(options.origin)),
           };
       // The spoken web search was started above; it carries its own deadline, so this wait is at most one deadline.
       if (webPending) await webPending;

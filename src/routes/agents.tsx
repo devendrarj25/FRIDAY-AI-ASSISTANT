@@ -31,7 +31,7 @@ const config: CapabilityConfig<AgentWork> = {
   listTitle: "All Agents",
   address: AGENTS_ADDRESS,
   pinnedField: "agentsPinned",
-  searchPlaceholder: "Search agents, what you say to them, or old names…",
+  searchPlaceholder: "Search agents in any language…",
   desktopHint: "Open FRIDAY on your PC to see your agents and give them work.",
   examples: [
     "Find duplicate files in Downloads and tell me what I can delete",

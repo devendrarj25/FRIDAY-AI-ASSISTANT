@@ -394,7 +394,7 @@ class AutonomousCore {
           : settings.autonomyEnabled
             ? powerNote
               ? `light pass only — ${powerNote}`
-              : "no new work — FRIDAY is healthy"
+              : "no new work found"
             : "idle agent pass — no actionable plans",
       ...(failure ? { failed: true } : {}),
     };

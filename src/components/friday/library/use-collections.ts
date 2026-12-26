@@ -209,7 +209,9 @@ export function useCollections() {
         return;
       }
       const line = [
-        done.added?.length ? `Loaded ${done.added.join(", ")}.` : "Nothing new was in it.",
+        done.added?.length
+          ? `Loaded ${done.added.join(", ")}. A chat or an agent uses it once you give it there.`
+          : "Nothing new was in it.",
         done.kept?.length ? `Left as they are: ${done.kept.join(", ")}.` : "",
         done.lost?.length ? `Not taken: ${done.lost.join("; ")}` : "",
       ]

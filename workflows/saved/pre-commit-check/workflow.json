@@ -69,47 +69,123 @@
       "onError": "stop"
     },
     {
-      "id": "keys",
-      "label": "Look for keys and passwords",
-      "kind": "tool",
-      "ref": "tools/filesystem/code-search",
-      "action": "grep",
-      "args": {
-        "pattern": "(api[_-]?key|secret|passwd|password|private[_-]?key)\\s*[:=]\\s*['\"][^'\"\\s]{8,}['\"]",
-        "ignoreCase": true,
-        "maxHits": 20
-      },
-      "risk": "safe",
-      "onError": "stop"
-    },
-    {
-      "id": "leak",
-      "label": "Is one in the code?",
+      "id": "many",
+      "label": "More than 200 changed files?",
       "kind": "branch",
       "if": {
-        "value": "{{steps.keys.count}}",
+        "value": "{{steps.status.files.length}}",
         "op": "greater",
-        "than": 0
+        "than": 200
       },
       "then": [
         {
-          "id": "warn",
-          "label": "Warn",
-          "kind": "notify",
-          "title": "A key may be in the code",
-          "text": "{{steps.keys.hits.0.file}}, line {{steps.keys.hits.0.line}}. Take it out, then run this again.",
-          "level": "warn",
-          "ref": "notify",
-          "risk": "safe"
+          "id": "keys_all",
+          "label": "Look for keys and passwords in the whole folder",
+          "kind": "tool",
+          "ref": "tools/filesystem/code-search",
+          "action": "grep",
+          "args": {
+            "path": ".",
+            "pattern": "(api[_-]?key|secret|passwd|password|private[_-]?key)\\s*[:=]\\s*['\"][^'\"\\s]{8,}['\"]",
+            "ignoreCase": true,
+            "maxHits": 20
+          },
+          "risk": "safe",
+          "onError": "stop"
         },
         {
-          "id": "leaks",
-          "label": "Not committed",
-          "kind": "stop",
-          "message": "A key or password seems to be in the code ({{steps.keys.count}} place(s)), so nothing was committed.",
-          "as": "failed",
-          "ref": "stop",
+          "id": "leak_all",
+          "label": "Is one in the code?",
+          "kind": "branch",
+          "if": {
+            "value": "{{steps.keys_all.count}}",
+            "op": "greater",
+            "than": 0
+          },
+          "then": [
+            {
+              "id": "warn_all",
+              "label": "Warn",
+              "kind": "notify",
+              "title": "A key may be in the code",
+              "text": "{{steps.keys_all.hits.0.file}}, line {{steps.keys_all.hits.0.line}}. Take it out, then run this again.",
+              "level": "warn",
+              "ref": "notify",
+              "risk": "safe"
+            },
+            {
+              "id": "leaks_all",
+              "label": "Not committed",
+              "kind": "stop",
+              "message": "A key or password seems to be in the code, so nothing was committed.",
+              "as": "failed",
+              "ref": "stop",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
           "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "changed",
+          "label": "Each changed file",
+          "kind": "for-each",
+          "items": "{{steps.status.files}}",
+          "steps": [
+            {
+              "id": "keys",
+              "label": "Look for keys and passwords in it",
+              "kind": "tool",
+              "ref": "tools/filesystem/code-search",
+              "action": "grep",
+              "args": {
+                "path": "{{item}}",
+                "pattern": "(api[_-]?key|secret|passwd|password|private[_-]?key)\\s*[:=]\\s*['\"][^'\"\\s]{8,}['\"]",
+                "ignoreCase": true,
+                "maxHits": 20
+              },
+              "risk": "safe",
+              "onError": "stop"
+            },
+            {
+              "id": "leak",
+              "label": "Is one in the code?",
+              "kind": "branch",
+              "if": {
+                "value": "{{steps.keys.count}}",
+                "op": "greater",
+                "than": 0
+              },
+              "then": [
+                {
+                  "id": "warn",
+                  "label": "Warn",
+                  "kind": "notify",
+                  "title": "A key may be in the code",
+                  "text": "{{item}}, line {{steps.keys.hits.0.line}} ({{steps.keys.hits.0.file}}). Take it out, then run this again.",
+                  "level": "warn",
+                  "ref": "notify",
+                  "risk": "safe"
+                },
+                {
+                  "id": "leaks",
+                  "label": "Not committed",
+                  "kind": "stop",
+                  "message": "A key or password seems to be in the code, so nothing was committed.",
+                  "as": "failed",
+                  "ref": "stop",
+                  "risk": "safe"
+                }
+              ],
+              "ref": "branch",
+              "risk": "safe"
+            }
+          ],
+          "ref": "for-each",
+          "risk": "safe",
+          "limit": 200
         }
       ],
       "ref": "branch",

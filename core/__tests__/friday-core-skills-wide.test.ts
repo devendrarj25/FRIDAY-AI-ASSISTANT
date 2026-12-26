@@ -129,7 +129,8 @@ describe("Health and fitness", () => {
     const pace = await tool("pace-calc", { prompt: "10 km in 55:30" });
     expect(pace.pacePerKm).toBe("5:33");
     expect(pace.predictions.marathon).toBe("4:15:19");
-    expect((await tool("water-intake", { weightKg: 70 })).litres).toBe(2.3);
+    // 35 ml for each kilogram, the same figure the Wellbeing planner uses: 2.45 litres.
+    expect((await tool("water-intake", { weightKg: 70 })).litres).toBe(2.5);
     expect((await tool("bmi", { prompt: "bmi" })).ok).toBe(false);
   });
 });
@@ -142,7 +143,7 @@ describe("Math tools", () => {
     expect((await tool("calc", { prompt: "sin(30 degrees)" })).result).toBe(0.5);
     expect((await tool("calc", { prompt: "10 mod 3 + 5!" })).result).toBe(121);
     expect((await tool("calc", { prompt: "1/0" })).ok).toBe(false);
-    expect((await tool("calc", { prompt: "15% of 2400" })).ok).toBe(false);
+    expect((await tool("calc", { prompt: "15% of 2400" })).result).toBe(360);
     expect((await tool("calc", { prompt: "process.exit(1)" })).ok).toBe(false);
   });
 

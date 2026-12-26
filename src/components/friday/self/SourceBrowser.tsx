@@ -110,7 +110,13 @@ export function SourceBrowser() {
               aria-label="Search her own source"
               className="h-8 font-mono text-xs"
             />
-            <Button size="sm" type="submit" variant="outline" disabled={!query.trim() || busy}>
+            <Button
+              size="sm"
+              type="submit"
+              variant="outline"
+              disabled={!query.trim() || busy}
+              title={!query.trim() ? "Type what to look for first" : undefined}
+            >
               {busy ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (

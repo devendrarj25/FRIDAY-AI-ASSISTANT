@@ -27,10 +27,16 @@ const METRE = {
   yd: 0.9144,
 };
 const UNIT = "(?:mm|cm|metres?|meters?|m|feet|foot|ft|inches|inch|in|yd|मीटर|फुट|फीट|इंच|'|\")";
-const LENGTH = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${UNIT})?(?![\\p{L}\\d])`, "giu");
+// "12x10": the x behind a number is no letter of a word.
+const LENGTH = new RegExp(
+  `(\\d+(?:\\.\\d+)?)\\s*(${UNIT})?(?:(?=\\s*[x×]\\s*\\d)|(?![\\p{L}\\d.]))`,
+  "giu",
+);
 
 /** "20 x 10 x 5 inch", "20 ft by 10 ft by 6 inch": sizes in metres. A number without a unit takes the one after it. */
 function sizes(text) {
+  if (/(?:^|\s)-\s?\d+(?:\.\d+)?\s*(?:x|×|\*|by|[a-z'"]+\s*(?:x|×|\*|by))/i.test(text))
+    throw new Error("A size cannot be below zero.");
   const run = new RegExp(
     `\\d+(?:\\.\\d+)?\\s*${UNIT}?(?:\\s*(?:x|×|\\*|by|into|गुणा)\\s*\\d+(?:\\.\\d+)?\\s*${UNIT}?)+`,
     "iu",
@@ -57,6 +63,18 @@ function lengthFor(text, label) {
     new RegExp(`(?:${label.source})[^\\d\\n]{0,18}${n}`, "iu").exec(text) ||
     new RegExp(`${n}\\s*(?:ka |ki |of |wide |high )?(?:${label.source})`, "iu").exec(text);
   return hit ? Number(hit[1]) * METRE[hit[2].toLowerCase()] : null;
+}
+/** The length that stands behind "20 by 15 feet", when it is the only one. */
+function lengthLeft(text) {
+  const rest = text.replace(
+    new RegExp(
+      `\\d+(?:\\.\\d+)?\\s*${UNIT}?\\s*(?:x|×|\\*|by|into|गुणा)\\s*\\d+(?:\\.\\d+)?\\s*${UNIT}?`,
+      "iu",
+    ),
+    " ",
+  );
+  const left = [...rest.matchAll(LENGTH)].filter((hit) => hit[2]);
+  return left.length === 1 ? Number(left[0][1]) * METRE[left[0][2].toLowerCase()] : null;
 }
 const AREA =
   /(\d+(?:\.\d+)?)\s*(sq\.?\s*(?:ft|feet|foot)|square\s*f(?:ee|oo)t|sqft|sft|ft2|ft²|वर्ग फुट|sq\.?\s*(?:m|metres?|meters?)|square\s*met(?:er|re)s?|sqm|m2|m²|वर्ग मीटर)(?![a-z])/iu;
@@ -86,7 +104,12 @@ function box(input, text) {
   if (typed.every((one) => one > 0)) return typed.map((one) => one * by);
   const said = sizes(text);
   if (said.length >= 3) return said.slice(0, 3);
-  const thick = lengthFor(text, /thick(?:ness)?|deep|depth|height|high|मोटाई|गहराई|mota/);
+  let thick = lengthFor(
+    text,
+    /thick(?:ness)?|deep|depth|height|high|मोटाई|गहराई|मोटी|मोटा|moti|mota/,
+  );
+  // "slab 20 by 15 feet 5 inch": the one length left over is the thickness.
+  if (!thick && said.length === 2) thick = lengthLeft(text);
   const area = AREA.test(text) ? areaOf(text) : null;
   if (said.length === 2 && thick) return [...said, thick];
   if (area && thick) return [area, 1, thick];
@@ -97,7 +120,7 @@ const PARTS = [
   {
     id: "concrete",
     was: ["con-concrete-volume"],
-    gate: /concrete|\brcc\b|slab|footing|cement|कंक्रीट|स्लैब|सीमेंट/,
+    gate: /concrete|\brcc\b|slab|footing|cement(?!.*(?:plaster|brick))|कंक्रीट|स्लैब|सीमेंट/,
     fields: ["length", "width", "depth"],
     run(input, text) {
       const size = box(input, text);
@@ -141,6 +164,8 @@ const PARTS = [
         number(input.wallThickness) ??
         lengthFor(text, /thick(?:ness)?|मोटाई|mota/) ??
         (said.length >= 3 ? said[2] : null);
+      // "4.5 inch wall 12 x 10 feet": the inches in front of the wall are its thickness.
+      thick ??= lengthFor(text, /wall|deewar|diwar|दीवार/);
       if (area === null) area = AREA.test(text) || said.length >= 2 ? areaOf(text) : null;
       if (!area)
         return need(
@@ -335,7 +360,13 @@ const PARTS = [
     fields: ["coveragePerLitre"],
     run(input, text) {
       const typed = number(input.area);
-      const area = typed ?? areaOf(text);
+      // A room is painted on its four walls; the ceiling is told apart.
+      const floor = /\broom\b|kamr[ae]|कमरा|कमरे/.test(text) && !AREA.test(text) ? sizes(text) : [];
+      const high =
+        floor.length >= 2
+          ? (floor[2] ?? lengthFor(text, /height|high|unch\w*|oonch\w*|ऊँचाई|ऊंचाई/) ?? 3.05)
+          : 0;
+      const area = typed ?? (high ? 2 * (floor[0] + floor[1]) * high : areaOf(text));
       if (!area)
         return need("area", "I need the wall area, for example: paint for 1200 sq ft, 2 coats.");
       const coats =
@@ -346,7 +377,7 @@ const PARTS = [
       const litres = ((area * coats) / cover) * (1 + waste / 100);
       return {
         ok: true,
-        answer: `${f(litres, 1)} litres of paint for ${f(area)} m², ${coats} coats, ${cover} m² a litre, ${waste}% waste.`,
+        answer: `${f(litres, 1)} litres of paint for ${f(area)} m², ${coats} coats, ${cover} m² a litre, ${waste}% waste.${high ? ` That is the four walls, ${f(high, 1)} m high, doors and windows not taken off; the ceiling is ${f(floor[0] * floor[1])} m² more.` : ""}`,
         litres: round(litres),
         area: round(area),
         coats,
@@ -358,10 +389,24 @@ const PARTS = [
   {
     id: "steel",
     was: ["con-rebar-takeoff"],
-    gate: /rebar|sariya|sariye|\btmt\b|reinforcement|steel (?:bar|weight)|\bbars\b|सरिया/,
+    gate: /rebar|sariya|sariye|\btmt\b|reinforcement|steel (?:bar|weight|for)|\bbars\b|\brods?\b|सरिया/,
     fields: ["bars", "lengthEach"],
     run(input, text) {
+      const slab =
+        /slab|footing|column|beam|chhat|स्लैब|छत/.test(text) &&
+        !/\bbars?\b|\brods?\b|sariy/.test(text);
+      if (slab && !input.bars)
+        return {
+          ok: false,
+          error:
+            "The steel of a slab, beam or column comes from the bar schedule of the drawing. Give me the bars, their diameter and length, and I weigh them. For a first budget an engineer reckons about 80 kg per cubic metre of slab.",
+        };
       const bars =
+        // "weight of 16 mm rod, 12 m" is one rod.
+        (/(?:weight|wajan|vajan).*\b(?:rod|bar|sariya)\b/.test(text) &&
+        !/\d+\s*(?:nos?|bars|rods|pieces)/.test(text)
+          ? 1
+          : null) ??
         number(input.bars) ??
         number(/(\d+)\s*(?:nos?\.?|bars?|pieces?|rods?|sariye?|सरिया)/.exec(text)?.[1]);
       const long =
@@ -460,7 +505,14 @@ const PARTS = [
     fields: ["span"],
     run(input, text) {
       const span = number(input.span) ?? lengthFor(text, /span/);
-      const depth = number(input.depth) ?? lengthFor(text, /depth|deep/);
+      let depth = number(input.depth) ?? lengthFor(text, /depth|deep/);
+      // "span 6 m depth?" asks for the depth; the span is not both.
+      if (
+        input.depth === undefined &&
+        depth === span &&
+        (text.match(/\d+(?:\.\d+)?/g) ?? []).length < 2
+      )
+        depth = null;
       if (!span) return need("span", "I need the span, for example: span 4 m concrete beam.");
       const steel = /steel|ismb/i.test(`${input.material ?? ""} ${text}`);
       const wood = /timber|wood|lakdi/i.test(`${input.material ?? ""} ${text}`);

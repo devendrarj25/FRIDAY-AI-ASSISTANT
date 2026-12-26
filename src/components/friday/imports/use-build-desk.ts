@@ -88,7 +88,14 @@ export function useBuildDesk(
     warnings,
     busy,
     blocked,
-    readKept: () => act("kept", readKept),
+    readKept: () =>
+      act("kept", async () => {
+        const found = await imports.listKept();
+        setKept(found);
+        toast.success(
+          `Looked again: ${found.length} ${found.length === 1 ? "package" : "packages"} kept on this PC.`,
+        );
+      }),
     pickItem: (id: string) => {
       setItemId(id);
       const picked = items.find((row) => row.id === id);

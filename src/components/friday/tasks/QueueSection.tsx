@@ -216,7 +216,12 @@ export function QueueSection({
             placeholder="Queue a multi-step job for FRIDAY: check the backup, then list the large files"
             className="h-8 text-sm"
           />
-          <Button size="sm" disabled={!draft.trim()} onClick={queueWork}>
+          <Button
+            size="sm"
+            disabled={!draft.trim()}
+            title={draft.trim() ? undefined : "Write the job first"}
+            onClick={queueWork}
+          >
             <Plus className="size-3.5" /> Queue
           </Button>
         </div>

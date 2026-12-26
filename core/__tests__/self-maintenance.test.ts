@@ -513,4 +513,29 @@ describe("self-maintenance index", () => {
     expect(waiting).not.toContain(first.id);
     expect(await selfMaintenance.assessBatch([edit("config/a.json.bak")])).toBeNull();
   });
+
+  it("does not ask the owner to adopt what FRIDAY wrote down herself", async () => {
+    start();
+    await selfMaintenance.ensureIndex({ root });
+    const edit = (rel: string) => ({ path: rel, state: "changed", area: "other" });
+    const own = [
+      "boot.json",
+      "integrity.json",
+      "workspace.json",
+      "state/friday.brain.v1.json",
+      "data/workspace-index.json",
+      "plugins/data/break-coach/state.json",
+      "config/github.json",
+      "config/security/plugin-schedule.json",
+    ];
+    expect(await selfMaintenance.assessBatch(own.map(edit))).toBeNull();
+    // A real change beside them is still asked for, alone.
+    const entry = await selfMaintenance.assessBatch(
+      [...own, "config/kernel.yaml", "plugins/demo/index.cjs"].map(edit),
+    );
+    expect(entry.files.map((file: { path: string }) => file.path)).toEqual([
+      "config/kernel.yaml",
+      "plugins/demo/index.cjs",
+    ]);
+  });
 });

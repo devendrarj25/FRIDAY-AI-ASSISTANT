@@ -40,7 +40,7 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 
 | Skill | Id | Category | Tools inside | Phrases that reach it |
 | --- | --- | --- | --- | --- |
-| Date and time tools | `cal-date-time` | calendar | Date calculator, Working days, Age calculator, Timestamp converter, Time zone converter, Time difference with cities | days between, working days, workdays, business days, date of birth, birthday |
+| Date and time tools | `cal-date-time` | calendar | Hours between two times, Date calculator, Working days, Age calculator, Timestamp converter, Time zone converter, Time difference with cities | days between, working days, workdays, business days, date of birth, birthday |
 | Calendar and planner | `cal-planner` | calendar | Calendar event file, Day planner blocks, Cron explainer, Timebox plan | ics file, calendar file, calendar event, cron, crontab, cron schedule |
 | Extract and compare | `dat-extract-tools` | data | Extract entities, List compare, Frequency count, Key-value to JSON | extract emails, extract links, extract phone numbers, find all, compare lists, common items |
 | Table and statistics | `dat-table-tools` | data | CSV profile, Table converter, Number statistics, CSV to Markdown, Column summary, Repeated ids, Histogram, Compare two id lists, Empty cells, Moving average, Outliers by z-score, Step by step change, Column types | csv columns, tsv table, markdown table, convert table, column types, statistics |
@@ -55,7 +55,7 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | Writing analysis | `doc-writing-analysis` | writing | SEO on-page check, Meeting actions, Readability, Summary, Keywords, Cliche hunt, Quotes in a text, Reading ease | readability, reading level, flesch, keywords, key terms, summarize |
 | Investment and tax | `fin-invest-tax` | finance | CAGR and ROI, Break-even, Inflation, India income tax, CAGR, Growth year by year | cagr, roi, return on investment, break even, inflation, purchasing power |
 | Health and fitness | `health-calc` | health | BMI, Calories, Heart-rate zones, Running pace, Water intake | bmi, body mass index, calorie, calories, bmr, tdee |
-| Finance calculator | `in-finance-calc` | india | EMI calculator, Fixed deposit calculator, Bill splitter, Percentage calculator | emi, sip, loan emi, lumpsum, fixed deposit, fd maturity |
+| Finance calculator | `in-finance-calc` | india | EMI calculator, Fixed deposit calculator, Recurring deposit and PPF, Bill splitter, Percentage calculator | emi, sip, loan emi, lumpsum, fixed deposit, fd maturity |
 | Indian ID check | `in-id-check` | india | — | pan card, gstin, ifsc, aadhaar, pan number, upi id |
 | GST and invoice | `in-tax-invoice` | india | GST calculator, Invoice total, Rupees in words | gst, cgst, sgst, igst, invoice, rupees in words |
 | Hinglish detector | `lang-hinglish-detect` | language | — | hinglish, which language, detect language |

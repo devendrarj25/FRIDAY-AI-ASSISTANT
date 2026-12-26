@@ -2,7 +2,7 @@
  * "Ask FRIDAY" on a page: one question about what is on this page, sent to the same chat as the main window with the
  * page's live facts. It is the last panel of a page, closed until it is wanted, and shows only what was asked here.
  */
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, ChevronUp, Eraser, Loader2, MessageSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,6 +47,12 @@ export function AskFridayPanel({
   const lines = answer
     ? own.lines.map((line, index) => ({ ...line, id: String(index) }))
     : turnsOf(state.messages, own.turns);
+  // The box is short: the newest line is the one that is read.
+  const box = useRef<HTMLDivElement>(null);
+  const newest = lines.at(-1)?.text;
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [lines.length, newest, open]);
 
   const send = async () => {
     const question = text.trim();
@@ -102,7 +108,7 @@ export function AskFridayPanel({
     >
       <p className="mb-2 text-xs text-muted-foreground">{about}</p>
       {lines.length ? (
-        <div className="mb-3 max-h-48 space-y-2 overflow-auto text-sm" aria-live="polite">
+        <div ref={box} className="mb-3 max-h-48 space-y-2 overflow-auto text-sm" aria-live="polite">
           {lines.map((line) => (
             <p key={line.id} className="whitespace-pre-wrap break-words">
               <span className="mr-2 text-note-sm text-muted-foreground">

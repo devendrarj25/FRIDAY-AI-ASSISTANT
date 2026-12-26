@@ -109,6 +109,7 @@ export function ConsoleSection({
             size="sm"
             variant="ghost"
             disabled={!terminal.length}
+            title={!terminal.length ? "Nothing to copy" : undefined}
             onClick={() => ops.clearTerminal()}
           >
             <Trash2 className="size-3.5" /> Clear

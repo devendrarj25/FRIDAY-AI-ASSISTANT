@@ -170,7 +170,7 @@ describe("Tools page customization", () => {
     ].join("\n");
     const bulk = read("src/components/friday/capability/BulkBar.tsx");
     expect(runs).toContain('"No runs yet"');
-    expect(runs).toContain('hint="inputs are not kept"');
+    expect(runs).toContain("the newest ${RECENT_RUNS} · inputs are not kept");
     expect(runs).toMatch(/<ErrorState[\s\S]{0,120}onRetry=\{onRetry\}/);
     expect(runs).toContain("Run again");
     expect(jobs).toContain("onToolJobsChanged");

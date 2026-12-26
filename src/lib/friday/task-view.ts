@@ -8,6 +8,7 @@ import { meaningWords } from "./brain/tool-phrases";
 import type { DeskTask, TaskPriority } from "./personal-desk";
 import { dayKey, dayStart, isForToday, isOverdue, passesFilter } from "./task-counts";
 import type { TodoFilter } from "./tasks-sections";
+import { clockOf } from "./workflow-agenda";
 
 export {
   countTasks,
@@ -150,14 +151,11 @@ export function groupTasks(tasks: readonly DeskTask[], by: TodoGroupBy, now: num
 export const namesIn = (tasks: readonly DeskTask[], field: "list" | "project" | "waitingOn") =>
   [...new Set(tasks.map((task) => task[field]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
-const clock = (at: number) =>
-  new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-
 /** When a task is due, as short as it can be said: "14:30", "tomorrow 09:00", "Fri 1 Jan 09:00". */
 export function whenText(at: number, now: number): string {
-  if (at >= dayStart(now) && at < dayStart(now, 1)) return `today ${clock(at)}`;
-  if (at >= dayStart(now, 1) && at < dayStart(now, 2)) return `tomorrow ${clock(at)}`;
-  if (at >= dayStart(now, -1) && at < dayStart(now)) return `yesterday ${clock(at)}`;
+  if (at >= dayStart(now) && at < dayStart(now, 1)) return `today ${clockOf(at)}`;
+  if (at >= dayStart(now, 1) && at < dayStart(now, 2)) return `tomorrow ${clockOf(at)}`;
+  if (at >= dayStart(now, -1) && at < dayStart(now)) return `yesterday ${clockOf(at)}`;
   const far = new Date(at).getFullYear() !== new Date(now).getFullYear();
   const day = new Date(at).toLocaleDateString("en-GB", {
     weekday: "short",
@@ -165,7 +163,7 @@ export function whenText(at: number, now: number): string {
     month: "short",
     ...(far ? { year: "numeric" } : {}),
   });
-  return `${day.replace(",", "")} ${clock(at)}`;
+  return `${day.replace(",", "")} ${clockOf(at)}`;
 }
 
 export type ReviewRange = "day" | "yesterday" | "week" | "lastWeek";

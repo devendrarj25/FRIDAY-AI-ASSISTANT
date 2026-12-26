@@ -58,6 +58,19 @@
       "onError": "continue"
     },
     {
+      "id": "salary130",
+      "label": "Look for: Form 130, the new salary paper",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "form 130",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
       "id": "ais",
       "label": "Look for: AIS statement",
       "kind": "tool",
@@ -127,7 +140,7 @@
       "label": "Show the checklist",
       "kind": "notify",
       "title": "Tax papers {{input.year}}",
-      "text": "Salary paper: {{steps.salary.files.0.name || \"missing\"}}\nAIS (from incometax.gov.in): {{steps.ais.files.0.name || \"missing\"}}\nBank interest: {{steps.interest.files.0.name || \"missing\"}}\nInsurance: {{steps.insurance.files.0.name || \"missing\"}}\nRent receipts: {{steps.rent.files.0.name || \"missing\"}}\nCapital gains: {{steps.invest.files.0.name || \"missing\"}}\nFound by their names only: look whether each is the right year.",
+      "text": "Salary paper: {{steps.salary.files.0.name || \"missing\"}}\nAIS (from incometax.gov.in): {{steps.ais.files.0.name || \"missing\"}}\nBank interest: {{steps.interest.files.0.name || \"missing\"}}\nInsurance: {{steps.insurance.files.0.name || \"missing\"}}\nRent receipts: {{steps.rent.files.0.name || \"missing\"}}\nCapital gains: {{steps.invest.files.0.name || \"missing\"}}\nForm 130 (took the place of Form 16 from tax year 2026-27 on): {{steps.salary130.files.0.name || \"missing\"}}\nFound by their names only: look whether each is the right year.",
       "ref": "notify",
       "risk": "safe"
     },
@@ -159,6 +172,10 @@
           },
           {
             "value": "{{steps.invest.files.0.path}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.salary130.files.0.path}}",
             "op": "not-empty"
           }
         ]
@@ -216,6 +233,31 @@
                 "action": "delete",
                 "args": {
                   "path": "Tax papers {{input.year}}/{{steps.salary.files.0.name}}"
+                }
+              }
+            },
+            {
+              "id": "c_salary130",
+              "label": "Copy Form 130",
+              "kind": "tool",
+              "ref": "tools/filesystem/files",
+              "action": "copy",
+              "args": {
+                "from": "{{steps.salary130.files.0.path}}",
+                "to": "Tax papers {{input.year}}/{{steps.salary130.files.0.name}}"
+              },
+              "risk": "write",
+              "if": {
+                "value": "{{steps.salary130.files.0.path}}",
+                "op": "not-empty"
+              },
+              "onError": "continue",
+              "undo": "Delete the copy.",
+              "undoStep": {
+                "ref": "tools/filesystem/files",
+                "action": "delete",
+                "args": {
+                  "path": "Tax papers {{input.year}}/{{steps.salary130.files.0.name}}"
                 }
               }
             },

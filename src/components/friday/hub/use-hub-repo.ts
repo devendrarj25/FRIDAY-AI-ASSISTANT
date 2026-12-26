@@ -40,12 +40,13 @@ export function useHubRepo() {
     }));
     if (!next.ok) {
       setError(next.error || "The list of repositories could not be read.");
-      return;
+      return false;
     }
     const rows = ("connections" in next && next.connections) || [];
     setError("");
     setList(rows);
     setSelectedId(("selectedId" in next && next.selectedId) || "self");
+    return true;
   }, []);
   useEffect(() => {
     if (!desktop) return;
@@ -64,8 +65,9 @@ export function useHubRepo() {
     }
   };
   const again = async () => {
-    await read();
+    const done = await read();
     setTurn((count) => count + 1);
+    return done;
   };
   /** A list that changed may also have made a copy of the source on this PC, or not. */
   const checkout = (result: HubConnectionList) => {
@@ -117,7 +119,11 @@ export function useHubRepo() {
     busy,
     turn,
     read,
-    refresh: () => act("refresh", again),
+    // The reason of a list that could not be read stands on the page.
+    refresh: () =>
+      act("refresh", async () => {
+        if (await again()) toast.success("Repositories read again.");
+      }),
     select: (id: string) =>
       act("select", async () => {
         const result = await selectHubConnection(id);

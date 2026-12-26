@@ -94,6 +94,7 @@ export function BuilderStart({
                 size="sm"
                 className="h-8"
                 disabled={!pack}
+                title={pack ? undefined : "Pick a workflow first"}
                 onClick={() => pack && onDraft(draftOf(pack), false)}
               >
                 Edit it
@@ -103,6 +104,7 @@ export function BuilderStart({
                 variant="outline"
                 className="h-8"
                 disabled={!pack}
+                title={pack ? undefined : "Pick a workflow first"}
                 onClick={() => pack && onDraft(draftOf(pack, true), true)}
               >
                 Use it as a template

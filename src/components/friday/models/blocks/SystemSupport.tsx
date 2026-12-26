@@ -5,6 +5,7 @@ import { FilterTabs, HudPanel, MetricBar, StatusPill } from "@/components/friday
 import { supportedFormats } from "@/lib/friday/model-catalog";
 import { formatGb, models as engine } from "@/lib/friday/models-engine";
 import { DEVICE_NOTE, systemFacts } from "@/lib/friday/models-local";
+import { checkSystem } from "../look-again";
 import { useModelsPage } from "../use-models-page";
 
 /** What this PC can run: facts, VRAM and storage bars, device choice, formats. */
@@ -24,7 +25,7 @@ export function SystemSupport() {
             label={state.bridge === "desktop" ? "kernel bridge" : "preview mode"}
             tone={state.bridge === "desktop" ? "accent" : "muted"}
           />
-          <Button size="sm" variant="outline" onClick={() => engine.probeSystem()}>
+          <Button size="sm" variant="outline" onClick={() => checkSystem()}>
             <MonitorCog className="size-4" />
             Check system
           </Button>

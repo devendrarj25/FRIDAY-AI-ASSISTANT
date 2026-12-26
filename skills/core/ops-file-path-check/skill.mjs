@@ -155,7 +155,7 @@ const PARTS = [
   {
     id: "ops-win-path",
     lead: /\bpath\b.*(?:long|lamb|valid|check|wrong)|(?:check|long|lamb\w*).*\bpath\b/,
-    gate: /path|[a-z]:\\|folder|directory|wsl|260/,
+    gate: /path|[a-z]:\\|folder|directory|wsl|260|\b(?:con|prn|aux|nul|com\d|lpt\d)\.|[<>|?*]|\w:\w/,
     run: (() => {
       // FRIDAY · skill: ops-win-path
       // Runs inside the sandbox harness, which calls run(input). Deterministic, offline, no network.
@@ -323,7 +323,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "File type risk and Windows path problems: that is what this skill does. Say it like: why is this path too long.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -370,14 +380,15 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }
   const [first, ...rest] = hits;
   const out = { ...first.result, part: first.part };
+  // The kind of the file is no comfort when Windows cannot take its name.
+  const bad = rest.find((h) => /have a problem/.test(h.result.answer ?? ""));
+  if (bad) out.answer = `${bad.result.answer}\n${first.result.answer}`;
   if (rest.length) out.also = rest.map((h) => ({ part: h.part, answer: h.result.answer ?? null }));
   return out;
 }

@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld("friday", {
 
   onChatDelta: on("chat:delta"),
   onChatTool: on("chat:tool"),
+  onChatModelLoading: on("chat:model-loading"),
   onChatToolProposal: on("chat:tool-proposal"),
   onChatDone: on("chat:done"),
   onChatError: on("chat:error"),

@@ -26,6 +26,7 @@ import { useMemory } from "@/lib/friday/self/use-self";
 import { useBrain } from "@/lib/friday/use-brain";
 import { useSecondsTick } from "@/lib/friday/use-clock-tick";
 import { usePageSection } from "@/lib/friday/use-page-section";
+import { memoryRows } from "../memory/memory-rows";
 import { ImproveSection, SelfReviewButton } from "./ImproveSection";
 import { KnowledgeSection } from "./KnowledgeSection";
 import { LogSection } from "./LogSection";
@@ -49,7 +50,8 @@ export function BrainPage() {
   const navigate = useNavigate();
   const [section, setSection] = usePageSection(BRAIN_ADDRESS);
   const state = useBrain();
-  const memories = useMemory();
+  // The same rows the Memory page lists.
+  const memories = memoryRows(useMemory().items, state.memory);
   const knowledge = useBrainKnowledge();
   const { rules } = useIdentity();
   // Keeps the "last write" labels honest without drawing the page on every frame.
@@ -134,8 +136,8 @@ export function BrainPage() {
             {
               key: "memories",
               label: "Memories",
-              value: memories.items.length,
-              state: `${memories.items.filter((item) => item.pinned).length} pinned`,
+              value: memories.length,
+              state: `${memories.filter((row) => row.pinned).length} pinned`,
               tone: "magenta",
               does: "Open the Memory page",
               onPress: () => void navigate({ to: "/memory" }),

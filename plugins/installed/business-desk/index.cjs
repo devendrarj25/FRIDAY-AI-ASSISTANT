@@ -209,6 +209,11 @@ function datesOf(year, month, settings) {
       add("gstr3bq", 22, `GSTR-3B for ${Q[month]} (the 22nd or the 24th, by your state)`);
     } else add("pmt06", 25, `PMT-06 tax payment for ${before}`);
   } else if (settings.gst === "Composition" && Q[month]) add("cmp08", 18, `CMP-08 for ${Q[month]}`);
+  // The return of the whole year that ended on 31 March.
+  const ended = `FY ${year - 1}-${two(year % 100)}`;
+  if (settings.gst === "Composition" && month === 6) add("gstr4", 30, `GSTR-4 for ${ended}`);
+  if (/^(?:Monthly|Quarterly)/.test(settings.gst) && month === 12)
+    add("gstr9", 31, `GSTR-9 for ${ended} (needed above ₹2 crore of turnover)`);
   if (settings.tds === true) {
     if (month === 4) add("tds", 30, "TDS payment for March");
     else add("tds", 7, `TDS payment for ${before}`);
@@ -415,7 +420,7 @@ module.exports = {
         ok: true,
         dates: rows,
         answer: none
-          ? "Every tax date is switched off in the settings of this plugin."
+          ? "Every tax date is switched off. Say in the settings of this plugin how you file GST, whether you deduct TDS and how you pay advance tax."
           : rows.length
             ? `${rows.map((row) => `- ${showDay(row.at)}: ${row.what}${row.filed ? " (done)" : `, ${inWords(row.days)}`}`).join("\n")}\n${EXTENDED}`
             : `Nothing is due in the next ${days} days. ${EXTENDED}`,

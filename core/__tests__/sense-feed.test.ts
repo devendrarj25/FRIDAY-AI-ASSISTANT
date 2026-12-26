@@ -247,9 +247,14 @@ describe("sense feed", () => {
     const event = fromSense(events[0]!)!;
     expect(event.kind).toBe("download");
     expect(event.data).toMatchObject({ name: "bill.pdf", folder: folder.replace(/\\/g, "/") });
+    // Deleted and downloaded a second time, it is told a second time.
+    fs.rmSync(path.join(folder, "bill.pdf"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fs.writeFileSync(path.join(folder, "bill.pdf"), "%PDF again");
+    await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 10_000 });
     feed.stop();
     fs.writeFileSync(path.join(folder, "later.pdf"), "%PDF");
     await new Promise((resolve) => setTimeout(resolve, 120));
-    expect(events).toHaveLength(1);
+    expect(events).toHaveLength(2);
   });
 });

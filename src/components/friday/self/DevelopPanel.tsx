@@ -202,11 +202,23 @@ export function DevelopPanel({ now }: { now: number }) {
           aria-label="An improvement of FRIDAY"
           className="h-9 min-w-[240px] flex-1"
         />
-        <Button size="sm" type="submit" disabled={busy || !request.trim()}>
+        <Button
+          size="sm"
+          type="submit"
+          disabled={busy || !request.trim()}
+          title={!request.trim() ? "Say what should change first" : undefined}
+        >
           {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
           Analyze & plan
         </Button>
-        <Button size="sm" type="button" variant="ghost" disabled={!settled} onClick={() => clear()}>
+        <Button
+          size="sm"
+          type="button"
+          variant="ghost"
+          disabled={!settled}
+          title={!settled ? "Nothing finished to clear" : undefined}
+          onClick={() => clear()}
+        >
           Clear history
         </Button>
       </form>

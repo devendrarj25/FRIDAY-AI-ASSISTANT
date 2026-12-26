@@ -87,6 +87,9 @@ export function parsePromptCommand(prompt: string): PromptCommand | null {
     ).exec(line) ??
     re(`^(?:ye\\s+)?${P}\\s+(?:save karo|save|jodo)\\s*(?::|\\n)\\s*(.+)$`).exec(line);
   if (m) return { kind: "save", name: "", text: trimmed(m[1]) };
+  // "New prompt: write a Diwali offer for my customers"
+  m = re(`^${MY}(?:new|naya)\\s+${P}\\s*(?::|\\n)\\s*(.{3,})$`).exec(line);
+  if (m) return { kind: "save", name: "", text: trimmed(m[1]) };
   m = re(
     `^(?:save|keep|add)\\s+(?:this|it|that)\\s+as\\s+(?:a\\s+|my\\s+)?${P}\\s+(?:called|named)\\s+(.{1,80})$`,
   ).exec(said);
@@ -203,7 +206,7 @@ export function parsePromptCommand(prompt: string): PromptCommand | null {
     ).exec(said) ??
     re(`^what\\s+is\\s+(?:in\\s+)?(?:the|my)\\s+(.{1,80}?)\\s+prompt$`).exec(said) ??
     re(
-      `^${MY}(.{1,80}?)\\s+prompt\\s+(?:kya\\s+(?:karta|hai)(?:\\s+hai)?|me\\s+kya\\s+hai|dikhao|padho|samjhao)$`,
+      `^${MY}(.{1,80}?)\\s+prompt\\s+(?:kya\\s+(?:karta|hai)(?:\\s+hai)?|me\\s+kya\\s+hai|dikhao|padho|samjhao|kholo|khol\\s*do|open\\s+karo)$`,
     ).exec(said);
   if (m && leftOver(m[1]!)) return { kind: "describe", target: name(m[1]) };
 
@@ -223,13 +226,18 @@ export function parsePromptCommand(prompt: string): PromptCommand | null {
     return { kind: "create", goal: "" };
 
   // ---- the list
+  // "Study wale prompts", "GST ke prompts dikhao"
+  m = re(`^(.{2,40}?)\\s+(?:wale|wala|ke)\\s+prompts(?:\\s+(?:dikhao|batao|sunao))?$`).exec(said);
+  if (m && leftOver(m[1]!)) return { kind: "list", filter: leftOver(m[1]!) };
   if (
     /^(?:show|list|display|give|tell|what|which|how many|see|open)\b.*\bprompts\b/i.test(said) ||
     /\bprompts?\s+(?:dikhao|batao|sunao|ki\s+list(?:\s+(?:dikhao|batao))?|kaunse(?:\s+kaunse)?\s+hai|kitne\s+hai)$/i.test(
       said,
     ) ||
     /^(?:mere\s+)?(?:paas\s+)?(?:kaunse|kitne)\s+prompts?\s+(?:hai|use karo)/i.test(said) ||
-    /^(?:my\s+|mere\s+|all\s+|sab\s+)?prompts$/i.test(said) ||
+    /^(?:(?:my|mere|all|sab)\s+)*prompts?(?:\s+(?:ki\s+)?list(?:\s+(?:dikhao|batao))?)$|^(?:(?:my|mere|all|sab)\s+)*prompts$/i.test(
+      said,
+    ) ||
     /^(?:(?:my|mere|the|show|open|see|what is in|what'?s in)\s+)*prompts?\s+library(?:\s+(?:me\s+)?(?:kya(?:\s+kya)?(?:\s+hai)?|dikhao|kholo|batao|sunao|me|hai))*$/i.test(
       said,
     )

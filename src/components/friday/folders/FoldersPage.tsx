@@ -355,7 +355,7 @@ function FolderList({
           value: status,
           tabs: FOLDER_STATUS.map((row) => ({
             key: row.key,
-            label: `${row.label} ${count(row.key)}`,
+            label: `${row.label} (${count(row.key)})`,
           })),
           onChange: (next) => onStatus(next as FolderStatus),
         }}
@@ -369,6 +369,7 @@ function FolderList({
       {shown.length ? (
         <DataTable
           pinLast
+          step={20}
           rowKey={(at) => shown[at]?.path ?? at}
           columns={["Folder", "What", "Files", "Sub-folders", "Index", "Do"]}
           rows={shown.map((row) => [

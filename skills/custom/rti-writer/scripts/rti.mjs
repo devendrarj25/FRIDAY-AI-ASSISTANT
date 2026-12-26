@@ -79,7 +79,12 @@ function application() {
     stop(
       "I need what you want to know: the office, the subject and the period (for example: repair of the road in ward 12 since April 2025).",
     );
-  const office = String(input.office || "[public authority]");
+  // "nagar nigam jaipur se ...": the office that is named stands at the head of the letter.
+  const officeSaid =
+    /((?:nagar nigam|nagar palika|gram panchayat|zila parishad|municipal corporation|collectorate|tehsil|railway|pwd|rto|electricity board|jal board|police station|नगर निगम|नगर पालिका|ग्राम पंचायत|जिला परिषद|तहसील)(?:\s+(?!se\b|ka\b|ki\b|ke\b|me\b|mein\b|for\b|about\b|से|का|की|के|में)[\p{L}\p{M}]+){0,2})/iu.exec(
+      points.join(" "),
+    )?.[1];
+  const office = String(input.office || officeSaid || "[public authority]");
   const period = String(input.period || "[from day to day]");
   const notes = [];
   const questions = points.map((point, index) => {

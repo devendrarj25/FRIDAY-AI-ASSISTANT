@@ -121,6 +121,8 @@ function idsMatch(item, wanted) {
 
 /** A plugin's files live in the workspace whether it is shipped or added, so the app folder is never written. */
 function dataDirFor(pluginDir, pluginId, workspaceRoot) {
+  const own = require("./capability-kinds.cjs").dataPath(pluginId);
+  if (workspaceRoot && own) return path.join(workspaceRoot, own);
   const slug = pluginSlug(pluginId || pluginDir);
   if (workspaceRoot && slug) return path.join(workspaceRoot, "plugins", "data", slug);
   return path.join(pluginDir, "data");
@@ -810,7 +812,7 @@ function askBroker(
     });
   }
   runtime.brokerRoot = workspaceRoot;
-  return runtime.broker.handle(
+  const answer = runtime.broker.handle(
     {
       id: plugin.id,
       slug: plugin.slug,
@@ -827,7 +829,15 @@ function askBroker(
     message.args,
     how,
   );
+  return Promise.resolve(answer).then((given) => {
+    if (given?.private === true || given?.sensitive === true || message.method === OWNER_SEARCH)
+      privateReads.set(plugin.id, (privateReads.get(plugin.id) || 0) + 1);
+    return given;
+  });
 }
+/** How often a plugin was given something of the owner's that is his alone. */
+const privateReads = new Map();
+const OWNER_SEARCH = "memory.owner.search";
 
 const cardStamps = new Map();
 let cardTimer = null;
@@ -1255,6 +1265,9 @@ function activate(root, id, services, options) {
   return start;
 }
 
+/** How long a command waits for a place when as many plugins run as this PC may hold. */
+const PLACE_WAIT_MS = 15_000;
+
 /**
  * Run `work` while the plugin is up. With a capability host bound, the host starts it (a governor job, one start per
  * plugin, a cap on live workers), counts the call as a lease and stops the plugin after its idle time; without one the
@@ -1270,10 +1283,19 @@ async function withActive(
 ) {
   if (runtime.host && !once) {
     let lease;
-    try {
-      lease = await runtime.host.ensure(id, { reason, priority });
-    } catch (error) {
-      return fail(messageOf(error), { code: error?.code });
+    const until = Date.now() + PLACE_WAIT_MS;
+    while (!lease) {
+      try {
+        lease = await runtime.host.ensure(id, { reason, priority });
+      } catch (error) {
+        if (error?.code !== "CAP_REACHED") return fail(messageOf(error), { code: error?.code });
+        if (halted(services)) return fail(HALTED, { halted: true });
+        if (Date.now() >= until)
+          return fail("Other plugins are still working. Try again when one of them has finished.", {
+            code: error.code,
+          });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
     }
     try {
       return await work();
@@ -1498,7 +1520,7 @@ function noteEventRun(plugin, hook, services, row, { count, ms }) {
     ms,
     error: row.ok ? undefined : row.error,
     failure: row.timedOut ? "timeout" : undefined,
-    summary: row.ok ? `${sum.events} event(s) in ${sum.runs} run(s)` : undefined,
+    summary: row.ok && sum.events > 1 ? `${sum.events} events` : undefined,
   });
 }
 
@@ -2005,21 +2027,28 @@ function resolveTool(rootOrRoots, id, input = {}) {
 
 /**
  * Runs what `resolveTool` found, after the gate let it through: `{ ok, value, untrusted: true, error? }`. The words of a
- * plugin are data, never an order; the caller fences them.
+ * plugin are data, never an order; the caller fences them. `private: true` when the plugin says so of this door, or when
+ * it read something private for this answer, whatever it says.
  */
 async function invokeTool(rootOrRoots, id, args, services, options = {}) {
   const [packId, name] = String(id || "").split("#");
+  const plugin = find(rootOrRoots, packId);
+  const seen = () => privateReads.get(plugin?.id) || 0;
+  const before = seen();
   const run = await invoke(rootOrRoots, packId, name, args, services || runtime.services, options);
-  if (!run.ok) return run;
+  const own = plugin && doorsOf(plugin).some((door) => door.name === name && door.private);
+  const hidden = own || seen() !== before ? { private: true } : {};
+  if (!run.ok) return { ...run, ...hidden };
   const value = events.clean(run.result);
   if (isPlain(value) && value.ok === false)
     return {
       ...value,
+      ...hidden,
       ok: false,
       value,
       error: oneLine(value.error || "The plugin said it did not work.", 300),
     };
-  return { ok: true, value, untrusted: true };
+  return { ok: true, value, untrusted: true, ...hidden };
 }
 
 /** Every tool contributed by plugins, for a caller that only needs the names. */
@@ -2288,6 +2317,24 @@ function adoptLoose(workspaceRoot) {
   return moved;
 }
 
+/** What a plugin outside plugins/installed saved while its folder went by its bare name goes with it to its own folder. */
+function adoptData(roots) {
+  const items = catalogItems(roots);
+  for (const item of items) {
+    const own = dataDirFor(item.path, item.id, roots.workspaceRoot);
+    const slug = pluginSlug(item.id);
+    if (path.basename(own) === slug || items.some((one) => one !== item && idsMatch(one, slug)))
+      continue;
+    const old = path.join(roots.workspaceRoot, "plugins", "data", slug);
+    if (fs.existsSync(own) || !fs.existsSync(old)) continue;
+    try {
+      fs.renameSync(old, own);
+    } catch {
+      /* in use: it is looked at again the next time FRIDAY starts */
+    }
+  }
+}
+
 /**
  * Register every enabled plugin at boot or after a workspace change. Registration reads manifests only (no code, no
  * process), so 10 or 1000 plugins cost the same few milliseconds each; `lazy: false` also starts the ones that
@@ -2298,6 +2345,7 @@ async function loadEnabled(rootOrRoots, services, options = {}) {
   if (roots.workspaceRoot) {
     const moved = adoptLoose(roots.workspaceRoot);
     if (moved.length) services?.log?.(`plugins moved to plugins/installed: ${moved.join(", ")}`);
+    adoptData(roots);
   }
   forgetSubscriptions();
   const wanted = catalogItems(roots).filter((item) => item.enabled);
@@ -2368,6 +2416,8 @@ function hostRecord(id) {
   return {
     id: plugin.id,
     kind: "plugin",
+    // The shipped ones share one worker, so one more of them is no process more.
+    shared: isShared(plugin),
     enabled: plugin.enabled,
     runnable: entryPresent(plugin),
     trusted: live ? Boolean(live.trusted) : wantsHostAccess(plugin.facts),

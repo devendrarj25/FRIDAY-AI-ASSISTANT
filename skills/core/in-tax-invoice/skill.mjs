@@ -95,6 +95,12 @@ const PARTS = [
 
       async function run(input = {}) {
         const { amount, rate: given, mode, inter } = parse(input);
+        if (input?.amount === undefined && /(?:^|\s)[-−]\s*₹?\d/.test(String(input?.prompt ?? "")))
+          return {
+            ok: false,
+            error:
+              "An amount below zero has no GST. For a return, give the amount without the minus sign.",
+          };
         if (!Number.isFinite(amount) || amount < 0)
           return {
             ok: false,
@@ -141,7 +147,11 @@ const PARTS = [
           out.warnings.push(
             "No rate was given, so 18% was used. Say the rate (for example 5% or 40%).",
           );
-        if (!COMMON.includes(rate))
+        if (rate === 12 || rate === 28)
+          out.warnings.push(
+            `${rate}% is not one of the common rates (${COMMON.join(", ")}%): it ended on 22 September 2025 (tobacco goods on 1 February 2026). Most goods of ${rate}% are now at ${rate === 12 ? "5%" : "18% or 40%"}; check the HSN code. This sum is right only for a bill of before that day.`,
+          );
+        else if (!COMMON.includes(rate))
           out.warnings.push(
             `${rate}% is not one of the common rates (${COMMON.join(", ")}%). Special rates exist for some goods; confirm on the GST notification.`,
           );
@@ -236,9 +246,12 @@ const PARTS = [
           if (!m) continue;
           // The discount is read first and cut out, so its percent is never taken for the GST rate.
           let tail = m[4] ?? "";
+          const before = tail.match(/(\d+(?:\.\d+)?)\s*%\s*(?:disc(?:ount)?|off)\b/i);
+          const after = tail.match(/(?:disc(?:ount)?|off)\s*(?:of|@|:)?\s*(\d+(?:\.\d+)?)\s*%?/i);
+          // "18% discount 10%": of the two, the one that is a GST rate is the GST.
+          const isRate = (found) => [0, 5, 12, 18, 28, 40].includes(Number(found[1]));
           const disc =
-            tail.match(/(\d+(?:\.\d+)?)\s*%\s*(?:disc(?:ount)?|off)\b/i) ??
-            tail.match(/(?:disc(?:ount)?|off)\s*(\d+(?:\.\d+)?)\s*%?/i);
+            before && after && isRate(before) && !isRate(after) ? after : (before ?? after);
           if (disc) tail = tail.replace(disc[0], " ");
           const rate = tail.match(/gst\s*(\d+(?:\.\d+)?)/i) ?? tail.match(/(\d+(?:\.\d+)?)\s*%/);
           items.push({
@@ -310,6 +323,7 @@ const PARTS = [
         const rounded = Math.round(exact / 100) * 100;
         const roundOff = rounded - exact;
         const grand = Math.round(rounded / 100);
+        const ended = [12, 28].filter((rate) => byRate.has(rate));
         return {
           ok: true,
           supply: inter ? "inter-state (IGST)" : "intra-state (CGST + SGST)",
@@ -337,6 +351,13 @@ const PARTS = [
           grandTotal: grand,
           grandTotalInWords: `Rupees ${words(grand)} Only`,
           answer: `${lines.length} line(s): taxable ₹${money(taxable)} + GST ₹${money(tax)}${roundOff ? ` ${roundOff > 0 ? "+" : "-"} round-off ₹${money(Math.abs(roundOff))}` : ""} = ₹${money(rounded)}.`,
+          ...(ended.length
+            ? {
+                warnings: [
+                  `The ${ended.join("% and ")}% GST rate ended on 22 September 2025 (tobacco goods on 1 February 2026); cement, for example, is at 18%. Check those lines before you issue the invoice.`,
+                ],
+              }
+            : {}),
           note: "GST per line uses the rate you gave for that line. Check the rate against the item's HSN or SAC code before issuing the invoice.",
         };
       }
@@ -457,7 +478,7 @@ const PARTS = [
         const sentence = String(input?.text ?? input?.prompt ?? "");
         if (
           input?.amount === undefined &&
-          !/(rupee|rupaye|rupay|\brs\b|\u20b9|\binr\b|amount|words|lakh|lac\b|crore|paise|cheque)/i.test(
+          !/(rupee|rupaye|rupay|\brs\b|\u20b9|\binr\b|amount|words|shabd|शब्द|रुपये|lakh|lac\b|crore|paise|cheque)/i.test(
             sentence,
           )
         ) {
@@ -529,7 +550,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "GST, invoice totals and rupees in words: that is what this skill does. Say it like: total this invoice with gst.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -576,9 +607,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

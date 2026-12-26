@@ -19,6 +19,9 @@ const normalTag = (id: string) =>
     .toLowerCase()
     .replace(/:latest$/, "");
 
+/** What the governor holds that is no chat model, in the owner's words. */
+const RESIDENT_NAMES: Record<string, string> = { "speech-worker": "Speech engine (hears you)" };
+
 /** The governor lists a resident model by engine tag; the page knows it by catalogue id. */
 function matchResident(id: string, resident: readonly ResidentRow[]): ResidentRow | null {
   const spec = modelById.get(id);
@@ -54,11 +57,13 @@ export function LiveRuntime() {
     runtimes: Object.values(state.runtimes),
     resident,
     keptIds: keep.ids,
-    nameOf: (id) => modelById.get(id)?.name ?? id,
+    nameOf: (id) => modelById.get(id)?.name ?? RESIDENT_NAMES[id] ?? id,
     ctxOf: (id) => modelById.get(id)?.ctxK ?? 0,
     matchResident,
     isKnownResident: (row) => modelByTag(row.id) !== null,
   });
+  const loaded = rows.filter((row) => modelById.has(row.id)).length;
+  const others = rows.length - loaded;
   const preview = state.bridge !== "desktop";
   const estimate = preview || !state.system.probedAt;
   const bars = memoryBars({
@@ -72,7 +77,7 @@ export function LiveRuntime() {
   return (
     <HudPanel
       title="Live Runtime"
-      hint={`${rows.length} loaded`}
+      hint={`${loaded} loaded${others ? `, ${others} other in memory` : ""}`}
       actions={<IdleReleaseTabs />}
       bodyClassName="@container space-y-3"
     >

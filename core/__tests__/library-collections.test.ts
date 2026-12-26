@@ -284,6 +284,10 @@ describe("collections on disk", () => {
     expect(back).toMatchObject({ private: true, given: [{ kind: "chat", id: "" }], problems: 1 });
     expect((await store.importAll(moved)).kept).toEqual(["Trip"]);
     expect((await store.importAll({ kind: "something else" })).ok).toBe(false);
+    // A file that is no backup of his own gives itself to nobody.
+    moved.items[0].name = "From a friend";
+    expect((await store.importAll(moved, { given: false })).added).toEqual(["From a friend"]);
+    expect(store.list().items.find((row: Any) => row.name === "From a friend").given).toEqual([]);
   });
 
   it("loses no change when many are made at once, and survives a damaged file", async () => {

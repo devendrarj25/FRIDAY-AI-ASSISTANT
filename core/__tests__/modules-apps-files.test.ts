@@ -301,6 +301,10 @@ describe("Data Workbench", () => {
     });
     expect(sql.value.sample).toEqual([{ n: 4 }]);
     expect((await run("ask", { path: "sales.csv", sql: "drop table t" })).ok).toBe(false);
+    // A guessed table name is answered with the right one.
+    expect((await run("ask", { path: "sales.csv", sql: "select * from data" })).error).toContain(
+      "from t",
+    );
   });
 
   it("opens every other kind it names as an outline, and calls a broken file broken", async () => {

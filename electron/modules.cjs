@@ -576,6 +576,7 @@ async function runAction(roots, { item, action: listed }, pack, input, ctx) {
     ...(read ? { folder: prepared.args[read[0]] } : {}),
     ...(manifest.private ||
     action.private ||
+    done.private ||
     Object.values(manifest.data).some((one) => one.private)
       ? { private: true }
       : {}),

@@ -34,6 +34,7 @@ import {
   Eraser,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useCapabilities } from "@/lib/friday/capability-trees";
 import { slashTyped } from "@/components/friday/skills/slash-typed";
 import { LoadingState } from "@/components/friday/ui";
 import { Input } from "@/components/ui/input";
@@ -60,7 +61,6 @@ import {
   kernelChatNotice,
   READING_MESSAGE,
 } from "@/lib/friday/chat-turn";
-import { TurnTrace } from "@/components/friday/TurnTrace";
 import { ChatTranscript } from "@/components/friday/ChatMessages";
 import {
   ActionsMenu,
@@ -148,6 +148,10 @@ import { isNotableRoute } from "@/lib/friday/capability-runtime";
 
 /** The composer grows with its text up to about eight lines, then scrolls. */
 const INPUT_MAX_PX = 184;
+/** The steps of a turn come with the first turn. */
+const TurnTrace = lazy(() =>
+  import("@/components/friday/TurnTrace").then((m) => ({ default: m.TurnTrace })),
+);
 /** The prompts come with the first menu or "/" that shows them. */
 const PromptMenu = lazy(() =>
   import("@/components/friday/skills/PromptCommands").then((m) => ({ default: m.PromptMenu })),
@@ -293,10 +297,16 @@ export function ChatDock() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const secondaryShown = useToolbarFit(toolbarRef);
-  // Capability catalog built from what really exists: the models engine and
-  // the workspace scan (skills, plugins, agents, workflows, modules, tools).
+  // Capability catalog built from what really exists: the models engine and the
+  // list the pages show (skills, plugins, agents, workflows, modules, tools).
   const scan = useWorkspaceScan();
-  const groups = useMemo(() => buildCapabilityGroups(modelsState, scan), [modelsState, scan]);
+  const listing = useCapabilities();
+  const listed = listing.supported ? listing.items : undefined;
+  const listRead = !listing.supported || listing.items.length > 0;
+  const groups = useMemo(
+    () => buildCapabilityGroups(modelsState, scan, listed),
+    [modelsState, scan, listed],
+  );
   const live = useMemo(() => flatten(groups), [groups]);
   // Attachments live in the shared composer store, so voice turns in Auto Mode
   // carry the same context as typed turns and selections survive restarts.
@@ -309,8 +319,8 @@ export function ChatDock() {
   // A capability that disappeared (model removed, plugin uninstalled) drops
   // itself the moment the live catalog changes.
   useEffect(() => {
-    if (live.length) composer.reconcile(live);
-  }, [live]);
+    if (live.length && listRead) composer.reconcile(live);
+  }, [live, listRead]);
   const modelGroup = useMemo(() => groups.find((g) => g.kind === "models") ?? null, [groups]);
   const capabilityGroups = useMemo(() => groups.filter((g) => g.kind !== "models"), [groups]);
   const attachedCapabilityCount = attached.filter((c) => c.kind !== "models").length;
@@ -983,7 +993,11 @@ export function ChatDock() {
             {stripBadge ? ` · ${stripBadge}` : ""}
             {stripRouteLine ? ` · ${stripRouteLine}` : ""}
           </span>
-          {stripRunId ? <TurnTrace runId={stripRunId} /> : null}
+          {stripRunId ? (
+            <Suspense fallback={null}>
+              <TurnTrace runId={stripRunId} />
+            </Suspense>
+          ) : null}
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">

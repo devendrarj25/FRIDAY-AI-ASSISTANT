@@ -679,6 +679,7 @@ function createChannels({
     });
     const people = stored(id).people.map((row) => (row.id === next.id ? next : row));
     if (!keep(id, { people })) return { ok: false, error: "The change could not be saved." };
+    dropWaits(id, next);
     changed();
     return { ok: true, person: next };
   }
@@ -700,6 +701,14 @@ function createChannels({
     note(id, "unpair", now(), true, `${found.name} was removed`);
     changed();
     return { ok: true, name: found.name };
+  }
+
+  /** A right the owner takes back also takes back what still waits on it: its code works no more. */
+  function dropWaits(channel, person) {
+    const right = { approval: person.approvals, order: person.orders };
+    for (const [code, wait] of waits)
+      if (wait.channel === channel && wait.person === person.id)
+        if (person.paused || right[wait.kind] === false) waits.delete(code);
   }
 
   /** The owner decides here, on the PC, about an answer or an order that waits. */

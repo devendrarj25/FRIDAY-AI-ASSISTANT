@@ -5,7 +5,7 @@
  * (automations-host.ts). A new automation is said first as a plan and made after the owner's yes; pausing and resuming
  * can be taken back with "undo". What an automation changes still waits for his yes when it starts.
  */
-import { SOURCES, weekOf, type Automation } from "../automations";
+import { SOURCES, canStart, weekOf, type Automation } from "../automations";
 import { automationLine } from "../automations-awareness";
 import {
   DESKTOP_ONLY,
@@ -45,7 +45,7 @@ const NO =
   /^(?:no|nope|cancel|leave it|don'?t|nahi|nahin|mat karo|rehne do|chhodo|नहीं|मत करो|रहने दो|छोड़ो)[.!।\s]*$/iu;
 
 /** What waits for the owner's answer: a plan, or a change that cannot be taken back. */
-let waiting: { do: () => Promise<SectionResult> } | null = null;
+let waiting: { do: () => Promise<SectionResult>; line?: string } | null = null;
 /** A plan that lacks its time or its work: the next line is read together with it. */
 let half = "";
 
@@ -80,6 +80,24 @@ const planText = (plan: AutomationPlan) =>
     plan.task.kind === "write" ? "Shall I write it?" : "Shall I set it up?",
   ].join("\n");
 
+/** What was just set up, by the name it has now, for "usko band karo" on the next line. */
+async function namedAs(id: string | undefined): Promise<Pick<SectionResult, "named">> {
+  const row = id
+    ? (await loadAutomations().catch(() => ({ rows: [] as Automation[] }))).rows.find(
+        (item) => item.id === id,
+      )
+    : undefined;
+  return row ? { named: [{ one: "automation", name: row.name }] } : {};
+}
+
+const HOUR = /\b(?:(?:subah|shaam|sham|raat|dopahar)\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm|baje)\b/i;
+/** "Actually 8 baje kar do": the plan that waits for a yes, at another hour. */
+const OTHER_HOUR = new RegExp(
+  `^(?:(?:actually|nahi|no|sorry|arre|achha|accha|make it|ise|isko)[\\s,]+)*(${HOUR.source})(?:\\s+(?:kar\\s*(?:o|do)|rakh\\s*(?:o|do)|instead|please))*[\\s.!।]*$`,
+  "i",
+);
+const REFUSES = /\b(?:mat|don'?t|do not|never)\b|(?<![\p{L}\p{M}])मत(?![\p{L}\p{M}])/iu;
+
 async function propose(line: string): Promise<SectionResult> {
   const answer = await planAutomation(line);
   if (!answer.ok) {
@@ -89,6 +107,7 @@ async function propose(line: string): Promise<SectionResult> {
   half = "";
   const { plan } = answer;
   waiting = {
+    line,
     do: async () => {
       const made = await buildAutomation(plan);
       return say({
@@ -96,6 +115,7 @@ async function propose(line: string): Promise<SectionResult> {
         ok: made.ok,
         text: made.text,
         ...(made.route ? { links: [{ label: "Open it", route: made.route }] } : {}),
+        ...(await namedAs(made.id)),
       });
     },
   };
@@ -231,7 +251,37 @@ async function setupPart(
   });
 }
 
-async function carryOut(command: AutomationCommand): Promise<SectionResult> {
+/** The saved work setups, or what one is and the ready ones to start from. */
+async function setupsHere(what: boolean, wanted = ""): Promise<SectionResult> {
+  const saved = await listSetups().catch(() => null);
+  if (!saved)
+    return say({
+      kind: "list",
+      ok: false,
+      text: "I could not read your work setups right now.",
+      links: [SETUPS],
+    });
+  return say({
+    kind: wanted ? "open" : "list",
+    ok: !wanted,
+    text: [
+      ...(what
+        ? [
+            "A work setup opens the programs, folders and web pages of one kind of work together, and can set the sound and a model with it.",
+          ]
+        : []),
+      ...(wanted ? [`You have no work setup called “${wanted}”.`] : []),
+      saved.length
+        ? `Saved: ${saved.map((row) => row.name).join(", ")}. Say “open my ${saved[0]!.name} setup”.`
+        : "You have not saved one yet.",
+      `Ready ones to add: ${READY_SETUPS.map((row) => row.name).join(", ")}. Say “add the ready setup ${READY_SETUPS[0]!.name}”, or “office setup banao: chrome aur excel”.`,
+    ].join(" "),
+    named: saved.map((row) => ({ one: "setup", name: row.name })),
+    links: [SETUPS],
+  });
+}
+
+async function carryOut(command: AutomationCommand): Promise<SectionResult | null> {
   const now = Date.now();
   switch (command.kind) {
     case "open":
@@ -303,7 +353,7 @@ async function carryOut(command: AutomationCommand): Promise<SectionResult> {
               `- ${row.times.map(clockOf).join(", ")}${row.more ? " …" : ""} ${row.automation.name}`,
           ),
       ]);
-      const events = rows.filter((row) => row.on && row.byEvent).length;
+      const events = rows.filter((row) => canStart(row) && row.byEvent).length;
       const total = wanted.reduce((sum, day) => sum + day.rows.length, 0);
       return say({
         kind: "list",
@@ -408,8 +458,17 @@ async function carryOut(command: AutomationCommand): Promise<SectionResult> {
       });
     case "time":
       return withOne(command.target, async (row) => {
-        const before = row.when;
-        const done = await changeTime(row, command.words);
+        const before = row.when ?? "";
+        let done = await changeTime(row, command.words);
+        if (!done.ok) {
+          // "Iska time 9 baje karo": the same days, at another hour.
+          const { plainTime } = await import("./tool-manager");
+          const said = plainTime(command.words);
+          const clock = /^daily (\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i.exec(said)?.[1];
+          const old = /\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?|\b\d{1,2}\s*(?:am|pm)\b/i;
+          const next = clock && old.test(before) ? before.replace(old, clock) : said;
+          if (next !== command.words) done = await changeTime(row, next);
+        }
         return say({
           kind: "schedule",
           ok: done.ok,
@@ -465,6 +524,29 @@ async function carryOut(command: AutomationCommand): Promise<SectionResult> {
         ].join("\n"),
         links: [SETUPS],
       });
+    case "setups":
+      return setupsHere(Boolean(command.what));
+    case "setup-open": {
+      const want = command.name.toLowerCase();
+      const known = (await listSetups().catch(() => [])).some((row) => {
+        const own = row.name.toLowerCase();
+        return own === want || own.includes(want) || want.includes(own);
+      });
+      // A saved one is opened by the toolkit, which asks first.
+      return known ? null : setupsHere(false, command.name);
+    }
+    case "setup-make": {
+      const answer = await setupAction("save_setup", { name: command.name, open: command.open });
+      return say({
+        kind: "create",
+        ok: answer.ok,
+        text: answer.ok
+          ? `${command.name} is saved. It opens ${command.open.join(", ")}. Say “open my ${command.name} setup” when you need it.`
+          : (answer.error ?? "It could not be saved."),
+        links: [SETUPS],
+        named: answer.ok ? [{ one: "setup", name: command.name }] : [],
+      });
+    }
     case "setup-add": {
       const row = READY_SETUPS.find(
         (item) => item.name.toLowerCase() === command.name.toLowerCase(),
@@ -513,7 +595,15 @@ export const automationManager = {
     const text = line.trim();
     if (NO.test(text) && (next || before))
       return say({ kind: "create", ok: true, text: "All right, nothing was changed." });
-    if (next) return YES.test(text) ? next.do() : null;
+    if (next) {
+      if (YES.test(text)) return next.do();
+      const hour = OTHER_HOUR.exec(text)?.[1];
+      if (hour && next.line && HOUR.test(next.line)) return propose(next.line.replace(HOUR, hour));
+      // "Money keeper ko mat chalao": the plan is refused in his own words.
+      return REFUSES.test(text)
+        ? say({ kind: "create", ok: true, text: "All right, nothing was changed." })
+        : null;
+    }
     // A new command is not the missing half of the old one.
     if (!parseAutomationCommand(text)) {
       if (!before) return /\s/.test(text) ? propose(text) : null;

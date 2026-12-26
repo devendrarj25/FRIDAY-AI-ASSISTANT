@@ -421,7 +421,9 @@ export function ChatTranscript({
   }, [toBottom]);
 
   return (
-    <div className={cn("relative min-h-0", full && "flex flex-1 flex-col")}>
+    // Only the full chat is a bounded column. In the smaller ones the panel grows with its parts: with `min-h-0` the
+    // search row was taken out of the transcript, which then lay over the composer.
+    <div className={cn("relative", full && "flex min-h-0 flex-1 flex-col")}>
       <div
         ref={scrollRef}
         role="log"

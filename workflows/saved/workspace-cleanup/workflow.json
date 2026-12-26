@@ -23,7 +23,8 @@
   "aliases": [
     "workflows/saved/desktop-clutter-pass",
     "workflows/saved/empty-folder-pass",
-    "workflows/saved/desk-hygiene-weekly"
+    "workflows/saved/desk-hygiene-weekly",
+    "workflows/templates/workspace-cleanup"
   ],
   "example": "Desktop: 31 loose files into 4 folders.",
   "inputs": [

@@ -183,8 +183,18 @@ function overview(tools, { month, filing = "monthly", given }) {
 
 function invoice(_tools, { given, ...args }) {
   if (!given) return asks(ask("done", `${MONEY}#invoice_register`, { op: "add", ...args }));
-  return { ok: true, answer: given.done.answer, invoice: given.done.invoice };
+  const made = given.done.invoice;
+  return {
+    ok: true,
+    answer: `${given.done.answer}${endedRate(args.gstRate, made?.date)}`,
+    invoice: made,
+  };
 }
+/** 12% and 28% ended on 22 September 2025 (56th GST Council); tobacco goods kept 28% until 1 February 2026. */
+const endedRate = (rate, day) =>
+  (rate === 12 && day >= "2025-09-22") || (rate === 28 && day >= "2026-02-01")
+    ? ` GST of ${rate}% ended on 22 September 2025: check the rate of this item before you send the bill.`
+    : "";
 
 function mark(_tools, { number, op, given }) {
   if (!given) return asks(ask("done", `${MONEY}#invoice_register`, { op, number }));

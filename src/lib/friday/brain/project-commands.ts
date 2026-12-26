@@ -13,6 +13,8 @@ export type ProjectCommand =
   | { op: "list" }
   | { op: "create"; name: string; kind?: ProjectKind }
   | { op: "leave"; id?: string }
+  /** The one in use gets another name. */
+  | { op: "rename-active"; name: string }
   | { op: "archived" }
   /** An order about a project that does not exist. */
   | { op: "unknown"; name: string }
@@ -78,6 +80,7 @@ export function parseProjectCommand(
     has(
       plain,
       /^(?:(?:what|which|show(?: me)?|list|see|how many)\s+)?(?:all\s+)?(?:are\s+)?(?:the |my |mere |sab(?:hi)? |मेरे |सभी )*(?:projects|प्रोजेक्ट(?:्स|स)?)(?:\s+(?:do i have|are there|i have|dikhao|batao|dikha do|kya hain|kaun ?se hain|kitne hain|दिखाओ|बताओ|कौन से हैं|कितने हैं))*$/iu,
+      /^(?:mere |apne )?(?:sab(?:hi)?|saare|sare|सब|सारे)\s+(?:projects?|प्रोजेक्ट)\s+(?:dikhao|dikha do|batao|kaun ?se hain|दिखाओ|बताओ)$/iu,
       /^(?:kitne|kaun ?se|कितने|कौन से)\s+(?:projects?|प्रोजेक्ट)(?:\s+(?:hain|hai|हैं|है))?$/iu,
     )
   )
@@ -108,6 +111,14 @@ export function parseProjectCommand(
     plain.match(
       /^()(.+?)\s+(?:naam|name)\s+(?:ka|se)\s+(?:ek\s+)?(?:naya\s+)?project\s+(?:banao|bana do|shuru karo)$/iu,
     ) ??
+    // "Project banao Dukaan renovation"
+    plain.match(
+      /^()(?:ek\s+)?(?:naya\s+)?(?:project|प्रोजेक्ट)\s+(?:banao|bana do|shuru karo|बनाओ|बना दो)\s*:?\s+(?!(?:jo|jisme|ke|ki|जो|जिसमें)(?!\p{L}))(\S+(?:\s+\S+){0,4})$/iu,
+    ) ??
+    // "Naya project Ram Nagar ghar"
+    plain.match(
+      /^()(?:(?:ek|mera|मेरा|एक)\s+)?(?:naya|new|नया)\s+(?:project|प्रोजेक्ट)\s*:?\s+(?!(?:banao|bana|shuru|chahiye|kaise|kya|for|to|ideas?|idea|me|mein|ke|ka|ki|ko|बनाओ|बना|कैसे|क्या)(?!\p{L}))(\S+(?:\s+\S+){0,4})$/iu,
+    ) ??
     plain.match(
       /^()(.+?)\s+नाम\s+(?:का|से)\s+(?:एक\s+)?(?:नया\s+)?प्रोजेक्ट\s+(?:बनाओ|बना दो|शुरू करो)$/u,
     );
@@ -125,6 +136,13 @@ export function parseProjectCommand(
   )
     return { op: "leave" };
 
+  const active =
+    /^(?:(?:is|mere|mera|इस|मेरे)\s+)?(?:project|प्रोजेक्ट)\s+(?:ka|का)\s+(?:naam|नाम)\s+(?:(?:badlo|badal\s*(?:do|ke|kar)|change\s+kar(?:o|\s*do|ke)|बदलो|बदल\s*(?:दो|के|कर))\s+)?(.{2,80}?)(?:\s+(?:rakho|rakh\s*do|karo|kar\s*do|रखो|करो))?$/iu.exec(
+      plain,
+    );
+  if (active && !/^(?:kya|badlo|badal|change|क्या|बदलो)/iu.test(active[1]!))
+    return { op: "rename-active", name: clean(active[1]!) };
+
   const found = namedIn(line, items, WORD);
   if (!found?.item) {
     const said =
@@ -132,7 +150,7 @@ export function parseProjectCommand(
         plain,
       ) ??
       new RegExp(
-        `^(.{2,60}?)\\s+${WORD}\\s+(?:(?:ko|को)\\s+)?(?:kholo|khol do|dikhao|hatao|hata do|archive (?:karo|kar do)|use karo|par kaam karo|(?:ka|का) (?:status|haal|स्टेटस|हाल)(?: (?:batao|kya hai|बताओ|क्या है))?|खोलो|खोल दो|दिखाओ|हटाओ|हटा दो|आर्काइव (?:करो|कर दो))$`,
+        `^(.{2,60}?)\\s+${WORD}\\s+(?:(?:ko|को)\\s+)?(?:kholo|khol do|dikhao|hatao|hata do|delete (?:karo|kar do)|archive (?:karo|kar do)|use karo|par kaam karo|(?:ka|का) (?:status|haal|स्टेटस|हाल)(?: (?:batao|kya hai|बताओ|क्या है))?|खोलो|खोल दो|दिखाओ|हटाओ|हटा दो|आर्काइव (?:करो|कर दो))$`,
         "iu",
       ).exec(plain);
     const name = clean(said?.[1] ?? "");
@@ -146,14 +164,16 @@ export function parseProjectCommand(
 
   const renamed =
     bare.match(/^rename\s+⟦⟧\s+(?:to|as)\s+(.+)$/iu) ??
-    bare.match(/^⟦⟧\s+(?:ka|का)\s+(?:naam|नाम)\s+(.+?)\s+(?:rakho|rakh do|karo|रखो|रख दो|करो)$/iu);
+    bare.match(
+      /^⟦⟧\s+(?:ka|का)\s+(?:naam|नाम)\s+(?:(?:badal|change)\s*(?:ke|kar|kar ke|karke)\s+|बदल\s*(?:के|कर)\s+)?(.+?)\s+(?:rakho|rakh do|karo|रखो|रख दो|करो)$/iu,
+    );
   if (renamed) return { op: "rename", id, name: clean(renamed[1]!) };
   const note =
     rest.match(
       /^(?:note|remember|save|add(?: a)? (?:note|fact))\s+(?:in|to|for)\s+⟦⟧\s*(?:that\s+|[:,-]\s*)(.+)$/iu,
     ) ??
     rest.match(
-      /^⟦⟧\s+(?:me|mein|में)\s+(?:note karo|yaad rakho|likh lo|नोट करो|याद रखो|लिख लो)\s*(?:ki|कि)?\s*[:,-]?\s*(.+)$/iu,
+      /^⟦⟧\s+(?:me|mein|में)\s+(?:likho|likh do|लिखो|लिख दो|note add (?:karo|kar do|kar lo)|note jodo|नोट जोड़ो|note karo|yaad rakho|likh lo|नोट करो|याद रखो|लिख लो)\s*(?:ki|कि)?\s*[:,-]?\s*(.+)$/iu,
     );
   if (note) return { op: "note", id, text: note[1]!.trim() };
 
@@ -222,6 +242,7 @@ export function parseProjectCommand(
       /^(?:what(?:'s| is)? (?:in|the status of|happening in)|show(?: me)?|describe|tell me about|status of|what do you know about|how is)?\s*⟦⟧(?:\s+(?:status|details))?$/iu,
       /^⟦⟧\s+(?:ka|ke|का|के)\s+(?:kaam|काम)\s+(?:kya(?:\s+kya)?\s+|क्या\s+)?(?:bach[ae]|baa?ki|बचा|बाकी)\s+(?:hai|hain|है|हैं)$/iu,
       /^what(?:'s| is) left in\s+⟦⟧$/iu,
+      /^⟦⟧\s+(?:me|mein|में)\s+(?:kya(?:\s+kya)?|क्या(?:\s+क्या)?)\s+(?:(?:likha|rakha|note)\s+)?(?:hai|hain|है|हैं)$/iu,
       /^⟦⟧\s+(?:me kya hai|mein kya hai|ka (?:status|haal)(?: (?:batao|kya hai))?|dikhao|ke bare me batao|ke baare mein batao)$/iu,
       /^⟦⟧\s+(?:में क्या है|का स्टेटस(?: बताओ)?|दिखाओ|के बारे में बताओ)$/u,
     )

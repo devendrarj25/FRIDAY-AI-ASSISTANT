@@ -107,7 +107,7 @@
     "{topic} के तथ्य खोजकर बताओ सूत्रों के साथ"
   ],
   "triggers": [],
-  "aliases": [],
+  "aliases": ["agents/installed/research-agent", "agents/installed/monitor-agent"],
   "evals": [
     {
       "name": "two sources are an answer",

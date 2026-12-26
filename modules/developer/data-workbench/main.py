@@ -806,6 +806,9 @@ def ask(tools, path: str, sql: str, name: str = "", given: dict | None = None) -
     ending = Path(path).suffix.lower()
     if not given:
         if ending in (".csv", ".tsv", ".txt"):
+            source = re.search(r"\bfrom\s+([a-z_]\w*)", sql, re.IGNORECASE)
+            if source and source[1].lower() != "t" and not re.match(r"\s*with\b", sql, re.IGNORECASE):
+                return fail(f"The rows of a CSV file are the table t. Write “from t” instead of “from {source[1]}”.")
             return {
                 "ok": True,
                 "calls": [

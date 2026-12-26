@@ -59,6 +59,7 @@ release-notes.md
 /state/
 /knowledge/
 /library/
+/samples/
 /sandbox/
 /preferences/
 /runtime/
@@ -80,6 +81,7 @@ bun.lock
 # into the installer (electron-builder.yml filters the same names).
 /config/build-root.json
 /config/capabilities.json
+/config/capability-packs.json
 /config/connectors.json
 /config/dev-changesets.json
 /config/first-run.json
@@ -90,9 +92,11 @@ bun.lock
 /config/friday-storage.json
 /config/github.json
 /config/install-extensions.user.json
+/config/mcp-servers.json
 /config/provider-access.json
 /config/provider-endpoints.json
 /config/provider-keys.json
+/config/voice-ear-usage.json
 /config/user/*
 !/config/user/.gitkeep
 /config/security/*
@@ -168,6 +172,9 @@ bun.lock
 /version.json
 /workspace.json
 /workspace.json.bak
+/boot.json.bak
+/registry.json.bak
+/integrity.json.bak
 /config/.seed-state.json
 /config/companion-features.json
 /config/companion.json
@@ -180,6 +187,7 @@ bun.lock
 /config/providers.json
 /config/*.bak
 /database/self-maintenance.json
+/database/migrations.json
 /database/*.sqlite3-*
 /database/*.bak
 /database/*.bak.tmp

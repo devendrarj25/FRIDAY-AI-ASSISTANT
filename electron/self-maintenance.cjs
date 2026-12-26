@@ -17,6 +17,7 @@ const impact = require("./impact.cjs");
 const sandbox = require("./sandbox.cjs");
 const buildRunner = require("./builder-run.cjs");
 const archIndex = require("./architecture-index.cjs");
+const { DESCRIPTOR_FILES } = require("./root-registry.cjs");
 
 const WIN = process.platform === "win32";
 const HISTORY_FILE = path.join("database", "self-maintenance.json");
@@ -188,6 +189,17 @@ function detectOfflineChanges(root = ctx.root) {
 
 /* ---------------------------------------------------------------- detect -- */
 
+/** What FRIDAY writes down herself while she runs, in the FRIDAY folder: her notes, never a change to adopt. */
+const OWN_RECORDS = [
+  /^(?:state|data|preferences|tasks|updates)\//,
+  /^(?:storage|workspace)\.json$/,
+  /^plugins\/(?:data|sandbox|marketplace|updates|disabled)\//,
+  /^plugins\/installed\/[^/]+\/data\//,
+  /^config\/(?:capabilit(?:ies|y-packs)|companion-features|connectors|github|models|mcp-servers|build-root|builtins-last|dev-changesets|voice-ear-usage|training-envs|provider-[a-z]+|friday-(?:settings|preferences|storage|camera|screen-vision))\.json$/,
+  /^config\/security\/(?:capability-trust|plugin-[a-z]+)\.json$/,
+];
+const ownRecord = (rel) => DESCRIPTOR_FILES.includes(rel) || OWN_RECORDS.some((rx) => rx.test(rel));
+
 /** Called by the workspace watcher. Bursts collapse into one assessment. */
 function noteChange(change) {
   if (!ctx.root) return;
@@ -220,7 +232,9 @@ async function assessBatch(batch) {
     fresh.map((c) => c.path),
   );
   // The copy a safe write leaves beside its file is no change of FRIDAY: the file itself is.
-  const changes = [...applied, ...read].filter((change) => !/\.(?:bak|tmp)$/i.test(change.path));
+  const changes = [...applied, ...read].filter(
+    (change) => !/\.(?:bak|tmp)$/i.test(change.path) && !ownRecord(change.path),
+  );
   if (read.length) await archIndex.saveIndex(current);
   if (!changes.length) return null;
 

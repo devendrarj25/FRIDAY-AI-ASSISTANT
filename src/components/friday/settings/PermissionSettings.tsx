@@ -14,6 +14,7 @@ import { desktopApi } from "@/lib/friday/desktop";
 import { toolLink } from "@/lib/friday/tool-sections";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
+import { SecurityItems } from "@/components/friday/hardware/SecuritySection";
 import { useWindowsSecurity } from "@/lib/friday/desktop";
 
 type Decision = "allow" | "ask" | "deny";
@@ -174,6 +175,7 @@ function ToolPermissions() {
             size="sm"
             variant="outline"
             disabled={!name.trim()}
+            title={!name.trim() ? "Type the name first" : undefined}
             onClick={() => set(name.trim(), "ask").then(() => setName(""))}
           >
             Add rule
@@ -182,6 +184,7 @@ function ToolPermissions() {
             size="sm"
             variant="outline"
             disabled={!entries.length}
+            title={!entries.length ? "No rule was changed" : undefined}
             onClick={() => {
               void (async () => {
                 const api = bridge();
@@ -284,28 +287,17 @@ function WindowsSecurityPanel() {
       title="Windows Security"
       hint={supported ? "read from this machine" : "desktop app only"}
     >
-      {security ? (
-        <ul className="space-y-2">
-          {(
-            Object.entries(security as Record<string, unknown>).filter(
-              ([, value]) => typeof value === "string" || typeof value === "boolean",
-            ) as [string, string | boolean][]
-          ).map(([key, value]) => (
-            <li
-              key={key}
-              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/60 pb-2 text-sm last:border-0"
-            >
-              <span className="truncate text-muted-foreground">{key}</span>
-              <StatusPill
-                label={typeof value === "boolean" ? (value ? "on" : "off") : String(value)}
-                tone={value === false ? "warning" : "accent"}
-              />
-            </li>
-          ))}
-        </ul>
+      {security?.items.length ? (
+        <SecurityItems items={security.items} />
       ) : (
         <p className="text-note text-muted-foreground">
-          Security state is reported by the FRIDAY desktop app.
+          {!supported
+            ? "Security state is reported by the FRIDAY desktop app."
+            : !security
+              ? "Reading Windows Security…"
+              : security.supported
+                ? "Windows reported nothing."
+                : "This is not a Windows PC, so there is nothing to read."}
         </p>
       )}
       <Button

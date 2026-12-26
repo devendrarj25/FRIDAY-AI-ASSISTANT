@@ -435,7 +435,8 @@
     "agents/core/recycle-bin-hint",
     "agents/core/uptime-snapshot",
     "agents/system/log-doctor",
-    "agents/system/system-desk"
+    "agents/system/system-desk",
+    "agents/installed/learning-agent"
   ],
   "replaces": ["agents/system/log-doctor", "agents/system/system-desk"],
   "evals": [

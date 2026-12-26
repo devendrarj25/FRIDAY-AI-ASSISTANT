@@ -179,7 +179,7 @@ const PARTS = [
           }
           const isAction =
             /^(?:action|todo|to-do|task|follow[- ]?up|ai)\b[:\s-]/i.test(line) ||
-            /\b(will|needs? to|has to|have to|should|must|to send|to share|to prepare|please|assigned|owner)\b/i.test(
+            /\b(will|needs? to|has to|have to|should|must|to (?:send|share|prepare|call|check|make|get|write|update|review|fix|order|visit|arrange|collect|submit|finish)|please|assigned|owner)\b/i.test(
               line,
             );
           if (isAction) {
@@ -240,7 +240,7 @@ const PARTS = [
         const wps = words.length / sentences;
         const spw = syl / words.length;
         const ease = 206.835 - 1.015 * wps - 84.6 * spw;
-        const grade = 0.39 * wps + 11.8 * spw - 15.59;
+        const grade = Math.max(0, 0.39 * wps + 11.8 * spw - 15.59);
         const band =
           ease >= 90
             ? "very easy, about grade 5"
@@ -544,7 +544,17 @@ const PASTED_ONLY = new Set([
 ]);
 const HOLDS_DATA = /[\n"“”`{}<=@]|[:：]\s*\S|https?:|\d{4,}/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Readability, keywords, summary, meeting actions and SEO check: that is what this skill does. Say it like: check the readability of this text.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -610,9 +620,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

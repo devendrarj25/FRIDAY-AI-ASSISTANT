@@ -222,9 +222,20 @@ function createPluginBroker({
     if (!root) return fail("No FRIDAY workspace is selected.");
     const found = require("./workspace-file.cjs").locate(root, String(rel || ""));
     if (!found.ok) return fail(found.error || "That path is outside the FRIDAY folder.");
-    const place = path.relative(path.resolve(root), found.path).replace(/\\/g, "/");
-    const top = place.split("/")[0].toLowerCase();
-    if (!place.includes("/") || top.startsWith(".") || CLOSED_FOLDERS.has(top))
+    const slashed = (from, to) => path.relative(from, to).replace(/\\/g, "/");
+    const place = slashed(path.resolve(root), found.path);
+    // The folder it really is: a link, a short name or "config." on Windows is no other door to a closed one.
+    const { realPlace } = require("./toolkit-runtime.cjs");
+    const real = slashed(realPlace(path.resolve(root)), realPlace(found.path));
+    const closed = (one) => {
+      const folders = one.toLowerCase().split("/").slice(0, -1);
+      return (
+        !folders.length ||
+        folders.some((name) => name.startsWith(".") || /[. ]$/.test(name) || name.includes(":")) ||
+        CLOSED_FOLDERS.has(folders[0])
+      );
+    };
+    if (closed(place) || closed(real))
       return fail("A plugin writes only into your own folders, like documents or notes.", {
         denied: true,
       });

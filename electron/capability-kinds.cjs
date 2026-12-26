@@ -138,8 +138,12 @@ const isPackId = (id) =>
 function dataPath(id) {
   const [tree, segment, slug] = String(id || "").split("/");
   if (!isPackId(id)) return "";
-  if (tree === "plugins") return path.join("plugins", "data", slug);
-  if (tree === "modules" && slug) return path.join("data", "modules", `${segment}__${slug}.json`);
+  // Two plugins of one name in different places never share a folder: one would read, or remove, what the other saved.
+  if (tree === "plugins")
+    return path.join("plugins", "data", segment === "installed" ? slug : `${segment}__${slug}`);
+  // The file module-data.cjs keeps the records in.
+  if (tree === "modules")
+    return path.join("data", "modules", `${String(id).split("/").slice(1).join("-")}.json`);
   return "";
 }
 

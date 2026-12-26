@@ -139,6 +139,8 @@ export type RunWaiting = {
   kind: "ask" | "wait" | "approval" | "workflow";
   since: number;
   question?: string;
+  /** The question holds a private answer: it stands on the run's page, never in a file, a notice, the chat or a phone. */
+  private?: boolean;
   fields?: WorkflowInput[];
   resumeAt?: number;
   expiresAt?: number;
@@ -315,7 +317,26 @@ type Live = {
 };
 
 const live = new Map<string, Live>();
-const waiting = new Map<string, { record: WorkflowRunRecord; host: WorkflowRunHost }>();
+type WaitingRun = { record: WorkflowRunRecord; host: WorkflowRunHost; off?: () => void };
+const waiting = new Map<string, WaitingRun>();
+/**
+ * Keeps a run that stands still. One that would go on by itself at its time ends with Stop everything: after Resume
+ * nothing starts again that the owner did not start. One that waits for his answer goes on only with it.
+ */
+function park(record: WorkflowRunRecord, host: WorkflowRunHost): void {
+  unpark(record.runId);
+  const entry: WaitingRun = { record, host };
+  waiting.set(record.runId, entry);
+  if (record.waiting?.kind !== "wait") return;
+  const full = fullHost(host);
+  entry.off = full.onHalt(() => {
+    if (waiting.get(record.runId) === entry) void finishEarly(record, full, "stopped", STOPPED);
+  });
+}
+function unpark(runId: string): void {
+  waiting.get(runId)?.off?.();
+  waiting.delete(runId);
+}
 const listeners = new Set<() => void>();
 const finishedListeners = new Set<(record: WorkflowRunRecord) => void>();
 /** Private answers, in memory only, for the owner's own screen and the steps after them. */
@@ -373,7 +394,7 @@ function dropOldPrivate(): void {
 export function resetWorkflowRuns(): void {
   for (const run of live.values()) run.abort.abort();
   live.clear();
-  waiting.clear();
+  for (const runId of [...waiting.keys()]) unpark(runId);
   privateValues.clear();
   emit();
 }
@@ -754,6 +775,8 @@ type Answer = Omit<WorkflowStepResult, "id" | "label" | "kind" | "ref" | "key"> 
 
 const MAX_DEPTH = 3;
 const STOPPED = "It was stopped.";
+const PRIVATE_END = "It ended. What it says is private: open the run to read it.";
+const PRIVATE_QUESTION = "It asks you something private. Open the run to answer it.";
 const AGENT_WAIT_MS = 30 * 60_000;
 const LONG_TOOL_MS = 90_000;
 const PARK_AFTER_MS = 30_000;
@@ -807,6 +830,21 @@ const wouldRun = (detail: string): Answer => ({
   skipped: true,
   detail,
 });
+
+/** How much text one look for something private reads, and how far two looks overlap. */
+const SCREEN = 20_000;
+const SCREEN_OVERLAP = 300;
+/** Does a value hold something private anywhere, not only in its first part? */
+function holdsSensitive(value: unknown): boolean {
+  const text = textOf(value);
+  for (let at = 0; at === 0 || at < text.length; at += SCREEN - SCREEN_OVERLAP)
+    if (looksSensitive(text.slice(at, at + SCREEN))) return true;
+  return false;
+}
+
+/** Did filling in its values make a text private? The workflow's own words ("a password was found") are not. */
+const filledSensitive = (written: unknown, filled: unknown): boolean =>
+  holdsSensitive(filled) && !holdsSensitive(written);
 
 const sizeOf = (value: unknown): number => {
   try {
@@ -950,7 +988,7 @@ class Walk {
             state: error instanceof Ended && error.say === STOPPED ? "skipped" : "needs-you",
             ok: error instanceof Parked,
             skipped: true,
-            detail: error instanceof Parked ? (error.waiting.question ?? "It waits.") : error.say,
+            detail: error instanceof Parked ? questionOf(error.waiting) || "It waits." : error.say,
           });
         throw error;
       });
@@ -1235,7 +1273,7 @@ class Walk {
       facts.private ||
       result?.private === true ||
       inner?.private === true ||
-      looksSensitive(textOf(result?.value).slice(0, 20_000))
+      holdsSensitive(result?.value)
     )
       return this.keepPrivate(key, result?.value);
     return { state: "done", ok: true, detail: preview(result?.value), value: result?.value };
@@ -1310,12 +1348,13 @@ class Walk {
         return this.child(step, scope, key);
       case "notify":
         return this.notify(step, scope, key);
-      case "stop":
-        return {
-          state: "done",
-          ok: true,
-          detail: fillText(step.message ?? step.label, this.context(scope)),
-        };
+      case "stop": {
+        const said = fillText(step.message ?? step.label, this.context(scope));
+        // Its words end in the run log, a notice and the chat: a private answer in them is read on the run's page only.
+        if (this.usesPrivate(step.message, scope) || filledSensitive(step.message, said))
+          return { ...this.keepPrivate(key, { text: said }), detail: PRIVATE_END };
+        return { state: "done", ok: true, detail: said };
+      }
       default:
         return {
           state: "skipped",
@@ -1569,7 +1608,7 @@ class Walk {
           )
         : (fillTemplate(step.data, context) ?? null);
     const fields = outputFields(step.output);
-    const localOnly = usesPrivate || looksSensitive(textOf(data).slice(0, 20_000));
+    const localOnly = usesPrivate || holdsSensitive(data);
     const question = fillText(step.prompt ?? step.label, context);
     const given =
       (await this.host
@@ -1750,12 +1789,19 @@ class Walk {
     if (this.mode === "read-only" && this.record.trigger.kind === "undo") return skipped(question);
     const parked = this.record.waiting?.key === key ? this.record.waiting : undefined;
     const since = parked?.since ?? this.host.now();
+    const hidden =
+      this.usesPrivate([step.question, step.fields], scope) ||
+      filledSensitive(
+        [step.question, step.fields],
+        [question, fields.map((field) => field.default)],
+      );
     throw new Parked({
       key,
       step: step.id,
       kind: "ask",
       since,
       question,
+      ...(hidden ? { private: true } : {}),
       ...(fields.length ? { fields } : {}),
       expiresAt: since + (step.expiresMinutes ?? 1440) * 60_000,
     });
@@ -1869,6 +1915,10 @@ function countOf(results: readonly WorkflowStepResult[], state: StepState): numb
 }
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/** The question of a run that waits, as it may be told outside the run's own page. */
+export const questionOf = (waiting: RunWaiting | undefined): string =>
+  waiting?.private ? PRIVATE_QUESTION : (waiting?.question ?? "");
+
 function summaryOf(record: WorkflowRunRecord): string {
   const done = countOf(record.results, "done");
   const need = countOf(record.results, "needs-you");
@@ -1888,7 +1938,7 @@ function summaryOf(record: WorkflowRunRecord): string {
     case "waiting":
       return record.waiting?.kind === "wait"
         ? `${record.name} waits and goes on by itself.`
-        : `${record.name} waits for you: ${record.waiting?.question ?? ""}`.trim();
+        : `${record.name} waits for you: ${questionOf(record.waiting)}`.trim();
     case "stopped":
       return `${record.name} was stopped: ${record.error || "stopped"} ${bits.join(", ")}.`;
     case "failed":
@@ -1919,7 +1969,14 @@ function resultOf(record: WorkflowRunRecord): WorkflowRunResult {
     changes: record.changes,
     ms: record.ms,
     ...(ok ? {} : { error: record.error || record.summary }),
-    ...(record.waiting ? { waitingFor: record.waiting } : {}),
+    // Whoever started it tells this on (a notice, the chat, the Automations page); the run's own page reads the store.
+    ...(record.waiting
+      ? {
+          waitingFor: record.waiting.private
+            ? { ...record.waiting, question: PRIVATE_QUESTION }
+            : record.waiting,
+        }
+      : {}),
     ...(record.private ? { private: true } : {}),
     ...(record.silent ? { silent: true } : {}),
   };
@@ -1938,8 +1995,24 @@ function keptRecord(record: WorkflowRunRecord): WorkflowRunRecord {
   const changes = record.changes.map((change) =>
     secret.size ? { ...change, args: hideSensitive(change.args) } : change,
   );
+  const { waiting: asks } = record;
   return {
     ...record,
+    ...(record.trigger.data
+      ? { trigger: { ...record.trigger, data: hideSensitive(record.trigger.data) } }
+      : {}),
+    // A private question is asked again from the steps before it when the run goes on after a restart.
+    ...(asks?.private
+      ? {
+          waiting: {
+            ...asks,
+            question: PRIVATE_QUESTION,
+            ...(asks.fields
+              ? { fields: asks.fields.map(({ default: _default, ...field }) => field) }
+              : {}),
+          },
+        }
+      : {}),
     results,
     changes,
     prompt: looksSensitive(record.prompt) ? "" : record.prompt,
@@ -1950,9 +2023,7 @@ function keptRecord(record: WorkflowRunRecord): WorkflowRunRecord {
   };
 }
 function hideSensitive(values: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(values).filter(([, value]) => !looksSensitive(textOf(value).slice(0, 20_000))),
-  );
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => !holdsSensitive(value)));
 }
 
 async function drive(
@@ -1974,7 +2045,7 @@ async function drive(
   const before = record.ms;
   const keep = !options.looking && record.mode !== "preview";
   record.state = "running";
-  waiting.delete(record.runId);
+  unpark(record.runId);
   let settle: (result: WorkflowRunResult) => void = () => undefined;
   const entry: Live = {
     record,
@@ -2070,7 +2141,7 @@ async function drive(
   live.delete(record.runId);
   dropOldPrivate();
   const result = resultOf(record);
-  if (parked && !options.looking) waiting.set(record.runId, { record, host });
+  if (parked && !options.looking) park(record, host);
   if (keep) await Promise.resolve(host.save(keptRecord(record))).catch(() => undefined);
   if (!options.looking) emit();
   settle(result);
@@ -2295,7 +2366,7 @@ async function finishEarly(
   record.endedAt = host.now();
   delete record.waiting;
   record.summary = summaryOf(record);
-  waiting.delete(record.runId);
+  unpark(record.runId);
   await Promise.resolve(host.save(keptRecord(record))).catch(() => undefined);
   emit();
   for (const listener of finishedListeners) listener(record);
@@ -2422,7 +2493,9 @@ export async function restoreWorkflowRuns(
   for (const record of records) {
     if (record.endedAt || live.has(record.runId) || waiting.has(record.runId)) continue;
     if (record.state === "waiting" && record.waiting) {
-      waiting.set(record.runId, { record, host: options.host ?? {} });
+      park(record, options.host ?? {});
+      if (host.halted() && record.waiting.kind === "wait")
+        await finishEarly(record, host, "stopped", STOPPED);
       continue;
     }
     if (record.inFlight) {

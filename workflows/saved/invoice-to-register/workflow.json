@@ -78,7 +78,7 @@
       "id": "bill",
       "label": "Find the figures",
       "kind": "brain",
-      "prompt": "This is a bill the owner received. Give the vendor, the invoice number, its GSTIN, the total to pay and the date. Leave a text empty when it is not in the data. Never guess.",
+      "prompt": "This is a bill the owner received. Give the vendor, the invoice number, its GSTIN, the total to pay and the date as YYYY-MM-DD. Leave a text empty when it is not in the data. Never guess.",
       "data": "{{steps.text.text || steps.scan.text}}",
       "private": true,
       "output": {
@@ -135,7 +135,8 @@
           "name": "vendor",
           "label": "Vendor",
           "type": "text",
-          "required": true
+          "required": true,
+          "default": "{{steps.bill.vendor}}"
         },
         {
           "name": "total",
@@ -149,6 +150,13 @@
           "label": "Invoice number",
           "type": "text",
           "default": "{{steps.bill.number}}"
+        },
+        {
+          "name": "day",
+          "label": "Date of the bill",
+          "type": "text",
+          "default": "{{steps.bill.date}}",
+          "help": "Like 2026-12-20. Left empty it is today."
         },
         {
           "name": "category",
@@ -176,7 +184,7 @@
         "text": "{{steps.check.total}} {{steps.check.vendor}}",
         "payee": "{{steps.check.vendor}}",
         "category": "{{steps.check.category || \"business\"}}",
-        "day": "{{now.date}}",
+        "day": "{{steps.check.day || now.date}}",
         "side": "expense",
         "note": "Invoice {{steps.check.number || \"without a number\"}}"
       },

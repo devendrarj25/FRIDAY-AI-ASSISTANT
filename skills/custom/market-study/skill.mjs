@@ -32,7 +32,7 @@ const periodOf = (input, text, usual) =>
       number(input.period ?? input.window) ??
         number(/(\d{1,3})\s*-?\s*(?:days?|periods?|dma|sma|ema)/.exec(text)?.[1]) ??
         number(
-          /(?:sma|ema|rsi|period|window)\s*\(?\s*(\d{1,3})\b(?!\s*[,.\d])/.exec(
+          /(?:sma|ema|rsi|period|window|moving average|average of)\s*\(?\s*(\d{1,3})\b(?!\s*[,.\d])/.exec(
             text.split(":")[0],
           )?.[1],
         ) ??
@@ -354,7 +354,7 @@ const PARTS = [
       const count = Math.floor(money / Math.abs(entry - stop) + 1e-9);
       const cost = count * entry;
       return done({
-        answer: `${f(count, 0)} shares risk ${f(money)} (${risk}% of ${f(capital)}) with ${f(Math.abs(entry - stop))} a share; they cost ${f(cost)}${cost > capital ? ", more than the capital: the capital allows " + f(Math.floor(capital / entry), 0) : ""}.`,
+        answer: `${f(count, 0)} shares ${entry > stop ? "" : "sold short "}risk ${f(money)} (${risk}% of ${f(capital)}) with ${f(Math.abs(entry - stop))} a share; they cost ${f(cost)}${cost > capital ? ", more than the capital: the capital allows " + f(Math.floor(capital / entry), 0) : ""}.`,
         units: count,
         riskAmount: round(money),
         perShare: round(Math.abs(entry - stop)),
@@ -458,9 +458,25 @@ const PARTS = [
   {
     id: "instalments",
     was: ["mkt-dca-schedule"],
-    gate: /\bdca\b|cost averag|equal buys/,
+    gate: /\bdca\b|cost averag|equal buys|average down|averag.*\d+\s*shares?|avg price|average price/,
     fields: ["total", "periods"],
     run(input, text) {
+      // "100 shares at 200, 50 at 150": what the lots cost on average.
+      const lots = [
+        ...text.matchAll(
+          /(\d+(?:\.\d+)?)\s*(?:shares?|units?|qty)?\s*(?:at|@|ka rate)\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)/g,
+        ),
+      ].map((hit) => [Number(hit[1]), Number(hit[2])]);
+      if (lots.length >= 2) {
+        const count = lots.reduce((sum, [shares]) => sum + shares, 0);
+        const paid = lots.reduce((sum, [shares, price]) => sum + shares * price, 0);
+        return done({
+          answer: `${f(count, 0)} shares for ${f(paid)}: ${f(paid / count)} each on average. That is the price they have to reach before costs; buying more of a falling share also puts more at risk.`,
+          units: count,
+          cost: round(paid),
+          averageCost: round(paid / count),
+        });
+      }
       const total =
         number(input.total) ?? amounts(text).sort((a, b) => b.value - a.value)[0]?.value ?? null;
       const prices = Array.isArray(input.prices)
@@ -532,8 +548,20 @@ const PARTS = [
     fields: ["price", "annualDividend"],
     run(input, text) {
       const [price, dividend, eps] = [
-        number(input.price) ?? said(text, /price|share at/),
-        number(input.annualDividend) ?? said(text, /dividend(?: per share)?/),
+        number(input.price) ??
+          said(text, /price|share at/) ??
+          number(
+            /dividend(?: yield)?\s*(?:of\s*)?(?:₹|rs\.?)?\s*\d+(?:\.\d+)?\s*(?:on|per|at)\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)/.exec(
+              text,
+            )?.[1],
+          ),
+        number(input.annualDividend) ??
+          said(text, /dividend(?: per share)?/) ??
+          number(
+            /dividend(?: yield)?\s*(?:of\s*)?(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(?:on|per|at)\b/.exec(
+              text,
+            )?.[1],
+          ),
         number(input.eps) ?? said(text, /\beps\b/),
       ];
       if (!price || dividend === null)

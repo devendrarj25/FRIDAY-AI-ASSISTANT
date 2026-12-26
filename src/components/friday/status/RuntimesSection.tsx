@@ -159,7 +159,7 @@ export function RuntimesSection() {
                   className="block max-w-[30rem] truncate text-muted-foreground"
                   title={[check.detail, check.fix].filter(Boolean).join("\n")}
                 >
-                  {check.detail || "—"}
+                  {(!isHealthy(check.status) && check.cause) || check.detail || "—"}
                 </span>,
                 needs(check) || absent(check) ? (
                   <Button

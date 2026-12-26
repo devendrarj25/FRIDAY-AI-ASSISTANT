@@ -262,7 +262,11 @@ export function ConnectorsPage() {
           badges={{
             services: {
               ...(loading || !supported ? {} : { count: services.length }),
-              ...(failing.length ? { warning: `${failing.length} need attention` } : {}),
+              ...(failing.length
+                ? {
+                    warning: `${failing.length} ${failing.length === 1 ? "needs" : "need"} attention`,
+                  }
+                : {}),
             },
             servers: {
               ...(mcp.data ? { count: mcp.data.servers.length } : {}),

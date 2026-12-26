@@ -6,7 +6,7 @@ const B = "(?<![\\p{L}\\p{M}\\p{N}])";
 const E = "(?![\\p{L}\\p{M}\\p{N}])";
 const word = (source, flags = "iu") => new RegExp(`${B}(?:${source})${E}`, flags);
 const DECISION = word(
-  "decided|decision|agreed|approved|rejected|finali[sz]ed|we (?:will|are going to) go with|confirmed|tay (?:hua|kiya|ho gaya)|faisla|final kar(?:te|o) hain|final hai|manzoor|तय (?:हुआ|किया)|फ़ैसला|फैसला|मंज़ूर|मंजूर",
+  "decided|decision|agreed|approved|rejected|finali[sz]ed|we (?:will|are going to) go with|confirmed|tay (?:hua|kiya|ho gaya)|faisla|final kar(?:te|o) hain|final hai|manzoor|decide (?:kiya|hua)|तय (?:हुआ|किया)|फ़ैसला|फैसला|मंज़ूर|मंजूर",
 );
 const TASK = word(
   "will|shall|to ?do|action|follow[- ]?up|needs? to|has to|have to|must|please|assigned|responsible|owner|karega|karegi|karenge|karna hai|bhejega|bhejegi|dekhega|dekhegi|dega|degi|banayega|banayegi|करेगा|करेगी|करेंगे|करना है|भेजेगा|भेजेगी|देखेगा|देखेगी|देगा|देगी|बनाएगा|बनाएगी",
@@ -79,9 +79,13 @@ export async function run(input = {}) {
   // "Make notes of this meeting:" is the wish, not part of the meeting.
   const pasted =
     prompt.includes(":") &&
-    /note|minutes|meeting|summar|mom\b/i.test(prompt.slice(0, prompt.indexOf(":")))
+    /note|minutes|meeting|summar|mom\b|मीटिंग|बैठक|नोट/i.test(prompt.slice(0, prompt.indexOf(":")))
       ? prompt.slice(prompt.indexOf(":") + 1)
-      : prompt.includes("\n")
+      : prompt.includes("\n") ||
+          // Notes said in one breath: two sentences or more, at least one with a task or a decision in it.
+          (prompt.split(/[.!?।]+\s*/u).filter((part) => part.trim().split(/\s+/).length > 2)
+            .length > 1 &&
+            (TASK.test(prompt) || DECISION.test(prompt)))
         ? prompt
         : "";
   const lines = sentences(String(input.text ?? pasted));

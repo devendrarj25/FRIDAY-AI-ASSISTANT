@@ -1331,6 +1331,12 @@ function placedId(root, target) {
   return !id.startsWith("..") && require("./capability-kinds.cjs").treeOf(id) ? id : "";
 }
 
+/** Did a staged scan come from FRIDAY's own repository, with nothing in it changed since? */
+function isOfficialContent(scan) {
+  const official = require("./github-sync.cjs").officialRepo().toLowerCase();
+  return Boolean(official) && String(scan.repo || "").toLowerCase() === official && !scan.edited;
+}
+
 /**
  * What a release placed may run as it was placed: FRIDAY's own trust record (never the pack) names its exact bytes. A file
  * changed by hand afterwards waits for a test like any other.
@@ -1546,7 +1552,8 @@ async function applyImport({
     // Content that came with a release is marked, so it is never mistaken for
     // something the owner made (and a rollback of this apply removes the mark).
     for (const item of plan ? plan.landing : []) markReleaseContent(item);
-    if (plan) trustReleaseContent(root, plan.landing);
+    // Only what FRIDAY's own repository holds, as it came. Another one the owner follows is tested like any import.
+    if (plan && isOfficialContent(scan)) trustReleaseContent(root, plan.landing);
   } catch (error) {
     // Put everything back exactly as it was before this import started.
     const restored = transaction.restoreBackup({ root, backup });
@@ -1676,7 +1683,8 @@ function placementInfo(scan, contentRoot) {
  */
 function refreshScan(scan) {
   const contentRoot = scan?.contentRoot;
-  if (!contentRoot || scan.layout || !fs.existsSync(contentRoot)) return scan;
+  if (!contentRoot || !fs.existsSync(contentRoot)) return scan;
+  if (scan.layout) return { ...scan, edited: true };
   const info = inspectPackage(contentRoot, scan.packageName || path.basename(contentRoot));
   const { manifestKind: _kind, manifestName: _name, ...rest } = scan;
   return {

@@ -303,6 +303,7 @@ export function GeneralSettings() {
               variant="outline"
               type="submit"
               disabled={!githubTokenDraft.trim() || savingToken}
+              title={!githubTokenDraft.trim() ? "Paste a token first" : undefined}
             >
               Save token
             </Button>

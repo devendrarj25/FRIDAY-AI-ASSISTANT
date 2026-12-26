@@ -74,6 +74,14 @@ def test_persona_leads_when_there_is_no_system_text(monkeypatch):
     assert systems == [router.friday_persona()]
 
 
+def test_a_guest_gets_neither_the_rule_book_nor_the_memory(monkeypatch):
+    messages = capture(monkeypatch, prompt="where does he live?", system="Answer a guest.", context=CONTEXT, guest=True)
+    assert messages == [
+        {"role": "system", "content": "Answer a guest."},
+        {"role": "user", "content": "where does he live?"},
+    ]
+
+
 def test_the_persona_call_stays_in_the_router_source():
     # core/__tests__/spoken-presence.test.ts pins that the router still asks for the live persona.
     assert "friday_persona()" in Path(router.__file__).read_text(encoding="utf-8")

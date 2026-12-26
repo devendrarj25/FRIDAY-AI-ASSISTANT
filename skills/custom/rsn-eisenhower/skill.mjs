@@ -4,7 +4,7 @@ const URGENT =
 const IMPORTANT =
   /\b(?:important|client|customer|tax|gst|itr|salary|rent|emi|loan|health|doctor|medicine|family|exam|legal|contract|court|bank|insurance|payment|invoice|security|backup|goal|zaroori|zaruri|release|interview)\b|ज़रूरी|जरूरी|डॉक्टर|परीक्षा|बैंक|परिवार/i;
 const SMALL =
-  /\b(?:scroll|browse|reels?|netflix|game|gossip|sort old|someday|maybe|kabhi|wallpaper|unsubscribe)\b|कभी/i;
+  /\b(?:scroll|browse|reels?|reels dekh\w*|netflix|game|gossip|sort old|someday|maybe|kabhi|wallpaper|unsubscribe)\b|कभी/i;
 const BOXES = {
   do: "Do now",
   plan: "Give it a day",
@@ -16,9 +16,11 @@ export async function run(input = {}) {
   const said = String(input.prompt ?? "");
   const body = Array.isArray(input.tasks)
     ? input.tasks.map(String)
-    : String(input.text ?? /^[^\n]*?(?::\s|\n)\s*([\s\S]+)$/.exec(said)?.[1] ?? "").split(
-        /\r?\n|;|,(?!\d)/,
-      );
+    : String(
+        input.text ??
+          /^[^\n]*?(?::\s|\n)\s*([\s\S]+)$/.exec(said)?.[1] ??
+          (said.split(",").length > 2 ? said : ""),
+      ).split(/\r?\n|;|,(?!\d)/);
   const lines = body
     .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
     .filter((line) => /[\p{L}]{2}/u.test(line));

@@ -272,21 +272,19 @@ module.exports = {
     });
     ctx.tools.register("download_rule", ({ words, into, remove = false }) => {
       const key = String(words).trim().toLowerCase();
-      if (!remove && !clip(into, 60)) return fail("Say which folder these files go to.");
+      const folder = clip(into, 60)
+        .replace(/[\\/:*?"<>|]+/g, " ")
+        .replace(/^[\s.]+|[\s.]+$/g, "");
+      if (!remove && !folder)
+        return fail("Say which folder inside Downloads these files go to, like Bills.");
       change(ctx, fresh, (state) => {
         state.rules = state.rules.filter((rule) => rule.words !== key);
-        if (!remove)
-          state.rules = [
-            { words: key, folder: clip(into, 60).replace(/[\\/:*?"<>|]+/g, " ") },
-            ...state.rules,
-          ].slice(0, 60);
+        if (!remove) state.rules = [{ words: key, folder }, ...state.rules].slice(0, 60);
         for (const one of state.waiting) one.folder = folderFor(one.name, state.rules);
       });
       return {
         ok: true,
-        answer: remove
-          ? `The rule for “${key}” is gone.`
-          : `Files with “${key}” go to ${clip(into, 60)}.`,
+        answer: remove ? `The rule for “${key}” is gone.` : `Files with “${key}” go to ${folder}.`,
       };
     });
     ctx.tools.register("download_rules", () => {

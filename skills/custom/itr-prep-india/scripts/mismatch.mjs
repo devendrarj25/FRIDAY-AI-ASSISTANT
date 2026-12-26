@@ -7,13 +7,25 @@ const rows = (value) =>
   (Array.isArray(value) ? value : String(value || "").split(/\n|;/)).flatMap((row) => {
     if (row && typeof row === "object")
       return Number.isFinite(Number(row.amount))
-        ? [{ name: `${row.source || ""} ${row.type || ""}`.trim(), amount: Number(row.amount) }]
+        ? [
+            {
+              name:
+                `${row.source || ""} ${row.type || row.what || row.name || row.head || ""}`.trim() ||
+                "line without a name",
+              amount: Number(row.amount),
+            },
+          ]
         : [];
     const last = amounts(row).at(-1);
     return last ? [{ name: plain(row).slice(0, last.at).trim(), amount: last.value }] : [];
   });
-const mine = rows(input.mine);
-const theirs = rows(input.theirs);
+// "mine: SBI interest 12000; theirs: SBI interest 15000" in one request.
+const said =
+  /(?:mine|my papers|mera)\s*:\s*([\s\S]+?)\s*(?:theirs|ais|26as)\s*:\s*([\s\S]+)$/i.exec(
+    String(input.prompt ?? ""),
+  );
+const mine = rows(input.mine ?? said?.[1]);
+const theirs = rows(input.theirs ?? said?.[2]);
 if (!mine.length || !theirs.length)
   stop("I need two lists: `mine` from the papers and `theirs` from AIS or 26AS.");
 
@@ -45,7 +57,13 @@ const missing = open
   .reduce((sum, line) => sum + line.theirs, 0);
 say({
   answer: open.length
-    ? `${open.length} of ${lines.length} lines do not match; ${inr(missing)} is in AIS and not in your papers.`
+    ? `${open.length} of ${lines.length} lines do not match: ${open
+        .slice(0, 5)
+        .map(
+          (line) =>
+            `${line.name} ${line.mine === null ? "not in your papers" : inr(line.mine)} against ${line.theirs === null ? "nothing in AIS" : inr(line.theirs)}`,
+        )
+        .join("; ")}. ${inr(missing)} is in AIS and not in your papers.`
     : `All ${lines.length} lines match.`,
   lines,
 });

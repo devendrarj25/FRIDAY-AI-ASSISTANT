@@ -340,11 +340,13 @@ export async function runAutomation(row: Automation, trigger: "page" | "chat" | 
 /** The owner saw exactly what is made and said yes to it: that yes is written down like every other one. */
 export async function submitWithYes(action: GovAction & { id?: string }) {
   const work = governance.submit(action);
+  // Filed at once and first in the list. Another question may carry the same title: his yes is for this one alone.
+  const filed = action.id ?? governance.list()[0]?.id ?? "";
   await Promise.resolve();
-  const waiting = () =>
-    governance
-      .getSnapshot()
-      .pending.find((item) => item.stage === "waiting-approval" && item.title === action.title);
+  const waiting = () => {
+    const item = governance.get(filed);
+    return item?.stage === "waiting-approval" ? item : undefined;
+  };
   for (let tries = 0; tries < 20; tries += 1) {
     const item = waiting();
     if (item) {

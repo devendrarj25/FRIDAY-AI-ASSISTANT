@@ -193,7 +193,20 @@ function RealtimeCloudSession({
             Stop session
           </Button>
         ) : (
-          <Button size="sm" disabled={!autoOn || !model || !consent} onClick={() => start()}>
+          <Button
+            size="sm"
+            disabled={!autoOn || !model || !consent}
+            title={
+              !autoOn
+                ? "Switch to Auto mode first"
+                : !model
+                  ? "Type the name of the model first"
+                  : !consent
+                    ? "Tick the yes above first"
+                    : undefined
+            }
+            onClick={() => start()}
+          >
             Start session
           </Button>
         )}
@@ -305,6 +318,7 @@ function CloudSpeechTest({
             type="password"
             autoComplete="off"
             placeholder="paste key"
+            aria-label={`Key for ${p.label}`}
             className={`${inputClass} w-44`}
             value={draft[p.id] ?? ""}
             onChange={(e) => setDraft((d) => ({ ...d, [p.id]: e.target.value }))}
@@ -313,6 +327,7 @@ function CloudSpeechTest({
             size="sm"
             variant="outline"
             disabled={!(draft[p.id] ?? "").trim()}
+            title={!(draft[p.id] ?? "").trim() ? "Paste the key first" : undefined}
             onClick={() => saveKey(p.id)}
           >
             Save key
@@ -473,6 +488,7 @@ export function PronunciationSettings() {
         <input
           className={inputClass}
           placeholder="written"
+          aria-label="The word as it is written"
           value={written}
           onChange={(e) => setWritten(e.target.value)}
         />
@@ -480,6 +496,7 @@ export function PronunciationSettings() {
         <input
           className={`${inputClass} w-44`}
           placeholder="said as"
+          aria-label="How the word is said"
           value={said}
           onChange={(e) => setSaid(e.target.value)}
         />
@@ -487,6 +504,7 @@ export function PronunciationSettings() {
           size="sm"
           variant="outline"
           disabled={!written.trim() || !said.trim()}
+          title={!written.trim() || !said.trim() ? "Fill in both words first" : undefined}
           onClick={() => {
             save({ ...entries, [written.trim()]: said.trim() });
             setWritten("");
@@ -598,10 +616,12 @@ export function VoiceEngineSettings() {
                 }
               />
               <span className="shrink-0 text-foreground">{p.label}</span>
-              <span>
-                · {keys[p.id] ? "key saved" : "no key"} · {p.note}
-              </span>
+              <span>· {keys[p.id] ? "key saved" : "no key"}</span>
             </label>
+            <details className="pl-6">
+              <summary className="cursor-pointer">How it was checked, and what is free</summary>
+              <p>{p.note}</p>
+            </details>
             {trainsOnDataNote(p) ? <p className="pl-6">{trainsOnDataNote(p)}</p> : null}
           </div>
         ))}

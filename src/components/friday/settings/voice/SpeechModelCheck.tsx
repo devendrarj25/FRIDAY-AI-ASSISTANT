@@ -81,7 +81,16 @@ export function SpeechModelCheck() {
             {size}
           </label>
         ))}
-        <Button size="sm" disabled={busy || !folder || !sizes.length} onClick={() => run()}>
+        <Button
+          size="sm"
+          disabled={busy || !folder || !sizes.length}
+          title={
+            !folder || !sizes.length
+              ? "Choose a folder with recordings and at least one model first"
+              : undefined
+          }
+          onClick={() => run()}
+        >
           {busy ? "Listening…" : "Run the check"}
         </Button>
       </div>

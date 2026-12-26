@@ -86,6 +86,14 @@ const ENDED: Partial<Record<TaskRecord["status"], ActivityResult>> = {
   interrupted: "stopped",
 };
 
+/** Reads the app makes for its own pages (the Automations page lists the setups on every visit): not work anybody asked for. */
+const OWN_READS: ReadonlySet<string> = new Set(["tools/applications/work-setups#list_setups"]);
+const ownRead = (run: RunLine) =>
+  run.ok && !run.trigger && !run.via && OWN_READS.has(`${run.id}#${run.action ?? ""}`);
+
+/** "list_setups" as words; a name that reads as a sentence already stays. */
+export const actionWords = (_id: string, action: string): string => action.replace(/[_-]+/g, " ");
+
 const SERVICE = "connectors/";
 /** The page of a service or of an outside server ("mcp:<its id>"), opened at it. */
 const serviceRoute = (id: string): string =>
@@ -98,8 +106,12 @@ export function activityRows(input: {
   runs: readonly RunLine[];
   tasks: readonly TaskRecord[];
   todos: readonly DeskTask[];
+  /** The words of an action that has better ones than its own name (the event a plugin heard). */
+  actionOf?: (id: string, action: string) => string;
 }): ActivityRow[] {
-  const rows: ActivityRow[] = input.runs.map((run, index) => {
+  const actionOf = input.actionOf ?? actionWords;
+  const runs = input.runs.filter((run) => !ownRead(run));
+  const rows: ActivityRow[] = runs.map((run, index) => {
     const service = run.id.startsWith(SERVICE) ? run.id.slice(SERVICE.length) : "";
     const refused = run.decision === "deny" || run.failure === "denied";
     return {
@@ -108,7 +120,7 @@ export function activityRows(input: {
       kind: service ? "connectors" : treeOf(run.id),
       name: run.id,
       id: run.id,
-      detail: [run.action, run.summary].filter(Boolean).join(" · "),
+      detail: [run.action && actionOf(run.id, run.action), run.summary].filter(Boolean).join(" · "),
       result: run.ok
         ? "ok"
         : refused

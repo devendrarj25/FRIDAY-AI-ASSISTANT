@@ -25,7 +25,7 @@ export function settlePlugins(page: Page<PluginsLive>): SettleItem[] {
             text: `${silent.length} plugins are on but silent: you have not allowed what they ask for`,
             detail: silent.map((plugin) => plugin.name).join("\n"),
             tone: "warning",
-            action: { label: "See what they ask", run: () => page.setSection("events") },
+            action: { label: "See what they ask", run: () => page.extra.showEvents("yes") },
           },
         ]
       : silent.map((plugin) => ({
@@ -54,7 +54,7 @@ export function settlePlugins(page: Page<PluginsLive>): SettleItem[] {
     detail: senseSwitch(sense)?.hint ?? "",
     tone: "warning" as const,
     action: { label: "Turn on", run: () => setSense(sense, true) },
-    why: () => page.setSection("events"),
+    why: () => page.extra.showEvents("events"),
   }));
   const paused = on
     .filter((plugin) => plugin.paused)

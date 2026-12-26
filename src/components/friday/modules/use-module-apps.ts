@@ -2,7 +2,7 @@
  * What the Modules page knows beside the list: each module as an app (its name, icon, what it can do) and which app is
  * open. The page opens on the apps; a link with a status opens Manage, where the switches are.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearch } from "@tanstack/react-router";
 import type { CapabilityPageState } from "@/components/friday/capability/use-capability-page";
 import { deferEffect } from "@/lib/friday/defer-effect";
@@ -27,8 +27,7 @@ export function useModuleApps(page: CapabilityPageState) {
   }, [supported, rows, load]);
 
   const raw = (useSearch({ strict: false, shouldThrow: false }) ?? {}) as Record<string, unknown>;
-  const link = parseModulesSearch(raw);
-  const linked = link.app ?? "";
+  const linked = parseModulesSearch(raw).app ?? "";
   const [open, setOpen] = useState(linked);
   const [seen, setSeen] = useState(linked);
   // Applied once, while rendering; the page then takes the link out of the address.
@@ -36,12 +35,6 @@ export function useModuleApps(page: CapabilityPageState) {
     setSeen(linked);
     if (linked) setOpen(linked);
   }
-  // Before the first paint: the kit starts on its list, this page on its apps, unless the address says where.
-  const named = useRef(Boolean(link.section));
-  useLayoutEffect(() => {
-    if (!named.current) setSection("apps");
-    named.current = true;
-  }, [setSection]);
 
   // An old id in a link opens the module that took its place.
   const row = open

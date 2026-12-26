@@ -64,6 +64,28 @@ export async function listSetups(): Promise<WorkSetup[]> {
   return (answer.value["setups"] as WorkSetup[] | undefined) ?? [];
 }
 
+/** Every setup in full, for the one backup file; nothing when there is none. */
+export async function backupSetups(): Promise<{ ok: boolean; data?: unknown }> {
+  const answer = await setupAction("list_setups", { full: true });
+  const file = answer.value["file"] as { setups?: object } | undefined;
+  return answer.ok && Object.keys(file?.setups ?? {}).length
+    ? { ok: true, data: file }
+    : { ok: answer.ok };
+}
+
+/** Adds the setups of a backup file whose name is not here yet; what is here stays as it is. */
+export async function restoreSetups(value: unknown): Promise<{ ok: boolean; count?: number }> {
+  const file = value as { setups?: Record<string, unknown> } | null;
+  if (!file?.setups || typeof file.setups !== "object") return { ok: false };
+  const here = new Set((await listSetups()).map((setup) => setup.name.toLowerCase()));
+  const setups = Object.fromEntries(
+    Object.entries(file.setups).filter(([name]) => !here.has(name.toLowerCase())),
+  );
+  if (!Object.keys(setups).length) return { ok: true, count: 0 };
+  const answer = await setupAction("export_import", { mode: "import", data: { ...file, setups } });
+  return { ok: answer.ok, count: Number(answer.value["imported"]) || 0 };
+}
+
 /** What a setup sets besides what it opens, in few words. */
 export function partWords(
   parts: SetupParts | undefined,

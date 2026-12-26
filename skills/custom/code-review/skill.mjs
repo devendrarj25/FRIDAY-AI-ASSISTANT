@@ -407,7 +407,11 @@ export async function run(input = {}) {
       )
     : /[;{}()=]|\bselect\b/i.test(prompt.split(":").slice(1).join(":"))
       ? prompt.split(":").slice(1).join(":")
-      : "";
+      : /\b(?:const|let|var|function|def|class|import|return|select|update|delete|insert)\b.*[;{}()=*]/i.test(
+            prompt,
+          )
+        ? prompt
+        : "";
   const code = String(input.code ?? input.sql ?? input.text ?? fenced?.[2] ?? pasted);
   if (code.trim().length < 3)
     return {

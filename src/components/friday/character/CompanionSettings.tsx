@@ -194,6 +194,7 @@ export function CompanionSettings() {
                 })
               }
               disabled={busy !== null || !settings.enabled}
+              title={settings.enabled ? undefined : "Turn the companion on first"}
             >
               <RotateCw className="size-4" /> Restart
             </Button>

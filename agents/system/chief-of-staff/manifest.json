@@ -254,7 +254,7 @@
     "मेरे आज के सारे काम सही से लगाओ"
   ],
   "triggers": [],
-  "aliases": ["agents/core/recurring-task-nudger"],
+  "aliases": ["agents/core/recurring-task-nudger", "agents/installed/planner-agent"],
   "evals": [
     {
       "name": "plans the day",

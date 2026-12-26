@@ -193,3 +193,8 @@ export function sureNear(near: NearSkill[]): SkillRow | null {
     return null;
   return top.score - (next?.score ?? 0) >= NEAR_GAP ? top.skill : null;
 }
+
+/** What something was, or what it costs today: no sum FRIDAY could do with a value more. */
+const NOT_A_SUM =
+  /\bkitne\s+k[aei]\s+(?:hai|hain|mil\w*)\b|\b(?:aaj|today)\S*\s+.*\b(?:rate|price|bhav|bhaav|daam)\b|\b(?:price|rate)\s+(?:of|in)\b|कितने\s+क[ाीे]\s+है|(?:^|\s)(?:tha|thi|the)[\s?.!]*$|(?:था|थी|थे)[\s?.!।]*$|^\s*(?:what|how\s+(?:much|many))\s+(?:was|were|did)\s/iu;
+export const noSum = (line: string): boolean => NOT_A_SUM.test(line);

@@ -208,9 +208,10 @@ export function LibraryPage() {
             {
               key: "collections",
               label: "Collections",
-              value: sets.loaded && sets.supported ? own.length : sets.supported ? null : "—",
+              value:
+                sets.loaded && sets.supported ? sets.items.length : sets.supported ? null : "—",
               state: sets.supported
-                ? `${own.reduce((sum, row) => sum + row.files, 0).toLocaleString()} files in them`
+                ? `${sets.items.reduce((sum, row) => sum + row.files, 0).toLocaleString()} files in them`
                 : "desktop app only",
               tone: "primary",
               on: section === "collections",

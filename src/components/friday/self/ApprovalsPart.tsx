@@ -74,6 +74,18 @@ function GateRow({ item, now }: { item: GovItem; now: number }) {
           </Button>
         </div>
       ) : null}
+      {item.stage === "discovered" ? (
+        <p className="mt-1 text-meta text-muted-foreground">
+          Only noted, nothing waits for you.{" "}
+          <Link
+            to="/self-management"
+            search={{ section: "improvements", part: "proposals" } as never}
+            className="text-primary hover:underline"
+          >
+            Start it under Proposals
+          </Link>
+        </p>
+      ) : null}
       {item.error ? <p className="mt-1 text-note text-destructive">{item.error}</p> : null}
       <p className="mt-1 text-meta text-muted-foreground/70">
         {item.kind} · {relativeTime(item.updatedAt, now)}
@@ -112,13 +124,20 @@ function GatePanel({ now }: { now: number }) {
             label={waiting.length ? `${waiting.length} waiting` : "clear"}
             tone={waiting.length ? "warning" : "accent"}
           />
-          <Button size="sm" variant="ghost" disabled={!settled} onClick={() => clear()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!settled}
+            title={!settled ? "Nothing settled to clear" : undefined}
+            onClick={() => clear()}
+          >
             Clear settled
           </Button>
           <Button
             size="sm"
             variant="ghost"
             disabled={!waiting.length}
+            title={!waiting.length ? "Nothing waits for you" : undefined}
             onClick={async () =>
               (await copyText(JSON.stringify(waiting, null, 2)))
                 ? toast.success("Waiting approvals copied")

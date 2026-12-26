@@ -1,7 +1,9 @@
+import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createRouter, createMemoryHistory } from "@tanstack/react-router";
 
 import { RouteError, RoutePending } from "@/components/friday/PageStates";
+import { bindHistoryKeys } from "@/lib/friday/history-keys";
 import { PAGE_SCROLLERS } from "@/lib/friday/page-scroll";
 import { routeTree } from "@/routeTree.gen";
 
@@ -39,6 +41,7 @@ declare module "@tanstack/react-router" {
 }
 
 export default function App() {
+  useEffect(() => bindHistoryKeys(router.history), []);
   return (
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />

@@ -65,6 +65,8 @@ export interface PageSetup {
   words: CapabilityWords;
   /** The page's sections and statuses (`sectionLink`); the first section is the list. */
   address: SectionAddress<string, CapabilityStatusKey, string>;
+  /** The section shown when the address names none, where that is not the list. */
+  opensOn?: string;
   /** The preferences field that keeps the pins. */
   pinnedField: string;
   /** Main itself asks the owner when this item is switched on (what it wants, in plain words), so the page does not ask too. */
@@ -93,9 +95,10 @@ export function useCapabilityPage(config: PageSetup) {
   const navigate = useNavigate();
   const raw = (useSearch({ strict: false, shouldThrow: false }) ?? {}) as Record<string, unknown>;
   const link = address.parse(raw);
-  const { supported, loading, error, items, refresh } = useCapabilities(kind);
+  const { supported, loading, error, items, refresh, nameOfAny } = useCapabilities(kind);
   const installed = useInstaller().installed;
-  const [section, setSection] = useState<string>(listSection);
+  const startSection = config.opensOn ?? listSection;
+  const [section, showSection] = useState<string>(startSection);
   const [filters, setAllFilters] = useState<CapabilityFilters>(NO_FILTERS);
   const [sort, setSort] = useState("name");
   // Filtering a long list follows typing at low priority, so the field never lags.
@@ -136,17 +139,34 @@ export function useCapabilityPage(config: PageSetup) {
   const [appliedLink, setAppliedLink] = useState("{}");
   if (appliedLink !== linkKey) {
     setAppliedLink(linkKey);
-    if (link.section) setSection(link.section);
+    if (link.section) showSection(link.section);
+    // The bare address: the page's own row in the side bar, or Back to where the page was opened.
+    else if (linkKey === "{}") showSection(startSection);
     if (link.status) setAllFilters({ ...NO_FILTERS, status: link.status });
     if (link.item) setOpen({ id: link.item, section: firstDetail, highlight: link.action ?? "" });
   }
-  // Applied once, the link leaves the address: the same link pressed again, after the item was closed or the filter
-  // changed, is then a new one and opens again. `leave` writes what Back needs.
+  // Applied once, the link leaves the address and only the section stays: the same link pressed again, after the item
+  // was closed or the filter changed, is then a new one and opens again. `leave` writes what Back needs.
+  const leaving = useRef(false);
+  const sectionSearch = (key: string) => address.link({ section: key }).search as never;
   useEffect(() => {
-    if (Object.values(raw).some((value) => value !== undefined))
-      void navigate({ to: address.path, search: {}, replace: true, resetScroll: false } as never);
+    // On the way out the item has to stay in the address, and cleaning it now would call the page back.
+    if (leaving.current) return;
+    if (Object.entries(raw).some(([key, value]) => key !== "section" && value !== undefined))
+      void navigate({
+        to: address.path,
+        search: sectionSearch(section),
+        replace: true,
+        resetScroll: false,
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `raw` is a new object on every render; the key says it.
   }, [linkKey, navigate, address.path]);
+  /** Opens a section and writes it in the address, as on every other page, so Back returns to the one before. */
+  const setSection = (next: string) => {
+    if (next === section) return;
+    showSection(next);
+    void navigate({ to: address.path, search: sectionSearch(next), resetScroll: false });
+  };
 
   const all = useMemo<CapabilityView[]>(
     () => (supported ? items.filter((item) => !item.hidden).map(capabilityView) : []),
@@ -263,14 +283,25 @@ export function useCapabilityPage(config: PageSetup) {
       status: filters.status === "all" ? undefined : filters.status,
       item: openRow?.id,
     });
-    await navigate({ to, search, replace: true } as never);
-    await go();
+    leaving.current = true;
+    try {
+      await navigate({ to, search, replace: true } as never);
+      await go();
+    } finally {
+      leaving.current = false;
+    }
   };
   const openInstallManager = (catalogId?: string) =>
     void leave(() =>
       navigate(catalogId ? installManagerLink(catalogId) : { to: "/install-manager" }),
     );
-  const review = () => void leave(() => navigate({ to: "/self-management" }));
+  const review = () =>
+    void leave(() =>
+      navigate({
+        to: "/self-management",
+        search: { section: "autonomy", part: "approvals" } as never,
+      }),
+    );
 
   /** Install a program an item misses: the owner's yes here is the OK the Install Manager would ask for. */
   const install = (m: ToolMissing) => {
@@ -459,6 +490,7 @@ export function useCapabilityPage(config: PageSetup) {
     itemOf,
     byId,
     nameOf,
+    nameOfAny,
     counts,
     categories,
     setupCount,

@@ -45,6 +45,7 @@ export function useN8n() {
       setWorkflows(answer.workflows);
       setWorkflowsError("");
     } else setWorkflowsError(answer.error);
+    return answer.ok;
   }, []);
   const loadExecutions = useCallback(async () => {
     const answer = await n8nExecutions();
@@ -52,6 +53,7 @@ export function useN8n() {
       setExecutions(answer.runs);
       setExecutionsError("");
     } else setExecutionsError(answer.error);
+    return answer.ok;
   }, []);
 
   // One look at the connection when the page opens, unless he switched that off.
@@ -112,7 +114,13 @@ export function useN8n() {
     reload: () =>
       act("reload", async () => {
         await refresh();
-        if (connected) await Promise.all([loadWorkflows(), loadExecutions()]);
+        if (!connected) {
+          toast.message("n8n is not connected, so there is nothing to read.");
+          return;
+        }
+        const [flows, past] = await Promise.all([loadWorkflows(), loadExecutions()]);
+        // A read that failed says why in its own tab.
+        if (flows && past) toast.success("Workflows and runs read again.");
       }),
     disconnect: async () => {
       const yes = await askConfirm({

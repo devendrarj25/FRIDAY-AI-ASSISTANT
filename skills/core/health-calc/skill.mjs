@@ -61,6 +61,25 @@ const PARTS = [
         }
         const h = cm / 100;
         const bmi = kg / (h * h);
+        const age = Number(
+          input.age ??
+            /\bage\s*(?:is|=|:)?\s*(\d{1,2})\b|(\d{1,2})\s*(?:years?|yrs?)\b/
+              .exec(t)
+              ?.slice(1)
+              .find(Boolean) ??
+            NaN,
+        );
+        // The bands are for grown-ups: a child's BMI is read on a growth chart by age and sex.
+        if (
+          age < 18 ||
+          (!Number.isFinite(age) && /\b(?:child|baby|bachch?[aeio]|kid|toddler)\b|बच्च/.test(t))
+        )
+          return {
+            ok: true,
+            bmi: r1(bmi),
+            child: true,
+            answer: `BMI ${r1(bmi)}. For a child or a teenager this number says nothing by itself: it is read on a growth chart by age and sex (WHO or the Indian Academy of Pediatrics charts for 5 to 18 years). The adult bands do not hold; a child's doctor has the chart.`,
+          };
         const who =
           bmi < 18.5 ? "underweight" : bmi < 25 ? "normal" : bmi < 30 ? "overweight" : "obese";
         const asia =
@@ -107,7 +126,14 @@ const PARTS = [
         const kg = num(/(\d+(?:\.\d+)?)\s*(?:kg|kgs|kilo)/, "weightKg");
         const cm = num(/(\d+(?:\.\d+)?)\s*cm/, "heightCm");
         const age = num(/(\d{1,3})\s*(?:years?|yrs?|yo|y\/o|saal)|\bage\s*(\d{1,3})/, "age");
-        const ageFix = Number.isFinite(age) ? age : Number((/\bage\s*(\d{1,3})/.exec(t) ?? [])[1]);
+        // "30 male" and "male, 30": a bare number beside the word is the age.
+        const beside =
+          /\b(\d{2})\s*(?:male|female|man|woman|m|f)\b|\b(?:male|female|man|woman)[\s,]+(\d{2})\b(?!\s*(?:kg|cm|kilo|\.))/.exec(
+            t,
+          );
+        const ageFix = Number.isFinite(age)
+          ? age
+          : Number(/\bage\s*(\d{1,3})/.exec(t)?.[1] ?? beside?.[1] ?? beside?.[2]);
         const sex = input.sex
           ? String(input.sex).toLowerCase()
           : /\bfemale|woman|girl|\bf\b/.test(t)
@@ -118,6 +144,7 @@ const PARTS = [
         if (!(kg > 0 && cm > 0 && ageFix > 0) || !sex) {
           return {
             ok: false,
+            needsInput: sex && kg > 0 && cm > 0 ? ["age"] : ["weight"],
             error: "Give sex, age, weight and height, e.g. male 30 years 75 kg 175 cm moderate.",
           };
         }
@@ -311,8 +338,8 @@ const PARTS = [
   },
   {
     id: "water-intake",
-    lead: /water intake|how much water|hydrat/,
-    gate: /water intake|how much water|hydrat|drink.*water/,
+    lead: /water intake|how much water|hydrat|\b(?:paani|pani)\b.*\b(?:pi|peen|litre)|पानी.*(?:पी|लीटर)/,
+    gate: /water intake|how much water|hydrat|drink.*water|\b(?:paani|pani)\b|पानी/,
     run: (() => {
       // Water intake: a daily guide from body weight, exercise and heat.
       async function run(input = {}) {
@@ -332,7 +359,7 @@ const PARTS = [
               [])[1],
           ) || 0;
         const hot = /hot|summer|garmi|humid/.test(t);
-        const litres = kg * 0.033 + (exercise / 30) * 0.35 + (hot ? 0.5 : 0);
+        const litres = kg * 0.035 + (exercise / 30) * 0.35 + (hot ? 0.5 : 0);
         const r = Math.round(litres * 10) / 10;
         return {
           ok: true,
@@ -373,7 +400,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "BMI, calories, heart-rate zones, running pace and water intake: that is what this skill does. Say it like: bmi 70 kg 175 cm.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -420,9 +457,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

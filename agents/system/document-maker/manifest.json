@@ -342,7 +342,8 @@
   "aliases": [
     "agents/system/comms-desk",
     "agents/system/office-desk",
-    "agents/system/writing-desk"
+    "agents/system/writing-desk",
+    "agents/installed/writer-agent"
   ],
   "replaces": [
     "agents/system/comms-desk",

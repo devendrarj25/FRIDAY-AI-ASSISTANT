@@ -66,6 +66,7 @@ export function ProposalsPanel({
             size="sm"
             variant="ghost"
             disabled={!proposals.length}
+            title={!proposals.length ? "Nothing is proposed" : undefined}
             onClick={() => toast.message(`${self.dismissOpen()} proposal(s) dismissed`)}
           >
             Dismiss all

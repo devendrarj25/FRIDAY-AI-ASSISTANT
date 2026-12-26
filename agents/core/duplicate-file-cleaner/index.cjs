@@ -2,6 +2,7 @@
 //
 // Files that are the same to the last byte, whatever their names say. Without a folder it looks at Documents, Downloads
 // and Pictures together, so a photo copied from one to the other is found too. The copy nearest to the top stays.
+const os = require("node:os");
 const path = require("node:path");
 const {
   agentFiles,
@@ -19,7 +20,10 @@ async function look({ folder, depth = 6 } = {}, ctx = {}) {
   if (folder && !isFolder(folder)) return notThere(folder);
   const places = folder
     ? [folder]
-    : [...new Set(HOME_FOLDERS.map((name) => agentFiles.defaultFolder(name)))].filter(isFolder);
+    : [...new Set(HOME_FOLDERS.map((name) => agentFiles.defaultFolder(name)))].filter(
+        // A missing one reads as the home folder, which also holds what programs keep for themselves.
+        (place) => isFolder(place) && path.relative(place, os.homedir()) !== "",
+      );
   const files = [];
   let more = false;
   for (const place of places) {

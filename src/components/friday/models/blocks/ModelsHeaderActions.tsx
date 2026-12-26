@@ -1,6 +1,7 @@
 import { Download, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { models as engine } from "@/lib/friday/models-engine";
+import { detectModels } from "../look-again";
 import { useModelsPage } from "../use-models-page";
 
 /** Page header actions: detect installed models, update everything that has an update. */
@@ -8,8 +9,8 @@ export function ModelsHeaderActions() {
   const { state, counts } = useModelsPage();
   return (
     <div className="flex items-center gap-2">
-      <Button size="sm" variant="outline" onClick={() => engine.scan()} disabled={state.scanning}>
-        <RefreshCw className={state.scanning ? "size-4 animate-spin" : "size-4"} />
+      <Button size="sm" variant="outline" onClick={() => detectModels()} disabled={state.scanning}>
+        {state.scanning ? null : <RefreshCw className="size-4" />}
         {state.scanning ? `Scanning ${Math.round(state.scanProgress)}%` : "Detect models"}
       </Button>
       <Button

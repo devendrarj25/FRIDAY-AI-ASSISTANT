@@ -57,7 +57,13 @@ export function MultiBar() {
           ) : null}
         </select>
       </label>
-      <Button size="sm" variant="outline" disabled={picks === 0} onClick={() => clearPicks()}>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={picks === 0}
+        title={picks === 0 ? "No model is picked" : undefined}
+        onClick={() => clearPicks()}
+      >
         Clear
       </Button>
       <p className="basis-full text-meta-sm text-muted-foreground">

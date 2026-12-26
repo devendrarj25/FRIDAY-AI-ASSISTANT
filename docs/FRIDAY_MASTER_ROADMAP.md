@@ -9,11 +9,11 @@ How to read the labels: **VERIFIED** = read on a page in this research round (li
 **Document facts**
 
 - **Purpose:** the reference plan for FRIDAY's target architecture (one Brain, replaceable capability engines), the capability-by-capability model map with licences, the hardware-detected model ladder, the cloud lane facts, the self-growth loop and the phased roadmap R0 to R11. For the owner and for developers about to change the Brain, voice, models or hardware code.
-- **Written:** research of 2026-11-23, appendix E of 2026-12-12; the status table in section 9A was checked against the repository on 2026-12-15. Model names, licences, prices and sizes are dated and age within weeks: every phase re-checks the web first.
+- **Written:** research of 2026-11-23, appendix E of 2026-12-12, appendix F of 2026-12-25; the status table in section 9A was checked against the repository on 2026-12-15. Model names, licences, prices and sizes are dated and age within weeks: every phase re-checks the web first.
 - **Status:** plan and research record. It is not a record of work done; section 9A says per item what is built (DONE), partly built (PARTIAL) or not found (MISSING). Nothing in it is verified on the owner's Windows PC unless a row says so.
 - **Maps to code:** section 10 names the owner location of each kind of work; section 9A names the files that exist today. The live facts are in [FRIDAY_STATE.md](../FRIDAY_STATE.md) and the Brain-specific plan is in [research/FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md](research/FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md).
 
-**Contents:** [0 How to use this file](#0-how-every-future-session-must-use-this-file) · [1 Vision](#1-vision-in-plain-words) · [2 What FRIDAY already has](#2-what-friday-already-has-from-friday_statemd-and-the-tree) · [3 Target architecture](#3-target-architecture-one-picture-in-words) · [4 Capability map](#4-capability-by-capability-map) · [5 Language architecture](#5-hindi-english-and-hinglish-language-architecture) · [6 Model lifecycle](#6-model-and-tool-lifecycle-download-install-verify-fall-back) · [7 Hardware tiers](#7-hardware-tiers-and-what-each-can-do-honest) · [8 Self-growth loop](#8-the-self-growth-loop-independence-over-time) · [9 Roadmap](#9-roadmap-phases-owners-done-definitions) · [9A Roadmap status](#9a-roadmap-status-against-the-code-checked-2026-12-15) · [10 Where code goes](#10-where-code-and-files-go-so-nothing-is-duplicated) · [11 Safety](#11-safety-governance-and-legal) · [12 Risks](#12-risks-and-unknowns-stated-plainly) · [13 Owner decisions](#13-decisions-the-owner-should-make-short-list) · [15 Appendix A](#15-research-appendix-a-2026-11-23-second-pass-detection-serving-routing-realtime-repositories) · [16 Appendix B](#16-research-appendix-b-2026-11-23-model-catalogue-from-the-hugging-face-api) · [17 Appendix C](#17-research-appendix-c-2026-11-23-cloud-lane-facts) · [17A Appendix D](#17a-research-appendix-d-2026-11-23-never-hang-detect-everything-deliver-drivers-and-libraries) · [17B Appendix E](#17b-research-appendix-e-2026-12-12-awareness-intent-self-fix-and-the-agent-field) · [18 Sources](#18-sources-used-in-this-round-access-date-2026-11-23)
+**Contents:** [0 How to use this file](#0-how-every-future-session-must-use-this-file) · [1 Vision](#1-vision-in-plain-words) · [2 What FRIDAY already has](#2-what-friday-already-has-from-friday_statemd-and-the-tree) · [3 Target architecture](#3-target-architecture-one-picture-in-words) · [4 Capability map](#4-capability-by-capability-map) · [5 Language architecture](#5-hindi-english-and-hinglish-language-architecture) · [6 Model lifecycle](#6-model-and-tool-lifecycle-download-install-verify-fall-back) · [7 Hardware tiers](#7-hardware-tiers-and-what-each-can-do-honest) · [8 Self-growth loop](#8-the-self-growth-loop-independence-over-time) · [9 Roadmap](#9-roadmap-phases-owners-done-definitions) · [9A Roadmap status](#9a-roadmap-status-against-the-code-checked-2026-12-15) · [10 Where code goes](#10-where-code-and-files-go-so-nothing-is-duplicated) · [11 Safety](#11-safety-governance-and-legal) · [12 Risks](#12-risks-and-unknowns-stated-plainly) · [13 Owner decisions](#13-decisions-the-owner-should-make-short-list) · [15 Appendix A](#15-research-appendix-a-2026-11-23-second-pass-detection-serving-routing-realtime-repositories) · [16 Appendix B](#16-research-appendix-b-2026-11-23-model-catalogue-from-the-hugging-face-api) · [17 Appendix C](#17-research-appendix-c-2026-11-23-cloud-lane-facts) · [17A Appendix D](#17a-research-appendix-d-2026-11-23-never-hang-detect-everything-deliver-drivers-and-libraries) · [17B Appendix E](#17b-research-appendix-e-2026-12-12-awareness-intent-self-fix-and-the-agent-field) · [17C Appendix F](#17c-research-appendix-f-2026-12-25-the-sections-of-friday-and-what-her-capabilities-do) · [18 Sources](#18-sources-used-in-this-round-access-date-2026-11-23)
 
 There is no section 14: the numbering skips it and is kept as written so that every reference to a later section still holds.
 
@@ -234,7 +234,7 @@ Today: Chroma or FAISS with `bge-m3`, long transcripts kept locally, learned car
 
 - **MCP:** spec 2026-07-28 made the protocol stateless (no session handshake; each request carries version and capabilities), moved Tasks to an extension, deprecated Roots, Sampling and Logging (kept at least 12 months), full JSON Schema 2020-12 for tool inputs ([changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog.md), [AAIF](https://aaif.io/blog/mcp-2026-changes-the-rules), VERIFIED via search). Plan: migrate `electron/mcp-protocol.cjs` carefully (server off by default, loopback and stdio only stay), keep a compatibility shim for the older version while it exists.
 - **A2A (Agent2Agent):** not researched this round: UNVERIFIED. OpenJarvis (Stanford) supports MCP and A2A and exposes an OpenAI-compatible API ([OpenJarvis](https://openjarvis.stanford.edu/)).
-- **Skills and AGENTS.md:** FRIDAY already has 243 skills and AGENTS.md; keep skills as data folders with manifests, verified and sandboxed.
+- **Skills and AGENTS.md:** FRIDAY has her skills (counts in [FRIDAY_STATE.md](../FRIDAY_STATE.md)) and AGENTS.md; keep skills as data folders with manifests, verified and sandboxed.
 
 ### 4.13 Runtimes
 
@@ -405,7 +405,7 @@ Projects reviewed (OpenJarvis, Personal Jarvis, OpenClaw, vierisid/jarvis, Agent
 | MCP server and client; A2A                       | partial | Migrate to MCP 2026-07-28; A2A undecided (R10)                |
 | Computer use (PC): UIA first, vision fallback    | partial | UIA exists; add grounding model lane on GPU                   |
 | Browser and website control                      | partial | Playwright MCP style accessibility snapshots; injection tests |
-| Multi-agent delegation                           | have    | 122 agents; add budget and verification per delegate          |
+| Multi-agent delegation                           | have    | an agent has a budget, an allow-list and its own checks       |
 | Scheduled and background tasks with desk         | have    | Task desk, INTERRUPTED, retry                                 |
 | Multimodal in/out (image, audio, video)          | gap     | Capability Registry (R1, R3, R5)                              |
 | Skill marketplace with verification              | partial | Never run unverified third-party skills                       |
@@ -862,6 +862,64 @@ Recorded once, the day the awareness, intent, fleet, self-fix, MCP and proactivi
 | Qwen3-4B-Instruct-2507, Gemma 4 E4B as defaults, Foundry Local install, Jan, KoboldCpp and GPT4All digest installs                                                                                     | Deferred                    | Need a measured tool-call run on the owner's GPU and Install Manager digests; only catalog awareness exists         |
 | OpenTelemetry GenAI span names                                                                                                                                                                         | Deferred                    | The specification is still in development; no exporter                                                              |
 | Cloud pricing pages (Anthropic, OpenAI, Mistral, Together, Fireworks, NVIDIA, Cloudflare), Hugging Face leaderboards, vLLM, Jan, KoboldCpp and MLC runner docs, a deeper open-Jarvis and Ultron survey | Not researched in depth     | Snippet-only or not reached; unverified                                                                             |
+
+## 17C. Research appendix F (2026-12-25): the sections of FRIDAY and what her capabilities do
+
+Pages were read on 2026-12-25 unless a row gives another date. "Search text" means the page itself was not opened. Nothing here is evidence about FRIDAY; what was built is in [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md). No code or text was copied and no dependency was added.
+
+**Sections of the app**
+
+| Subject | Decision | One reason |
+| --- | --- | --- |
+| One page for all that starts by itself ([Home Assistant modes](https://www.home-assistant.io/docs/automation/modes/), [OpenClaw jobs](https://docs.openclaw.ai/automation/cron-jobs/managing-jobs.md), [Raycast](https://manual.raycast.com/ai/automations.md)) | ADOPT | Starts were spread over seven places and no page could show or stop them all |
+| A second scheduler behind that page | REJECT | A view over the owners of the times cannot disagree with them |
+| Services and MCP servers on one page, with a switch per service for runs without him ([Langflow connections](https://docs.langflow.org/connections)) | ADOPT | Both are links to something outside; the switch limits what an unattended run reaches |
+| Prompts ([Open WebUI](https://docs.openwebui.com/features/prompts.md), [LibreChat](https://www.librechat.ai/docs/features/prompts)) | ADAPT, a tab in Skills | The store existed in the Snippets toolkit; only a visible list was missing |
+| Text expansion while typing | REJECT | It needs a key hook that also sees passwords |
+| Named sets of his own files ([Mistral Libraries](https://docs.mistral.ai/vibe/work/web/libraries.md), [Make Knowledge](https://help.make.com/get-started-with-make-knowledge.md)) | ADAPT, "Collections" in Library | The files are in Library already, and Brain has a tab Knowledge for what she learned |
+| One list of what waits for a yes ([OpenClaw approvals](https://docs.openclaw.ai/tools/exec-approvals.md)) and one timeline ([AutoGPT library](https://docs.agpt.co/platform/using-the-platform/agent-library)) | ADOPT, tabs in Tasks | Waiting items stood on several pages |
+| Packs (the idea of blueprints in Home Assistant) | ADAPT, a tab in Plugins | One switch for a set; it never skips a question |
+| Work setups ([PowerToys Workspaces](https://learn.microsoft.com/en-us/windows/powertoys/workspaces)) | ADAPT, in Automations | The toolkit existed; the list was missing |
+| Own rows for hooks, marketplace, voices, macros, variables, secrets, health or finance | REJECT | Each has a home already, or is one item and not a kind |
+
+**Skills and plugins**
+
+| Subject | Decision | One reason |
+| --- | --- | --- |
+| [Agent Skills format](https://agentskills.io/specification) | ADAPT | Name, text, licence and references are read; `allowed-tools` never gives a permission, and scripts run in the sandbox only |
+| Settings by schema and optional permissions ([VS Code](https://code.visualstudio.com/api/references/contribution-points), [Chrome](https://developer.chrome.com/docs/extensions/reference/api/permissions)) | ADOPT | One question at the switch, taken back at any time |
+| Extensions with the full rights of the app ([Obsidian](https://obsidian.md/help/plugin-security)) | REJECT | FRIDAY's plugins run in a closed process and ask |
+| An open marketplace ([Unit 42](https://unit42.paloaltonetworks.com/openclaw-ai-supply-chain-risk/), [Snyk](https://www.snyk.io/articles/clawdhub-malicious-campaign-ai-agent-skills/)) | REJECT | Bad skills were found on an open hub, with the harm outside the skill text |
+| Focus, light and paste helpers ([Raycast Focus](https://manual.raycast.com/focus), [PowerToys](https://learn.microsoft.com/en-us/windows/powertoys/)) | ADAPT | Own code on the toolkits; no program is ended |
+| Time per program ([ActivityWatch](https://docs.activitywatch.net/en/latest/watchers.html)) | ADAPT | Names and minutes only, never a window title |
+| Screen or sound recording in the background | REJECT | Covert surveillance by design |
+| FSRS 6 for study cards ([ts-fsrs](https://github.com/open-spaced-repetition/ts-fsrs), MIT, read 2026-12-26) | ADAPT | The arithmetic is written in FRIDAY's code, so there is no new package |
+
+**Agents, workflows and modules**
+
+| Subject | Decision | One reason |
+| --- | --- | --- |
+| Plan shown before acting ([Magentic-UI](https://arxiv.org/abs/2507.22358)), least privilege ([OWASP agentic top 10](https://genai.owasp.org/agentic-applications-2026/asi01-agent-goal-hijack/)) | ADOPT | A yes for an exact list is the only yes that means something |
+| Checks by facts and by a second reader ([MAST](https://arxiv.org/abs/2503.13657), [tau-bench](https://arxiv.org/abs/2406.12045)) | ADAPT | Agents call a job done too early; the reader may lower a verdict, never raise it |
+| Many agents on one goal | REJECT | One owner agent with bounded steps is easier to stop and to check |
+| Error steps, retries, modes and run history ([n8n](https://docs.n8n.io/build/flow-logic/handle-errors-gracefully), [Power Automate](https://learn.microsoft.com/en-us/power-automate/guidance/coding-guidelines/error-handling)) | ADOPT | Only safe steps are tried again |
+| A public webhook as a trigger | REJECT | It opens the PC to the internet; the n8n page covers it |
+| A module as a small app with form, report and data ([Obsidian core plugins](https://obsidian.md/help/plugins), [PowerToys](https://learn.microsoft.com/en-us/windows/powertoys/general)) | ADAPT | Views are declared and drawn by FRIDAY's own components |
+| List beside details, two levels at most ([Windows list and details](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/list-details), [progressive disclosure](https://www.nngroup.com/articles/progressive-disclosure/)) | ADOPT | One pattern for every page, on the present look |
+
+**Tasks and channels (read 2026-12-26)**
+
+| Subject | Decision | One reason |
+| --- | --- | --- |
+| A repeating to-do moves to its next future date ([Todoist](https://www.todoist.com/help/articles/introduction-to-recurring-dates-YUYVJJAV)) | ADOPT | A missed week leaves one entry, not seven |
+| A planned day apart from the due time ([Things](https://culturedcode.com/things/support/articles/4001304/)) | ADAPT | "Do it on Tuesday" is not "due on Friday" |
+| My Day and moving all overdue at once ([Microsoft To Do](https://support.microsoft.com/en-us/ToDo/my-day-and-suggestions), [Todoist](https://todoist.com/help/articles/360000031019); search text) | ADOPT | Small, and asked for every morning |
+| Telegram long poll, Slack Socket Mode, Discord gateway ([Telegram](https://core.telegram.org/bots/api), [Slack](https://docs.slack.dev/apis/events-api/using-socket-mode), [Discord](https://docs.discord.com/developers/events/gateway)) | ADOPT | Outgoing connections only, no open port and no new package |
+| WhatsApp as a channel ([webhooks](https://developers.facebook.com/docs/whatsapp/cloud-api/guides/set-up-webhooks)) | REJECT | Messages arrive only at a public web address |
+
+**Indian rules.** Sources: [Income-tax Act 2025](https://www.businesstoday.in/personal-finance/tax/story/union-budget-2026-new-income-tax-act-to-come-into-force-from-april-1-says-fm-sitharaman-513967-2026-02-01), [advance tax](https://taxguru.in/income-tax/advance-tax-income-tax-act-2025-liability-due-dates-interest.html), [TDS statements](https://taxguru.in/income-tax/q1-tax-year-2026-27-tds-tcs-return-filing-forms-due-dates.html), [GST due dates](https://www.caclubindia.com/articles/gstr-due-dates-for-fy-2026-27-with-annual-return-gstr9-and-gst-audit-gstr9c-56945.asp), [RBI on .bank.in](https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12837). ADAPT: dated tables with a source, never numbers in code, because the government moves dates. The income tax portal refused the fetch, so these rest mostly on trade guides.
+
+**Limits.** Many facts come from documentation, not from the products in use; menus behind a login were not seen. No study was found that measures which of these sections people use.
 
 ## 18. Sources used in this round (access date 2026-11-23)
 

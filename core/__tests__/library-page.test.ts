@@ -138,6 +138,18 @@ it("lists the files, filters by the tiles, and does what each button says", asyn
   expect(String(send.mock.calls[0]![1]!.extra)).toContain("The notice period");
 });
 
+it("counts every collection the list shows, in the tile and in the tab", async () => {
+  await open("/library?section=collections");
+  await until(() => expect(names()).toMatch(/\d+ shown of \d+/));
+  const listed = collections.getSnapshot().items.length;
+  expect(listed).toBeGreaterThan(0);
+  const tile = Array.from(document.querySelectorAll("button")).find((b) =>
+    b.getAttribute("aria-label")?.startsWith("Collections:"),
+  );
+  expect(tile?.getAttribute("aria-label")).toMatch(new RegExp(`^Collections: ${listed},`));
+  expect(names()).toContain(`${listed} shown of ${listed}`);
+});
+
 it("deletes only after a yes, names the collection that uses the file, and says when a file is held", async () => {
   const { item } = desk.library.ingest({ name: "lease.txt", text: "Two months." });
   await desk.store.change("create", { name: "Contracts", sources: [item.id] });

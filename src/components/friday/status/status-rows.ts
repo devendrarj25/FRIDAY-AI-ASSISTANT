@@ -27,6 +27,8 @@ export type StatusFacts = {
   connected: boolean;
   running: number;
   failed: number;
+  /** Checks of this PC that failed (Setup & Doctor). */
+  faults: number;
   memories: number;
   installedModels: number;
   modelsAt: number | null;
@@ -47,6 +49,11 @@ export function statusRows(facts: StatusFacts): StatusRow[] {
   const { caps, connected, failed, startup } = facts;
   const brain = brainCoreStatus(connected, facts.running);
   const at = checkedText(facts.kernelAt);
+  const { faults } = facts;
+  const wrong = [
+    ...(faults ? [`${faults} failed check${faults === 1 ? "" : "s"}`] : []),
+    ...(failed ? [`${failed} failed task${failed === 1 ? "" : "s"}`] : []),
+  ];
   const scanned = checkedText(caps.scannedAt);
   const tree = (name: string, key: string): StatusRow => ({
     name,
@@ -95,14 +102,10 @@ export function statusRows(facts: StatusFacts): StatusRow[] {
     },
     {
       name: "System Health",
-      status: !connected ? "Offline" : failed ? "Degraded" : "Ready",
-      details: !connected
-        ? "kernel not connected"
-        : failed
-          ? `${failed} failed task${failed === 1 ? "" : "s"}`
-          : "no issues detected",
+      status: !connected ? "Offline" : wrong.length ? "Degraded" : "Ready",
+      details: !connected ? "kernel not connected" : wrong.join(" · ") || "no issues detected",
       checked: at,
-      route: failed ? "/tasks?section=activity" : "/self-management",
+      route: faults ? "/doctor" : failed ? "/tasks?section=activity" : "/self-management",
     },
     ...(startup
       ? [

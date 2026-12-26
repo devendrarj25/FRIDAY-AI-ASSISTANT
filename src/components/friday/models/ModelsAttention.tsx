@@ -26,7 +26,8 @@ function useAttentionFacts(registryAt: number) {
         if (!live || !row) return;
         setStopped(
           row.runners
-            .filter((runner) => runner.state === "runner-stopped")
+            // Only what FRIDAY can really start: an engine she cannot find also answers "stopped".
+            .filter((runner) => runner.state === "runner-stopped" && runner.canStart)
             .map((runner) => ({ id: runner.id, name: runner.name })),
         );
       })

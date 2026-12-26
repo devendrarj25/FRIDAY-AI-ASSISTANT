@@ -236,6 +236,7 @@ export function MemoryNotes({
           variant="outline"
           className="h-7 px-2 text-note"
           disabled={!notes.length}
+          title={notes.length ? undefined : "It has no notes yet"}
           onClick={forget}
         >
           <Trash2 className="size-3" />
@@ -384,7 +385,12 @@ export function AgentSettingsTab({ row, page }: Part) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" size="sm" disabled={!dirty || !when.ok}>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={!dirty || !when.ok}
+            title={dirty ? undefined : "Nothing was changed yet"}
+          >
             <Save className="size-3.5" />
             Save
           </Button>
@@ -393,6 +399,11 @@ export function AgentSettingsTab({ row, page }: Part) {
             size="sm"
             variant="outline"
             disabled={!stored.folder && !stored.schedule}
+            title={
+              stored.folder || stored.schedule
+                ? "Takes back the folder and the time you set"
+                : "It works as it came: nothing to take back"
+            }
             onClick={() => save({ folder: "", schedule: "" }, "back to its own settings.")}
           >
             Back to its own

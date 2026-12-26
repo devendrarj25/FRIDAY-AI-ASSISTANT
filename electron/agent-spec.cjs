@@ -78,8 +78,8 @@ function readPlan(raw, errors) {
         args: isPlain(row.args) ? row.args : {},
         after,
         ...(isPlain(row.if) ? { if: row.if } : {}),
-        when: texts(row.when, 60, 24),
-        unless: texts(row.unless, 60, 24),
+        when: texts(row.when, 60, 60),
+        unless: texts(row.unless, 60, 60),
         ...(row.optional === true ? { optional: true } : {}),
       });
       seen.add(id);

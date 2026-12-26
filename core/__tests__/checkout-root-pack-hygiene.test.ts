@@ -13,6 +13,7 @@ const read = (p: string) => readFileSync(path.join(root, p), "utf8");
 const STATE_FILES = [
   "build-root",
   "capabilities",
+  "capability-packs",
   "connectors",
   "dev-changesets",
   "first-run",
@@ -23,9 +24,11 @@ const STATE_FILES = [
   "friday-storage",
   "github",
   "install-extensions.user",
+  "mcp-servers",
   "provider-access",
   "provider-endpoints",
   "provider-keys",
+  "voice-ear-usage",
 ].map((n) => `${n}.json`);
 
 describe("owner state in a checkout used as the FRIDAY folder", () => {
@@ -61,6 +64,9 @@ describe("owner state in a checkout used as the FRIDAY folder", () => {
     const code = [
       "credentials",
       "capabilities",
+      "capability-packs",
+      "mcp-servers",
+      "main",
       "connectors",
       "dev-workflow",
       "friday-paths",
@@ -73,6 +79,9 @@ describe("owner state in a checkout used as the FRIDAY folder", () => {
       "friday-settings.json",
       "friday-preferences.json",
       "capabilities.json",
+      "capability-packs.json",
+      "mcp-servers.json",
+      "voice-ear-usage.json",
       "connectors.json",
     ]) {
       expect(code, file).toContain(file.replace(".json", ""));

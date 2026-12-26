@@ -45,6 +45,7 @@ export function LogSection() {
           size="sm"
           variant="outline"
           disabled={!shown.length}
+          title={shown.length ? undefined : "There is no line to copy"}
           onClick={async () =>
             (await copyText(shown.map((row) => `${row.at} ${row.level} ${row.line}`).join("\n")))
               ? toast.success(`${shown.length} lines copied`)

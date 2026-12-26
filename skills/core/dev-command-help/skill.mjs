@@ -11,7 +11,7 @@ const PARTS = [
   {
     id: "explain-command",
     lead: /explain .*command|what does (?:this|the) command|command (?:kya|ka matlab)|command क्या/,
-    gate: /explain|what does|what is this|meaning of|flags?|options|`|\bmeans?\b/,
+    gate: /explain|what does|what is this|meaning of|flags?|options|`|\bmeans?\b|kya kar(?:ta|ti)|kya hota|matlab|क्या कर|मतलब|^\s*(?:sudo\s+)?(?:(?:tar|rm|del|rmdir|shutdown|chkdsk|sfc|dism|robocopy|taskkill|curl|chmod)\s+(?:.*\s)?[-/]\w|format\s+[a-z]:)/,
     run: (() => {
       // Command explainer: what a git, docker, npm, pip, winget, PowerShell, cmd or Linux command does, flag by flag, with danger warnings.
       const T = {
@@ -285,6 +285,71 @@ const PARTS = [
           },
           danger: [[/-\w*r\w*f|-\w*f\w*r/, "permanent delete with no recycle bin"]],
         },
+        tar: {
+          d: "Pack or unpack an archive",
+          sub: {},
+          flags: {
+            "-x": "unpack",
+            "-c": "pack",
+            "-t": "only list what is inside",
+            "-z": "gzip (.gz)",
+            "-j": "bzip2 (.bz2)",
+            "-v": "name every file",
+            "-f": "the archive file that follows",
+            "-C": "the folder to work in",
+            "-xzvf": "unpack a .tar.gz and name every file",
+            "-xvf": "unpack and name every file",
+            "-czvf": "pack into a .tar.gz and name every file",
+          },
+          danger: [[/^tar\s+-?\w*x/, "writes over files of the same name in the folder"]],
+        },
+        del: {
+          d: "Delete files (Windows)",
+          sub: {},
+          flags: {
+            "/F": "read-only files too",
+            "/S": "in all subfolders",
+            "/Q": "no question",
+            "/P": "ask before each file",
+          },
+          danger: [[/.*/, "deletes for good, not into the Recycle Bin"]],
+        },
+        rmdir: {
+          d: "Remove a folder (Windows)",
+          sub: {},
+          flags: { "/S": "with everything in it", "/Q": "no question" },
+          danger: [[/\/s/i, "deletes the whole folder for good, not into the Recycle Bin"]],
+        },
+        format: {
+          d: "Set up a drive anew",
+          sub: {},
+          flags: { "/Q": "quick", "/FS:": "file system", "/Y": "no question" },
+          danger: [[/.*/, "wipes everything on that drive"]],
+        },
+        shutdown: {
+          d: "Turn off or restart Windows",
+          sub: {},
+          flags: {
+            "/s": "turn off",
+            "/r": "restart",
+            "/t": "seconds to wait (the number that follows)",
+            "/a": "cancel a shutdown that is waiting",
+            "/f": "close programs without asking",
+            "/l": "sign out",
+          },
+          danger: [[/\/f/i, "closes programs without saving"]],
+        },
+        chkdsk: {
+          d: "Check a drive for faults",
+          sub: {},
+          flags: { "/f": "repair the file system", "/r": "look for bad sectors too; takes hours" },
+          danger: [
+            [
+              /\/[fr]/i,
+              "needs the drive for itself: the system drive is checked at the next start",
+            ],
+          ],
+        },
         curl: {
           d: "Transfer data from or to a URL",
           sub: {},
@@ -430,6 +495,16 @@ const PARTS = [
     run: (() => {
       // Git recipes: the exact commands for common situations ("undo my last commit", "I committed to the wrong branch").
       const R = [
+        [
+          "commit push upload send my work how to push",
+          'git add -A\ngit commit -m "what changed"\ngit push',
+          "Takes up every change, records it and sends it to the remote. A new branch needs: git push -u origin <branch>.",
+        ],
+        [
+          "pull get latest update from remote",
+          "git pull --ff-only",
+          "Brings your branch up to date, and stops when the two have parted.",
+        ],
         [
           "undo last commit keep changes staged uncommit",
           "git reset --soft HEAD~1",
@@ -810,7 +885,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Explain commands, git recipes, Windows shortcuts and Run commands: that is what this skill does. Say it like: how do i undo my last git commit.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -857,9 +942,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

@@ -81,6 +81,41 @@ function heard(text) {
 
 const PARTS = [
   {
+    id: "cal-clock-span",
+    only: true,
+    // "10:30 se 18:45 kitne ghante", "how long is 9:15 am to 6 pm": two times of a day, no date and no zone.
+    lead: /(?=.*(?:how (?:long|many (?:hours|minutes))|hours? (?:between|from)|kitne ghante|kitna time|kitna samay|कितने घंटे|कितना समय)).*\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|बजे)?\s*(?:se|to|till|until|and|-|से)\s*\d{1,2}(?::\d{2}|\s*(?:am|pm|baje|बजे))(?!.*\b(?:ist|utc|gmt|pst|est)\b)/,
+    run(input) {
+      const text = String(input?.prompt ?? "").toLowerCase();
+      const found =
+        /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:baje|बजे)?\s*(?:se|to|till|until|and|-|से)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/.exec(
+          text,
+        );
+      const clock = (hour, minute, half) => {
+        let h = Number(hour);
+        if (half === "pm" && h < 12) h += 12;
+        if (half === "am" && h === 12) h = 0;
+        return h < 24 && Number(minute ?? 0) < 60 ? h * 60 + Number(minute ?? 0) : NaN;
+      };
+      const from = found ? clock(found[1], found[2], found[3]) : NaN;
+      const to = found ? clock(found[4], found[5], found[6]) : NaN;
+      if (!Number.isFinite(from) || !Number.isFinite(to))
+        return {
+          ok: false,
+          needsInput: ["time"],
+          error: "Give the two times, like 10:30 to 18:45.",
+        };
+      const minutes = (to - from + 1440) % 1440 || 1440;
+      const show = (at) => `${two(Math.floor(at / 60))}:${two(at % 60)}`;
+      return {
+        ok: true,
+        minutes,
+        hours: Math.round((minutes / 60) * 100) / 100,
+        answer: `${show(from)} to ${show(to)}${to <= from ? " the next day" : ""} is ${Math.floor(minutes / 60)} h ${minutes % 60} min (${minutes} minutes).`,
+      };
+    },
+  },
+  {
     id: "ops-date-calc",
     gate: null,
     run: (() => {
@@ -160,6 +195,23 @@ const PARTS = [
         const wantsAge = /\b(age|born|birth|janam)\b/.test(lower) || Boolean(input?.birthdate);
         const wantsUntil = /\b(until|till|countdown|days left|kitne din)\b/.test(lower);
 
+        const typed = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}/.exec(text);
+        if (!start && typed)
+          return {
+            ok: false,
+            error: `There is no such day as ${typed[0]}. Check the day and the month.`,
+          };
+        const leap = /\bleap year\b|लीप/.test(lower) && /\b(\d{4})\b/.exec(lower);
+        if (!start && leap) {
+          const year = Number(leap[1]);
+          const is = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+          return {
+            ok: true,
+            year,
+            leap: is,
+            answer: `${year} is ${is ? "a leap year: February has 29 days" : "not a leap year: February has 28 days"}.`,
+          };
+        }
         if (!start)
           return {
             ok: false,
@@ -214,9 +266,15 @@ const PARTS = [
             direction: from <= to ? "forward" : "backward",
           };
         }
+        // ISO 8601: the week of a day is the week of its Thursday.
+        const thursday = new Date(start.getTime() + (3 - ((start.getUTCDay() + 6) % 7)) * DAY);
+        const week =
+          1 +
+          Math.floor((thursday - new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1))) / (7 * DAY));
         return {
           ok: true,
-          answer: `${iso(start)} is a ${NAMES[start.getUTCDay()]}, day ${Math.round((start - new Date(Date.UTC(start.getUTCFullYear(), 0, 0))) / DAY)} of the year.`,
+          week,
+          answer: `${iso(start)} is a ${NAMES[start.getUTCDay()]}, day ${Math.round((start - new Date(Date.UTC(start.getUTCFullYear(), 0, 0))) / DAY)} of the year, in week ${week}${thursday.getUTCFullYear() === start.getUTCFullYear() ? "" : ` of ${thursday.getUTCFullYear()}`}.`,
           date: iso(start),
           weekday: NAMES[start.getUTCDay()],
         };
@@ -901,7 +959,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Days between dates, working days, age, timestamps and time zones: that is what this skill does. Say it like: working days between 2026-12-01 and 2026-12-31.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -948,9 +1016,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

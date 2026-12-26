@@ -234,7 +234,13 @@ export function ProjectSources({ row, projects }: { row: ProjectWorkspace; proje
             placeholder="Label"
             className="h-8 max-w-[140px] text-meta"
           />
-          <Button size="sm" variant="outline" type="submit" disabled={!place.trim()}>
+          <Button
+            size="sm"
+            variant="outline"
+            type="submit"
+            disabled={!place.trim()}
+            title={place.trim() ? undefined : "Write a path or an address first"}
+          >
             Add source
           </Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => addFolder()}>

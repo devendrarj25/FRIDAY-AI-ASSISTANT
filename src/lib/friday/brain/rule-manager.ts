@@ -65,7 +65,9 @@ export function findRule(
   order = orderedRules(),
 ): { rule: IdentityRule } | { candidates: IdentityRule[] } {
   if ("number" in target) {
-    const rule = order[target.number - 1];
+    const rule = (target.own ? order.filter((row) => row.source !== "seed") : order)[
+      target.number - 1
+    ];
     return rule ? { rule } : { candidates: [] };
   }
   const want = target.words.toLowerCase();
@@ -145,7 +147,9 @@ function missing(target: RuleTarget, candidates: IdentityRule[]): SectionResult 
 
 /** A change to one rule, with the way back. */
 function changed(before: IdentityRule, kind: Reply["kind"], text: string): SectionResult {
+  const number = orderedRules().findIndex((row) => row.id === before.id) + 1;
   return say({
+    ...(number ? { named: [{ one: "rule", name: `rule ${number}`, say: `rule ${number}` }] } : {}),
     kind,
     ok: true,
     text,
@@ -198,6 +202,10 @@ function list(command: Extract<RuleCommand, { kind: "list" }>): SectionResult {
   return say({
     kind: "list",
     ok: true,
+    named: shown.map((rule) => {
+      const number = `rule ${order.indexOf(rule) + 1}`;
+      return { one: "rule", name: number, say: number };
+    }),
     text: `${head}\n${shown.map((rule) => lineOf(rule, order)).join("\n")}${rest ? `\nand ${rest} more on the page.` : ""}`,
     spoken: `${head} ${shown
       .slice(0, 3)
@@ -325,6 +333,7 @@ function carryOut(command: RuleCommand): SectionResult {
       text: `Rule ${number} is on: “${oneLine(rule.text, 200)}”. It holds ${where ? `for ${where}` : "everywhere, always"}, in chat and in Auto mode.${note(rule)}`,
       spoken: `Done. The rule is on${where ? ` for ${where}` : ""}.`,
       chips: UNDO_CHIP,
+      named: [{ one: "rule", name: `rule ${number}`, say: `rule ${number}` }],
       undo: async () => {
         identity.removeRule(rule.id);
         return { ok: true, text: `Taken back: the rule “${oneLine(rule.text, 80)}” is gone.` };

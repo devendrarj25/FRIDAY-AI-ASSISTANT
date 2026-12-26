@@ -75,13 +75,24 @@ const PARTS = [
         yd3: ["volume", 764.554857984, ["yd3", "yd³", "cubicyard"]],
         sqm: ["area", 1, ["sqm", "squaremeter", "squaremetre", "m2", "m²"]],
         sqft: ["area", 0.09290304, ["sqft", "squarefeet", "squarefoot", "ft2", "ft²"]],
-        sqyd: ["area", 0.83612736, ["sqyd", "squareyard"]],
+        sqyd: ["area", 0.83612736, ["sqyd", "squareyard", "gaj", "squaregaj", "sqgaj"]],
         sqkm: ["area", 1000000, ["sqkm", "squarekilometer", "squarekilometre", "km2", "km²"]],
         acre: ["area", 4046.8564224, ["acre"]],
         hectare: ["area", 10000, ["hectare", "ha"]],
         ms: ["speed", 1, ["m/s", "mps", "meterpersecond"]],
         kmh: ["speed", 1 / 3.6, ["km/h", "kmh", "kmph", "kph", "kilometerperhour"]],
         mph: ["speed", 0.44704, ["mph", "mileperhour"]],
+        bar: ["pressure", 100000, ["bar"]],
+        psi: ["pressure", 6894.757293168, ["psi"]],
+        kpa: ["pressure", 1000, ["kpa", "kn/m2", "kn/m²"]],
+        mpa: ["pressure", 1000000, ["mpa", "n/mm2", "n/mm²"]],
+        "kg/cm2": ["pressure", 98066.5, ["kg/cm2", "kgf/cm2", "kg/cm²", "ksc"]],
+        tola: ["mass", 0.0116638038, ["tola", "bhori"]],
+        thousand: ["count", 1e3, ["thousand", "hazar", "hazaar"]],
+        lakh: ["count", 1e5, ["lakh", "lac"]],
+        million: ["count", 1e6, ["million"]],
+        crore: ["count", 1e7, ["crore"]],
+        billion: ["count", 1e9, ["billion", "arab"]],
         knot: ["speed", 1852 / 3600, ["knot", "kt"]],
         c: ["temp", 0, ["c", "°c", "celsius", "centigrade"]],
         f: ["temp", 0, ["f", "°f", "fahrenheit"]],
@@ -103,9 +114,45 @@ const PARTS = [
       const toCelsius = (v, u) => (u === "c" ? v : u === "f" ? ((v - 32) * 5) / 9 : v - 273.15);
       const fromCelsius = (v, u) => (u === "c" ? v : u === "f" ? (v * 9) / 5 + 32 : v + 273.15);
       const fmt = (n) => Number(n.toPrecision(8));
+      const SIGN = {
+        ms: "m/s",
+        kmh: "km/h",
+        c: "°C",
+        f: "°F",
+        k: "K",
+        sqm: "sq m",
+        sqft: "sq ft",
+        sqyd: "sq yd (gaj)",
+        sqkm: "sq km",
+        m3: "m³",
+        ft3: "ft³",
+        yd3: "yd³",
+      };
+      const sign = (unit) => SIGN[unit] ?? unit;
+      const FEET_AND_INCHES =
+        /(\d+(?:\.\d+)?)\s*(?:feet|foot|ft|')\s*(?:and\s+)?(\d+(?:\.\d+)?)\s*(?:inch(?:es)?|in\b|")/;
 
       async function run(input = {}) {
-        const text = String(input?.prompt ?? input?.text ?? "").toLowerCase();
+        const text = String(input?.prompt ?? input?.text ?? "")
+          .toLowerCase()
+          .replace(/(\d),(?=\d)/g, "$1")
+          // "5 feet 8 inch" is one length.
+          .replace(
+            FEET_AND_INCHES,
+            (_all, feet, inches) => `${fmt(Number(feet) * 12 + Number(inches))} inch`,
+          );
+        if (/\bbigha\b|\bbeegha\b|बीघा/.test(text) && !/\bbigha\b/.test(String(input.from ?? "")))
+          return {
+            ok: false,
+            error:
+              "A bigha is not the same everywhere, so it is not guessed. Rajasthan pucca about 27,225 sq ft, Uttar Pradesh pucca 27,000, Bihar 27,220, Gujarat 17,424, West Bengal 14,400, Assam 14,400. Ask again in square feet by the bigha on your papers.",
+          };
+        if (/\b(?:usd|inr|eur|gbp|aed|dollars?|rupees?|euros?|dirhams?)\b/.test(text))
+          return {
+            ok: false,
+            error:
+              "Money rates change every day and this skill works offline. Ask for the live exchange rate instead.",
+          };
         const m =
           /(-?\d+(?:\.\d+)?)\s*([a-z°²³/]+[23]?(?:\s[a-z°²³/]+){0,2}?)\s+(?:to|in|into|se|mein|me)\s+([a-z°²³/]+[23]?(?:\s[a-z°²³/]+){0,2})/.exec(
             text,
@@ -129,7 +176,7 @@ const PARTS = [
           to,
           value,
           result: out,
-          answer: `${value} ${from} = ${out} ${to}.`,
+          answer: `${value} ${sign(from)} = ${out} ${sign(to)}.`,
         };
       }
 
@@ -201,7 +248,7 @@ const PARTS = [
   },
   {
     id: "ops-download-time",
-    lead: /download .*(?:time|how long|kitn[aei]|कितन)|(?:time|how long).* download/,
+    lead: /download .*(?:time|how long|kitn[aei]|कितन)|(?:time|how long).* download|\d\s*[kmgt]i?b\b.*\d\s*(?:[kmg]bps|[kmg]b\/s)/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: ops-download-time
@@ -444,6 +491,16 @@ const SPOKEN = [
   [/\bhow many ([a-z]+)(?: are there)? in (?:a |an )?(\d[\d.,]*)\s*([a-z]+)/gi, "$2 $3 to $1"],
   [/(\d[\d.]*\s*[a-z]+)\s+को\s+([a-z]+)\s*में.*/gi, "$1 to $2"],
   [/डाउनलोड/gi, "download"],
+  [/(?:वर्ग|स्क्वायर)\s*(?:फुट|फ़ुट|फीट|फ़ीट|feet)/g, "square feet"],
+  [/(?:वर्ग|स्क्वायर)\s*मीटर/g, "square metre"],
+  [/किलोमीटर|किमी/g, "km"],
+  [/सेंटीमीटर|सेमी/g, "cm"],
+  [/मीटर/g, "metre"],
+  [/लीटर/g, "litre"],
+  [/ग्राम/g, "gram"],
+  [/गज़|गज/g, "gaj"],
+  [/तोला/g, "tola"],
+  [/^\s*(?:ek|एक|one)\s+(?=[a-z])/i, "1 "],
 ];
 /** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
 function inOneTongue(text) {
@@ -460,7 +517,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Convert units, data sizes, download time and number bases: that is what this skill does. Say it like: 5 km to miles.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -507,9 +574,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

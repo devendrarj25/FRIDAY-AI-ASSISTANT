@@ -142,6 +142,7 @@ export function SetupsPanel({
               size="sm"
               variant="ghost"
               disabled={!setups?.length}
+              title={setups?.length ? undefined : "No setup is saved yet"}
               onClick={() => carry("export")}
             >
               <FileDown className="size-3.5" />

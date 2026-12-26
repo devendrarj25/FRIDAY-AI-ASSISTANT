@@ -188,8 +188,29 @@ describe("the limits of the broker", () => {
       ".git/config.txt",
       "notes/run.cmd",
       "memory/reminders.json",
+      // Windows drops a dot or a space at the end of a name: these are the closed folders under another spelling.
+      "config./x.json",
+      "Config /x.json",
+      "notes/.vscode/tasks.json",
     ])
       expect((await write(rel)).ok, rel).toBe(false);
+  });
+
+  it("does not follow a link of the owner's folder into a closed one", async (test) => {
+    const { made, plugin, root } = broker();
+    fs.mkdirSync(path.join(root, "config"));
+    try {
+      fs.symlinkSync(path.join(root, "config"), path.join(root, "notes"), "junction");
+    } catch {
+      return test.skip("this PC makes no links");
+    }
+    expect(await made.handle(plugin("w"), "files.write", ["notes/x.json", "{}"])).toMatchObject({
+      ok: false,
+      denied: true,
+    });
+    expect(fs.readdirSync(path.join(root, "config")).filter((name) => name === "x.json")).toEqual(
+      [],
+    );
   });
 
   it("bounds the store, keeps odd names out of it and answers an unknown request plainly", async () => {
@@ -439,6 +460,8 @@ describe("main wires plugins through the one gate", () => {
     expect(gate).toContain("keys.includes(alone.granted) &&");
     expect(gate).toContain('tier === "write" &&');
     expect(gate).toContain('stored !== "ask" &&');
+    // "Ask every time" means every time: the yes at the switch does not stand for a later run there.
+    expect(gate).toContain('ownerAutonomyState().dial !== "ask" &&');
     expect(gate).toContain("toolModelBridge.isPcControl(key)");
     // Stop everything and a deny are decided before it.
     expect(gate.indexOf('gated.decision === "deny"')).toBeLessThan(gate.indexOf("&& alone)"));

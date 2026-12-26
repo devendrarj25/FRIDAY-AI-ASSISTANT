@@ -18,7 +18,17 @@ import {
 import { check, sentences } from "./clauses.mjs";
 
 const input = given();
-const long = String(input.prompt ?? "").length > 400 ? input.prompt : "";
+const long =
+  String(input.prompt ?? "").length > 400 ||
+  // A few clauses are read too, not only a whole contract.
+  (String(input.prompt ?? "")
+    .split(/[.;\n]+/)
+    .filter((part) => part.trim().split(/\s+/).length > 3).length >= 3 &&
+    /client|contractor|freelancer|agreement|intellectual|terminat|indemnif|party/i.test(
+      String(input.prompt),
+    ))
+    ? input.prompt
+    : "";
 const paper = String(input.contract ?? long);
 if (paper) review();
 else latePayment();

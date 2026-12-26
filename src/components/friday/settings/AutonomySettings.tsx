@@ -8,7 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { HudPanel, SegmentedControl, StatusPill, ToggleRow } from "@/components/friday/ui";
-import { autonomy, type ApprovalLevel, type UpdatePolicy } from "@/lib/friday/self/autonomy";
+import {
+  AUTONOMY_RANGES,
+  autonomy,
+  type ApprovalLevel,
+  type UpdatePolicy,
+} from "@/lib/friday/self/autonomy";
 import { backgroundTasks } from "@/lib/friday/self/background-tasks";
 import { doctor } from "@/lib/friday/doctor-engine";
 import { useAutonomy, useGovernance } from "@/lib/friday/self/use-self";
@@ -50,7 +55,7 @@ export function AutonomySettings() {
       <HudPanel
         title="Autonomy"
         icon={Bot}
-        hint={`${gov.pending.length} action(s) waiting for approval`}
+        hint={`${gov.items.filter((item) => item.stage === "waiting-approval").length} action(s) waiting for approval`}
         actions={
           <div className="flex flex-wrap gap-2">
             <Button
@@ -71,7 +76,12 @@ export function AutonomySettings() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => navigate({ to: "/self-management" })}
+              onClick={() =>
+                navigate({
+                  to: "/self-management",
+                  search: { section: "autonomy", part: "approvals" } as never,
+                })
+              }
             >
               Approvals →
             </Button>
@@ -86,7 +96,7 @@ export function AutonomySettings() {
                   destructive: true,
                 });
                 if (!yes) return;
-                autonomy.reset();
+                autonomy.reset({ keepStop: true });
                 toast.success("Autonomy settings restored to defaults");
               }}
             >
@@ -112,15 +122,13 @@ export function AutonomySettings() {
         <NumberRow
           label="Max concurrent tasks"
           value={settings.maxConcurrentTasks}
-          min={1}
-          max={8}
+          {...AUTONOMY_RANGES.maxConcurrentTasks}
           onChange={(maxConcurrentTasks) => patch({ maxConcurrentTasks })}
         />
         <NumberRow
           label="Idle cycle"
           value={settings.idleCycleMinutes}
-          min={5}
-          max={120}
+          {...AUTONOMY_RANGES.idleCycleMinutes}
           step={5}
           suffix=" min"
           onChange={(idleCycleMinutes) => patch({ idleCycleMinutes })}
@@ -136,8 +144,7 @@ export function AutonomySettings() {
         <NumberRow
           label="Research depth per cycle"
           value={settings.researchDepth}
-          min={1}
-          max={10}
+          {...AUTONOMY_RANGES.researchDepth}
           onChange={(researchDepth) => patch({ researchDepth })}
         />
         <p className="label-xs mt-4 text-muted-foreground">Allowed sources</p>
@@ -171,7 +178,13 @@ export function AutonomySettings() {
             }}
             className="h-8 border-primary/25 bg-surface font-mono text-xs"
           />
-          <Button size="sm" variant="outline" disabled={!source.trim()} onClick={addSource}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!source.trim()}
+            title={!source.trim() ? "Type a site or source first" : undefined}
+            onClick={addSource}
+          >
             Add
           </Button>
         </div>
@@ -196,8 +209,7 @@ export function AutonomySettings() {
         <NumberRow
           label="Max parallel models"
           value={settings.maxParallelModels}
-          min={1}
-          max={6}
+          {...AUTONOMY_RANGES.maxParallelModels}
           onChange={(maxParallelModels) => patch({ maxParallelModels })}
         />
         <ToggleRow
@@ -213,8 +225,7 @@ export function AutonomySettings() {
         <NumberRow
           label="Memory retention"
           value={settings.memoryRetentionDays}
-          min={7}
-          max={365}
+          {...AUTONOMY_RANGES.memoryRetentionDays}
           step={1}
           suffix=" days"
           onChange={(memoryRetentionDays) => patch({ memoryRetentionDays })}

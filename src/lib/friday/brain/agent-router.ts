@@ -15,6 +15,7 @@
  */
 
 import { routable } from "./lexicon";
+import { saysNotTo } from "./capability-words";
 import { capabilityRegistry, type CapabilityResource } from "./capability-registry";
 import { considerCollaboration } from "./multi-model";
 import type { invokeSkill, listSkills } from "./skill-forge";
@@ -615,7 +616,7 @@ export async function routeAgents(
   prompt: string,
   options: { trigger?: AgentTrigger; waitMs?: number; signal?: AbortSignal } = {},
 ): Promise<AgentRun[]> {
-  if (autonomy.getSnapshot().halted) return [];
+  if (autonomy.getSnapshot().halted || saysNotTo(prompt)) return [];
   turnMark("agent", "list");
   let agents: AgentRecord[];
   try {

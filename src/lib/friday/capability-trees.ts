@@ -814,6 +814,11 @@ export function useCapabilities(tree?: CapabilityTree) {
     () => (index?.items ?? []).filter((item) => !tree || item.tree === tree),
     [index, tree],
   );
+  /** The name of an item of any tree, for what one item says about another ("asked by Battery and Heat Guard"). */
+  const nameOfAny = useCallback(
+    (id: string) => index?.items.find((item) => item.id === id)?.name ?? "",
+    [index],
+  );
 
   // The main process broadcasts `capabilities:changed` after every switch, and the subscription above re-reads
   // the list once; a toggle does not read the whole list a second time.
@@ -836,5 +841,6 @@ export function useCapabilities(tree?: CapabilityTree) {
     refresh,
     toggle,
     setMany,
+    nameOfAny,
   };
 }

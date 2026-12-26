@@ -291,7 +291,7 @@ function ProjectList({
                     value: status,
                     tabs: STATUS.map((item) => ({
                       key: item.key,
-                      label: `${item.label} ${rows.filter((row) => has(row, item.key)).length}`,
+                      label: `${item.label} (${rows.filter((row) => has(row, item.key)).length})`,
                     })),
                     onChange: (next: string) => onStatus(next as Status),
                   },
@@ -438,7 +438,12 @@ function NewProject({
           </option>
         ))}
       </select>
-      <Button size="sm" type="submit" disabled={!name.trim() || projects.busy !== null}>
+      <Button
+        size="sm"
+        type="submit"
+        disabled={!name.trim() || projects.busy !== null}
+        title={name.trim() ? undefined : "Write a name first"}
+      >
         {projects.busy === "create" ? (
           <Loader2 className="size-4 animate-spin" />
         ) : (

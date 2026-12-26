@@ -19,8 +19,11 @@ const ACTION = [
   /^\s*(?:[-*•]\s*)?(?:action|todo|to do|task|next step|follow[- ]?up)s?\s*[:\-–]\s*(.+)$/i,
   /^(.*\b(?:will|has to|needs? to|must|should|shall|to be)\b.+\b(?:send|share|call|make|check|finish|prepare|pay|book|fix|review|write|update|confirm|submit|deliver)\w*\b.*)$/i,
   /^((?:please |kindly )?(?:send|share|call|make|check|finish|prepare|pay|book|fix|review|write|update|confirm|submit|deliver)\b.{4,})$/i,
-  /^(.*\b(?:karna|bhejna|dena|banana|dekhna|lena|batana|karwana)\s+(?:hai|hoga|padega).*)$/i,
-  /^(.*(?:करना|भेजना|देना|बनाना|देखना|लेना|बताना)\s*(?:है|होगा|पड़ेगा).*)$/u,
+  /^(.*\b(?:karna|bhejna|dena|banana|dekhna|lena|batana|karwana|puchh?na|jaana|jana|likhna|lana|laana|mangwana|kharidna|milna|dikhana|nikalna|bulana)\s+(?:hai|hoga|padega).*)$/i,
+  /^(.*(?:करना|भेजना|देना|बनाना|देखना|लेना|बताना|पूछना|जाना|लिखना|लाना|मंगवाना|मँगवाना|खरीदना|मिलना|दिखाना|निकालना|बुलाना|करवाना)\s*(?:है|होगा|पड़ेगा).*)$/u,
+  // "Raj BOQ bhejega", "राज रेट बताएगा": who does it is said, so it is a task of his.
+  /^(\S+.*\b(?:bhej|kar|kare|bana|banay|de|la|laay|bata|batay|likh|nikal|mangwa|mangway)(?:eg[ai]|enge)\b.*)$/i,
+  /^(\S+.*(?:भेज|कर|बनाए|बता|बताए|लिख|लाए|निकाल|दे|मंगवाए)(?:ेगा|ेगी|ेंगे|गा|गी|ंगे)(?!\p{L}).*)$/u,
 ];
 const DUE =
   /\b(today|tonight|tomorrow|aaj|kal|parso|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|\d{1,2}\s?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)\b|(आज|कल|परसों)/iu;

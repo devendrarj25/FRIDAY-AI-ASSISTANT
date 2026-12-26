@@ -2,9 +2,9 @@
 
 _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Local & Cloud Models._
 
-🔌 **What this document is.** How FRIDAY speaks the Model Context Protocol: the desktop app is the MCP server that other tools (a desktop assistant, an editor, a command-line agent) can pair with, and the Connectors page is the MCP client that starts other servers as the work needs them. It is written for the owner who wants to connect a client safely and for contributors who change `electron/mcp-*.cjs`. This file is also served to a paired client as the resource `friday://docs/FRIDAY_MCP.md`.
+🔌 **What this document is.** How FRIDAY speaks the Model Context Protocol: the desktop app is the MCP server that other tools (a desktop assistant, an editor, a command-line agent) can pair with, and the Connectors & MCP page is the MCP client that starts other servers as the work needs them. It is written for the owner who wants to connect a client safely and for contributors who change `electron/mcp-*.cjs`. This file is also served to a paired client as the resource `friday://docs/FRIDAY_MCP.md`.
 
-FRIDAY speaks MCP twice, through one module: `electron/mcp-protocol.cjs`. The desktop process is the server. The Connectors page is the client. Both use the same framing, versions, and error codes. There is no second protocol stack.
+FRIDAY speaks MCP twice, through one module: `electron/mcp-protocol.cjs`. The desktop process is the server. The Connectors & MCP page is the client. Both use the same framing, versions, and error codes. There is no second protocol stack.
 
 The server is off until you turn it on. A fresh install does not listen. The transports are a stdio launcher (`electron/friday-mcp.cjs`) and Streamable HTTP on `127.0.0.1` only. A public tunnel is not created.
 
@@ -20,7 +20,7 @@ The server is off until you turn it on. A fresh install does not listen. The tra
 
 ## What you do
 
-1. Open Connectors and turn the MCP server on. The install secret is shown once.
+1. Open Connectors & MCP, the tab **FRIDAY as MCP server**, and turn the server on. The install secret is shown once.
 2. Choose a client, copy the snippet, or use Write it for me where that client has a documented file.
 3. Start the client. It receives a short pairing code. Approve that code and the scopes in FRIDAY.
 4. Paste the token the page shows once into the client's environment if the snippet still has the placeholder.
@@ -80,13 +80,22 @@ The tool catalog (`electron/mcp-tool-index.cjs`) is read at the first start and 
 
 The model is shown a summary line per server and the full schema of only the best 5 to 12 tools for the request (BM25 over name, description and server), or every schema when the catalog is at most 30 tools and under a tenth of the model's context (`mcpToolExposure`).
 
-### The panel "MCP servers FRIDAY uses"
+### The tab "MCP servers"
 
-On the Connectors page (`src/components/friday/McpServersPanel.tsx`, test `core/__tests__/mcp-approve.test.ts`). Each outside server is one row: Running, Stopped or Off, how many tools it has, and **Read tools**. A custom server also has Turn on, Turn off (which stops it at once) and Remove; the MCP connector's own row is removed with Disconnect.
+On Connectors & MCP (`/connectors?section=servers`; `src/components/friday/connectors/McpServersSection.tsx`, `src/components/friday/McpServersPanel.tsx`). It has four views:
 
-Tools that wait for you stand below, each with the reason, the new description, inputs, answer shape and hints, and the old description. The old inputs and hints cannot be shown, because only their hashes are kept. **Approve** covers exactly the definition on screen: if the server changes the tool again, the approval is refused and the new text appears. Approving never runs a tool, and running one still asks as before. The seven `connectors:mcp-*` channels answer FRIDAY's own window only, and `connectors:changed` is also sent when a server changes its tool list by itself.
+- **My servers:** one row each: Running, Stopped or Off, how many tools it has, and **Read tools**. A server you added also has Turn on, Turn off (which stops it at once) and Remove; the MCP connector's own row is removed with Disconnect. Its details list the tools, each with a switch, and the prompts and resources the server offers, shown as text from outside.
+- **Ready to add:** 18 servers (`src/lib/friday/mcp-presets.ts`), started in their newest version by npx or uvx; nothing is bundled. Two of them are public addresses. The packages were not run here.
+- **Add your own:** a command or an address. An address outside this PC needs a yes that names it.
+- **Find:** a search in the public registry.
 
-Interfaces for the app: `connectors.mcpSessionsFor(root)` (`driver`, `registry`, `attachHost`), `connectors.useMcpHost(host)`, `connectors.stopMcp(why)` for the kill switch and quit, `listMcpServers`, `saveMcpServer` (changes only the fields it is given), `removeMcpServer`, `refreshMcpCatalog`, `pendingMcpTools`, `approveMcpTool`, `onMcpCatalog`, `mcpToolExposure`, `callMcpTool`. Linux unit tests only (a fake stdio server and a fake clock): the `.cmd` and npx launch, the tree kill with `taskkill /T`, and a real server on Windows are unverified.
+A server is saved first and its tools are read right after, so a wrong command shows at once. By chat: "which mcp servers are ready to add", "add the Wikipedia mcp server" (waits for your yes).
+
+Each server you added is also one service, `mcp:<server>`, and its tools are the actions of that service. Chat uses a reading tool when you name the server, a workflow can have it as a step, and **Without you** says whether scheduled work may read there. A tool that is off is neither offered nor run. Tests: `core/__tests__/connector-services.test.ts`, `core/__tests__/connectors-page.test.ts`, `core/__tests__/mcp-approve.test.ts`.
+
+Tools that wait for you stand below, each with the reason, the new description, inputs, answer shape and hints, and the old description. The old inputs and hints cannot be shown, because only their hashes are kept. **Approve** covers exactly the definition on screen: if the server changes the tool again, the approval is refused and the new text appears. Approving never runs a tool, and running one still asks as before. The `connectors:mcp-*` channels answer FRIDAY's own window only, and `connectors:changed` is also sent when a server changes its tool list by itself.
+
+Interfaces for the app: `connectors.mcpSessionsFor(root)` (`driver`, `registry`, `attachHost`), `connectors.useMcpHost(host)`, `connectors.stopMcp(why)` for the kill switch and quit, `listMcpServers`, `saveMcpServer` (changes only the fields it is given), `removeMcpServer`, `refreshMcpCatalog`, `pendingMcpTools`, `approveMcpTool`, `onMcpCatalog`, `mcpToolExposure`, `callMcpTool`. Linux unit tests only (a fake stdio server and a fake clock): npx and other `.cmd` files start through cmd.exe with every word quoted, and that launch, the tree kill with `taskkill /T`, and a real server on Windows are unverified.
 
 ## Research decisions
 
@@ -132,7 +141,7 @@ Read from the current specification, the SDK pages, and each client's own setup 
 
 ## Limits
 
-Chat reaches only the tools of the MCP connector: a custom server can be listed, read, turned off, removed and its tools approved, but its tools are not callable from chat and there is no form to add one. A new tool without a warning is pinned on first sight and does not wait for an approval. A part of an awareness resource is given whole up to 64,000 characters.
+A new tool without a warning is pinned on first sight and does not wait for an approval. A part of an awareness resource is given whole up to 64,000 characters.
 
 Windows quoting in the snippets uses the launcher path the app resolves. A real MCP client (a desktop app or editor) is verified only by the owner on the Windows PC, as are hosted Actions, the CMD pack, and a packaged boot.
 

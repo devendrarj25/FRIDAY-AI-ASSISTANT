@@ -125,6 +125,7 @@ export function PluginTestBox({
           variant="outline"
           className="ml-auto h-8"
           disabled={!supported || running || !what}
+          title={row ? undefined : "Pick a plugin first"}
           onClick={() => run()}
         >
           {running ? (

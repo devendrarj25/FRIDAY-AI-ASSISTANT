@@ -387,12 +387,18 @@ export function draftOfTask(
   });
   switch (task.kind) {
     case "notice": {
-      const plain = task.text
-        .replace(/\{\{[^}]*\}\}/g, "")
+      // A sentence with a value in it says little without the value; the others name the notice.
+      const whole = task.text.split(/(?<=[.!?])\s+/).filter((part) => !part.includes("{{"));
+      const plain = (whole.length ? whole.join(" ") : task.text)
+        .replace(/\s*\((?=[^()]*\{\{)[^()]*\)/g, "")
+        .replace(/\s+(?:is\s+)?(?:at|on|to|of|:)?\s*\{\{[^}]*\}\}\s*%?/g, "")
         .replace(/[:.!\s]+$/, "")
         .trim();
       return base(
-        `Tell me: ${plain}`,
+        // With its value cut out the sentence says little: the moment it is about names it.
+        task.text.includes("{{") && /^When\b/.test(when)
+          ? `Tell me ${when[0]!.toLowerCase()}${when.slice(1)}`
+          : `Tell me: ${plain}`,
         [tell(task.text, "FRIDAY")],
         `${when}, FRIDAY tells you: ${plain}`,
       );

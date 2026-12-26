@@ -131,7 +131,7 @@ export function FilesPanel({
               value: filters.status,
               tabs: STATUS.map((row) => ({
                 key: row.key,
-                label: `${row.label} ${statusCount(items, row.key)}`,
+                label: `${row.label} (${statusCount(items, row.key)})`,
               })),
               onChange: (status) => onFilters({ status: status as LibraryStatus }),
             }}

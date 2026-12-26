@@ -142,7 +142,12 @@ export type VoiceStripInput = {
   /** `preferences.voice.privacyMode`. */
   privacyMode: boolean;
   /** The voice the Voice tab names as speaking now, so both say the same one; absent when none is known. */
-  now?: { name: string; place: string } | null;
+  now?: {
+    name: string;
+    place: string;
+    /** False: the chosen voice cannot speak on this PC as it is. */
+    ready?: boolean;
+  } | null;
 };
 
 const MODE_WORDS: Record<string, string> = {
@@ -220,7 +225,7 @@ export function voiceTile(input: VoiceStripInput): StripTile {
     return tile("voice", "Voice", {
       value: input.now.name,
       sub: `${input.now.place} - Speaking: ${mode}`,
-      tone: "accent",
+      tone: input.now.ready === false ? "warning" : "accent",
       dot: true,
     });
   }

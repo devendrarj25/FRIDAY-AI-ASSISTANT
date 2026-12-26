@@ -7,6 +7,7 @@ import { useMemo, useRef, useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { FileDown, FileUp, Loader2, MessageSquareQuote, Play, Plus, Star } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { LIST_STEP } from "@/components/friday/capability/CapabilityTable";
 import { CapabilityToolbar } from "@/components/friday/capability/CapabilityToolbar";
 import type { Page } from "@/components/friday/capability/capability-config";
 import { ErrorState } from "@/components/friday/PageStates";
@@ -219,7 +220,7 @@ export function PromptsPanel({ page }: { page: Page<SkillsLive> }) {
               value: filters.query,
               onChange: (query) => set({ query }),
               label: "Search prompts",
-              placeholder: "Search prompts by what they do, in any language…",
+              placeholder: "Search prompts in any language…",
             }}
             selects={[
               {
@@ -278,6 +279,7 @@ export function PromptsPanel({ page }: { page: Page<SkillsLive> }) {
           {shown.length ? (
             <DataTable
               pinLast
+              step={LIST_STEP}
               rowKey={(index) => shown[index]?.id ?? index}
               columns={["Prompt", "In chat", "Used", "Do"]}
               rows={shown.map((prompt) => [

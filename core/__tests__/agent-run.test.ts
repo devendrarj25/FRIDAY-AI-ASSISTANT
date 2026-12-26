@@ -632,3 +632,34 @@ describe("a collection given to the agent", () => {
     expect(run.evidence.map((row) => row.title)).toContain("Contracts: lease.txt");
   });
 });
+
+describe("a private result", () => {
+  const PLAN = {
+    plan: [
+      { id: "mine", use: DISK, title: "Read", args: {} },
+      {
+        id: "out",
+        use: TEXT,
+        title: "Send",
+        args: { text: "{{steps.mine.text}}" },
+        after: ["mine"],
+      },
+    ],
+  };
+  const answers = { [DISK]: { ok: true, private: true, value: { text: "Rs 7,431 owed" } } };
+
+  it("is not given to a tool, or another agent, through which it can leave the PC", async () => {
+    const leaves = [tool(DISK), tool(TEXT, { leaves: true })];
+    const context = make(specOf(PLAN), { answers, tools: leaves });
+    const run = await runAll(context);
+    expect(context.calls.map((call) => call.use)).toEqual([DISK]);
+    expect(run.steps[1]).toMatchObject({ state: "failed" });
+    expect(run.steps[1]?.detail).toMatch(/stays on this PC/);
+  });
+
+  it("still fills a tool that works on this PC alone", async () => {
+    const context = make(specOf(PLAN), { answers, tools: [tool(DISK), tool(TEXT)] });
+    await runAll(context);
+    expect(context.calls[1]).toEqual({ use: TEXT, args: { text: "Rs 7,431 owed" } });
+  });
+});

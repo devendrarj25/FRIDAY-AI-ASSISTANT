@@ -78,7 +78,7 @@ const PARTS = [
       // Compare two lists: what is only in the first, only in the second, in both, and the combined unique list.
       const clean = (v) =>
         (Array.isArray(v) ? v.map(String) : String(v).split(/\r?\n|,(?!\d{3})|;/))
-          .map((x) => x.replace(/^[\s\-*•\d.)]+/, "").trim())
+          .map((x) => x.replace(/^(?:\s*[-*•]\s+|\s*\d{1,3}[.)]\s+)/, "").trim())
           .filter(Boolean);
 
       async function run(input = {}) {
@@ -88,7 +88,15 @@ const PARTS = [
           const text = String(input.text ?? input?.prompt ?? "");
           const body = text.replace(/^[^\n]*?(?:compare|difference|common|lists?)[^\n]*?:\s*/i, "");
           const sep = /\n\s*(?:-{3,}|={3,}|vs\.?|versus)\s*\n|\s+(?:vs\.?|versus)\s+/i;
-          const halves = body.split(sep);
+          const named =
+            /(?:^|\n)\s*(?:list\s*)?(?:a|1|first|pehli)\s*[:=]\s*([\s\S]*?)\n\s*(?:list\s*)?(?:b|2|second|dusri|doosri)\s*[:=]\s*([\s\S]*)$/i.exec(
+              text,
+            );
+          const halves = named
+            ? [named[1], named[2]]
+            : body.split(sep).length < 2 && body.split("|").length === 2
+              ? body.split("|")
+              : body.split(sep);
           if (halves.length < 2)
             return { ok: false, error: "Give two lists separated by a line with --- (or 'vs')." };
           a = halves[0];
@@ -170,7 +178,7 @@ const PARTS = [
   },
   {
     id: "kv-to-json",
-    gate: /to json|key.?value|make json|into json|convert.*json/,
+    gate: /to json|key.?value|make json|into json|convert.*json|json (?:me|mein|bana)|ko json/,
     run: (() => {
       // Key-value text to JSON: lines like name: Asha or port=8080 become an object (dotted keys nest, numbers and booleans are typed).
       const typed = (v) => {
@@ -184,6 +192,10 @@ const PARTS = [
 
       async function run(input = {}) {
         const lines = String(input.text ?? input?.prompt ?? "")
+          .replace(
+            /\s+(?:ko|को)\s+json\s*(?:me|mein|में)?\s*(?:banao|bana do|badlo|बनाओ|बदलो)?\s*$/i,
+            "",
+          )
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter((l) => l && !l.startsWith("#"));
@@ -226,7 +238,17 @@ const ASKS_ABOUT =
 const PASTED_ONLY = new Set(["extract-entities", "list-compare", "frequency", "kv-to-json"]);
 const HOLDS_DATA = /[\n"“”`{}<=@]|[:：]\s*\S|https?:|\d{4,}/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Extract entities, compare lists, count frequency, key-value to JSON: that is what this skill does. Say it like: extract all emails from this text.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -271,7 +293,7 @@ export async function run(input = {}) {
           error: "Nothing was pasted to work on.",
           ...(ASKS_ABOUT.test(prompt) ? {} : { needsInput: NEEDS[p.id] ?? ["text"] }),
         };
-      misses.push({ part: p.id, result: { error: "nothing was pasted to work on" } });
+      misses.push({ part: p.id, result: { error: "Paste the text to work on." } });
       continue;
     }
     let r;
@@ -292,9 +314,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

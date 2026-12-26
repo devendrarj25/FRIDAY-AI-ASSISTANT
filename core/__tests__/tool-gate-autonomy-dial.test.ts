@@ -32,7 +32,8 @@ const gate = require_("../../electron/tool-gate.cjs") as {
 };
 const { createWorkflowPlans } = require_("../../electron/workflow-plan.cjs") as {
   createWorkflowPlans: (options?: { now?: () => number }) => {
-    grant: (calls: { name: string; args: unknown }[]) => void;
+    grant: (calls: { name: string; args: unknown }[], runId?: string) => void;
+    forget: (runId?: string) => void;
     take: (keys: string[], args: unknown) => boolean;
     clear: () => void;
   };
@@ -69,6 +70,7 @@ function build<T>(source: string, name: string, deps: Deps): T {
   const world: Record<string, unknown> = {
     plugins: { emitEvent: () => undefined, guardTool: async () => ({ ok: true }) },
     unwatchedCall: { getStore: () => undefined },
+    ruleOfOldName: () => "",
     ...deps,
   };
   const names = Object.keys(world);
@@ -97,6 +99,38 @@ function weighing(deps: Deps) {
     deps,
   );
 }
+
+describe("a rule on an item that a bigger one took over", () => {
+  const now: Record<string, string> = {
+    "skills/custom/com-apology": "skills/custom/message-writer",
+    "modules/automation/copy-plan": "modules/system/backup-centre",
+  };
+  const rule = build<(keys: string[], policy: Record<string, string>) => string>(
+    extract("function ruleOfOldName(keys, policy) {"),
+    "ruleOfOldName",
+    {
+      capabilityRoots: () => ({}),
+      capabilityIndex: { currentId: (_roots: unknown, id: string) => now[id] ?? id },
+    },
+  );
+  const writer = ["message-writer", "skills/custom/message-writer"];
+  it("makes the bigger one ask, by the short id of a skill or the whole one, and nothing else", () => {
+    expect(rule(writer, { "com-apology": "deny" })).toBe("ask");
+    expect(rule(writer, { "skills/custom/com-apology": "ask" })).toBe("ask");
+    expect(
+      rule(["modules/system/backup-centre#run", "modules/system/backup-centre"], {
+        "modules/automation/copy-plan": "deny",
+      }),
+    ).toBe("ask");
+    expect(rule(writer, { "com-apology": "allow", "web.read": "deny" })).toBe("");
+    expect(rule(["web.read", "skills/custom/web.read"], { "com-apology": "deny" })).toBe("");
+  });
+  it("comes after a rule on what ships today", () => {
+    expect(extract("function weighToolCall(name, risk, policyKeys = []) {")).toContain(
+      "strictestStoredChoice(keys, policy) || ruleOfOldName(keys, policy)",
+    );
+  });
+});
 
 type Verdict = {
   allowed: boolean;
@@ -434,6 +468,17 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
     yes();
     now += 31 * 60_000;
     expect((await call(move, "write", args)).allowed).toBe(false);
+
+    // A run that is over leaves no yes behind for somebody else's same call; the yes of another run stays.
+    plans.clear();
+    plans.grant([{ name: move, args }], "wf-1");
+    plans.grant([{ name: move, args }], "wf-2");
+    plans.forget("wf-1");
+    plans.forget("");
+    expect((await call(move, "write", args)).allowed).toBe(true);
+    expect((await call(move, "write", args)).allowed).toBe(false);
+    const handler = main.slice(main.indexOf('"workflows:run-save"'));
+    expect(handler.slice(0, 400)).toContain("if (run?.endedAt) workflowPlans.forget(run.runId);");
   });
   const names: [string, string, string] = [
     "tools/filesystem/files#write",
@@ -566,6 +611,7 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
       },
       capabilityRoots: () => ({}),
       workflowCovers: () => false,
+      firstRunRisk: (_id: string, risk: string) => risk,
       fromMainWindow: () => false,
       moduleTrigger: () => "chat",
       moduleFolders: async () => [],

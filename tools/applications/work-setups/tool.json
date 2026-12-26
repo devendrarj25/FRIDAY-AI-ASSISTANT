@@ -35,7 +35,9 @@
     "quiet",
     "volume",
     "model",
-    "leave"
+    "leave",
+    "full",
+    "data"
   ],
   "approvalPrompt": "FRIDAY wants to work with your saved work setups. Allow this?",
   "actions": {
@@ -58,7 +60,12 @@
         "type": "object",
         "additionalProperties": false,
         "required": [],
-        "properties": {}
+        "properties": {
+          "full": {
+            "type": "boolean",
+            "description": "Give everything in them, as a backup file holds it."
+          }
+        }
       },
       "example": {},
       "approvalPrompt": null
@@ -463,6 +470,10 @@
             "type": "string",
             "description": "The JSON file (export default: work-setups.json in FRIDAY's folder).",
             "maxLength": 1000
+          },
+          "data": {
+            "type": "object",
+            "description": "For an import: the content of such a file, instead of its path."
           },
           "name": {
             "type": "string",

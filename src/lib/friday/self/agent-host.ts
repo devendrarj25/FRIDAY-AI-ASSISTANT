@@ -14,6 +14,7 @@ import {
   argsFor,
   chooseActions,
   environmentOf,
+  needsNetwork,
   proposeAction,
   validateArgs,
   type ActionEntry,
@@ -171,6 +172,16 @@ const record = (value: unknown): Record<string, unknown> =>
 const riskOf = (value: unknown): AgentTool["risk"] =>
   value === "safe" || value === "write" ? value : "exec";
 
+/** A skill or module that asks for the internet can send away what it is given. */
+const online = (row: unknown): boolean => {
+  const { permissions, network } = record(row);
+  return (
+    network === true ||
+    (Array.isArray(permissions) &&
+      permissions.some((name) => /^(?:network|net|internet|web|https?)\b/i.test(String(name))))
+  );
+};
+
 /** A tool answer as a step's result; the honest "not on this PC" parts are kept. */
 function readAnswer(raw: unknown): AgentCallResult {
   const answer = record(raw);
@@ -226,6 +237,7 @@ export function agentHost({ item, doors, named }: AgentHostOptions): AgentRunHos
               : "is switched off in Tools",
         ...(action.sensitive ? { sensitive: true } : {}),
         ...((action as { private?: boolean }).private ? { private: true } : {}),
+        ...(needsNetwork(action) ? { leaves: true } : {}),
       }));
 
   const tools: AgentRunHost["tools"] = async (uses) => {
@@ -278,6 +290,7 @@ export function agentHost({ item, doors, named }: AgentHostOptions): AgentRunHos
             summary: skill.summary,
             risk: riskOf(skill.risk),
             problem: off(skill.enabled),
+            ...(online(skill) ? { leaves: true } : {}),
           });
       } else if (use.tree === "modules") {
         const pack = modules.find((row) => row.id === use.id);
@@ -304,6 +317,7 @@ export function agentHost({ item, doors, named }: AgentHostOptions): AgentRunHos
               risk: riskOf(action.risk),
               params: (action.params ?? null) as AgentTool["params"],
               problem: off(pack.enabled) || off(action.enabled),
+              ...(online(pack) || online(action) ? { leaves: true } : {}),
             });
         else
           out.push({
@@ -312,6 +326,7 @@ export function agentHost({ item, doors, named }: AgentHostOptions): AgentRunHos
             summary: pack.description,
             risk: riskOf(pack.risk),
             problem: off(pack.enabled),
+            ...(online(pack) ? { leaves: true } : {}),
           });
       } else if (use.tree === "workflows") {
         const pack = workflows.find((row) => row.id === use.id || tail(row.id) === tail(use.id));
@@ -338,6 +353,8 @@ export function agentHost({ item, doors, named }: AgentHostOptions): AgentRunHos
               properties: { goal: { type: "string", description: "What it should find out" } },
             },
             problem: off(other.enabled),
+            // It would plan with the words it is given, and that can be a cloud model.
+            leaves: true,
           });
       }
     }

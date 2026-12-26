@@ -143,6 +143,13 @@ describe("n8n", () => {
       /switched off/,
     );
     expect((await start({ name: "Go", active: true, nodes: [] })).error).toMatch(/no webhook/);
+    // The address of a workflow from anywhere can not leave /webhook/ for the rest of n8n's own interface.
+    const before = calls.length;
+    const out = { ...hook, parameters: { path: "../api/v1/workflows/1", httpMethod: "DELETE" } };
+    expect((await start({ name: "Go", active: true, nodes: [out] })).error).toMatch(
+      /does not call/,
+    );
+    expect(calls).toHaveLength(before + 1);
     for (const action of ["activate", "deactivate", "run", "import"])
       expect(CONNECTORS.n8n.actions[action].risk).toBe("write");
   });

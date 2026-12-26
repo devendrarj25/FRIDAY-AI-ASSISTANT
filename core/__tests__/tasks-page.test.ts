@@ -362,6 +362,20 @@ describe("to-dos", () => {
     expect(byLabel(document, "Finish write")).toBeTruthy();
   });
 
+  it("the week beside today counts the days it lists, not today again", async () => {
+    await open();
+    for (const line of ["pay the bill today", "call the bank tomorrow at 5pm"]) {
+      await type("New to-do", line);
+      await press("Add");
+    }
+    const week = [...document.querySelectorAll("section,div")].find((one) =>
+      /^Next 7 days\d+ due/.test(one.textContent ?? ""),
+    )!;
+    expect(week.textContent).toMatch(/^Next 7 days1 due/);
+    expect(week.textContent).toContain("call the bank");
+    expect(week.textContent).not.toContain("pay the bill");
+  });
+
   it("overdue ones are one press from tomorrow", async () => {
     personalDesk.add("late one", Date.now() - HOUR);
     personalDesk.add("late two", Date.now() - 2 * HOUR);

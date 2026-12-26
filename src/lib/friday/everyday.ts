@@ -1,4 +1,5 @@
 import { resetCorrections } from "./asr-bias";
+import { keepsTask } from "./brain/task-keep";
 import { arcSnapshot, forgetArc, recallArc } from "./conversation-arc";
 import { resetStyleCorrection } from "./response-policy";
 import { understandSpoken } from "./speech-understand";
@@ -139,7 +140,7 @@ export function everydayPlan(text: string, now: number = Date.now()): EverydayPl
     };
   }
   // "yaad rakhna <fact>" is a request to remember that fact: the settings path stages it and asks to confirm.
-  if (NOTE_WITH_FACT.test(value)) return null;
+  if (NOTE_WITH_FACT.test(value) || keepsTask(value)) return null;
   if (/\b(note this|yaad rakhna|likh lo)\b/i.test(value)) {
     addOpenLoop("task", value.slice(0, 200));
     return {

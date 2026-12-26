@@ -18,7 +18,7 @@ const input = given();
 const text = plain(input.prompt);
 const today = input.today || new Date().toISOString().slice(0, 10);
 const paid =
-  number(input.paid) ??
+  (number(input.paid) > 0 ? number(input.paid) : null) ??
   amountFor(text, /paid|price|worth|cost|refund|liya|kharida|ka tha|paise|रिफंड|ख़रीदा|खरीदा/) ??
   amounts(text)[0]?.value ??
   null;

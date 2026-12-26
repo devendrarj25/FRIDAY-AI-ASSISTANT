@@ -4,14 +4,15 @@
  * One place that answers "what can FRIDAY actually use right now?".
  *
  * Everything here is derived from real state: the models engine (installed /
- * active / routable models) and the workspace scan (skills, plugins, agents,
- * workflows, modules, tools that really exist inside the FRIDAY folder). The
- * An empty workspace stays an empty list. Sample catalogs are not a fallback.
+ * active / routable models) and the list the pages of these items show, what is
+ * switched on. Where that list cannot be read (no desktop app) the folder scan
+ * stands in. An empty workspace stays an empty list. Sample catalogs are not a fallback.
  *
  * The composer uses this for three things: the Attach menu, the removable
  * chips under the input, and the "related capability" suggestions FRIDAY
  * offers while the owner is typing.
  */
+import type { CapabilityItem } from "./capability-trees";
 import type { WorkspaceScanResult } from "./desktop";
 import type { ModelsState } from "./models-engine";
 import { modelCatalog } from "./model-catalog";
@@ -93,10 +94,14 @@ const BUILTIN_TOOLS: { name: string; detail: string }[] = [
   { name: "Screenshot", detail: "capture a page or the screen" },
 ];
 
-/** Compose every capability FRIDAY can attach to a message. */
+/**
+ * Compose every capability FRIDAY can attach to a message. `listed` is what the pages list: the folder scan only knows
+ * the folders of the FRIDAY folder ("core", "manifests"), not the items in them nor the ones that ship with the app.
+ */
 export function buildCapabilityGroups(
   modelsState: ModelsState | null,
   scan: WorkspaceScanResult | null,
+  listed?: readonly CapabilityItem[],
 ): CapabilityGroup[] {
   // --- models: what is really installed / active, then the known catalog.
   const modelItems: Capability[] = [];
@@ -141,10 +146,20 @@ export function buildCapabilityGroups(
     kind: CapabilityKind,
     rows: { id: string; name: string; version: string | null }[] | undefined,
   ): Capability[] =>
-    (rows ?? []).map((row) =>
+    (listed
+      ? listed
+          .filter(
+            // A workflow that is off does not start by itself; asked for, it runs or says which switch it needs.
+            (item) => item.tree === kind && (item.enabled || kind === "workflows") && !item.hidden,
+          )
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : (rows ?? [])
+    ).map((row) =>
       make(kind, row.name || row.id, {
         ref: row.id,
-        ...(row.version ? { detail: row.version } : {}),
+        ...(row.version
+          ? { detail: `${row.version}${"enabled" in row && !row.enabled ? ", off" : ""}` }
+          : {}),
         live: true,
       }),
     );
@@ -194,17 +209,19 @@ export function buildCapabilityGroups(
     {
       kind: "connectors",
       label: GROUP_LABEL.connectors,
-      items: knownConnectors().map((connector) =>
-        make("connectors", connector.name, {
-          ref: connector.id,
-          detail: connector.connected
-            ? connector.account
-              ? `connected as ${connector.account}`
-              : "connected"
-            : "not connected",
-          live: true,
-        }),
-      ),
+      items: [...knownConnectors()]
+        .sort((a, b) => Number(b.connected) - Number(a.connected))
+        .map((connector) =>
+          make("connectors", connector.name, {
+            ref: connector.id,
+            detail: connector.connected
+              ? connector.account
+                ? `connected as ${connector.account}`
+                : "connected"
+              : "not connected",
+            live: true,
+          }),
+        ),
     },
   ];
   return groups.filter((group) => group.items.length > 0);
@@ -282,7 +299,14 @@ export function suggestCapabilities(
   const words = lower.split(/[^a-z0-9+.#-]+/).filter((w) => w.length >= 3);
   for (const cap of all) {
     const name = cap.name.toLowerCase();
-    if (words.some((w) => name.includes(w) || w.includes(name))) push(cap);
+    const parts = name.split(/[^a-z0-9+.#]+/);
+    // A whole word, or the start of one: "the" is not "Weather", "and" is not "Android".
+    if (
+      words.some(
+        (w) => w.includes(name) || parts.some((p) => p === w || (w.length >= 4 && p.startsWith(w))),
+      )
+    )
+      push(cap);
   }
 
   for (const hint of HINTS) {

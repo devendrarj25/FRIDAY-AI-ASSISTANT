@@ -156,6 +156,7 @@ export function PackSettingsFields({ id: packId, name }: { id: string; name: str
                         (field.type === "number" &&
                           (!text.trim() || !Number.isFinite(Number(text))))
                       }
+                      title={typed[field.key] === undefined ? "Nothing was changed yet" : undefined}
                       onClick={() => save(field.key, field.type === "number" ? Number(text) : text)}
                     >
                       <Save className="size-3.5" />
@@ -199,6 +200,7 @@ export function PackSettingsFields({ id: packId, name }: { id: string; name: str
                 variant="outline"
                 className="h-8"
                 disabled={saving !== null || !value.trim()}
+                title={value.trim() ? undefined : "Paste the key first"}
                 onClick={() => saveKey(secret.id, value.trim())}
               >
                 <Save className="size-3.5" />

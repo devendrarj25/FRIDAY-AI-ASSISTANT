@@ -21,7 +21,7 @@ const PARTS = [
   {
     id: "chores",
     was: ["hom-chore-roster"],
-    gate: /chore|roster|ghar ke kaam|kaam baant|काम बाँट|काम बांट|घर के काम/,
+    gate: /chore|roster|ghar ke kaam|ghar ka kaam|kaam baant|काम बाँट|काम बांट|घर के काम/,
     run(input, text, raw) {
       const who = (
         input.people
@@ -32,7 +32,10 @@ const PARTS = [
       )
         .map((one) => one.replace(/\b(?:the|my|ghar|ke|kaam|baant|do)\b/gi, "").trim())
         .filter((one) => /^[\p{L}]/u.test(one) && one.split(" ").length < 3);
-      const chores = items(listIn(input, raw));
+      // "chores: jhadu, bartan for Raj, Asha": who does them stands behind the last "for", not among the chores.
+      const list = listIn(input, raw);
+      const behind = who.length ? /\s+(?:for|among|between)\s+([^:]+)$/i.exec(list) : null;
+      const chores = items(behind ? list.slice(0, behind.index) : list);
       if (!chores.length)
         return need(
           "text",
@@ -85,7 +88,7 @@ const PARTS = [
   {
     id: "cleaning",
     was: ["hom-cleaning-cadence"],
-    gate: /clean(?:ing)? (?:cadence|schedule|plan|routine)|how often.*clean|safai (?:ka plan|schedule|plan)|सफ़ाई का|सफाई का/,
+    gate: /clean(?:ing)? (?:cadence|schedule|plan|routine|rhythm)|safai kab|how often.*clean|safai (?:ka plan|schedule|plan)|सफ़ाई का|सफाई का/,
     run(input, text, raw) {
       const RHYTHM = [
         [
@@ -147,12 +150,12 @@ const PARTS = [
   {
     id: "envelopes",
     was: ["hom-budget-envelopes"],
-    gate: /envelope|split my (?:salary|money|income)|budget (?:split|baant)|50.?30.?20|पैसे बाँट/,
+    gate: /envelope|split my (?:salary|money|income)|ghar kharch|घर ?खर्च|घर का खर्च|budget (?:split|baant)|50.?30.?20|पैसे बाँट/,
     fields: ["amount"],
     run(input, text, raw) {
       const amount =
         number(input.amount) ??
-        amountFor(text, /salary|income|money|month|envelopes?|kamai/) ??
+        amountFor(text, /salary|income|money|month|envelopes?|kamai|ghar kharch|घर ?खर्च/) ??
         amounts(text)[0]?.value ??
         null;
       if (!amount)
@@ -222,8 +225,15 @@ const PARTS = [
       const cold = /cold|thand|snow|winter|hill|manali|shimla|leh|ladakh|gulmarg|ठंड|सर्दी/.test(
         climate,
       );
-      const wet = /rain|baarish|barish|monsoon|wet|बारिश/.test(climate);
-      const hot = /hot|garmi|beach|summer|goa|rajasthan|गर्मी/.test(climate);
+      // The monsoon stands over most of India from June to September; Ladakh stays dry.
+      const monsoon =
+        /\b(?:june|july|aug(?:ust)?|sept?(?:ember)?|जून|जुलाई|अगस्त|सितंबर)\b|जून|जुलाई|अगस्त|सितंबर/.test(
+          climate,
+        ) && !/leh|ladakh|spiti|abroad|europe|dubai/.test(climate);
+      const wet = monsoon || /rain|baarish|barish|monsoon|wet|बारिश/.test(climate);
+      const winter = /\b(?:nov(?:ember)?|dec(?:ember)?|jan(?:uary)?|feb(?:ruary)?)\b/.test(climate);
+      const hot =
+        /hot|garmi|beach|summer|goa|गर्मी/.test(climate) || (/rajasthan/.test(climate) && !winter);
       const sets = Math.min(7, nights + 1);
       const list = [
         `${sets} sets of underwear and socks${nights + 1 > 7 ? " (wash once a week)" : ""}`,
@@ -279,7 +289,7 @@ const PARTS = [
   {
     id: "plants",
     was: ["hom-plant-water"],
-    gate: /water(?:ing)?.*plants?|plants?.*water|paudh?[eao]|पौध/,
+    gate: /water(?:ing)?.*plants?|plants?.*water|paudh?[eao]|पौध|(?:tulsi|money ?plant|snake plant|gulab|mogra|तुलसी|गुलाब).*(?:paani|pani|water|पानी)/,
     run(input, text, raw) {
       const KNOWN = [
         [/snake|sansevieria|\bzz\b|aloe|cactus|succulent|jade|एलो/, "dry", 14, 21],
@@ -352,7 +362,7 @@ const PARTS = [
   {
     id: "appliances",
     was: ["hom-appliance-life"],
-    gate: /how long.*last|life ?span|repair or replace|kitne (?:saal|years) chal|कितने (?:साल|years) चल/,
+    gate: /how long.*last|life ?span|repair or replace|kitne (?:saal|years) chal|कितने (?:साल|years) चल|(?:fridge|washing|\bac\b|geyser|laptop|\btv\b|phone|mixer|purifier|फ्रिज|एसी|लैपटॉप).*(?:repair|theek kar|naya|new|मरम्मत|नया)/,
     run(input, text) {
       const TABLE = [
         [/fridge|refrigerator|फ्रिज/, "Refrigerator", 10, 15],

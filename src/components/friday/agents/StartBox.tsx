@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { FolderOpen, Loader2, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { GrowingText } from "@/components/friday/GrowingText";
 import { pickFolder } from "@/lib/friday/desktop";
 import { agentMemory } from "@/lib/friday/self/agent-memory";
 import { SELECT_CLASS } from "../tools/tool-args";
@@ -78,13 +79,13 @@ export function StartBox({
               ))}
           </select>
         )}
-        <Input
+        <GrowingText
           id={agentId ? "tool-test-input" : `${id}-goal`}
           value={goal}
           disabled={blocked}
           aria-label="What it should do"
           placeholder={phrases[0] ? `For example: ${phrases[0]}` : "What should it do?"}
-          className="h-8 min-w-[14rem] flex-[2] text-xs"
+          className="min-w-[14rem] flex-[2]"
           onChange={(event) => setGoal(event.target.value)}
         />
         <Input
@@ -111,7 +112,13 @@ export function StartBox({
         >
           <FolderOpen className="size-4" />
         </Button>
-        <Button type="submit" size="sm" className="h-8" disabled={blocked || !who}>
+        <Button
+          type="submit"
+          size="sm"
+          className="h-8"
+          disabled={blocked || !who}
+          title={who ? undefined : "Pick an agent first"}
+        >
           {starting ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-3.5" />}
           Run agent
         </Button>

@@ -25,7 +25,8 @@
     "workflows/saved/cache-trim-plan",
     "workflows/saved/temp-file-pass",
     "workflows/saved/recycle-bin-hint-pass",
-    "workflows/saved/coverage-artifact-review"
+    "workflows/saved/coverage-artifact-review",
+    "workflows/schedules/disk-guard"
   ],
   "example": "C: 94 % full. Temp files 6.2 GB: to the Recycle Bin?",
   "inputs": [

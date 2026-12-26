@@ -3,12 +3,14 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { askConfirm } from "@/lib/friday/ask-owner";
 import type { ImportItem } from "@/lib/friday/import-engine";
-import { readLocalState, writeState } from "@/lib/friday/persist";
+import { readLocalState, restoreFromDisk, writeState } from "@/lib/friday/persist";
 import { upgrades, type UpgradeRun } from "@/lib/friday/upgrade-engine";
 import { useUpgrades } from "@/lib/friday/use-upgrades";
 import { useAppVersion } from "@/lib/friday/version";
 
 const KEY = "friday.upgrade-options.v1";
+// The FRIDAY folder is the store and the browser copy its cache: a new browser profile (a reinstall) reads it back.
+restoreFromDisk(KEY, () => undefined);
 type Switches = { autoFix: boolean; runTests: boolean; keepBackup: boolean };
 export type UpgradeOptionsState = Switches & { version: string };
 

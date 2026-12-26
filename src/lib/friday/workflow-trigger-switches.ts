@@ -3,9 +3,11 @@
  * FRIDAY is never copied only to stop one of its schedules. The list every reader takes (the page, chat, the schedule
  * and the trigger watch) already carries these switches, so there is one truth about what may start.
  */
-import { readLocalState, writeState } from "./persist";
+import { readLocalState, restoreFromDisk, writeState } from "./persist";
 
 const KEY = "friday.workflow-trigger-switches.v1";
+// The FRIDAY folder is the store and the browser copy its cache: a new browser profile (a reinstall) reads it back.
+restoreFromDisk(KEY, () => undefined);
 
 type Switches = Record<string, Record<string, boolean>>;
 type Row = Record<string, unknown>;

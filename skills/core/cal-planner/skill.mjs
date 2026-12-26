@@ -10,7 +10,7 @@ const heard = (text) => text;
 const PARTS = [
   {
     id: "cal-ics-event",
-    lead: /\bics\b|calendar (?:event|file|entry)/,
+    lead: /\bics\b|calendar (?:event|file|entry)|कैलेंडर\s*(?:फ़?ाइल|इवेंट)/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: cal-ics-event
@@ -143,13 +143,25 @@ const PARTS = [
           if (late === true && hour < 12) hour += 12;
           if (late === false && hour === 12) hour = 0;
         }
+        // "for 30 minutes" is how long it lasts, never a part of the name.
+        const lasts = take(
+          /\b(?:for\s+)?(\d+(?:\.\d+)?)\s*(hours?|hrs?|ghante|minutes?|mins?|min)\b(?:\s+(?:ka|ke liye))?/i,
+        );
+        const durationMinutes = lasts
+          ? Math.round(Number(lasts[1]) * (/^[hg]/i.test(lasts[2]) ? 60 : 1))
+          : undefined;
         const name =
           /\b(?:calendar (?:event|file|entry)(?: file)?|ics(?: file| event)?|event)\s+(?:for|named|called)\s+(.+)$/i.exec(
             rest,
           )?.[1] ??
           /^(.+?)\s+(?:ka|ki|ke liye|का|की|के लिए)\s+(?:calendar|ics|event)/i.exec(rest)?.[1] ??
-          "";
+          // "calendar event dentist", "मीटिंग कैलेंडर फाइल बनाओ": what is left when the words of the order are gone.
+          rest.replace(
+            /\b(?:(?:make|create|add|please|banao|bana do|a|an|the)\b\s*)|\b(?:calendar (?:event|file|entry)(?: file)?|ics(?: file| event)?|event)\b|कैलेंडर|फ़?ाइल|इवेंट|बनाओ|बना दो/giu,
+            " ",
+          );
         return {
+          durationMinutes,
           title: name
             .replace(/\s+(?:on|at|ko|को|par|पर)\s*$/i, "")
             .replace(/^(?:the|my|a|an)\s+/i, "")
@@ -178,7 +190,7 @@ const PARTS = [
         let end = input?.end ? parseWhen(input.end, offset) : null;
         if (input?.end && !end)
           return { ok: false, error: "The end must look like 2026-11-12 16:30." };
-        const minutes = Number(input?.durationMinutes ?? 60);
+        const minutes = Number(input?.durationMinutes ?? heardOf.durationMinutes ?? 60);
         const endUtc = end
           ? end.utc
           : start.allDay
@@ -237,7 +249,7 @@ const PARTS = [
             .replace(
               "T",
               " ",
-            )}${start.allDay ? ", all day" : ""}`}). Save the text as event.ics and open it.`,
+            )}${start.allDay ? ", all day" : `, ${Math.round((endUtc - start.utc) / 60000)} min`}`}). Save the text as event.ics and open it.`,
           fileName: `${
             title
               .toLowerCase()
@@ -276,6 +288,24 @@ const PARTS = [
           if (input.buffer == null) buffer = Number(bm[1]);
           text = text.replace(bm[0], " ");
         }
+        // "9-11 study", "14:00 to 15:30 call": a task with its own hours stands where it was put.
+        const fixed = [];
+        text = text.replace(
+          /(^|[,;\n:]|\band\b)\s*(?:from\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to|se)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([^,;\n]+)/gi,
+          (all, lead, h1, m1, a1, h2, m2, a2, name) => {
+            if (DUR.test(`${h2} ${name}`)) return all;
+            const at = (h, m, half) =>
+              ((Number(h) % 12) + (half ? (/pm/i.test(half) ? 12 : 0) : Number(h) >= 12 ? 12 : 0)) *
+                60 +
+              Number(m ?? 0);
+            const from = at(h1, m1, a1 ?? (a2 && Number(h1) <= Number(h2) ? a2 : undefined));
+            let to = at(h2, m2, a2);
+            if (!a2 && to <= from) to += 720;
+            if (Number(h1) > 23 || Number(h2) > 24 || to <= from) return all;
+            fixed.push({ task: name.trim(), from, to });
+            return `${lead} `;
+          },
+        );
         let start = 9 * 60;
         const tm =
           /\b(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(text) || /\b(\d{1,2})()\s*(am|pm)\b/i.exec(text);
@@ -309,25 +339,39 @@ const PARTS = [
           name = name.replace(/^[\s:,.()-]+|[\s:,.()-]+$/g, "").replace(/\s+/g, " ");
           tasks.push({ task: name || `Task ${tasks.length + 1}`, minutes });
         }
-        if (!tasks.length) {
+        if (!tasks.length && !fixed.length) {
           return {
             ok: false,
             needsInput: ["text"],
             error: "Give tasks with durations, e.g. plan 9:00: report 45m, email 20m, gym 30m.",
           };
         }
-        let t = start;
-        const schedule = tasks.map((x, i) => {
-          const row = {
-            task: x.task,
-            start: hhmm(t),
-            end: hhmm(t + x.minutes),
-            minutes: x.minutes,
+        fixed.sort((a, b) => a.from - b.from);
+        const clash = fixed.find((one, at) => at && one.from < fixed[at - 1].to);
+        if (clash)
+          return {
+            ok: false,
+            error: `"${clash.task}" begins before the task in front of it has ended.`,
           };
-          t += x.minutes + (i < tasks.length - 1 ? buffer : 0);
-          return row;
-        });
-        const total = tasks.reduce((a, x) => a + x.minutes, 0);
+        const rows = fixed.map((one) => ({ ...one, minutes: one.to - one.from }));
+        let t = start;
+        for (const one of tasks) {
+          // The next free place that is long enough, between what has its own hours.
+          for (const own of fixed)
+            if (t < own.to + buffer && t + one.minutes > own.from - (t < own.from ? 0 : buffer))
+              t = own.to + buffer;
+          rows.push({ task: one.task, from: t, to: t + one.minutes, minutes: one.minutes });
+          t += one.minutes + buffer;
+        }
+        rows.sort((a, b) => a.from - b.from);
+        const schedule = rows.map((row) => ({
+          task: row.task,
+          start: hhmm(row.from),
+          end: hhmm(row.to),
+          minutes: row.minutes,
+        }));
+        t = Math.max(...rows.map((row) => row.to));
+        const total = rows.reduce((a, x) => a + x.minutes, 0);
         return {
           ok: true,
           schedule,
@@ -336,7 +380,7 @@ const PARTS = [
           finish: hhmm(t),
           answer:
             schedule.map((r) => `${r.start}-${r.end}  ${r.task} (${r.minutes} min)`).join("\n") +
-            `\nDone by ${hhmm(t)}.`,
+            `\nDone by ${hhmm(t)}${t > 1440 ? " the next day: that is more than one day holds" : ""}.`,
         };
       }
 
@@ -531,6 +575,12 @@ const PARTS = [
         const words = text.split(/\s+/).filter(Boolean);
         const cronWord = /^[0-9A-Za-z*?,\-/]+$/;
         const minute = /^(\*|\?|\d[\d,\-/]*|\*\/\d+)$/;
+        // "next 5 runs of 0 0 31 * *": what follows "of" or "cron" is tried first, so a count is no minute.
+        const after = /\b(?:of|for|cron(?: expression)?)\b:?\s+([\d*?@].*)$/i.exec(text)?.[1];
+        if (after && after !== text) {
+          const inner = fromText(after);
+          if (inner) return inner;
+        }
         for (let i = 0; i + 5 <= words.length; i += 1) {
           const window = words.slice(i, i + 5);
           if (minute.test(window[0]) && window.every((w) => cronWord.test(w)))
@@ -539,8 +589,61 @@ const PARTS = [
         return "";
       }
 
+      const DAY_WORDS = [
+        ["SUN", /\b(?:sun(?:day)?s?|ravivar|itvaar|itwar)\b|रविवार|इतवार/],
+        ["MON", /\b(?:mon(?:day)?s?|somvar|somwar)\b|सोमवार/],
+        ["TUE", /\b(?:tue(?:s(?:day)?)?s?|mangalvar|mangalwar)\b|मंगलवार/],
+        ["WED", /\b(?:wed(?:nesday)?s?|budhvar|budhwar)\b|बुधवार/],
+        ["THU", /\b(?:thu(?:rs(?:day)?)?s?|guruvar|guruwar|veervar)\b|गुरुवार/],
+        ["FRI", /\b(?:fri(?:day)?s?|shukravar|shukrawar)\b|शुक्रवार/],
+        ["SAT", /\b(?:sat(?:urday)?s?|shanivar|shaniwar)\b|शनिवार/],
+      ];
+      /** "every weekday at 9:30", "har somvar 8 baje", "every 15 minutes": the expression for a time said in words. */
+      function fromWords(text) {
+        const said = text.toLowerCase();
+        const every = /(?:every|har|हर)\s+(\d+)?\s*(minutes?|mins?|hours?|ghante|मिनट|घंटे)/.exec(
+          said,
+        );
+        if (every) {
+          const n = Number(every[1] ?? 1);
+          const hourly = /^(?:h|g|घ)/.test(every[2]);
+          const whole = hourly ? 24 : 60;
+          if (n >= 1 && n < whole && whole % n === 0)
+            return hourly
+              ? `0 ${n === 1 ? "*" : `*/${n}`} * * *`
+              : `${n === 1 ? "*" : `*/${n}`} * * * *`;
+          if (!hourly && n % 60 === 0 && n < 1440 && 1440 % n === 0) return `0 */${n / 60} * * *`;
+          return {
+            error: `Cron cannot run every ${n} ${hourly ? "hours" : "minutes"}: the steps start again at each full ${hourly ? "day" : "hour"}. Take a number that divides ${whole}${hourly ? "" : ", or whole hours"}.`,
+          };
+        }
+        if (!/every|each|daily|weekday|weekend|monthly|\bhar\b|\broz\b|हर|रोज/.test(said))
+          return "";
+        const clock =
+          /(\d{1,2}):(\d{2})\s*(am|pm)?/.exec(said) ??
+          /(\d{1,2})()\s*(am|pm)\b/.exec(said) ??
+          /(\d{1,2})()()\s*(?:baje|bje|बजे|o'?clock)/.exec(said);
+        if (!clock) return "";
+        let hour = Number(clock[1]);
+        const late = clock[3] === "pm" || /shaam|sham\b|raat|evening|night|शाम|रात/.test(said);
+        if (late && hour < 12) hour += 12;
+        if (clock[3] === "am" && hour === 12) hour = 0;
+        const days = DAY_WORDS.filter(([, word]) => word.test(said)).map(([name]) => name);
+        const monthly = /(\d{1,2})(?:st|nd|rd|th)\b/.exec(said);
+        const dow = /weekday|working day/.test(said)
+          ? "MON-FRI"
+          : /weekend/.test(said)
+            ? "SAT,SUN"
+            : days.join(",") || "*";
+        return `${Number(clock[2] || 0)} ${hour} ${monthly && /month/.test(said) ? monthly[1] : "*"} * ${dow}`;
+      }
+
       async function run(input = {}) {
+        const words = String(input?.prompt ?? input?.text ?? "");
+        const made = input?.cron || input?.expression || fromText(words) ? "" : fromWords(words);
+        if (made?.error) return { ok: false, error: made.error };
         const raw =
+          made ||
           String(input?.cron ?? input?.expression ?? "").trim() ||
           fromText(String(input?.prompt ?? input?.text ?? ""));
         if (!raw)
@@ -558,7 +661,10 @@ const PARTS = [
         if (Number.isNaN(from.getTime()))
           return { ok: false, error: "from must be a date such as 2026-11-07T09:00:00Z." };
         const count = Math.max(1, Math.min(20, Number(input?.count) || 5));
-        const offset = offsetOf(input?.utcOffset ?? input?.timezone);
+        const zone = input?.utcOffset ?? input?.timezone;
+        // Asked in a sentence, the times are those of the clock of this PC.
+        const own = zone == null && words.trim() !== "";
+        const offset = own ? -new Date().getTimezoneOffset() : offsetOf(zone);
         const runs = nextRuns(parsed, from, count, offset);
         const pad = (n) => String(n).padStart(2, "0");
         const local = (d) => {
@@ -568,7 +674,7 @@ const PARTS = [
         return {
           ok: true,
           expression: parsed.text,
-          answer: `Runs ${sentence(parsed)}.`,
+          answer: `${made ? `${parsed.text} : runs` : "Runs"} ${sentence(parsed)}.${own ? (runs.length ? ` Next on this PC's clock: ${runs.slice(0, 3).map(local).join(", ")}.` : " It never comes: there is no such day.") : ""}`,
           utcOffsetMinutes: offset,
           nextRuns: runs.map((d) => ({ utc: d.toISOString(), local: local(d) })),
           note: "Day-of-month and day-of-week both set means either one matches (standard cron). Times are in the offset you gave; the default is UTC.",
@@ -659,7 +765,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Calendar event files, cron schedules and day plans: that is what this skill does. Say it like: plan 9:00: report 45m, email 20m.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -706,9 +822,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

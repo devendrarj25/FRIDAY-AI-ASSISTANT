@@ -70,6 +70,7 @@ export function WebResearchPanel() {
             className="h-8"
             type="submit"
             disabled={!available || busy || !query.trim()}
+            title={available && !busy && !query.trim() ? "Write what to look for" : undefined}
           >
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Globe className="size-3.5" />}
             {busy ? "Reading…" : "Search"}

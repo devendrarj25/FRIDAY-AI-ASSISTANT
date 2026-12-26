@@ -210,6 +210,17 @@ describe("Invoice and GST Register", () => {
     expect((await run("overview", { month: day(0).slice(0, 7) })).value.unpaid).toBe(1180);
   });
 
+  it("says on a new invoice that the 12% and 28% rates have ended, and not on an old one", () => {
+    const { invoice } = load("../../modules/automation/invoice-gst-register/index.cjs");
+    const made = (gstRate: number, date: string) =>
+      invoice({}, { gstRate, given: { done: { answer: "Registered.", invoice: { date } } } })
+        .answer as string;
+    expect(made(12, "2026-12-10")).toContain("ended on 22 September 2025");
+    expect(made(28, "2026-12-10")).toContain("ended on 22 September 2025");
+    expect(made(12, "2025-08-10")).toBe("Registered.");
+    expect(made(18, "2026-12-10")).toBe("Registered.");
+  });
+
   it("names the return days of a monthly and a quarterly filer, with the source and the year", () => {
     const { overview } = load("../../modules/automation/invoice-gst-register/index.cjs");
     const tools = { now: () => new Date(2027, 0, 12), data: { list: () => [] } };
@@ -371,6 +382,7 @@ describe("Site Register", () => {
     const report = (await run("report", { site: "sharma" })).value.text;
     expect(report).toContain("- Footing\n- Curing");
     expect(report).toContain("12 in all");
+    expect((await run("bill_look", { site: "sharma" })).error).toContain("Nothing is measured");
     const footing = { site: "sharma", item: "RCC footing" };
     await run("measure", {
       ...footing,

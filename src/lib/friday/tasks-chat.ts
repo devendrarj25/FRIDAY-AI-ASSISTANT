@@ -10,6 +10,7 @@ import { personalDesk } from "./personal-desk";
 import { readyListOf, startReadyList } from "./ready-lists";
 import { readTaskLine, repeatWords } from "./task-words";
 import { decisions, readWaiting } from "./waiting";
+import { talkAbout } from "./brain/talk-focus";
 import { governance } from "./self/governance";
 import { ledger } from "./self/task-ledger";
 
@@ -25,6 +26,12 @@ const ASKING = /\?\s*$|^(?:kya|did|do you|have you|क्या)\b/iu;
 
 const WAITING =
   /\b(?:what|which|anything|show|list|kya|kaun|kis|kitne|kitni)\b.{0,40}\b(?:(?:waiting|waits?|pending|needs?|ruka|ruke|atka|baaki|baki)\b.{0,30}\b(?:for |on )?(?:my |mera |meri |mere )?(?:yes|approvals?|permission|haan|manzoori|ijazat)|(?:my |mera |meri |mere )?(?:approvals?|permission|manzoori|ijazat|haan)\b.{0,20}\b(?:waiting|pending|baaki|baki|chahiye|ruka))\b|^(?:show |list )?(?:my )?(?:pending|waiting) approvals?[?.]*$|(?:मेरी|मेरे|किस).{0,20}(?:हाँ|हां|मंज़ूरी|मंजूरी|इजाज़त|इजाजत|अप्रूवल).{0,20}(?:चाहिए|बाकी|बाक़ी|इंतज़ार|इंतजार|पेंडिंग)/iu;
+/** "Kuch approve karna hai kya", "koi approval baaki hai". */
+const WAITING_HI =
+  /^(?:kya\s+)?(?:mujhe\s+)?(?:kuch|koi\s+cheez|kya(?:\s+kya)?)\s+(?:bhi\s+)?(?:approve|manzoor)\s+kar(?:na|ni|ne)\s+(?:hai|baa?ki(?:\s+hai)?)(?:\s+kya)?[?.]*$|^(?:kya\s+)?(?:koi|kitne|kitni)\s+(?:approvals?|manzoori)\s+(?:baa?ki|pending|waiting|ruk[aeiy]+)?\s*(?:hai|hain)(?:\s+kya)?[?.]*$|^(?:कुछ|कोई)\s+(?:अप्रूव|मंज़ूर|मंजूर)\s+करना\s+है(?:\s+क्या)?[?।]*$/iu;
+/** A yes or a no to all of them at once: never taken from a sentence. */
+const DECIDE_ALL =
+  /^(?:please\s+)?(?:approve|allow|accept|reject|deny|refuse)\s+(?:all|everything|all\s+of\s+(?:them|it)|all\s+(?:the\s+)?(?:approvals|requests))[.!]*$|^(?:sab|saare|sabhi|sab\s+kuch)\s+(?:ko\s+)?(?:approve|reject|allow|manzoor|deny)\s+kar\s*(?:o|do|dena)[.!]*$|^(?:सब|सारे|सभी)\s+(?:को\s+)?(?:अप्रूव|रिजेक्ट|मंज़ूर|मंजूर)\s+(?:करो|कर\s*दो)[.!।]*$/iu;
 const DECIDED =
   /\b(?:what did i (?:approve|deny|say (?:yes|no) to)|(?:my )?(?:approval|decision)s? history|maine kya (?:approve|manzoor|mana) kiya)\b|मैंने क्या (?:मंज़ूर|मंजूर|अप्रूव) किया/iu;
 
@@ -84,6 +91,8 @@ function remind(text: string): string | null {
   const { title, dueAt, ...extra } = readTaskLine(said, Date.now());
   if (!title) return null;
   const task = personalDesk.add(title, dueAt, extra);
+  // "Usko 20 minute kar do" on the next line is about this one.
+  talkAbout([{ one: "task", name: task.title, say: task.title }]);
   return [
     `Tracked: ${task.title}.`,
     task.dueAt ? ` I'll remind you at ${stamp(task.dueAt)}.` : "",
@@ -126,6 +135,10 @@ export function tasksChat(prompt: string): string | null {
   const text = String(prompt || "").trim();
   if (!text || text.length > 400) return null;
   if (DECIDED.test(text)) return decided();
-  if (WAITING.test(text)) return waiting();
+  if (WAITING.test(text) || WAITING_HI.test(text)) return waiting();
+  if (DECIDE_ALL.test(text))
+    return readWaiting().length
+      ? `${waiting()}\nI do not take one answer for all of them from a sentence.`
+      : waiting();
   return start(text) ?? finish(text) ?? remind(text);
 }

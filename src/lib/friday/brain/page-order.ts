@@ -7,6 +7,7 @@
  */
 import { ALL_NAV_ITEMS, SETTINGS_NAV } from "../navigation";
 import { PAGE_ADDRESSES } from "../page-addresses";
+import { SETTINGS_ADDRESS, SETTINGS_SECTIONS } from "../settings-sections";
 
 export type OwnPage = { route: string; label: string };
 
@@ -85,6 +86,19 @@ function names(): Map<string, Named> {
       program: !tab.name.includes(" "),
     });
   }
+  // "Voice settings kholo", "autonomy settings".
+  for (const { key, label } of SETTINGS_SECTIONS)
+    for (const name of [`${label} settings`, `settings ${label}`, `${label} setting`])
+      if (!out.has(plain(name)))
+        out.set(plain(name), {
+          route: SETTINGS_ADDRESS.route({ section: key }),
+          label: `Settings, ${label}`,
+          program: false,
+        });
+  // "Module page", "agent section": the name of a page in the singular, only with the word page beside it.
+  for (const [name, page] of [...out])
+    if (/^\p{L}{3,}s$/u.test(name) && !out.has(name.slice(0, -1)))
+      out.set(name.slice(0, -1), { ...page, program: true });
   return (table = out);
 }
 
@@ -92,13 +106,15 @@ const VERB_FIRST =
   /^(?:(?:please|friday|zara)[\s,]+)*(?:open|show(?:\s+me)?|go\s+to|take\s+me\s+to|switch\s+to|jump\s+to)\s+/iu;
 const VERB_LAST =
   /\s+(?:(?:ko|को)\s+)?(?:kholo|khol\s*do|open\s+kar\s*(?:o|do)|dikhao|dikha\s*do|par\s+(?:jao|chalo|le\s*chalo)|खोलो|खोल\s*दो|दिखाओ|दिखा\s*दो|पर\s+(?:जाओ|चलो))\s*$/iu;
-const NOUN = /\s+(?:wala\s+|वाला\s+)?(?:page|section|tab|screen|पेज|सेक्शन|टैब)$/iu;
+const NOUN =
+  /\s+(?:(?:wal[aie]|ka|ke|ki|वाल[ाीे]|का|के|की)\s+)?(?:page|section|tab|screen|पेज|सेक्शन|टैब)$/iu;
 
 /** The page of her own a line orders open, or null when it names none of them. */
 export function pageOrder(line: string): OwnPage | null {
   const said = line.replace(/[\s.!?।]+$/u, "").trim();
   const first = VERB_FIRST.test(said);
-  if (!first && !VERB_LAST.test(said)) return null;
+  // "Module page", "collections wala tab": the name of a page and nothing else asks for it too.
+  if (!first && !VERB_LAST.test(said) && !NOUN.test(said)) return null;
   // "Show my tasks" and "tasks dikhao" ask for the tasks themselves; the page is meant when it is named as one.
   const shows =
     /^(?:\S+\s+)*?show\b/iu.test(said) || /(?:dikhao|dikha\s*do|दिखाओ|दिखा\s*दो)\s*$/iu.test(said);

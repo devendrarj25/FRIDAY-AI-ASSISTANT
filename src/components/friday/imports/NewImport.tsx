@@ -117,7 +117,11 @@ export function NewImport({ desk, onIn }: { desk: ImportDesk; onIn: (item: Impor
                 placeholder="https://github.com/owner/repo · owner/repo · https://…/file.zip"
                 className="border-primary/25 bg-surface font-mono text-xs"
               />
-              <Button type="submit" disabled={reading || !address.trim()}>
+              <Button
+                type="submit"
+                disabled={reading || !address.trim()}
+                title={!address.trim() ? "Paste a GitHub address first" : undefined}
+              >
                 {reading ? (
                   <Loader2 className="size-4 animate-spin" />
                 ) : (

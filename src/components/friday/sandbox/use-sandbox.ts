@@ -129,8 +129,10 @@ export function useSandbox(
       const next = await loadSummary();
       setSummary(next);
       setError(next.ok ? "" : next.error || "The sandbox folder could not be read.");
+      return next.ok;
     } catch (failure) {
       setError(why(failure, "The sandbox folder could not be read."));
+      return false;
     }
   }, []);
   const readRuntime = useCallback(async () => setRuntime(await detectRuntime()), []);
@@ -322,14 +324,23 @@ export function useSandbox(
     /** The Refresh button: everything on the page is read again. */
     reload: () =>
       act("reload", async () => {
-        await Promise.all([refresh(), readRuntime(), readEngines()]);
+        const [read] = await Promise.all([refresh(), readRuntime(), readEngines()]);
         if (activeId) {
           await readFiles(activeId);
           setLog(await readLog(activeId));
         }
+        if (read) toast.success("Projects, engines and runtimes read again.");
       }),
-    detectRuntimes: () => act("runtimes", readRuntime),
-    detectEngines: () => act("engines", readEngines),
+    detectRuntimes: () =>
+      act("runtimes", async () => {
+        await readRuntime();
+        toast.success("Runtimes read again.");
+      }),
+    detectEngines: () =>
+      act("engines", async () => {
+        await readEngines();
+        toast.success("Isolation engines read again.");
+      }),
     readFiles: () => (activeId ? act("files", () => readFiles(activeId)) : Promise.resolve()),
     reloadLog: () =>
       activeId ? act("log", async () => setLog(await readLog(activeId))) : Promise.resolve(),

@@ -1,7 +1,7 @@
 /**
  * What the owner decided about things that start by themselves, for the combined backup file: which of FRIDAY's own jobs
  * are off or paused, which triggers of a workflow he switched, and the times he gave his agents. His own workflows, his
- * reminders and his work setups are saved by the stores that hold them.
+ * reminders and his work setups are parts of their own.
  */
 import { agentMemory } from "./self/agent-memory";
 import { backgroundTasks } from "./self/background-tasks";

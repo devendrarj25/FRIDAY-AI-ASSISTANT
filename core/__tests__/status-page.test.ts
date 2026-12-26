@@ -148,6 +148,7 @@ describe("what the board says", () => {
       connected: true,
       running: 0,
       failed: 2,
+      faults: 0,
       memories: 3,
       installedModels: 1,
       modelsAt: null,
@@ -164,6 +165,13 @@ describe("what the board says", () => {
     expect(by["Agents"]).toMatchObject({ status: "Ready", details: "4 of 9 enabled" });
     expect(by["Models"]!.details).toBe("1 model installed");
     expect(by["System Health"]).toMatchObject({ status: "Degraded", details: "2 failed tasks" });
+    // A failed check of the PC is an issue too: the row agrees with the strip above it.
+    const sick = statusRows({ ...facts, failed: 0, faults: 9 });
+    expect(sick.find((row) => row.name === "System Health")).toMatchObject({
+      status: "Degraded",
+      details: "9 failed checks",
+      route: "/doctor",
+    });
     expect(by["Capability Discovery"]!.checked).toBe("—");
     expect(statusRows({ ...facts, connected: false })[0]).toMatchObject({ status: "Offline" });
   });

@@ -1,5 +1,5 @@
 // Which regime costs less, which form fits, and when the return is due, for one resident individual.
-import { amountFor, given, inr, longDate, number, plain, say, stop } from "./words.mjs";
+import { amountFor, amounts, given, inr, longDate, number, plain, say, stop } from "./words.mjs";
 import { CHECKED, incomeTax, rulesFor, yearBefore, yearOf, yearSaid } from "./tax-table.mjs";
 
 const input = given();
@@ -7,16 +7,31 @@ const text = plain(input.prompt);
 const taken = new Set();
 const read = (name, label) => number(input[name]) ?? amountFor(text, label, taken);
 
+// "salary 18 lakh home loan interest 2 lakh": the sum right behind the word salary is the salary.
+const paySaid =
+  number(input.salary) ??
+  amountFor(
+    /(?:salary|ctc|package|pension|tankhwa\w*|vetan|वेतन|सैलरी|तनख्वाह)\s*(?:is|=|:|hai|है)?\s*(?:₹|rs\.?)?\s*\d+(?:\.\d+)?\s*(?:thousand|haza+r|lakhs?|lacs?|lpa|crores?|cr|k|l)?\b/.exec(
+      text,
+    )?.[0] ?? "",
+    /salary|ctc|package|pension|tankhwa\w*|vetan|वेतन|सैलरी|तनख्वाह/,
+  );
+if (paySaid !== null) {
+  const first = amounts(text).find((one) => one.value === paySaid);
+  if (first) taken.add(first.at);
+}
 const deductions = read("deductions", /deductions?|80c|investments?|chhoot|कटौती/);
 const homeInterest = read("homeLoanInterest", /home loan (?:interest|byaj)|housing loan interest/);
 const hra = read("hraExempt", /hra(?: exemption| exempt)?/);
 const interest = read("interest", /(?:fd|savings?|bank) (?:interest|byaj)|\binterest\b|\bbyaj\b/);
 const rent = read("rentReceived", /rent (?:received|income)|kiraya aata|rental income/);
 const longGains = read("equityLongGains", /ltcg|long[- ]term (?:capital )?gains?/);
-const salary = read(
-  "salary",
-  /salary|ctc|package|pension|tankhwah|tankhwa|vetan|वेतन|सैलरी|तनख्वाह|income|kamai|आय|कमाई/,
-);
+const salary =
+  paySaid ??
+  read(
+    "salary",
+    /salary|ctc|package|pension|tankhwah|tankhwa|vetan|वेतन|सैलरी|तनख्वाह|income|kamai|आय|कमाई/,
+  );
 const paid = read("taxPaid", /\btds\b|tax (?:already )?(?:paid|deducted)|form 16 tax/);
 const business =
   input.business ?? /freelanc|business|profession|consult|dukaan|dhandha|व्यापार|फ्रीलांस/.test(text);

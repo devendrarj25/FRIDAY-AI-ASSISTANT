@@ -53,6 +53,8 @@ import type { PluginInsight } from "../desktop";
 import type { AgentAnswer, AgentWait, ItemRun, LaterLine, RunWords } from "./capability-hosts";
 import { joinCapabilityRun, type CapabilityRunKind } from "./capability-results";
 import {
+  ABLE_ASK,
+  BROKE_ASK,
   CAPABILITY_NAME_WORDS,
   CAPABILITY_TREES,
   CAPABILITY_WORDS,
@@ -61,9 +63,11 @@ import {
   escaped,
   helpSubject,
   NAMED_ORDER,
+  OFF_ASK,
   OPENS_PAGE,
   reword,
   treeOf,
+  WHERE_ACTIVITY,
   type CapabilityKindTree,
 } from "./capability-words";
 import {
@@ -113,6 +117,8 @@ import {
 
 import { ownerView } from "./tool-turn";
 import { manageSection, type SectionResult } from "./section-managers";
+import { subjectWord } from "./section-words";
+import type { NamedThing } from "./talk-focus";
 
 export {
   parseCapabilityCommand,
@@ -283,6 +289,8 @@ export type ToolManagementResult = {
   chips?: { label: string; prompt: string }[];
   /** Places on the Tools page this answer is about ("Open Weather"), as in-app addresses. */
   links?: { label: string; route: string }[];
+  /** What the answer named, in its order, so the next line can say "usko" or "the second one" (talk-focus.ts). */
+  named?: NamedThing[];
   /** The words name no tool of FRIDAY's, so something else (an app, a program) may still be meant. */
   unknown?: boolean;
   /** The kind it was about. */
@@ -476,9 +484,13 @@ export function resolveAction(tool: ManagedTool, name: string): ManagedAction | 
   return partial.length === 1 ? partial[0]! : null;
 }
 
+/** What came with FRIDAY: also the one module she puts into the workspace on the first start (capability-seed.ts). */
+const cameWithHer = (tool: ManagedTool): boolean =>
+  tool.shipped || /^modules\/[^/]+\/usage-analytics$/.test(tool.id);
+
 /** "1 was added" */
 const addedOf = (tools: ManagedTool[]): string => {
-  const count = tools.filter((t) => !t.shipped).length;
+  const count = tools.filter((t) => !cameWithHer(t)).length;
   return `${count} ${count === 1 ? "was" : "were"} added`;
 };
 
@@ -636,7 +648,7 @@ export function describeTools(
   const setup = needSetup(tools, health);
   const categories = new Set(tools.map((t) => t.category || "other"));
   const lines = [
-    `${tools.length} toolkit(s) in ${categories.size} categories with ${actions.length} action(s): ${on.filter((a) => a.risk === "safe").length} on, ${on.filter((a) => a.risk !== "safe").length} on but ask each time, ${actions.length - on.length} off${health ? `; ${setup.length} need setup` : ""}. ${tools.filter((t) => t.shipped).length} ship with FRIDAY, ${addedOf(tools)}.`,
+    `${tools.length} toolkit(s) in ${categories.size} categories with ${actions.length} action(s): ${on.filter((a) => a.risk === "safe").length} on, ${on.filter((a) => a.risk !== "safe").length} on but ask each time, ${actions.length - on.length} off${health ? `; ${setup.length} need setup` : ""}. ${tools.filter(cameWithHer).length} ship with FRIDAY, ${addedOf(tools)}.`,
   ];
   const actionFilter = ["on", "off", "asks", "safe", "write", "exec"].includes(filter);
   let pool = tools;
@@ -696,7 +708,19 @@ function describeTool(tool: ManagedTool, only?: ManagedAction | null): string {
 }
 
 function ambiguous(target: string, candidates: ManagedTool[]): string {
-  return `More than one tool matches "${target}": ${candidates.map((t) => `${t.name} (${t.id})`).join("; ")}. Which one?`;
+  const { one } = CAPABILITY_WORDS[candidates[0]?.tree ?? "tools"];
+  return `More than one ${one} matches "${target}": ${candidates.map((t) => t.name).join(", ")}. Which one?`;
+}
+const namedOnes = (items: readonly ManagedTool[]): NamedThing[] =>
+  items.map((item) => ({ one: CAPABILITY_WORDS[item.tree ?? "tools"].one, name: item.name }));
+/** The items an answer names, in its own order, for "the second one" on the next line; none of a list too long for it. */
+function namedInText(text: string, items: readonly ManagedTool[]): { named?: NamedThing[] } {
+  const found = items
+    .map((item) => ({ item, at: text.indexOf(item.name) }))
+    .filter((row) => row.at >= 0)
+    .sort((a, b) => a.at - b.at || b.item.name.length - a.item.name.length)
+    .filter((row, i, rows) => row.at !== rows[i - 1]?.at);
+  return found.length && found.length <= 12 ? { named: namedOnes(found.map((r) => r.item)) } : {};
 }
 
 const gateRisk = (actions: ManagedAction[]): "review" | "risky" =>
@@ -966,7 +990,8 @@ async function carryOut(
 
   if (command.kind === "can-do") {
     const health = await readHealth(host);
-    return canDo(command.ask, command.explicit, tools, health, result);
+    const can = canDo(command.ask, command.explicit, tools, health, result);
+    return can && { ...can, ...namedInText(can.text, tools) };
   }
 
   if (command.kind === "list") {
@@ -978,7 +1003,8 @@ async function carryOut(
         true,
         'The safe tools are on already, and the others ask before they change something, so there is nothing you need to turn on first. Ask me "which plugins do you recommend" or the same about workflows, modules and agents.',
       );
-    return result(true, describeTools(tools, command.filter, await readHealth(host)));
+    const text = describeTools(tools, command.filter, await readHealth(host));
+    return result(true, text, namedInText(text, tools));
   }
 
   if (command.kind === "history" && !command.target) return usedTools(tools, host, command, result);
@@ -1167,7 +1193,15 @@ async function carryOut(
         );
     }
     // "tell me about the hammer tool", "use the right tool for the job": not about FRIDAY's tools.
-    if (command.kind === "describe" || command.kind === "run") return null;
+    // "QR tool ke bare me batao" names what a tool does; that word stands on it.
+    if (command.kind === "describe") {
+      const said = norm(wanted);
+      const does = tools.some((tool) =>
+        tool.actions.some((row) => norm(row.name) === said || norm(spokenName(row.name)) === said),
+      );
+      return does ? canDo(wanted, true, tools, await readHealth(host), result) : null;
+    }
+    if (command.kind === "run") return null;
     if ((command.kind === "enable" || command.kind === "disable") && command.plural) return null;
     const near = nearTools(wanted, tools);
     if (!near.length && !switching) return null;
@@ -1180,7 +1214,10 @@ async function carryOut(
       near.length ? {} : { unknown: true },
     );
   }
-  if ("candidates" in found) return result(false, ambiguous(wanted, found.candidates));
+  if ("candidates" in found)
+    return result(false, ambiguous(wanted, found.candidates), {
+      named: namedOnes(found.candidates),
+    });
   const tool = found.tool;
   const actionName = ("action" in command && command.action) || found.action;
   const action = actionName ? resolveAction(tool, actionName) : null;
@@ -1465,7 +1502,7 @@ function aboutSubject(ask: string, items: ManagedTool[]): ManagedTool[] {
     ask
       .toLowerCase()
       .match(/[\p{L}\p{M}\p{N}+#]{3,}/gu)
-      ?.map((word) => SUBJECT_WORDS[word] ?? word) ?? []
+      ?.map(subjectWord) ?? []
   )
     .filter((word) => !DOING.test(word) && !FILLER.test(word))
     .map(stem);
@@ -1488,36 +1525,9 @@ function aboutSubject(ask: string, items: ManagedTool[]): ManagedTool[] {
     .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
     .map((row) => row.item);
 }
-/** Everyday names of a subject, in the word her parts are described with. */
-const SUBJECT_WORDS: Record<string, string> = {
-  padhai: "study",
-  padhaai: "study",
-  पढ़ाई: "study",
-  पढाई: "study",
-  paisa: "money",
-  paise: "money",
-  पैसे: "money",
-  पैसा: "money",
-  kharcha: "expense",
-  kharche: "expense",
-  खर्चा: "expense",
-  naukri: "job",
-  नौकरी: "job",
-  safar: "travel",
-  yatra: "travel",
-  यात्रा: "travel",
-  khana: "kitchen",
-  खाना: "kitchen",
-  sehat: "health",
-  सेहत: "health",
-  chutti: "leave",
-  dukan: "business",
-  दुकान: "business",
-};
-
 /** Words around a subject in Hinglish and English that say nothing of it. */
 const FILLER =
-  /^(?:kaam|काम|jo|mere|mera|meri|mujhe|liye|sake|kare|karta|karti|dhoond\w*|dhund\w*|khoj\w*|nikal\w*|bata\w*|banaye|dekh\w*|gin\w*|bhej\w*|padh\w*|the|for|and|any|all|can|how|what|which|you|are|is|have|help|helps|does|work|works|related|about)$/;
+  /^(?:kaam|काम|jo|mere|mera|meri|mujhe|liye|sake|kare|karta|karti|dhoond\w*|dhund\w*|khoj\w*|nikal\w*|bata\w*|banaye|dekh\w*|gin\w*|bhej\w*|padh\w*|chhot\w*|small|little|prep|preparation|taiyari|tayyari|tayari|तैयारी|देख\S*|कर\S*|वाल\S*|बता\S*|लिए|the|for|and|any|all|can|how|what|which|you|are|is|have|help|helps|does|work|works|related|about)$/;
 
 /** Does the toolkit know the subject of the request (its nouns), beyond the verb? */
 function knowsSubject(ask: string, tool: ManagedTool, action: ManagedAction): number {
@@ -3364,7 +3374,7 @@ export function describeItems(
   const on = items.filter((t) => t.actions[0]!.enabled);
   const asks = on.filter((t) => t.actions[0]!.risk !== "safe");
   const lines = [
-    `${items.length} ${items.length === 1 ? one : many}: ${on.length} on${asks.length ? ` (${asks.length} ask before they change something)` : ""}, ${items.length - on.length} off. ${items.filter((t) => t.shipped).length} ship with FRIDAY, ${addedOf(items)}.`,
+    `${items.length} ${items.length === 1 ? one : many}: ${on.length} on${asks.length ? ` (${asks.length} ask before they change something)` : ""}, ${items.length - on.length} off. ${items.filter(cameWithHer).length} ship with FRIDAY, ${addedOf(items)}.`,
   ];
   const state = ["on", "off", "asks", "safe", "write", "exec"].includes(filter);
   const needle = norm(filter);
@@ -3383,7 +3393,7 @@ export function describeItems(
   }
   const pool =
     filter === "installed"
-      ? items.filter((t) => !t.shipped)
+      ? items.filter((t) => !cameWithHer(t))
       : state
         ? items.filter((t) => actionMatches(t.actions[0]!, filter))
         : filter
@@ -3446,7 +3456,7 @@ export function describeItem(tool: ManagedTool): string {
       : "";
   return [
     `${tool.name}: ${(tool.summary || "no summary").replace(/[.\s]+$/, "")}.`,
-    `It is ${action.enabled ? "on" : "off"}, ${tool.shipped ? "ships with FRIDAY" : "was added by you"}${action.risk === "safe" ? " and changes nothing by itself" : ", and asks before it changes something"}.`,
+    `It is ${action.enabled ? "on" : "off"}, ${cameWithHer(tool) ? "ships with FRIDAY" : "was added by you"}${action.risk === "safe" ? " and changes nothing by itself" : ", and asks before it changes something"}.`,
     tree === "plugins" ? part("It works by itself on", listed(item["hooks"])) : "",
     tree === "workflows"
       ? `${part("Its steps", listed(item["steps"]))}${item["schedule"] && item["schedule"] !== "on demand" ? ` It runs ${String(item["schedule"])}.` : ""}`.trim()
@@ -3477,6 +3487,7 @@ async function manageOther(
   command: ToolCommand,
   host: ToolManagerHost,
   options: ManageOptions,
+  hostOf: HostOf = capabilityHost,
 ): Promise<ToolManagementResult | null> {
   const { one, a, many, page, route } = CAPABILITY_WORDS[tree];
   let items: ManagedTool[] | null = null;
@@ -3577,7 +3588,9 @@ async function manageOther(
   const all = items!;
   if (command.kind === "list" && !["setup", "broken", "pinned"].includes(command.filter)) {
     const text = describeItems(tree, all, command.filter);
-    return text ? say(true, text, { links: [{ label: `Open ${page}`, route }] }) : null;
+    return text
+      ? say(true, text, { links: [{ label: `Open ${page}`, route }], ...namedInText(text, all) })
+      : null;
   }
   if (command.kind === "can-do") {
     const { chooseCapability } = await import("./capability-choice");
@@ -3596,11 +3609,22 @@ async function manageOther(
             ),
           ...(near.length > 5 ? [`and ${near.length - 5} more on the ${page}`] : []),
         ].join("\n"),
-        { links: [{ label: `Open ${page}`, route }] },
+        { links: [{ label: `Open ${page}`, route }], named: namedOnes(near.slice(0, 5)) },
       );
     if (!hits.length) {
       // "Find a plugin for pdf" names a subject, not a deed.
       const deed = /\s\S+\s/.test(command.ask) ? command.ask : `works with ${command.ask}`;
+      const other = await whatHelps(command.ask, hostOf);
+      if (other)
+        return say(
+          true,
+          `No ${one} is made for that, but other parts of mine are.\n${other.text}`,
+          {
+            links: other.links ?? [],
+            named: other.named ?? [],
+          },
+        );
+      if (command.soft) return null;
       return say(true, `No ${one} for that yet. I can write one: say "create ${a} that ${deed}".`, {
         chips: [{ label: `Create this ${one}`, prompt: `create ${a} that ${deed}` }],
       });
@@ -3613,6 +3637,7 @@ async function manageOther(
           return `Yes, ${item.name}${item.actions[0]!.risk === "safe" ? "" : " (asks first)"}: ${oneLine(item.summary, 140).replace(/[.\s]+$/, "")}.`;
         })
         .join("\n"),
+      { named: namedOnes(hits.map((hit) => all.find((t) => t.id === hit.id)!)) },
     );
   }
 
@@ -3640,7 +3665,9 @@ async function manageOther(
     // "Run the login module", "tell me about the travel agent": not one of FRIDAY's, so it is conversation.
     if ("none" in found) return null;
     if ("candidates" in found)
-      return norm(target).length < 4 ? null : say(false, ambiguous(target, found.candidates));
+      return norm(target).length < 4
+        ? null
+        : say(false, ambiguous(target, found.candidates), { named: namedOnes(found.candidates) });
     const tool = found.tool;
     const link = linkTo(tool);
     if (command.kind === "describe") return say(true, describeItem(tool), link);
@@ -3969,8 +3996,14 @@ export async function manageCapabilities(
   const out =
     found.tree === "tools"
       ? await carryOut(found.command, host, options)
-      : await manageOther(found.tree, found.command, host, options);
-  return out ? { ...out, tree: found.tree } : null;
+      : await manageOther(found.tree, found.command, host, options, hostOf);
+  if (!out) return null;
+  // "Turning off GST and invoice: done" and then "usko wapas on karo": what was changed is what the talk is about.
+  const named =
+    out.named || out.links || !CHANGE_KINDS.has(found.command.kind)
+      ? {}
+      : namedInText(out.text, await host.list().catch(() => []));
+  return { ...out, ...named, tree: found.tree };
 }
 
 /** What a line about an item named without its kind may ask for. A look at a subject of the world is none of these. */
@@ -3991,6 +4024,11 @@ const NAMED_KINDS = new Set<ToolCommand["kind"]>([
 
 const OPENS_ONE =
   /^\s*(?:(?:please|friday)[\s,]+)*open\s+(?:the\s+|my\s+|mera\s+)?\S+[\s.!]*$|^\s*(?:mera\s+)?\S+\s+(?:kholo|khol\s+do|खोलो)[\s.!।]*$/iu;
+
+const RUNS_NAMED =
+  /^\s*(?:(?:please|friday)[\s,]+)*(?:run|start)\s+(?:the\s+|my\s+)?(\S+(?:\s+\S+){1,4}?)[\s.!]*$|^\s*(\S+(?:\s+\S+){1,4}?)\s+(?:chalao|chala\s+do|चलाओ|चला\s+दो)[\s.!।]*$/iu;
+const ASKS_WHAT =
+  /\bkya\s+kart[aei]\b|\bke\s+(?:bare|baare)\s+me(?:in)?\b|^\s*what\s+does\b|क्या\s+करत[ाी]/iu;
 
 /**
  * "Disable Folder look" with the word it lacks: "disable Folder look workflow". Only for the full name of an item (more
@@ -4031,8 +4069,29 @@ export async function withKindWord(
     else if (same.from === from && same.to === to && treeOf(same.item.id) !== treeOf(item.id))
       return null;
   }
+  if (!found.length) {
+    // "Run morning brief" is Morning briefing: the start of one name, two words of it at least.
+    const said = RUNS_NAMED.exec(line);
+    const part = norm(said?.[1] ?? said?.[2] ?? "");
+    const near = part.includes(" ")
+      ? items.filter(
+          (item) =>
+            CAPABILITY_TREES.includes(treeOf(item.id)) &&
+            treeOf(item.id) !== "tools" &&
+            norm(item.name).startsWith(part),
+        )
+      : [];
+    const from = line.indexOf(said?.[1] ?? said?.[2] ?? "\0");
+    if (near.length === 1 && from >= 0)
+      found.push({ item: near[0]!, from, to: from + (said![1] ?? said![2])!.length });
+  }
   const tree = found[0] ? treeOf(found[0].item.id) : "tools";
-  if (tree === "tools" || found.some((hit) => treeOf(hit.item.id) !== tree)) return null;
+  // "PDF Studio kya karta hai" is about the toolkit; an order with its name keeps its everyday meaning.
+  if (
+    (tree === "tools" && !(found[0] && ASKS_WHAT.test(line))) ||
+    found.some((hit) => treeOf(hit.item.id) !== tree)
+  )
+    return null;
   const end = Math.max(...found.map((hit) => hit.to));
   const { one, many } = CAPABILITY_WORDS[tree];
   const said = `${line.slice(0, end)} ${found.length > 1 ? many : one}${line.slice(end)}`;
@@ -4109,6 +4168,7 @@ export async function whatHelps(
     .filter((phrase) => !/[{}]/.test(phrase));
   const topic = subject.toLowerCase().split(/\s+/)[0]!;
   const said = ready.find((phrase) => phrase.toLowerCase().includes(topic)) ?? ready[0];
+  const some = rows.flatMap((row) => row.near);
   return answered(
     [
       `For ${subject} I have:`,
@@ -4116,6 +4176,7 @@ export async function whatHelps(
       `Say what you need in one line${said ? `, for example "${said}"` : ""}.`,
     ].join("\n"),
     {
+      named: namedOnes(some),
       links: rows.slice(0, 3).map(({ tree }) => ({
         label: `Open ${CAPABILITY_WORDS[tree].page}`,
         route: CAPABILITY_WORDS[tree].route,
@@ -4169,6 +4230,121 @@ export async function dayReport(
   );
 }
 
+type HostOf = (tree: CapabilityKindTree) => ToolManagerHost | Promise<ToolManagerHost>;
+/** Every kind with its items, those on no list left out. */
+const everyKind = (hostOf: HostOf) =>
+  Promise.all(
+    TREE_ORDER.map(async (tree) => ({
+      tree,
+      items: (
+        await Promise.resolve(hostOf(tree))
+          .then((host) => host.list())
+          .catch(() => [] as ManagedTool[])
+      ).filter((item) => !item.item?.hidden),
+    })),
+  );
+const isOn = (item: ManagedTool) => item.actions.some((action) => action.enabled);
+
+/** "What can you do", "kitni capabilities hai": how many parts she has of every kind right now, and how to ask for more. */
+export async function whatIsHere(hostOf: HostOf = capabilityHost): Promise<ToolManagementResult> {
+  const rows = (await everyKind(hostOf)).filter((row) => row.items.length);
+  const said = rows.map(({ tree, items }) => {
+    const { one, many } = CAPABILITY_WORDS[tree];
+    return `${items.length} ${items.length === 1 ? one : many} (${items.filter(isOn).length} on)`;
+  });
+  const total = rows.reduce((sum, row) => sum + row.items.length, 0);
+  return answered(
+    [
+      `I work on this PC with ${total} parts: ${said.join(", ")}.`,
+      "I look things up, calculate, read and write documents and tables, keep your tasks, reminders and money papers, take care of files and this PC, and run work by itself at a time you set. What changes something asks you first, unless you set autonomy to Full.",
+      'Ask for one subject, for example "what can you do for my business", or say in one line what you need.',
+    ].join("\n"),
+    {
+      spoken: `I have ${total} parts on this PC. Say what you need, or ask what I can do for one subject.`,
+      links: rows.slice(0, 3).map(({ tree }) => ({
+        label: `Open ${CAPABILITY_WORDS[tree].page}`,
+        route: CAPABILITY_WORDS[tree].route,
+      })),
+    },
+  );
+}
+
+/** "Kuch bhi band hai kya": what is switched off, of every kind. */
+export async function whatIsOff(hostOf: HostOf = capabilityHost): Promise<ToolManagementResult> {
+  const rows = (await everyKind(hostOf))
+    .map(({ tree, items }) => ({ tree, off: items.filter((item) => !isOn(item)) }))
+    .filter((row) => row.off.length);
+  return answered(
+    rows.length
+      ? [
+          "Switched off now:",
+          ...rows.map(({ tree, off }) => {
+            const { one, many } = CAPABILITY_WORDS[tree];
+            return `${off.length} ${off.length === 1 ? one : many}: ${off
+              .slice(0, 4)
+              .map((item) => item.name)
+              .join(", ")}${off.length > 4 ? ` and ${off.length - 4} more` : ""}`;
+          }),
+          "Say the name to turn one on.",
+        ].join("\n")
+      : "None of my parts is switched off.",
+    {
+      links: rows.slice(0, 3).map(({ tree }) => ({
+        label: `Open ${CAPABILITY_WORDS[tree].page}`,
+        route: CAPABILITY_WORDS[tree].route,
+      })),
+    },
+  );
+}
+
+/** "What broke today": every run of today that did not work, with its reason, from the one run log. */
+export async function failedToday(
+  runs: () => Promise<ToolRunRecord[]> = () => toolRuns("", 500),
+  hostOf: HostOf = capabilityHost,
+): Promise<ToolManagementResult> {
+  const from = midnight();
+  // What he refused or stopped himself did not break.
+  const rows = (await runs().catch(() => [])).filter(
+    (row) => row.at >= from && !row.ok && !/^(?:denied|cancelled)$/.test(row.failure ?? ""),
+  );
+  const known = new Map(
+    rows.length
+      ? (await everyKind(hostOf)).flatMap(({ items }) =>
+          items.map((item) => [item.id, item] as const),
+        )
+      : [],
+  );
+  const by = new Map<string, { count: number; why: string }>();
+  for (const row of [...rows].sort((a, b) => b.at - a.at)) {
+    const seen = by.get(row.id);
+    if (seen) seen.count += 1;
+    else
+      by.set(row.id, {
+        count: 1,
+        why: failureWords(
+          known.get(row.id)?.actions.find((action) => action.name === row.action),
+          row.error,
+        ),
+      });
+  }
+  const list = [...by];
+  return answered(
+    list.length
+      ? [
+          `${list.length} of my parts did not work today:`,
+          ...list
+            .slice(0, 8)
+            .map(
+              ([id, row]) =>
+                `${known.get(id)?.name ?? tailOf(id)}${row.count > 1 ? ` (${row.count} times)` : ""}: ${row.why.replace(/[.\s]+$/, "")}.`,
+            ),
+          ...(list.length > 8 ? [`and ${list.length - 8} more`] : []),
+        ].join("\n")
+      : "Nothing of mine failed today.",
+    { links: [{ label: "Open All activity", route: "/tasks?section=activity" }] },
+  );
+}
+
 /** "Rule book kholo": an answer of a section that a place is open is true only when it is. */
 export async function openWhatIsNamed(line: string, result: SectionResult | null): Promise<void> {
   // "How do I connect Telegram" is answered where it was asked.
@@ -4204,6 +4380,25 @@ export async function manageCapabilitiesFromPrompt(
         );
     }
     if (DAY_ASK.test(prompt)) return await dayReport();
+    if (WHERE_ACTIVITY.test(prompt))
+      return await openPage(
+        await capabilityHost("tools"),
+        "/tasks?section=activity",
+        (ok, text) => ({
+          ...answered(text, {
+            links: [{ label: "Open All activity", route: "/tasks?section=activity" }],
+          }),
+          kind: "open",
+          ok,
+        }),
+        {
+          shown: "All activity is open: what I did, when, and how it ended.",
+          hidden: "It is on the Tasks page, in the tab All activity.",
+        },
+      );
+    if (BROKE_ASK.test(prompt)) return await failedToday();
+    if (OFF_ASK.test(prompt)) return await whatIsOff();
+    if (ABLE_ASK.test(prompt)) return await whatIsHere();
     const subject = helpSubject(prompt);
     if (subject) return await whatHelps(subject);
     return await manageCapabilities(prompt, options);

@@ -36,6 +36,8 @@ export const RENAMES: Record<string, string> = {
   "Desktop notifications": "Desktop notifications (Windows toasts)",
   "Sound effects": "Sound on alerts",
   "Export JSON": "Export memory",
+  // Never words on the page: the raw keys of Windows Security are named rows now.
+  boolean: "Windows Security",
   "Export settings JSON": "Export preferences",
   "Memory Tiers": "Memory tiers",
   "Restore snapshot": "Restore memory snapshot",
@@ -379,7 +381,7 @@ const FROM_WORDS: Record<string, { file: string; writes: string }> = {
   },
   "Search name, category, schedule, or step…": {
     file: "src/components/friday/workflows/workflows-config.tsx",
-    writes: 'searchPlaceholder: "Search workflows, steps, or what you would say…"',
+    writes: 'searchPlaceholder: "Search workflows or steps…"',
   },
   forge: { file: `${KIT}/CreatePanel.tsx`, writes: "Create {words.one}" },
   Total: { file: `${KIT}/CapabilityPage.tsx`, writes: 'all: "All"' },

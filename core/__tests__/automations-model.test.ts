@@ -157,6 +157,20 @@ describe("the other owners", () => {
     expect(
       pluginRows([{ ...(plugin as object), needsGrant: true } as never], { table, toggles: {} })[0],
     ).toMatchObject({ state: "attention", needsYes: true });
+    // On, but not allowed yet: neither the clock nor an event starts it, so no page may say that it will.
+    const asked = pluginRows([{ ...(plugin as object), needsGrant: true } as never], {
+      table,
+      toggles: { senseClipboard: true },
+    });
+    expect(asked[0]!.nextAfter(NOW)).toBeNull();
+    expect(weekOf(asked, NOW)).toEqual([]);
+    const copied = eventRows(asked, {
+      table,
+      toggles: {},
+      kindsOf: () => ["on-clipboard"],
+      needsOf: () => "",
+    }).find((one) => one.key === "clipboard")!;
+    expect([copied.live.length, copied.waiting.length]).toEqual([0, 1]);
     expect(
       pluginRows([{ ...(plugin as object), schedule: [] } as never], { table, toggles: {} })[0]!
         .state,

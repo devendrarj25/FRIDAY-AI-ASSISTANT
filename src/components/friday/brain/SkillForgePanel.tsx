@@ -68,6 +68,17 @@ export function SkillForgePanel() {
             type="submit"
             className="h-8"
             disabled={!available || busy || !goal.trim() || repoWrong}
+            title={
+              !available
+                ? "Forging needs the FRIDAY desktop app"
+                : busy
+                  ? "A skill is being written"
+                  : !goal.trim()
+                    ? "Say what the skill should do first"
+                    : repoWrong
+                      ? "Write the repository as owner/repo"
+                      : undefined
+            }
           >
             <Sparkles className="size-3.5" /> {busy ? "Forging…" : "Forge"}
           </Button>

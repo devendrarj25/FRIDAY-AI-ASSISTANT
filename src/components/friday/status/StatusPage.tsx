@@ -137,10 +137,12 @@ export function StatusPage() {
       to: `/${key}`,
     })),
   ];
+  const faults = checks.filter(isProblemCheck);
   const rows = statusRows({
     connected: kernel.connected,
     running,
     failed,
+    faults: faults.length,
     memories: mem.items.length,
     installedModels,
     modelsAt: models.lastScanAt,
@@ -155,7 +157,6 @@ export function StatusPage() {
   const problems = map.entries.filter(isPartProblem);
   const used = map.entries.filter((entry) => entry.status !== "idle");
   const working = used.filter((entry) => entry.status === "ready" || entry.status === "running");
-  const faults = checks.filter(isProblemCheck);
   const notes = checks.filter((check) => isWarning(check.status));
   const health = healthView(pc.view.phase === "ready" ? pc.view.facts : null);
   const pcTile = health.level === "unknown" ? null : PC[health.level];

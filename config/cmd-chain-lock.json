@@ -16,6 +16,6 @@
     "scripts/setup-python.cjs": "a87c71d460da230998bb914755c6132dabe27b1fb66d07e72b63af5c4f0168bb",
     "scripts/setup-windows.ps1": "a017412b0da32eb105563fe0ba7eaebe17bab405a287ed7d45d84acbae4d98c2",
     "scripts/stage-toolchain.cjs": "9017a27820efa08bb884475fd97a8575027580e2fcdd2f450718c316a8777a5c",
-    "scripts/verify-build.cjs": "162e57236c6a1274da7cae8fa4a0a5648df73a6130703b842e1bbea435771ae5"
+    "scripts/verify-build.cjs": "6f1a765184edbe0b1da61a7447734a25e1a04523179b27fe80129e3160d39e8b"
   }
 }

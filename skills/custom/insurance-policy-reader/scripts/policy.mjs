@@ -4,7 +4,22 @@ import { check, sentences } from "./clauses.mjs";
 import rules from "../references/health-rules.json" with { type: "json" };
 
 const input = given();
-const paper = String(input.policy ?? (String(input.prompt ?? "").length > 600 ? input.prompt : ""));
+/** Two clauses of a policy or more, pasted without the rest of it. */
+function clausesIn(text) {
+  return (
+    String(text ?? "")
+      .split(/[.;\n]+/)
+      .filter((part) =>
+        /waiting period|pre-?existing|room rent|co-?pay|sub-?limit|deductible|exclusion|sum insured|cashless|restoration/i.test(
+          part,
+        ),
+      ).length >= 2
+  );
+}
+const paper = String(
+  input.policy ??
+    (String(input.prompt ?? "").length > 600 || clausesIn(input.prompt) ? input.prompt : ""),
+);
 if (paper) readPolicy();
 else workOutClaim();
 

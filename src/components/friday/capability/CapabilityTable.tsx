@@ -26,6 +26,9 @@ import type { CapabilityView } from "./capability-model";
 import type { Lifecycle } from "./use-lifecycle";
 import { useWords } from "./words";
 
+/** Rows drawn before "Show more": a list stays within about three screens. */
+export const LIST_STEP = 20;
+
 /** Matching actions named under a row. */
 const MATCHES = 3;
 
@@ -92,6 +95,7 @@ export function CapabilityTable({
   return (
     <DataTable
       pinLast
+      step={LIST_STEP}
       rowKey={(index) => rows[index]?.id || index}
       columns={["", unit, ...columns.map((c) => c.title), "State", "Used", "Do"]}
       rows={rows.map((t) => {
@@ -187,7 +191,7 @@ export function CapabilityTable({
           <span
             key="do"
             // Two even columns while the window is narrow, one line when it is wide.
-            className="grid grid-cols-[auto_auto] items-center justify-start gap-1 xl:flex xl:min-w-[16rem] xl:max-w-[17rem] xl:flex-wrap"
+            className="grid grid-cols-[auto_auto] items-center justify-start gap-1 xl:flex xl:min-w-[16rem] xl:max-w-[17rem] xl:flex-wrap min-[1400px]:max-w-[20rem]"
           >
             {install ? (
               <Button

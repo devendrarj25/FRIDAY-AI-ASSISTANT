@@ -74,6 +74,12 @@ const PARTS = [
         "ac.in",
         "co.jp",
         "com.br",
+        // Only banks and lenders that the RBI regulates can register a name under these two.
+        "bank.in",
+        "fin.in",
+        "nic.in",
+        "res.in",
+        "edu.in",
       ]);
       const LOOK = { 0: "o", 1: "l", 3: "e", 5: "s", 4: "a" };
 
@@ -126,6 +132,15 @@ const PARTS = [
         if (BAD_TLDS.has(tld)) hit(1, `.${tld} is often used for throw-away sites`);
         if (raw.length > 100) hit(1, "very long link");
         if (/%[0-9a-f]{2}/i.test(host)) hit(2, "host is percent-encoded");
+        // "incometax.gov.in.refund-claim.com" belongs to refund-claim.com; what stands in front is only dressed up.
+        const dressed = subs.findIndex(
+          (one, at) => at > 0 && /^(?:com|co|gov|nic|bank|org|net|in)$/.test(one),
+        );
+        if (dressed > 0)
+          hit(
+            4,
+            `puts "${subs.slice(0, subs.lastIndexOf("in") > dressed ? subs.lastIndexOf("in") + 1 : dressed + 1).join(".")}" in front, but the site belongs to ${registrable.join(".")}`,
+          );
         const brand = BRANDS.find((b) => {
           if (label === b) return false;
           return squash(label).includes(b) || subs.some((s) => s === b || squash(s).includes(b));
@@ -313,7 +328,7 @@ const PARTS = [
     async run(input) {
       const said = String(input.prompt ?? "");
       const text = String(
-        input.text ?? /^[^\n]*?(?::\s|\n)\s*([\s\S]+)$/.exec(said)?.[1] ?? "",
+        input.text ?? /^[^\n]*?(?:[:?]\s|\n)\s*([\s\S]+)$/.exec(said)?.[1] ?? "",
       ).trim();
       if (text.split(/\s+/).length < 3)
         return {
@@ -330,7 +345,7 @@ const PARTS = [
         [
           4,
           "asks for an OTP, PIN, CVV or password, which no bank ever does",
-          /(?:share|send|tell|give|enter|batao|bataiye|bhejo|submit|provide|बताएं|भेजें)[\s\S]{0,40}\b(?:otp|upi pin|pin|cvv|password)\b|\b(?:otp|cvv|upi pin)\b[\s\S]{0,40}(?:share|send|tell|batao|bataiye|bhejo|बताएं)/i,
+          /(?:share|send|tell|give|enter|batao|bataiye|bhejo|submit|provide|बताएं|भेजें)[\s\S]{0,40}\b(?:otp|upi pin|pin|cvv|password)\b|\b(?:otp|cvv|upi pin)\b[\s\S]{0,40}(?:share|send|tell|batao|bataiye|bhejo|daa?lo|daa?liye|बताएं|डालें|डालो)/i,
         ],
         [
           4,
@@ -356,7 +371,7 @@ const PARTS = [
         [
           3,
           "promises a prize, a loan or easy work for money",
-          /(?:lottery|won|winner|prize|kbc|lucky draw|inaam)|(?:part[- ]?time|work from home|like (?:youtube )?videos|telegram task)[\s\S]{0,80}(?:earn|₹|rs|daily|income)|(?:instant|pre-?approved) loan|guaranteed (?:return|profit)/i,
+          /(?:lottery|won|winner|prize|kbc|lucky draw|inaam|cash ?back (?:mila|jeet)|इनाम|लॉटरी)|(?:part[- ]?time|work from home|like (?:youtube )?videos|telegram task)[\s\S]{0,80}(?:earn|₹|rs|daily|income)|(?:instant|pre-?approved) loan|guaranteed (?:return|profit)/i,
         ],
         [
           3,
@@ -398,7 +413,19 @@ const PARTS = [
   },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+const partOf = (id) => PARTS.find((part) => part.id === id);
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Phishing signals and tracking clean-up for a link: that is what this skill does. Say it like: is this message a scam.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -437,13 +464,17 @@ export async function run(input = {}) {
     else misses.push({ part: p.id, result: r });
     if (p === named && !hits.length) return { ...(r ?? {}), ok: false, part: p.id };
   }
+  if (!hits.length && !wanted) {
+    // A message pasted without a question and without a link: read as what it is.
+    const message = partOf("sec-phishing-flags").run({ text: said || String(input?.text ?? "") });
+    const read = await message;
+    if (read.ok && read.score > 0) return { ...read, part: "sec-phishing-flags" };
+  }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

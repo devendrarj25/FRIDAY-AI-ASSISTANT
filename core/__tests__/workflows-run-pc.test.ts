@@ -390,6 +390,14 @@ const CASES: WorkflowCase[] = [
       expect(result.step("tests")).toMatchObject({ skipped: true });
       expect((await bench.run("pre-commit-check")).summary).toMatch(/nothing to commit/);
       const [name, value] = ["api_key", ["abcdefgh", "12345"].join("")];
+      // A line that was there before is not a part of this change and keeps no commit back.
+      bench.file("src/old.js", `const ${name} = "${value}";\n`);
+      git(bench, "add", ".");
+      git(bench, "commit", "-qm", "old");
+      bench.file("src/b.js", "const b = 1;\n");
+      const clean = await bench.run("pre-commit-check", { answers: { ok: {} } });
+      expect(clean).toMatchObject({ ok: true });
+      expect(git(bench, "log", "-1", "--format=%s").trim()).toBe("fix: read the last row");
       bench.file("src/a.js", `const ${name} = "${value}";\n`);
       const leak = await bench.run("pre-commit-check");
       expect(leak.summary).toMatch(/so nothing was committed/);

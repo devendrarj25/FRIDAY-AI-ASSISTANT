@@ -373,7 +373,7 @@ describe("Services", () => {
   it("lists what is connected and what fails first, and narrows by word, category and state", async () => {
     desktop();
     await open();
-    expect(rows()).toHaveLength(25);
+    expect(rows()).toHaveLength(20);
     expect(rows()[0]!.textContent).toContain("Telegram");
     expect(rows()[1]!.textContent).toContain("Notion");
     expect(text()).toContain("33 shown of 33");

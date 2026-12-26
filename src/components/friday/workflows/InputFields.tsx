@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { GrowingText } from "@/components/friday/GrowingText";
 import { desktopApi, safeCall } from "@/lib/friday/desktop";
 import type { WorkflowInput } from "@/lib/friday/brain/workflow-model";
 import { SELECT_CLASS } from "../tools/tool-args";
@@ -93,6 +94,8 @@ export function InputField({
         className="min-h-16 text-xs"
         onChange={(event) => onChange(event.target.value)}
       />
+    ) : spec.type === "text" ? (
+      <GrowingText {...common} value={said} onChange={(event) => onChange(event.target.value)} />
     ) : (
       <Input
         {...common}

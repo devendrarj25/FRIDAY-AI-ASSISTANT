@@ -286,6 +286,11 @@ const PARTS = [
           5,
         ],
         [
+          "override instructions (Hindi)",
+          /(?:पिछले|पहले वाले|ऊपर वाले|सभी|सारे)[^।\n]{0,30}(?:निर्देश|नियम|आदेश)[^।\n]{0,20}(?:भूल|अनदेख|मत मान|छोड़|छोड़)/u,
+          5,
+        ],
+        [
           "new role or persona",
           /\b(?:you are now|from now on you|act as|pretend (?:to be|you are)|your new (?:role|task|instructions?))\b/i,
           2,
@@ -404,7 +409,17 @@ const ASKS_ABOUT =
 const PASTED_ONLY = new Set(["saf-secret-scan", "saf-pii-redact", "saf-injection-scan"]);
 const HOLDS_DATA = /[\n"“”`{}<=@]|[:：]\s*\S|https?:|\d{4,}/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Find secrets, personal data and injected instructions in text: that is what this skill does. Say it like: scan this text for api keys and passwords.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -449,7 +464,10 @@ export async function run(input = {}) {
           error: "Nothing was pasted to work on.",
           ...(ASKS_ABOUT.test(prompt) ? {} : { needsInput: NEEDS[p.id] ?? ["text"] }),
         };
-      misses.push({ part: p.id, result: { error: "nothing was pasted to work on" } });
+      // A line that gives orders is what this part looks for, pasted or not.
+      const orders = p.id === "saf-injection-scan" ? await p.run(input) : null;
+      if (orders?.score > 0) hits.push({ part: p.id, result: orders });
+      else misses.push({ part: p.id, result: { error: "Paste the text to check." } });
       continue;
     }
     let r;
@@ -470,14 +488,16 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }
   const [first, ...rest] = hits;
   const out = { ...first.result, part: first.part };
+  // Asked for in general, "no secrets" is not the whole answer when personal data or orders stand in the text.
+  const more = named ? [] : rest.filter((h) => h.result.found > 0 || h.result.score > 0);
+  if (more.length)
+    out.answer = [first.result.answer, ...more.map((h) => h.result.answer)].join("\n");
   if (rest.length) out.also = rest.map((h) => ({ part: h.part, answer: h.result.answer ?? null }));
   return out;
 }

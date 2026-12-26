@@ -3,11 +3,11 @@ import { Button } from "@/components/ui/button";
 import { FirstRunSetupButton } from "@/components/friday/FirstRunSetup";
 import { HudPanel } from "@/components/friday/ui";
 import { packMembers, voicePacks } from "@/lib/friday/model-catalog";
-import { models as engine } from "@/lib/friday/models-engine";
+import { checkSystem } from "../look-again";
 import { useModelsJump } from "../use-models-jump";
 import { useModelsPage } from "../use-models-page";
 
-type Step = { id: string; label: string; done: boolean; button: string; run: () => void };
+type Step = { id: string; label: string; done: boolean; button: string; run: () => unknown };
 
 /**
  * Local > first run: four steps for a PC with nothing set up (check this PC, install a local brain, install a voice
@@ -27,7 +27,7 @@ export function GetStarted() {
       label: "Check this PC",
       done: Boolean(state.system.probedAt),
       button: "Check system",
-      run: () => engine.probeSystem(),
+      run: () => checkSystem(),
     },
     {
       id: "brain",

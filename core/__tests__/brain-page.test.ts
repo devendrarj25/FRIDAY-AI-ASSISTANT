@@ -15,6 +15,7 @@ import { identity } from "../../src/lib/friday/brain/identity";
 import { brainKnowledge } from "../../src/lib/friday/brain/knowledge-base";
 import { orderedRules, READY_RULES } from "../../src/lib/friday/brain/rule-book";
 import { memory } from "../../src/lib/friday/self/memory-engine";
+import { memoryRows } from "../../src/components/friday/memory/memory-rows";
 import { applyFix, reviewNow } from "../../src/lib/friday/self/self-review";
 import { click, mountInRouter, settle } from "./helpers/dom-mount";
 
@@ -343,6 +344,20 @@ describe("the other tabs", () => {
     await click(toggle());
     expect(brain.getSnapshot().settings.multiModel).toBe(!was);
     await click(toggle());
+    await view.unmount();
+  });
+
+  it("counts the same memories as the Memory page", async () => {
+    const view = await open("/brain");
+    const rows = memoryRows(memory.getSnapshot().items, brain.getSnapshot().memory);
+    const tile = [...document.querySelectorAll("button")].find((b) =>
+      b.getAttribute("aria-label")?.startsWith("Memories:"),
+    );
+    expect(rows.length).toBeGreaterThan(memory.getSnapshot().items.length);
+    expect(tile?.getAttribute("aria-label")).toMatch(
+      new RegExp(`^Memories: ${rows.length}, ${rows.filter((row) => row.pinned).length} pinned`),
+    );
+    expect(text(panel())).toContain(`Memory records: ${rows.length}`);
     await view.unmount();
   });
 

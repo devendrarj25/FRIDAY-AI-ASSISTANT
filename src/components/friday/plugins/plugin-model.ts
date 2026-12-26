@@ -6,6 +6,7 @@ import type {
   PluginInsight,
   PluginPermission,
 } from "@/lib/friday/desktop";
+import { permissionLines } from "@/components/friday/tools/tool-model";
 
 export type Toggles = Readonly<Record<string, boolean>>;
 
@@ -23,6 +24,27 @@ export function missingSenses(
     (hook) => facts?.events.find((event) => event.hook === hook)?.sense ?? [],
   );
   return [...new Set(senses)].filter((sense) => toggles[sense] !== true);
+}
+
+/**
+ * What a plugin may do, by its own buttons and words and not by the plugin as one thing: one that watches quietly can
+ * still have a button that writes. Pure.
+ */
+export function pluginMayDo(
+  plugin: Pick<DesktopPlugin, "permissions" | "toolInfo" | "commandInfo" | "uses">,
+): string[] {
+  const doors = [...(plugin.toolInfo ?? []), ...(plugin.commandInfo ?? [])];
+  return [
+    ...permissionLines({
+      permissions: plugin.permissions,
+      actions: doors.map((door) => ({ name: door.label, risk: door.risk })),
+    }),
+    ...(plugin.uses?.length
+      ? [
+          `May ask for ${plugin.uses.length} of FRIDAY's tools; one that changes something asks you itself.`,
+        ]
+      : []),
+  ];
 }
 
 export interface EventRow extends PluginEvent {

@@ -25,7 +25,7 @@ const RESULT: Record<
   ActivityResult,
   { label: string; tone: "accent" | "destructive" | "warning" | "muted" }
 > = {
-  ok: { label: "ok", tone: "accent" },
+  ok: { label: "worked", tone: "accent" },
   failed: { label: "failed", tone: "destructive" },
   refused: { label: "refused", tone: "warning" },
   stopped: { label: "stopped", tone: "muted" },
@@ -66,8 +66,8 @@ export function ActivitySection({
   const [result, setResult] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
   const all = useMemo(
-    () => activityRows({ runs: log.runs ?? [], tasks, todos }),
-    [log.runs, tasks, todos],
+    () => activityRows({ runs: log.runs ?? [], tasks, todos, actionOf: log.actionOf }),
+    [log.runs, log.actionOf, tasks, todos],
   );
   const rest = useMemo(
     () => filterActivity(all, { kind, starter, result: "", text: query }, log.nameOf),
@@ -141,7 +141,7 @@ export function ActivitySection({
         <DataTable
           key={`${kind}|${starter}|${result}|${query}`}
           pinLast
-          step={30}
+          step={20}
           rowKey={(index) => rows[index]!.key}
           columns={["When", "What", "Started by", "Result", "Time", "Do"]}
           rows={rows.map((row) => {

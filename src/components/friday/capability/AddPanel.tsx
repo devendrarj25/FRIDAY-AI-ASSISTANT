@@ -136,6 +136,7 @@ export function AddPanel({
   return (
     <HudPanel
       title={`Add ${aWord(words.one)}`}
+      icon={PackagePlus}
       hint={`added ${words.many} stay off until FRIDAY's sandbox test passes`}
     >
       <div className="space-y-3">
@@ -225,6 +226,7 @@ export function AddPanel({
             size="sm"
             variant="outline"
             disabled={blocked || !gitUrl.trim()}
+            title={gitUrl.trim() ? undefined : "Paste the address of a git repository first"}
             onClick={() => addFrom("git")}
           >
             {busy === "git" ? (

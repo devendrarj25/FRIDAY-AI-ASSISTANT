@@ -120,11 +120,21 @@ async function invokeOne(
   }
 }
 
-export async function routeModules(prompt: string): Promise<ModuleRun[]> {
+/** `readOnly`: the words are not the owner's (a message, a page), so no action that changes something is looked at. */
+export async function routeModules(
+  prompt: string,
+  { readOnly = false }: { readOnly?: boolean } = {},
+): Promise<ModuleRun[]> {
   turnMark("module", "list");
   let modules: ModulePackManifest[];
   try {
     modules = invokeHost?.list ? await invokeHost.list() : await listModulePacks();
+    if (readOnly)
+      modules = modules.flatMap((item) => {
+        if (!item.actions?.length) return item.risk === "safe" ? [item] : [];
+        const actions = item.actions.filter((action) => action.risk === "safe");
+        return actions.length ? [{ ...item, actions }] : [];
+      });
   } catch {
     turnDone("module", "list", "failed");
     return [];

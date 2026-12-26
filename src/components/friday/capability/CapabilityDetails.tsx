@@ -87,7 +87,14 @@ export function CapabilityDetails<X>({
       case "test":
         return config.test?.(page, row) ?? <TestPanel test={test} supported={supported} />;
       case "runs":
-        return <RunsList key={row.id} id={row.id} runsVersion={page.runsVersion} />;
+        return (
+          <RunsList
+            key={row.id}
+            id={row.id}
+            runsVersion={page.runsVersion}
+            actionOf={config.actionWords && ((action) => config.actionWords!(action, page))}
+          />
+        );
       case "code":
         return (
           <CodePanel
@@ -111,7 +118,7 @@ export function CapabilityDetails<X>({
           </div>
         );
       case "about":
-        return <AboutPanel row={row} />;
+        return <AboutPanel row={row} mayDo={details.mayDo?.(row, page)} />;
       default:
         return (
           details.overview?.(row, page) ?? (

@@ -131,7 +131,12 @@ export function RepositoriesSection({ repo }: { repo: HubRepo }) {
                 autoComplete="off"
                 className="h-8 min-w-0 flex-1 text-xs"
               />
-              <Button size="sm" type="submit" disabled={busy !== "" || !address.trim()}>
+              <Button
+                size="sm"
+                type="submit"
+                disabled={busy !== "" || !address.trim()}
+                title={!address.trim() ? "Paste a GitHub address first" : undefined}
+              >
                 {busy === "add" ? (
                   <Loader2 className="size-3.5 animate-spin" />
                 ) : (
@@ -164,6 +169,7 @@ export function RepositoriesSection({ repo }: { repo: HubRepo }) {
               <Button
                 size="sm"
                 disabled={busy !== "" || !name.trim()}
+                title={!name.trim() ? "Give it a name first" : undefined}
                 onClick={() => repo.create(name, isPrivate).then((made) => made && setName(""))}
               >
                 {busy === "create" ? (

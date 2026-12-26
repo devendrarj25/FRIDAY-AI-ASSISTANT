@@ -139,7 +139,7 @@ export function PartsList({
                 <StatusPill key="s" label={STATUS_NAME[entry.status]} tone={tone(entry)} />,
                 <span
                   key="d"
-                  className="block max-w-[20rem] truncate xl:max-w-[26rem] 2xl:max-w-[44rem] text-muted-foreground"
+                  className="block max-w-[14rem] truncate xl:max-w-[26rem] 2xl:max-w-[44rem] text-muted-foreground"
                   title={entry.detail}
                 >
                   {entry.detail || "—"}

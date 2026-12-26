@@ -85,7 +85,9 @@ export function SettingsOverview({
         ? `${newer.version ? `v${newer.version}` : "a newer one"} is out`
         : update.lastCheck?.ok
           ? "up to date"
-          : "not checked yet",
+          : update.lastFailure
+            ? "last check failed"
+            : "not looked up yet",
       tone: newer ? "warning" : "primary",
       does: "Open Updates",
       ...open("updates"),

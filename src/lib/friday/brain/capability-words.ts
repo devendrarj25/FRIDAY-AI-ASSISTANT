@@ -95,11 +95,33 @@ const HELP_WITH = [
 ];
 /** "What did you do today", "aaj kya kya kiya", "आज तुमने क्या किया": what FRIDAY did, from her own records. */
 export const DAY_ASK =
-  /^\s*(?:friday[,\s]+)?(?:what\s+(?:all\s+)?(?:did|have)\s+you\s+(?:do|done)\s+(?:for\s+me\s+)?today|(?:tumne\s+|aapne\s+|tune\s+)?aaj\s+(?:tumne\s+|aapne\s+)?kya(?:\s+kya)?\s+(?:kaam\s+)?kiya(?:\s+hai)?|(?:तुमने\s+|आपने\s+)?आज\s+(?:तुमने\s+|आपने\s+)?क्या(?:\s+क्या)?\s+(?:काम\s+)?किया(?:\s+है)?)[\s?.!।]*$/iu;
+  /^\s*(?:friday[,\s]+)?(?:aaj\s+kya(?:\s+kya)?\s+chala(?:\s+(?:hai|tha))?|आज\s+क्या(?:\s+क्या)?\s+चला(?:\s+है)?|what\s+(?:all\s+)?(?:did|have)\s+you\s+(?:do|done)\s+(?:for\s+me\s+)?today|(?:tumne\s+|aapne\s+|tune\s+)?aaj\s+(?:tumne\s+|aapne\s+)?kya(?:\s+kya)?\s+(?:kaam\s+)?kiya(?:\s+hai)?|(?:तुमने\s+|आपने\s+)?आज\s+(?:तुमने\s+|आपने\s+)?क्या(?:\s+क्या)?\s+(?:काम\s+)?किया(?:\s+है)?)[\s?.!।]*$/iu;
+
+/** "What can you do", "tum mere liye kya kya kar sakti ho", "kitni capabilities hai": asked of all of her at once. */
+export const ABLE_ASK =
+  /^\s*(?:friday[,\s]+)?(?:what\s+(?:all\s+)?can\s+you\s+do(?:\s+for\s+me)?|(?:(?:tum|aap|tu)\s+)?(?:(?:mere|hamare)\s+liye\s+)?(?:aur\s+)?kya(?:\s+kya)?\s+kar\s+sakt[aei]\s+(?:ho|hai)(?:\s+(?:tum|aap|friday))?|(?:total\s+)?(?:how\s+many|kitni|kitne)\s+(?:capabilities|capability|features?)(?:\s+(?:do\s+you\s+have|are\s+there|hai|hain|total|tumhare\s+paas|tumme|in\s+total|kul))*|(?:(?:तुम|आप)\s+)?(?:(?:मेरे|हमारे)\s+लिए\s+)?क्या(?:\s+क्या)?\s+कर\s+सक(?:ती|ते|ता)\s+(?:हो|हैं)(?:\s+(?:तुम|आप))?)[\s?.!।]*$/iu;
+/** "What broke today", "aaj kya fail hua". */
+export const BROKE_ASK =
+  /^\s*(?:friday[,\s]+)?(?:what(?:\s+all)?\s+(?:broke|failed|did\s+not\s+work|didn'?t\s+work|went\s+wrong)(?:\s+today)?|(?:aaj\s+)?kya(?:\s+kya)?\s+(?:fail|kharab|toot\S*|gadbad)\s+(?:hua|hui|hue|gaya|gayi)(?:\s+(?:hai|aaj))*|(?:आज\s+)?क्या(?:\s+क्या)?\s+(?:फेल|फ़ेल|खराब|ख़राब)\s+हुआ(?:\s+है)?)[\s?.!।]*$/iu;
+/** "Kuch bhi band hai kya", "is anything switched off". */
+export const OFF_ASK =
+  /^\s*(?:friday[,\s]+)?(?:(?:is|are)\s+(?:anything|any\s+of\s+your\s+parts)\s+(?:switched\s+|turned\s+)?off|what(?:\s+all)?\s+is\s+(?:switched\s+|turned\s+)?off|(?:kya\s+)?(?:kuch|koi\s+cheez|kya(?:\s+kya)?)\s+(?:bhi\s+)?(?:band|off)\s+(?:pad[aei]\s+)?(?:hai|hain)(?:\s+kya)?|(?:क्या\s+)?(?:कुछ|क्या(?:\s+क्या)?)\s+(?:भी\s+)?बंद\s+है(?:\s+क्या)?)[\s?.!।]*$/iu;
+/** "Where do I see what you did", "show all activity": the place of it. */
+export const WHERE_ACTIVITY =
+  /^\s*(?:friday[,\s]+)?(?:where\s+(?:do|can)\s+i\s+(?:see|find|check)\s+(?:what\s+(?:you|friday)\s+(?:did|have\s+done|has\s+done|do|does)|(?:your|friday'?s|the|all)\s+(?:activity|history))|(?:show|open)\s+(?:me\s+)?all\s+(?:the\s+|your\s+)?activity|(?:tumne|aapne|friday\s+ne)\s+kya(?:\s+kya)?\s+kiya\s+(?:ye\s+|wo\s+)?(?:kahan|kaha|kidhar)\s+(?:dekhu\S*|dikhega|dikhta\s+hai|milega)|(?:saari|sari|sab)\s+activity\s+(?:dikhao|kholo))[\s?.!।]*$/iu;
+/** Asked of all kinds at once: none of them is named, so no kind's own grammar reads it. */
+export const asksOfAll = (line: string): boolean =>
+  [DAY_ASK, ABLE_ASK, BROKE_ASK, OFF_ASK, WHERE_ACTIVITY].some((pattern) => pattern.test(line));
 
 /** A line that may order one of her own pages open (page-order.ts reads which). */
 export const OPENS_PAGE =
-  /^\s*(?:(?:please|friday|zara)[\s,]+)*(?:open|show|go\s+to|take\s+me\s+to|switch\s+to|jump\s+to)\s|(?:\s(?:kholo|khol\s*do|open\s+kar\s*(?:o|do)|(?:dikhao|dikha\s*do|par\s+(?:jao|chalo|le\s*chalo)))|\s(?:खोलो|खोल\s*दो|दिखाओ|दिखा\s*दो|पर\s+(?:जाओ|चलो)))[\s.!।]*$/iu;
+  /^\s*(?:(?:please|friday|zara)[\s,]+)*(?:open|show|go\s+to|take\s+me\s+to|switch\s+to|jump\s+to)\s|(?:\s(?:kholo|khol\s*do|open\s+kar\s*(?:o|do)|(?:dikhao|dikha\s*do|par\s+(?:jao|chalo|le\s*chalo)))|\s(?:खोलो|खोल\s*दो|दिखाओ|दिखा\s*दो|पर\s+(?:जाओ|चलो)))[\s.!।]*$|^\s*(?:\S+\s+){1,5}(?:page|section|tab|पेज|सेक्शन|टैब)[\s.!।]*$/iu;
+
+/** "Money Keeper ko mat chalao", "don't run the backup": the owner says what is not to be started. */
+export const saysNotTo = (line: string): boolean =>
+  /(?:^|[\s,])(?:mat\s+(?:chala|chalu|shuru|run|start|kholo|khol)\S*|(?:chala|chalu|shuru|run|start|khol)\S*(?:\s+kar\S*)?\s+(?:mat|nahi)\b|(?:don'?t|do\s+not|never)\s+(?:run|start|launch|trigger|use))|मत\s+(?:चला|चालू|शुरू|खोल)|(?:चलाना|खोलना)\s+(?:मत|नहीं)/iu.test(
+    line,
+  );
 
 const NOBODY = /^(?:me|us|you|it|this|that|yourself|mere|mujhe|hamare|मेरे|हमारे)$/iu;
 /** The subject the owner asks help with, or "" when the line is another one. */

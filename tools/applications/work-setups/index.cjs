@@ -579,6 +579,25 @@ async function close(input, ctx) {
 
 /* ------------------------------------------------------------- export, import */
 
+/** The saved setups as the file that carries them to another PC, or to FRIDAY's one backup file. */
+function fileOf(setups, ctx) {
+  // Window titles can hold private text and mean nothing on another PC: they stay here.
+  const plain = Object.fromEntries(
+    Object.entries(setups).map(([name, setup]) => [
+      name,
+      {
+        ...(setup.note ? { note: setup.note } : {}),
+        ...withParts(s.tidyParts(setup.with)),
+        items: (setup.items || []).map((item) => ({
+          ...item,
+          windows: (item.windows || []).map(({ title: _title, ...place }) => place),
+        })),
+      },
+    ]),
+  );
+  return { schema: 1, kind: s.EXPORT_KIND, exportedAt: stamp(ctx), setups: plain };
+}
+
 function exportSetups(input, ctx) {
   const store = open(input);
   if (!store.ok) return store;
@@ -596,36 +615,26 @@ function exportSetups(input, ctx) {
   });
   if (!out.ok) return out;
   if (input.probe) return { ok: true, probe: true, would: "export", setups: count, path: out.path };
-  // Window titles can hold private text and mean nothing on another PC: they stay here.
-  const plain = Object.fromEntries(
-    Object.entries(setups).map(([name, setup]) => [
-      name,
-      {
-        ...(setup.note ? { note: setup.note } : {}),
-        ...withParts(s.tidyParts(setup.with)),
-        items: (setup.items || []).map((item) => ({
-          ...item,
-          windows: (item.windows || []).map(({ title: _title, ...place }) => place),
-        })),
-      },
-    ]),
-  );
-  const body = { schema: 1, kind: s.EXPORT_KIND, exportedAt: stamp(ctx), setups: plain };
+  const body = fileOf(setups, ctx);
   runtime(ctx).writeOutput(out.path, `${JSON.stringify(body, null, 2)}\n`);
-  return { ok: true, exported: count, names: Object.keys(plain), path: out.path };
+  return { ok: true, exported: count, names: Object.keys(body.setups), path: out.path };
 }
+
+const fileToRead = (input, ctx) =>
+  input.path
+    ? runtime(ctx).resolveRead({ ...ctx, root: input.root }, input.path)
+    : fail("Say which file to import (path).");
 
 async function importSetups(input, ctx) {
   const store = open(input);
   if (!store.ok) return store;
-  if (!input.path) return fail("Say which file to import (path).");
-  const from = runtime(ctx).resolveRead({ ...ctx, root: input.root }, input.path);
-  if (!from.ok) return from;
-  let data;
+  let data = input.data;
+  const from = data ? null : fileToRead(input, ctx);
+  if (from && !from.ok) return from;
   try {
-    if (fs.statSync(from.path).size > 1024 * 1024)
+    if (from && fs.statSync(from.path).size > 1024 * 1024)
       return fail("That file is too large for work setups.");
-    data = JSON.parse(fs.readFileSync(from.path, "utf8").replace(/^\ufeff/, ""));
+    if (from) data = JSON.parse(fs.readFileSync(from.path, "utf8").replace(/^\ufeff/, ""));
   } catch (error) {
     return fail(
       error && error.code === "ENOENT"
@@ -696,9 +705,10 @@ async function importSetups(input, ctx) {
 /* -------------------------------------------------------------------- actions */
 
 const ACTIONS = {
-  list_setups: (input) => {
+  list_setups: (input, ctx) => {
     const store = open(input);
     if (!store.ok) return store;
+    if (input.full === true) return { ok: true, file: fileOf(store.setups, ctx) };
     const setups = Object.entries(store.setups).map(([name, setup]) => ({
       name,
       items: (setup.items || []).length,

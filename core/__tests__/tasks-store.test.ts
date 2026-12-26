@@ -25,7 +25,7 @@ import {
   reviewText,
   sortTasks,
 } from "../../src/lib/friday/task-view";
-import { activityRows, filterActivity } from "../../src/lib/friday/tasks-activity";
+import { actionWords, activityRows, filterActivity } from "../../src/lib/friday/tasks-activity";
 import { tasksChat } from "../../src/lib/friday/tasks-chat";
 import { decisions, readWaiting, registerWaitingSource } from "../../src/lib/friday/waiting";
 import {
@@ -358,7 +358,7 @@ describe("one list of what waits for a yes", () => {
     );
   });
 
-  it("a yes to a question asked before a restart says that it is kept, not done", () => {
+  it("a yes to a question asked before a restart says that it is kept, not done", async () => {
     const old = governance.discover({
       kind: "install",
       title: "Old change",
@@ -369,7 +369,7 @@ describe("one list of what waits for a yes", () => {
     (old as { stage: string }).stage = "waiting-approval";
     governance.discover({ kind: "install", title: "wake", rationale: "", risk: "safe" });
     const item = readWaiting().find((one) => one.title === "Old change")!;
-    expect(item.approve!()).toMatch(/kept/);
+    expect(await item.approve!()).toMatch(/kept/);
   });
 
   it("another part of FRIDAY can join and leave; one that fails hides nothing", () => {
@@ -524,6 +524,32 @@ describe("one timeline", () => {
       work({ id: "s", title: "read my password file" }),
     ],
     todos: [task({ id: "d", title: "paid", done: true, doneAt: NOW - 10_000 })],
+  });
+
+  it("names an action in words and leaves out what a page of the app read for itself", () => {
+    const setups = {
+      at: NOW,
+      id: "tools/applications/work-setups",
+      action: "list_setups",
+      ok: true,
+    };
+    const listed = activityRows({
+      runs: [
+        setups,
+        { ...setups, trigger: "chat" },
+        { ...setups, ok: false, error: "no file" },
+        { at: NOW, id: "plugins/core/day-brief", action: "on-app-start", ok: true },
+      ],
+      tasks: [],
+      todos: [],
+      actionOf: (id, action) =>
+        id.startsWith("plugins/") ? "FRIDAY starts" : actionWords(id, action),
+    });
+    expect(listed.map((one) => [one.detail, one.result])).toEqual([
+      ["list setups", "ok"],
+      ["list setups", "failed"],
+      ["FRIDAY starts", "ok"],
+    ]);
   });
 
   it("a call of a service has its own kind and opens at the service", () => {

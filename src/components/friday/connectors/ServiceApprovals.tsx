@@ -2,6 +2,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { Check, ShieldQuestion, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { allowGateItem } from "@/lib/friday/self/gate-allow";
 import { governance, type GovItem, type GovState } from "@/lib/friday/self/governance";
 import { SMALL_BUTTON } from "../tools/tool-button";
 
@@ -45,7 +46,7 @@ export function ServiceApprovals({ items }: { items: readonly GovItem[] }) {
             {item.title}
             <span className="block text-note text-muted-foreground">{item.rationale}</span>
           </span>
-          <Button size="sm" className={SMALL_BUTTON} onClick={() => governance.approve(item.id)}>
+          <Button size="sm" className={SMALL_BUTTON} onClick={() => allowGateItem(item.id)}>
             <Check className="size-3" /> Yes, do it
           </Button>
           <Button

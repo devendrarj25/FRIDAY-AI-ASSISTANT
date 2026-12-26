@@ -107,6 +107,12 @@ describe("Manual chat levels: Compact, Expanded, Full chat", () => {
     expect(route.match(/<ChatDock \/>/g)).toHaveLength(1);
   });
 
+  it("the transcript is squeezed only in Full chat, so an open search row never puts it on the composer", () => {
+    expect(source("src/components/friday/ChatMessages.tsx")).toContain(
+      'cn("relative", full && "flex min-h-0 flex-1 flex-col")',
+    );
+  });
+
   it("Auto mode still uses the large graphic, untouched by the chat level", () => {
     const auto = source("src/components/friday/AutoMode.tsx");
     expect(auto).toContain("<NeuralCircuit large onSelectNode={selectCircuitNode} />");

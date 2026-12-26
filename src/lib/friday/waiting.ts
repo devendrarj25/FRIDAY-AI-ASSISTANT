@@ -9,6 +9,7 @@
  */
 import { agentRunRoute } from "./agents-sections";
 import { agentRuns, type AgentRunRecord } from "./self/agent-run-store";
+import { allowGateItem } from "./self/gate-allow";
 import { governance, type GovItem, type GovKind } from "./self/governance";
 import { ledger, type PendingApproval, type TaskRecord } from "./self/task-ledger";
 
@@ -134,8 +135,8 @@ export function waitingOfGate(items: readonly GovItem[]): WaitingItem[] {
       changes: item.evidence.filter((line) => line.trim() && !MARK.test(line)),
       risk: GOV_RISK[item.risk],
       at: item.updatedAt,
-      approve: () => {
-        governance.approve(item.id);
+      approve: async () => {
+        if (!(await allowGateItem(item.id))) return "Nothing was allowed.";
         // Asked before FRIDAY was closed: the yes is kept for the next time the same change is asked for.
         return governance.get(item.id)?.ownerApprovedAt
           ? "Your yes is kept. FRIDAY was closed since she asked, so it is done when she files it again."
@@ -169,7 +170,8 @@ export function waitingOfTasks(
 export type AgentAnswer = (runId: string) => Promise<{ ok: boolean; error?: string }>;
 const agentTasks = () => import("./self/agent-task");
 /** A refusal of the runtime becomes an error the button can say. */
-const mustWork = async (answer: Promise<{ ok: boolean; error?: string }>) => {
+/** A refused answer is an error the button shows. */
+export const mustWork = async (answer: Promise<{ ok: boolean; error?: string }>) => {
   const done = await answer;
   if (!done.ok) throw new Error(done.error || "That did not work.");
 };

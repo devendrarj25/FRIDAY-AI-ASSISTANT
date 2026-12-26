@@ -14,7 +14,15 @@ import {
 import { check, sentences } from "./clauses.mjs";
 
 const input = given();
-const long = String(input.prompt ?? "").length > 400 ? input.prompt : "";
+const long =
+  String(input.prompt ?? "").length > 400 ||
+  // A few clauses are read too, not only a whole agreement.
+  (String(input.prompt ?? "")
+    .split(/[.;\n]+/)
+    .filter((part) => part.trim().split(/\s+/).length > 3).length >= 3 &&
+    /landlord|tenant|lessor|licens(?:or|ee)/i.test(String(input.prompt)))
+    ? input.prompt
+    : "";
 const paper = String(input.agreement ?? long);
 if (paper) review();
 else money();

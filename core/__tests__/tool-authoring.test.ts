@@ -66,9 +66,9 @@ describe("links into the Tools page", () => {
   it("has four sections and reads only what it knows", () => {
     expect(TOOL_SECTIONS.map((s) => s.label)).toEqual([
       "Tools",
+      "Runtimes",
       "Add & create",
       "Activity",
-      "Runtimes",
     ]);
     expect(
       parseToolsSearch({ section: "bogus", status: "nope", tool: "../etc", action: "x" }),

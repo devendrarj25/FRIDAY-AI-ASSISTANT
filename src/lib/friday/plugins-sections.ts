@@ -1,4 +1,7 @@
-/** The sections of the Plugins page and its address: `/plugins?section=&item=&action=&status=`, and one pack (`&pack=`). */
+/**
+ * The sections of the Plugins page and its address: `/plugins?section=&item=&action=&status=`, one pack
+ * (`&pack=`), or one part of Events and permissions (`&part=yes|events|permissions`).
+ */
 import { sectionLink, withOwn } from "./section-link";
 
 const address = sectionLink({
@@ -14,4 +17,4 @@ const address = sectionLink({
   ],
 });
 
-export const PLUGINS_ADDRESS = withOwn(address, ["pack"]);
+export const PLUGINS_ADDRESS = withOwn(address, ["pack", "part"]);

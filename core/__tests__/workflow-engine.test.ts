@@ -1030,3 +1030,83 @@ describe("a collection given to the workflow", () => {
     expect(asked[0]).toMatch(/TOOL_DATA[\s\S]*A mason gets 900 a day/);
   });
 });
+
+describe("what is private stays on the run's own page", () => {
+  const all = (value: unknown) => JSON.stringify(value);
+
+  it("an ending with a private answer in it reaches no file, no summary and no caller", async () => {
+    const { run, kept } = desk({ money: { total: "Rs 7,431 owed" } });
+    for (const as of ["done", "failed"]) {
+      const result = await run([
+        tool("m", "money"),
+        { id: "end", kind: "stop", label: "End", message: "You have {{steps.m.total}}", as },
+      ]);
+      expect(all(result)).not.toContain("7,431");
+      expect(result.private).toBe(true);
+      expect(all([...kept.values()])).not.toContain("7,431");
+      expect(privateStepValue(result.runId, "end")).toEqual({ text: "You have Rs 7,431 owed" });
+    }
+  });
+
+  it("a question with a private answer in it is read on the page alone and can still be answered", async () => {
+    const { run, kept, host, calls } = desk({ money: { total: "Rs 7,431 owed" } });
+    const result = await run([
+      tool("m", "money"),
+      { id: "ok", kind: "ask", label: "Sure?", question: "Pay {{steps.m.total}}?" },
+      tool("r", "read", { path: "a.txt" }),
+    ]);
+    expect(result.state).toBe("waiting");
+    expect(all(result)).not.toContain("7,431");
+    expect(all([...kept.values()])).not.toContain("7,431");
+    expect(workflowRunStore.get().waiting[0]?.waitingFor?.question).toBe("Pay Rs 7,431 owed?");
+    const after = await answerWorkflowRun(result.runId, { answer: "yes" }, { host });
+    expect(after.state).toBe("done");
+    expect(calls.at(-1)?.action).toBe("read");
+  });
+
+  it("finds something private in the last part of a long answer too", async () => {
+    const secret = ["pass", "word: hunter", "2hunter2"].join("");
+    const { run } = desk({ find: { text: `${"plain words ".repeat(2500)}${secret}` } });
+    const result = await run([
+      tool("s", "find", { name: "x" }),
+      tool("u", "upload", { text: "{{steps.s.text}}" }),
+    ]);
+    expect(states(result)).toEqual({ s: "done", u: "failed" });
+    expect(result.steps[0]?.private).toBe(true);
+  });
+
+  it("what an event brought (copied text) is not kept in a file when it is private", async () => {
+    const secret = ["pass", "word: hunter", "2hunter2"].join("");
+    const { run, kept } = desk({ find: { ok: true } });
+    await run([tool("s", "find", { name: "x" })], {
+      dryRun: true,
+      trigger: { kind: "event", label: "when you copy text", data: { text: secret, name: "a" } },
+    });
+    expect(kept.size).toBe(1);
+    expect(all([...kept.values()])).not.toContain("hunter");
+    expect([...kept.values()][0]?.trigger.data).toEqual({ name: "a" });
+  });
+});
+
+describe("Stop everything and a run that waits for its time", () => {
+  it("ends it, so nothing starts by itself after Resume; a question of his stays", async () => {
+    const { run, state, calls } = desk();
+    const waits = await run([
+      { id: "w", kind: "wait", label: "Later", minutes: 30 },
+      tool("r", "read", { path: "a.txt" }),
+    ]);
+    expect(waits.state).toBe("waiting");
+    state.halted = true;
+    state.stop();
+    await vi.waitFor(() => expect(workflowRunStore.get().waiting).toHaveLength(0));
+    state.halted = false;
+    state.now += 60 * 60_000;
+    await resumeDueRuns(state.now);
+    expect(calls).toHaveLength(0);
+
+    const asks = await run([{ id: "q", kind: "ask", label: "Sure?", question: "Sure?" }]);
+    state.halted = true;
+    state.stop();
+    expect(workflowRunStore.get().waiting.map((row) => row.runId)).toEqual([asks.runId]);
+  });
+});

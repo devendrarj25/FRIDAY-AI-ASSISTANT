@@ -21,7 +21,7 @@
     "आज मेरे लिए क्या क्या है बताओ",
     "सुबह की रिपोर्ट सुनाओ"
   ],
-  "aliases": ["workflows/saved/daily-desk-playbooks"],
+  "aliases": ["workflows/saved/daily-desk-playbooks", "workflows/templates/morning-briefing"],
   "example": "Run it at 07:30: tasks for today, rain at 5 pm, internet bill in 2 days.",
   "inputs": [],
   "triggers": [

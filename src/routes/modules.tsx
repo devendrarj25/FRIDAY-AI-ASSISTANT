@@ -50,8 +50,9 @@ const config: CapabilityConfig<Apps> = {
   title: "Modules",
   subtitle:
     "Small apps: give one a file or fill in its form and get a full report (a tool does one action)",
-  listTitle: "All modules",
+  listTitle: "All Modules",
   address: MODULES_ADDRESS,
+  opensOn: "apps",
   pinnedField: "modulesPinned",
   searchPlaceholder: "Search name, category, or summary…",
   desktopHint: "Open FRIDAY on your PC to open, switch on and add modules.",

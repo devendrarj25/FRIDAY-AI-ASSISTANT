@@ -308,7 +308,18 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
     [listSection]: {
       ...(listRead ? { count: rows.length } : {}),
       ...(counts.attention || page.setupCount
-        ? { warning: `${counts.attention} need attention, ${page.setupCount} need setup` }
+        ? {
+            warning: [
+              counts.attention
+                ? `${counts.attention} ${counts.attention === 1 ? "needs" : "need"} attention`
+                : "",
+              page.setupCount
+                ? `${page.setupCount} ${page.setupCount === 1 ? "needs" : "need"} setup`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(", "),
+          }
         : {}),
     },
     create: page.approvals.length ? { warning: `a ${words.one} waits for your approval` } : {},
@@ -351,6 +362,7 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
   const list = () => (
     <HudPanel
       title={config.listTitle}
+      icon={Icon}
       hint={
         listRead
           ? [
@@ -542,6 +554,8 @@ function PageBody<X>({ config }: { config: CapabilityConfig<X> }) {
         error={page.recentError}
         now={page.now}
         nameOf={page.nameOf}
+        askerOf={page.nameOfAny}
+        actionOf={config.actionWords && ((action) => config.actionWords!(action, page))}
         onRetry={() => void page.loadRuns()}
         onRunAgain={page.runAgain}
         onClear={page.clearRuns}

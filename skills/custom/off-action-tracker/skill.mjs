@@ -60,7 +60,7 @@ function dueIn(line, today) {
   }
   match = /(?<!\p{L})(?:today|eod|aaj|आज)(?!\p{L})/iu.exec(line);
   if (match) return { words: match[0], date: iso(today) };
-  match = /(?<!\p{L})(?:tomorrow|कल)(?!\p{L})|\bkal tak\b/iu.exec(line);
+  match = /(?<!\p{L})(?:tomorrow|कल)(?!\p{L})|\bkal(?= tak|.*(?:eg[ai]|enge)\b)/iu.exec(line);
   if (match) return { words: match[0], date: iso(today + DAY) };
   const weekday = new Date(today).getUTCDay();
   match =
@@ -83,16 +83,24 @@ function ownerIn(line) {
     /^([A-Z][\p{L}]+(?: [A-Z][\p{L}]+)?)(?: (?:ji|sir|madam))?\s*(?::|will\b|to\b|should\b|must\b|ko\b|karega\b|karegi\b)/u.exec(
       line,
     ) ??
+    /^([A-Z][\p{L}]+)\s+(?:.*(?:eg[ai]|enge)\b|ne\b)/u.exec(line) ??
+    /^(?!(?:हम|यह|वह|सब|कल|आज|मैं)\s)([\p{Script=Devanagari}\p{M}]{2,20})\s+.*(?:ेगा|ेगी|ेंगे)/u.exec(
+      line,
+    ) ??
     /\(([A-Z][\p{L}]+)\)/u.exec(line) ??
     /[-–—|]\s*([A-Z][\p{L}]+)\s*(?:$|[,|(])/u.exec(line);
   return match && !NOBODY.test(match[1]) ? match[1] : null;
 }
-const DONE = /\b(?:done|completed?|finished|closed|ho gaya|ho chuka|kar diya)\b|✓|✔|\[x\]|हो गया/i;
+const DONE =
+  /\b(?:done|completed?|finished|closed|ho gaya|ho chuka|kar diya|kar di|bhej diya|bhej di|de diya|de di|ho gayi)\b|✓|✔|\[x\]|हो गया|हो गई|भेज दिया|कर दिया|दे दिया/i;
 const STUCK = /\b(?:blocked|waiting|stuck|on hold|atka|ruka)\b|अटका|रुका/i;
 
 export async function run(input = {}) {
   const said = String(input.prompt ?? "");
-  const text = String(input.text ?? /^[^\n]*?[:\n]\s*([\s\S]+)$/.exec(said)?.[1] ?? "");
+  const text =
+    String(input.text ?? /^[^\n]*?[:\n]\s*([\s\S]+)$/.exec(said)?.[1] ?? "") ||
+    // One task said by itself, with somebody who will do it.
+    (/\bwill\b|(?:eg[ai]|enge)\b|(?:ेगा|ेगी|ेंगे)/u.test(said) ? said : "");
   const lines = text
     .split(/\r?\n|;/)
     .map((line) => line.trim())

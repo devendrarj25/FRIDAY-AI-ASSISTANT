@@ -134,6 +134,22 @@ function rowName(item: unknown): string {
   return oneLine(name, 80);
 }
 
+/** One field for reading: "totalBytes 270553174016" is "total 252 GB", "usedPct 85" is "used 85%". */
+function fieldWords(name: string, item: unknown): string {
+  const said = name
+    .replace(/_/g, " ")
+    .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
+    .toLowerCase();
+  if (typeof item === "number" && /\bbytes$/.test(said)) {
+    const step = item > 0 ? Math.min(4, Math.floor(Math.log(item) / Math.log(1024))) : 0;
+    const size = item / 1024 ** step;
+    return `${said.replace(/\s*bytes$/, "") || "size"} ${size >= 100 || step === 0 ? Math.round(size) : size.toFixed(1)} ${["bytes", "KB", "MB", "GB", "TB"][step]}`;
+  }
+  if (typeof item === "number" && /\b(?:pct|percent)$/.test(said))
+    return `${said.replace(/\s*(?:pct|percent)$/, "") || "share"} ${item}%`;
+  return `${said} ${oneLine(item, 80)}`;
+}
+
 /** What a run answered, as one plain line: its own sentence, or its first fields. */
 export function resultLine(value: unknown): string {
   if (value === null || value === undefined) return "Done.";
@@ -156,7 +172,7 @@ export function resultLine(value: unknown): string {
           !/^(?:ok|id|iso)$/.test(name) && ["string", "number", "boolean"].includes(typeof item),
       )
       .slice(0, 6)
-      .map(([name, item]) => `${name.replace(/_/g, " ")} ${oneLine(item, 80)}`);
+      .map(([name, item]) => fieldWords(name, item));
     // An empty list says so; "count 0" is a machine's way to say nothing.
     if (row["count"] === 0) return "Nothing found.";
     if (fields.length) return `Done: ${fields.join(", ")}.`;

@@ -416,7 +416,7 @@ function describeLiveFabricSignals(): string {
     "Live intelligence-fabric signals (existing registries, not a second map):",
   ];
   try {
-    const pending = governance.pending();
+    const pending = governance.waiting();
     lines.push(
       `• Pending owner approvals (governance queue): ${pending.length}${
         pending[0] ? ` — next: ${pending[0].title}` : ""

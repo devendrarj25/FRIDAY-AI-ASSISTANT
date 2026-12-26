@@ -301,8 +301,11 @@ describe("the Plugins page", () => {
   });
 
   it("says who hears an event and turns its switch on, and takes a yes for what a plugin wants", async () => {
-    const view = await open({ section: "events" });
+    // A link opens one part of it; the three parts are tabs, so no part stands under a long other one.
+    const view = await open({ section: "events", part: "events" });
     await until(() => words(panel()).includes("You copied text"));
+    const part = (name: string) =>
+      [...panel().querySelectorAll("button")].find((b) => words(b).startsWith(`${name} (`)) ?? null;
     // Only what is heard at first; All shows the rest.
     expect(words(panel())).not.toContain("The PC was locked");
     await click(button("All (3)", panel()));
@@ -312,10 +315,17 @@ describe("the Plugins page", () => {
     await settle(4);
     expect(preferences.getSnapshot().toggles["senseClipboard"]).toBe(true);
     expect(named("Clipboard switch")?.getAttribute("aria-checked")).toBe("true");
+    expect(words(panel())).not.toContain("A plugin with it sees copied text");
+    await click(part("Permissions"));
+    await settle(4);
     expect(words(panel())).toContain("A plugin with it sees copied text");
+    await click(part("Your yes"));
+    await settle(4);
     await click(named("Allow Clips"));
     await settle(4);
     expect(calls["grantPlugin"]).toHaveBeenCalledWith("plugins/installed/clips", true);
+    await click(part("Events"));
+    await settle(4);
     await click(button("Tidy (off)", panel()));
     await settle(4);
     expect(named("Details of Tidy")).not.toBeNull();

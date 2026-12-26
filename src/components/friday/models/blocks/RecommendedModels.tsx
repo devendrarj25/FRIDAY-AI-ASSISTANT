@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { MonitorCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { models as engine } from "@/lib/friday/models-engine";
 import { useCatalogScope } from "../catalog-scope";
 import { CatalogRowList } from "../local/CatalogRowList";
+import { checkSystem } from "../look-again";
 import { useModelsPage } from "../use-models-page";
 
 /** Bigger rigs drawn before "Show all". */
@@ -32,7 +32,7 @@ export function RecommendedModels() {
         {!probed ? (
           <p className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
             PC not checked yet.
-            <Button size="sm" variant="outline" onClick={() => engine.probeSystem()}>
+            <Button size="sm" variant="outline" onClick={() => checkSystem()}>
               <MonitorCog className="size-3.5" aria-hidden="true" />
               Check system
             </Button>

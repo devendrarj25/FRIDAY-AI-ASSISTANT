@@ -88,6 +88,7 @@ export function WorkSection({ page }: { page: AgentsPage }) {
               variant="outline"
               className="h-7 px-2 text-note"
               disabled={!work.counts.ended}
+              title={work.counts.ended ? undefined : "No run has ended yet"}
               onClick={clear}
             >
               <Trash2 className="size-3.5" />

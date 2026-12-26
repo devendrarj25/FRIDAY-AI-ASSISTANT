@@ -16,6 +16,18 @@ import {
 const input = given();
 const text = plain(input.prompt);
 const taken = new Set();
+// "extra 5000 a month" is paid every month, not once.
+const everyMonth =
+  /(?:extra|more|zyada|ज़्यादा)\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(thousand|k|haza+r)?\s*(?:a|per|every|har|each|हर|\/)\s*months?|(?:har|every|each|हर)\s*months?\s*(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(thousand|k|haza+r)?\s*(?:extra|more|zyada)/.exec(
+    text,
+  );
+const monthlySaid = everyMonth
+  ? Number(everyMonth[1] ?? everyMonth[3]) * (everyMonth[2] || everyMonth[4] ? 1000 : 1)
+  : null;
+if (monthlySaid !== null) {
+  const place = amounts(text).find((one) => one.value === monthlySaid);
+  if (place) taken.add(place.at);
+}
 const lump =
   number(input.lump) ??
   amountFor(
@@ -26,6 +38,7 @@ const lump =
   0;
 const monthly =
   number(input.extraMonthly) ??
+  monthlySaid ??
   amountFor(text, /(?:extra )?(?:per|every|har|each) months?|monthly extra|हर months/, taken) ??
   0;
 const emiSaid = number(input.emi) ?? amountFor(text, /\bemi\b|kist|किस्त|ईएमआई/, taken);

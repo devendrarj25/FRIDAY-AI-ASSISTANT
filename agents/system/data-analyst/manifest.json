@@ -149,7 +149,7 @@
     "{file} के डेटा की मुख्य बातें बताओ"
   ],
   "triggers": [],
-  "aliases": ["agents/system/data-desk"],
+  "aliases": ["agents/system/data-desk", "agents/installed/data-agent"],
   "replaces": ["agents/system/data-desk"],
   "evals": [
     {

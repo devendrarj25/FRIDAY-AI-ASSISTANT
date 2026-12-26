@@ -32,13 +32,8 @@ import { desktopApi } from "./desktop";
 import { hub } from "./hub-engine";
 import { installer } from "./installer-engine";
 import { ops } from "./ops-engine";
-import { registerWaitingSource, type WaitingItem } from "./waiting";
+import { mustWork, registerWaitingSource, type WaitingItem } from "./waiting";
 import { listVoiceTasks, subscribeVoiceTasks, voiceTaskActions } from "./voice-engine/voice-tasks";
-
-const mustWork = async (answer: Promise<{ ok: boolean; error?: string }>) => {
-  const done = await answer;
-  if (!done.ok) throw new Error(done.error || "That did not work.");
-};
 
 /** A workflow that stopped for the owner; one that only waits for a time is not a question. */
 export function waitingOfWorkflows(runs: readonly LiveRun[]): WaitingItem[] {

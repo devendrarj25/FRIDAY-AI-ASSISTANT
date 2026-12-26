@@ -42,7 +42,12 @@ function BringIn({ state, onIn }: { state: HubState; onIn: (id: string) => void 
           placeholder="https://github.com/owner/repo"
           className="h-8 min-w-[14rem] flex-1 font-mono text-xs"
         />
-        <Button size="sm" type="submit" disabled={state.busy || !address.trim()}>
+        <Button
+          size="sm"
+          type="submit"
+          disabled={state.busy || !address.trim()}
+          title={!address.trim() ? "Paste a GitHub address first" : undefined}
+        >
           {state.busy ? (
             <Loader2 className="size-3.5 animate-spin" />
           ) : (

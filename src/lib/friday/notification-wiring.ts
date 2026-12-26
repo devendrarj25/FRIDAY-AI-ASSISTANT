@@ -10,6 +10,7 @@
  */
 
 import { inspectSelf, type SelfProblem, type SelfReport } from "./brain/self-diagnosis";
+import { DOCTOR_ADDRESS } from "./doctor-sections";
 import { doctor, isProblem, isProblemCheck, isWarning, type DoctorCheck } from "./doctor-engine";
 
 /** What FRIDAY puts on screen when she needs the owner to understand a fault. */
@@ -39,6 +40,12 @@ import { announceBackgroundTask, type TaskUpdate } from "./voice-engine/voice-ta
 
 let wired = false;
 
+/** The tab each kind of notice is about, so it opens on the matter and not on the front of the page. */
+const SELF_APPROVALS = "/self-management?section=autonomy&part=approvals";
+const SELF_ATLAS = "/self-management?section=health&part=atlas";
+const SUBSYSTEM_PROBLEMS = "/status?section=subsystems&status=problems";
+const UPDATES = "/settings?section=updates";
+
 type Notice = Parameters<typeof notifications.push>[0];
 
 /** Where a notice about a task leads: the run itself when an agent did the work, else the Tasks page. */
@@ -59,7 +66,7 @@ export function cycleNotice(cycle: CoreCycle): Notice | null {
       title: "Idle self-work failed",
       detail: cycle.note,
       source: "Autonomous core",
-      route: "/self-management",
+      route: "/self-management?section=autonomy&part=core",
     };
   if (cycle.discovered <= 0) return null;
   return {
@@ -68,7 +75,7 @@ export function cycleNotice(cycle: CoreCycle): Notice | null {
     title: "FRIDAY prepared new improvements",
     detail: cycle.note,
     source: "Autonomous core",
-    route: "/self-management",
+    route: "/self-management?section=improvements&part=proposals",
   };
 }
 
@@ -252,7 +259,7 @@ export function doctorNotice(check: DoctorCheck): Notice | null {
       detail:
         "FRIDAY tried to restart it automatically and it did not come back. Repair Python in Setup & Doctor.",
       source: "Doctor",
-      route: "/doctor",
+      route: DOCTOR_ADDRESS.route({ section: "checks", item: "kernel" }),
       hasAction: true,
     };
   }
@@ -263,7 +270,7 @@ export function doctorNotice(check: DoctorCheck): Notice | null {
     title: `${check.label} — ${check.status}`,
     detail: check.detail || check.fix || "Open Setup & Doctor to repair.",
     source: "Doctor",
-    route: "/doctor",
+    route: DOCTOR_ADDRESS.route({ section: "checks", item: check.id }),
   };
 }
 
@@ -307,13 +314,13 @@ function startSources(): void {
   const atlasMemory = newNoticeMemory();
   subscribeSelfAtlas(() => {
     for (const notice of atlasNotices(latestReliability(), atlasMemory, Date.now())) {
-      notifications.push({ ...notice, source: "PC health", route: "/self-management" });
+      notifications.push({ ...notice, source: "PC health", route: SELF_ATLAS });
     }
   });
 
   /* --------------------------------------------------------- governance */
   governance.subscribe(() => {
-    for (const item of governance.getSnapshot().pending) {
+    for (const item of governance.waiting()) {
       const agentRun = agentRunIn(item.id);
       notifications.push({
         id: `gov:${item.id}:${item.stage}`,
@@ -321,7 +328,7 @@ function startSources(): void {
         title: `Approval needed — ${item.title}`,
         detail: item.rationale,
         source: "Self-management",
-        route: agentRun ? agentRunRoute(agentRun) : "/self-management",
+        route: agentRun ? agentRunRoute(agentRun) : SELF_APPROVALS,
       });
     }
   });
@@ -379,7 +386,7 @@ function startSources(): void {
         title: `${check.label} needs attention`,
         detail: check.detail,
         source: "Autonomous core",
-        route: "/status",
+        route: SUBSYSTEM_PROBLEMS,
       });
     }
   });
@@ -436,7 +443,7 @@ function startSources(): void {
           title: `${optional} optional item${optional === 1 ? "" : "s"} available in Setup & Doctor`,
           detail: "FRIDAY works without them. Open Setup & Doctor to add or review them.",
           source: "FRIDAY",
-          route: "/doctor",
+          route: DOCTOR_ADDRESS.route({ section: "checks", status: "optional" }),
           quiet: true,
         });
       } else {
@@ -465,7 +472,7 @@ function startSources(): void {
         ? "Downloaded and checked in the background. Open Settings → Updates and press Install. Nothing is installed without your go-ahead."
         : "Open Settings → Updates to download and install it. Nothing is installed without your go-ahead.",
       source: "Updates",
-      route: "/settings",
+      route: UPDATES,
     });
   });
 
@@ -480,7 +487,7 @@ function startSources(): void {
         detail:
           "The new version started healthy. Your data, installs and downloads were left as they were.",
         source: "Updates",
-        route: "/settings",
+        route: UPDATES,
       });
       return;
     }
@@ -490,7 +497,7 @@ function startSources(): void {
       level: "error",
       title: health.message,
       source: "Updates",
-      route: "/settings",
+      route: UPDATES,
     });
   });
   // An installed FRIDAY beside its own folder: the folder moved past the build, or GitHub moved past the folder.
@@ -504,7 +511,7 @@ function startSources(): void {
       level: "error",
       title: saved.message ?? "The last update did not start.",
       source: "Updates",
-      route: "/settings",
+      route: UPDATES,
     });
   });
 

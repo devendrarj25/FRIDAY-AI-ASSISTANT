@@ -200,7 +200,12 @@ export function buildSystemMap(input: SystemMapInput): SystemMapSnapshot {
       id: `environment/${component.id}`,
       group: "environment",
       label: component.label,
-      status: healthStatus(component.health),
+      // An add-on that is not here is no fault, the same rule as for the checks below.
+      status:
+        component.optional && component.health === "missing"
+          ? "idle"
+          : healthStatus(component.health),
+      ...(component.optional ? { optional: true } : {}),
       detail: component.detail ?? component.kind,
       version: component.version,
       path: component.path,
@@ -216,7 +221,8 @@ export function buildSystemMap(input: SystemMapInput): SystemMapSnapshot {
       group: "services",
       label: check.label,
       status: check.optional && check.status === "Missing" ? "idle" : doctorStatus(check.status),
-      detail: check.detail,
+      // What is wrong in words first; the measured line stays on the Doctor row.
+      detail: (PROBLEM.includes(doctorStatus(check.status)) && check.cause) || check.detail,
       ...(check.optional ? { optional: true } : {}),
       dependsOn: ["runtime/app"],
       verifiedAt: input.doctor.lastScanAt,
@@ -394,12 +400,13 @@ export function buildSystemMap(input: SystemMapInput): SystemMapSnapshot {
   }
 
   // ---------------------------------------------------------- governance
+  const asked = (input.governance.items ?? []).filter((item) => item.stage === "waiting-approval");
   push({
     id: "governance/queue",
     group: "governance",
     label: "Approval queue",
-    status: (input.governance.pending?.length ?? 0) > 0 ? "degraded" : "ready",
-    detail: `${input.governance.pending?.length ?? 0} waiting · ${input.governance.items?.length ?? 0} recorded`,
+    status: asked.length ? "degraded" : "ready",
+    detail: `${asked.length} waiting · ${input.governance.items?.length ?? 0} recorded`,
     dependsOn: ["runtime/app"],
     verifiedAt: input.governance.lastChangeAt || null,
   });

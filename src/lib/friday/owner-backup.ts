@@ -9,9 +9,11 @@ import { exportRules, importRules } from "./brain/rule-book";
 import { packs } from "./capability-packs";
 import { restoreChannels, savedChannels } from "./channels";
 import { collections } from "./collections";
+import { n8nSettings, restoreN8nSettings } from "./n8n-settings";
 import { personalDesk } from "./personal-desk";
 import { promptLibrary } from "./prompt-library";
 import { restoreTerminalCommands, savedTerminalCommands } from "./terminal-commands";
+import { backupSetups, restoreSetups } from "./work-setups";
 
 export type OwnerBackupPart = {
   key: string;
@@ -54,6 +56,12 @@ export const OWNER_BACKUP_PARTS: readonly OwnerBackupPart[] = [
     restore: (value) => personalDesk.importNow(value),
   },
   {
+    key: "n8n",
+    one: "n8n setting",
+    save: n8nSettings,
+    restore: restoreN8nSettings,
+  },
+  {
     key: "commands",
     one: "saved command",
     save: savedTerminalCommands,
@@ -92,13 +100,19 @@ type DeskBackupPart = {
 export const DESK_BACKUP_PARTS: readonly DeskBackupPart[] = [
   { key: "prompts", one: "prompt", save: promptLibrary.backup, restore: promptLibrary.restore },
   { key: "packs", one: "pack", save: packs.backup, restore: packs.restore },
+  { key: "setups", one: "work setup", save: backupSetups, restore: restoreSetups },
 ];
 
 /** The parts main keeps; one that cannot be read (the browser preview) is left out of the file. */
 export async function saveDeskParts(
   parts: readonly DeskBackupPart[] = DESK_BACKUP_PARTS,
 ): Promise<Record<string, unknown>> {
-  const held = await Promise.all(parts.map(async (part) => [part.key, await part.save()] as const));
+  const held = await Promise.all(
+    parts.map(async (part) => {
+      const answer = await part.save().catch(() => ({ ok: false, data: undefined }));
+      return [part.key, answer] as const;
+    }),
+  );
   return Object.fromEntries(
     held
       .filter(([, answer]) => answer.ok && answer.data)
@@ -116,7 +130,7 @@ export async function restoreDeskParts(
   const came: { key: string; one: string; count: number }[] = [];
   for (const part of parts) {
     if (held[part.key] === undefined) continue;
-    const answer = await part.restore(held[part.key]);
+    const answer = await part.restore(held[part.key]).catch(() => ({ ok: false, count: 0 }));
     if (answer.ok && answer.count) came.push({ key: part.key, one: part.one, count: answer.count });
   }
   return came;

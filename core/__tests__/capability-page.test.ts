@@ -259,6 +259,31 @@ describe("a capability page of another kind", () => {
     await view.unmount();
   });
 
+  it("writes the open tab in the address, so Back returns to the tab before", async () => {
+    const view = await open();
+    const openTab = () =>
+      document.querySelector('[role="tab"][id^="plugins-tab-"][aria-selected="true"]')?.id;
+    expect(openTab()).toBe("plugins-tab-list");
+    await click(document.getElementById("plugins-tab-events"));
+    await settle(4);
+    expect(view.search()["section"]).toBe("events");
+    await click(document.getElementById("plugins-tab-activity"));
+    await settle(4);
+    await view.back();
+    await settle(4);
+    expect(openTab()).toBe("plugins-tab-events");
+    await view.back();
+    await settle(4);
+    expect(openTab()).toBe("plugins-tab-list");
+    // An item leaves the address once it is open: the same link works a second time. The tab stays.
+    await view.go("/plugins", { section: "list", item: "plugins/core/focus-timer" });
+    await settle(4);
+    expect(named("Details of Focus Timer")).not.toBeNull();
+    expect(view.search()["item"]).toBeUndefined();
+    expect(view.search()["section"]).toBe("list");
+    await view.unmount();
+  });
+
   it("opens an item from the address, by an older id too, with its phrases, settings and run box", async () => {
     const view = await open({ item: "plugins/core/break-reminder" });
     const sheet = named("Details of Focus Timer");

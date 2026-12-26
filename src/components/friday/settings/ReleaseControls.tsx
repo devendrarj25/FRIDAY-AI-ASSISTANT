@@ -220,6 +220,7 @@ export function ReleaseControls({ turn = 0 }: { turn?: number }) {
         className="mt-3"
         value={title}
         placeholder="Release title (optional)"
+        aria-label="Release title"
         onChange={(e) => setTitle(e.target.value)}
       />
 
@@ -274,6 +275,11 @@ export function ReleaseControls({ turn = 0 }: { turn?: number }) {
         <Button
           variant={status?.stage === "publish" ? "default" : "outline"}
           disabled={!desktop || busy !== null || status?.stage !== "publish"}
+          title={
+            status?.stage === "publish"
+              ? undefined
+              : "First prepare the release pull request and merge it into main"
+          }
           onClick={() => act("publish", () => startRelease("publish", true))}
         >
           <Rocket className="size-4" /> Publish merged release

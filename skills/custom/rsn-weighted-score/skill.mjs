@@ -112,6 +112,17 @@ export async function run(input = {}) {
       needsInput: ["text"],
       error: `A score is missing: ${holes.slice(0, 5).join(", ")}.`,
     };
+  const outside = [...scores].flatMap(([option, row]) =>
+    criteria
+      .filter((name) => row[name] < 0 || row[name] > 10)
+      .map((name) => `${name} of ${option} is ${row[name]}`),
+  );
+  if (outside.length)
+    return {
+      ok: false,
+      needsInput: ["text"],
+      error: `Scores go from 1 to 10: ${outside.slice(0, 5).join(", ")}.`,
+    };
   const guessed = criteria.filter((name) => !(weights[name] >= 0));
   for (const name of guessed) weights[name] = 1;
   const totalOf = (row, own = weights) =>

@@ -276,7 +276,9 @@ function nextBill(tools, { site, gstRate = 18, advance = 0 }) {
       wrong: fail(
         unpriced.length
           ? `${unpriced.join(", ")} ${unpriced.length === 1 ? "has" : "have"} no rate yet. Give the rate with “Measure work”.`
-          : `Everything measured at ${one.site} is billed already.`,
+          : tools.data.list("quantities").some((row) => row.site === one.site)
+            ? `Everything measured at ${one.site} is billed already.`
+            : `Nothing is measured at ${one.site} yet. Add the work with “Measure work”.`,
       ),
     };
   const gross = lines.reduce((sum, line) => sum + paise(line.amount), 0);

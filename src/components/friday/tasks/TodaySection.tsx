@@ -34,6 +34,16 @@ import { WaitingCard } from "./WaitingCard";
 
 const NOTHING: ReadonlySet<string> = new Set();
 
+/** Due on the seven days after today: today's own stand beside it. */
+const dueAfterToday = (tasks: readonly DeskTask[], now: number) =>
+  tasks.filter(
+    (task) =>
+      !task.done &&
+      task.dueAt !== null &&
+      task.dueAt >= dayStart(now, 1) &&
+      task.dueAt < dayStart(now, 8),
+  );
+
 function Week({
   tasks,
   now,
@@ -48,10 +58,8 @@ function Week({
     const to = dayStart(now, add + 1);
     return {
       from,
-      rows: tasks
-        .filter(
-          (task) => !task.done && task.dueAt !== null && task.dueAt >= from && task.dueAt < to,
-        )
+      rows: dueAfterToday(tasks, now)
+        .filter((task) => task.dueAt! >= from && task.dueAt! < to)
         .sort((a, b) => a.dueAt! - b.dueAt!),
     };
   });
@@ -304,7 +312,11 @@ export function TodaySection({
             <p className="text-sm text-muted-foreground">FRIDAY has nothing in hand.</p>
           )}
         </HudPanel>
-        <HudPanel title="Next 7 days" icon={CalendarDays} hint={`${counts.week} due`}>
+        <HudPanel
+          title="Next 7 days"
+          icon={CalendarDays}
+          hint={`${dueAfterToday(tasks, now).length} due`}
+        >
           <Week tasks={tasks} now={now} onOpen={onOpen} />
         </HudPanel>
         {others.length ? (

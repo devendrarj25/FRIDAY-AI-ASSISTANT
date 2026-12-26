@@ -53,7 +53,7 @@ export function actionMode(): AssistantModeName {
  * "save file", "run it" and the rest still count.
  */
 const GENERATION =
-  /\b(?:write|create|make|build|give|draft|compose|generate)\s+(?:me\s+)?(?:an?\s+|the\s+|some\s+)?(?:[\w+#-]+\s+){0,2}(?:script|function|program|snippet|code|class|query|regex|email|mail|letter|poem|essay|story|summary|message|reply|joke|caption|post)\b/gi;
+  /\b(?:write|create|make|build|give|draft|compose|generate)\s+(?:me\s+)?(?:an?\s+|the\s+|some\s+)?(?:[\w+#-]+\s+){0,2}(?:script|function|program|snippet|code|class|query|regex|email|mail|letter|poem|essay|story|summary|message|reply|joke|caption|post)\b|\b(?:write|draft|compose)\s+(?:me\s+)?(?:an?\s+|the\s+|my\s+)?(?:[\w+#-]+\s+){0,2}(?:application|notice|complaint|speech|paragraph|invitation|agreement|resume|cv|bio|shayari|slogan)\b|\bupdates?\s+(?:aaya|aayi|aaye|aya)\s+(?:hai|hain|kya)\b/gi;
 
 export function isConsequential(text: string): boolean {
   return CONSEQUENTIAL.test(String(text ?? "").replace(GENERATION, " "));

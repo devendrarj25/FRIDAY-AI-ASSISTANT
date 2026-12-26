@@ -60,7 +60,12 @@ export function AskCollection({ row, sets }: { row: Collection; sets: Collection
           placeholder="Ask in English, Hinglish or Hindi"
           className="h-8 text-sm"
         />
-        <Button size="sm" type="submit" disabled={!text.trim() || busy}>
+        <Button
+          size="sm"
+          type="submit"
+          disabled={!text.trim() || busy}
+          title={text.trim() ? undefined : "Write a question first"}
+        >
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />} Look
         </Button>
         <Button
@@ -68,6 +73,7 @@ export function AskCollection({ row, sets }: { row: Collection; sets: Collection
           type="button"
           variant="outline"
           disabled={!text.trim()}
+          title={text.trim() ? undefined : "Write a question first"}
           onClick={() => answer(text.trim())}
         >
           <MessageSquare className="size-4" /> Answer in Chat

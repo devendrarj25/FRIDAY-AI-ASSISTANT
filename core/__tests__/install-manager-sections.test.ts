@@ -223,7 +223,7 @@ describe("the lists", () => {
     const card = read(`${PARTS_DIR}/ModelsLinkCard.tsx`);
     expect(card).toContain('to: "/models", search: { section: "local" }');
     expect(card).toContain('to: "/models", search: { section: "cloud" }');
-    expect(card).toContain('to: "/settings", search: { section: "general" }');
+    expect(card).toContain('to: "/settings", search: { section: "brain" }');
   });
 });
 

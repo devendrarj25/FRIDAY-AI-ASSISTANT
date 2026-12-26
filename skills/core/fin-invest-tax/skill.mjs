@@ -209,7 +209,7 @@ const PARTS = [
   {
     id: "income-tax-india",
     lead: /income tax|tax slab|(?:kitna|how much) tax|tax (?:kitna|on (?:my |a )?(?:salary|income|\d))|salary .*\btax\b/,
-    gate: /income tax|tax on|tax for|tax slab|\bitr\b|new regime|old regime|tax payable|tax liability|take.?home|kitna tax|tax kitna/,
+    gate: /income tax|\b80\s*(?:c|d|ccd)\b|tax on|tax for|tax slab|\bitr\b|new regime|old regime|tax payable|tax liability|take.?home|kitna tax|tax kitna/,
     run: (() => {
       // Income tax of a resident individual below 60, new and old regime, by the rules of the year that is asked for.
       // upTo in rupees (null is no limit), rates in percent. A year the table does not hold yet gets the newest rules, and
@@ -352,6 +352,64 @@ const PARTS = [
           monthly: Math.round((tax * 1.04) / 12),
         };
       }
+      /** The old regime's slabs with the free part of an age: below 60, from 60, from 80. */
+      const slabsFrom = (free) => [
+        [free, 0],
+        ...(free < 500000 ? [[500000, 5]] : []),
+        [1000000, 20],
+        [null, 30],
+      ];
+      // What one section takes off at most. 80D depends on who is insured, so it is taken as said.
+      const HEADS = [
+        [/80\s*ccd(?:\s*\(?1b\)?)?|\bnps\b/, 50000],
+        [/80\s*c\b|\bppf\b|\belss\b|investments?/, 150000],
+        [/80\s*d\b|health insurance|mediclaim/, null],
+        [/home loan interest|\b24\s*\(?b\)?/, 200000],
+        [/\bhra\b|deductions?/, null],
+      ];
+      /** "1.5 lakh 80C and 25000 80D" or "80C 1.5 lakh, 80D 25000": each sum goes to the head it stands next to. */
+      function deductionsIn(text) {
+        let rest = text;
+        let sum = 0;
+        // "12 lakh 80C 1.5 lakh" says the head first, "12 lakh, 1.5 lakh in 80C" the sum first: what stands last tells which.
+        const heads = [
+          ...text.matchAll(new RegExp(HEADS.map(([head]) => head.source).join("|"), "g")),
+        ];
+        const sums = [
+          ...text
+            .replace(/80\s*(?:ccd|c|d)/g, (all) => "x".repeat(all.length))
+            .matchAll(/\d+(?:\.\d+)?/g),
+        ];
+        const headFirst = (sums.at(-1)?.index ?? 0) > (heads.at(-1)?.index ?? 0);
+        for (const [head, most] of HEADS) {
+          const name = `(?:${head.source})`;
+          const before = new RegExp(
+            `(?<![\\w.])${AMOUNT}\\s*(?:(?:in|of|under|as|for|ka|ke|ki|me|mein)\\s+)?${name}`,
+          ).exec(rest);
+          const after = new RegExp(
+            `${name}(?!\\s*(?:and|aur|on|with|pe|par|salary|income)\\b)[^\\d,;]{0,14}${AMOUNT}`,
+          ).exec(rest);
+          const found =
+            before && (!after || (!headFirst && before.index <= after.index)) ? before : after;
+          if (!found) continue;
+          const value = money([found[0], ...found.slice(1).filter((_, at) => at < 2)]);
+          sum += most ? Math.min(most, value) : value;
+          rest = rest.replace(found[0], " ");
+        }
+        return { sum, rest };
+      }
+      /** The age that is said, cut out so that it is never read as the income. */
+      function ageIn(text) {
+        const found =
+          /\b(?:age[d]?|umar|umra)\s*(?:is|=|:)?\s*(\d{2,3})\b(?:\s*years?)?/.exec(text) ??
+          /\b(\d{2,3})\s*(?:years? old|yrs? old|years? ki (?:umar|age))\b/.exec(text) ??
+          /\b(?:super\s+)?senior(?:\s+citizen)?\s*(?:of|aged)?\s*(\d{2,3})\b(?!\s*(?:lakh|lac|crore|cr|k|thousand)|[\d,.])/.exec(
+            text,
+          );
+        if (found) return { age: Number(found[1]), rest: text.replace(found[0], " ") };
+        if (/super senior/.test(text)) return { age: 80, rest: text };
+        return { age: /senior citizen|\bsenior\b/.test(text) ? 60 : undefined, rest: text };
+      }
       const label = (start) => `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
 
       async function run(input = {}) {
@@ -360,7 +418,11 @@ const PARTS = [
           .replace(/₹|\brs\b\.?|\binr\b/g, " ")
           .replace(/(\d),(?=\d)/g, "$1");
         const named = /\b(ay|assessment year)?\s*(20\d\d)\s*[-–/]\s*(?:20)?(\d\d)(?![\d-])/.exec(
-          String(input.year ?? text),
+          // "FY 25-26" is the year 2025-26.
+          String(input.year ?? text).replace(
+            /\b(fy|ay|tax year|financial year|assessment year)\s*'?(\d\d)\s*[-–/]\s*(\d\d)(?!\d)/g,
+            "$1 20$2-$3",
+          ),
         );
         const now = new Date();
         const today = /^(\d{4})-(\d{2})/.exec(String(input.today ?? "")) ?? [
@@ -381,11 +443,11 @@ const PARTS = [
           };
 
         const plain = text.replace(
-          /\b(?:fy|ay|tax year|financial year|assessment year)?\s*20\d\d(?:\s*[-–/]\s*\d{2,4})?/g,
+          /\b(?:fy|ay|tax year|financial year|assessment year)?\s*(?:20\d\d|'?\d\d(?=\s*[-–/]\s*\d\d(?!\d)))(?:\s*[-–/]\s*\d{2,4})?/g,
           " ",
         );
-        const saved = new RegExp(`(?:deductions?|80c|investments?)\\D{0,12}${AMOUNT}`).exec(plain);
-        const rest = saved ? plain.replace(saved[0], " ") : plain;
+        const { sum: said, rest: unaged } = deductionsIn(plain);
+        const { age, rest } = ageIn(unaged);
         let income =
           input.income != null
             ? Number(input.income)
@@ -404,14 +466,28 @@ const PARTS = [
         const salaried =
           input.salaried ??
           !/business|freelanc|self.?employed|professional|rent|interest/.test(text);
-        const deductions = Number(input.deductions) || money(saved) || 0;
+        const deductions = Number(input.deductions) || said || 0;
         const newRegime = taxOf(income, salaried, 0, rules.new, true);
+        // Only the old regime gives an older person a higher free part.
+        const years = Number(input.age ?? age);
+        const free = years >= 80 ? 500000 : years >= 60 ? 300000 : 250000;
         const oldRegime = {
-          ...taxOf(income, salaried, deductions, rules.old, false),
+          ...taxOf(income, salaried, deductions, { ...rules.old, slabs: slabsFrom(free) }, false),
           deductionsUsed: deductions,
         };
         const better = newRegime.totalWithCess <= oldRegime.totalWithCess ? "new" : "old";
-        const showOld = /old|compare|which|better|deduction|80c/.test(text) || input.compare;
+        const showOld =
+          /old regime|compare|which|better|deduction|80c|80d|\bnps\b|\bhra\b/.test(text) ||
+          input.compare ||
+          deductions > 0;
+        const oldOnly = /old regime/.test(text) && !/new|compare|which|better/.test(text);
+        const who = years >= 80 ? "80 or older" : years >= 60 ? "60 to 79" : "Below 60";
+        const newLine = `New regime, ${rules.name}${salaried ? `, standard deduction ${inr(rules.new.standard)}` : ""}: taxable ${inr(newRegime.taxableIncome)}, tax with 4% cess ${inr(newRegime.totalWithCess)} (about ${inr(newRegime.monthly)} a month).`;
+        const oldLine = `Old regime${oldOnly ? `, ${rules.name}` : ""}${salaried ? `, standard deduction ${inr(rules.old.standard)}` : ""} and ${inr(deductions)} of other deductions: taxable ${inr(oldRegime.taxableIncome)}, tax with cess ${inr(oldRegime.totalWithCess)}.`;
+        const verdict =
+          newRegime.totalWithCess === oldRegime.totalWithCess
+            ? "Both regimes come to the same."
+            : `The ${better} regime is lower by ${inr(Math.abs(newRegime.totalWithCess - oldRegime.totalWithCess))}.`;
         return {
           ok: true,
           financialYear: rules.year,
@@ -423,11 +499,11 @@ const PARTS = [
           source: rules.source,
           checkedAt: CHECKED,
           answer:
-            `${rules.year === wanted ? "" : `I hold no rules for ${wanted} yet, so this is by ${rules.name}. `}New regime, ${rules.name}${salaried ? `, standard deduction ${inr(rules.new.standard)}` : ""}: taxable ${inr(newRegime.taxableIncome)}, tax with 4% cess ${inr(newRegime.totalWithCess)} (about ${inr(newRegime.monthly)} a month).` +
+            `${rules.year === wanted ? "" : `I hold no rules for ${wanted} yet, so this is by ${rules.name}. `}` +
             (showOld
-              ? ` Old regime with ${inr(deductions)} of deductions: ${inr(oldRegime.totalWithCess)}; the ${better} regime is lower.`
-              : " Say 'compare old regime with 80C 1.5 lakh' to see the old regime.") +
-            ` Below 60, resident; capital gains and other special incomes are not in it. Rates checked on ${CHECKED}; confirm at incometax.gov.in.`,
+              ? `${oldOnly ? `${oldLine} ${newLine}` : `${newLine} ${oldLine}`} ${verdict}`
+              : `${newLine} Say 'compare old regime with 80C 1.5 lakh' to see the old regime.`) +
+            ` ${who}, resident; capital gains and other special incomes are not in it. Rates checked on ${CHECKED}; confirm at incometax.gov.in.`,
         };
       }
 
@@ -527,7 +603,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "CAGR and ROI, break-even, inflation and India income tax: that is what this skill does. Say it like: income tax on 15 lakh salary for tax year 2026-27.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -574,9 +660,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

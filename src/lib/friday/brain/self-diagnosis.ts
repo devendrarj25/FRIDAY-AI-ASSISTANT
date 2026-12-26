@@ -438,7 +438,7 @@ function summarizeIndex(raw: unknown): IndexSummary | null {
 
 async function defaultReadText(relative: string): Promise<string | null> {
   const bridged = await readSource(relative);
-  if (bridged.ok) return bridged.text;
+  if (bridged?.ok) return bridged.text;
   return null;
 }
 

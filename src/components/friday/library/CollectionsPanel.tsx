@@ -146,7 +146,7 @@ export function CollectionsPanel({
             value: status,
             tabs: STATUS.map((row) => ({
               key: row.key,
-              label: `${row.label} ${sets.items.filter(row.has).length}`,
+              label: `${row.label} (${sets.items.filter(row.has).length})`,
             })),
             onChange: setStatus,
           }}

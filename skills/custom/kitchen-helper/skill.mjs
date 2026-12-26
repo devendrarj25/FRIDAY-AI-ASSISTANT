@@ -90,6 +90,26 @@ const PEOPLE = "(?:people|persons?|servings?|guests?|log|logon|लोग|लो�
 
 const SWAPS = [
   [
+    /(?<!garlic[ -]?)\bginger\b(?!-)|\badrak\b|अदरक/,
+    "1 tbsp fresh ginger",
+    "1/2 tsp dry ginger powder (saunth), or 2 tsp ginger paste; in a dal or a curry it can also be left out",
+  ],
+  [
+    /\bgarlic\b(?!-)|\blehsun\b|\blasun\b|लहसुन/,
+    "4 cloves of garlic",
+    "1/2 tsp garlic powder, or a pinch of hing in hot oil",
+  ],
+  [
+    /\bonions?\b|\bpya+z\b|\bpyaj\b|प्याज/,
+    "1 onion in a gravy",
+    "1/2 cup grated cabbage or bottle gourd, or 1 tbsp cashew paste with a pinch of hing",
+  ],
+  [
+    /\blemon\b(?! juice)|\bnimbu\b|नींबू/,
+    "1 tbsp lemon juice",
+    "1 tsp vinegar, or 1/2 tsp amchur, or 1 tsp tamarind paste",
+  ],
+  [
     /buttermilk|chaas|छाछ/,
     "1 cup buttermilk",
     "1 cup milk with 1 tbsp lemon juice or vinegar, stand 10 minutes; or 3/4 cup curd with 1/4 cup water",
@@ -253,7 +273,7 @@ const PARTS = [
   {
     id: "scale",
     was: ["ckn-scale-recipe"],
-    gate: /scale|recipe scaler|(?:for|se|ke liye)?\s*\d+\s*(?:people|persons?|servings?|guests?|log|logon|लोग|लोगों)?\s*(?:to|se|instead of|ki jagah|से|की जगह)\s*\d+\s*(?:people|persons?|servings?|guests?|log|logon|लोग|लोगों)|double the recipe|half the recipe|recipe.*\d+\s*(?:log|people)/,
+    gate: /scale|recipe scaler|\d+\s*(?:logo|log|logon|people|लोगों).*\d+\s*(?:logo|log|logon|people|लोगों).*(?:kitn|how much|कितन)|(?:for|se|ke liye)?\s*\d+\s*(?:people|persons?|servings?|guests?|log|logon|लोग|लोगों)?\s*(?:to|se|instead of|ki jagah|से|की जगह)\s*\d+\s*(?:people|persons?|servings?|guests?|log|logon|लोग|लोगों)|double the recipe|half the recipe|recipe.*\d+\s*(?:log|people)/,
     fields: Object.keys({ from: 0, to: 0 }),
     run(input, text, raw) {
       const pair = new RegExp(
@@ -333,7 +353,13 @@ const PARTS = [
         number(/(\d+(?:\.\d+)?)\s*(?:servings?|portions?|plates?)/.exec(text)?.[1]);
       const people =
         number(input.people) ??
-        number(/(\d+)\s*(?:people|persons?|guests?|log|लोग)/.exec(text)?.[1]);
+        number(/(\d+)\s*(?:people|persons?|guests?|log|लोग)/.exec(text)?.[1]) ??
+        // "split 3 litre dal in 5"
+        number(
+          /\b(?:in|into|among|between|for)\s+(\d{1,3})\b(?!\s*(?:kg|g|gm|l|litres?|ml|servings?|portions?))/.exec(
+            text,
+          )?.[1],
+        );
       const pot = /(\d+(?:\.\d+)?)\s*(kg|g|gm|l|litres?|ml)\b/.exec(text);
       if (!people || !(servings || pot))
         return need(
@@ -390,7 +416,7 @@ const PARTS = [
   {
     id: "roast-time",
     was: ["ckn-cook-time"],
-    gate: /roast|how long.*(?:cook|bake)|cook(?:ing)? time|kitni der/,
+    gate: /roast|(?:bake|oven).*\d\s*(?:kg|g)\b|safe (?:core )?temp|how long.*(?:cook|bake)|cook(?:ing)? time|kitni der/,
     fields: ["kg"],
     run(input, text) {
       const kg =
@@ -400,10 +426,16 @@ const PARTS = [
           : /(\d+)\s*(?:g|gm|gram)s?\b/.exec(text)
             ? Number(/(\d+)\s*(?:g|gm|gram)s?\b/.exec(text)[1]) / 1000
             : null);
-      if (!kg) return need("kg", "I need the weight, for example: roast time for 1.5 kg chicken.");
       const kind = Object.keys(WEIGHTS).find((name) =>
         `${input.kind ?? ""} ${text}`.toLowerCase().includes(name),
       );
+      if (!kg && /temp/.test(text))
+        return {
+          ok: true,
+          answer: `${kind ? `${kind[0].toUpperCase()}${kind.slice(1)}` : "Poultry and minced meat"}: ${WEIGHTS[kind]?.[2] ?? 74} °C in the thickest part, away from the bone. Reheated food: 74 °C all through.`,
+          coreCelsius: WEIGHTS[kind]?.[2] ?? 74,
+        };
+      if (!kg) return need("kg", "I need the weight, for example: roast time for 1.5 kg chicken.");
       const [per500, extra, core] = WEIGHTS[kind] ?? [20, 20, 74];
       const minutes = Math.round((kg / 0.5) * per500 + extra);
       return {
@@ -511,7 +543,7 @@ const PARTS = [
   {
     id: "spices",
     was: ["ckn-spice-pair"],
-    gate: /spice|masala|goes (?:well )?with|pair(?:s|ing)? with|मसाला|मसाले/,
+    gate: /spice|masala|(?:ke|के) (?:saath|sath|साथ) (?:kya|क्या)|goes (?:well )?with|pair(?:s|ing)? with|मसाला|मसाले/,
     run(input, text) {
       const ask = `${text} ${String(input.text ?? "").toLowerCase()}`;
       const found = SPICES.filter(([re]) => re.test(ask));

@@ -82,14 +82,14 @@ const SECTIONS: readonly SectionManager[] = [
     key: "tasks",
     // His own list, often without the word: "call plumber ho gaya", "what should I do first", "aaj kya bacha hai".
     words:
-      /(?<![\p{L}\p{M}])(?:tasks?|to-?dos?|list|kaam(?!\s+kar)|pehle|bach[ae]|baa?ki|left|remaining|टास्क|काम(?!\s+कर)|लिस्ट|पहले|बचा|बचे|बाकी|बाक़ी)(?![\p{L}\p{M}])|\b(?:do|on my list|start) (?:first|next)\b|\b(?:finish|overdue|tick it|mark it|waiting for|waits? for|ruk[ae]|atk[ae])\b|^(?:please\s+)?(?:mark|tick|move|shift|postpone|push|reschedule|finished|completed|call|phone|ring|remind|visit|meet|buy|pay|collect|pick up)\s|\s(?:done|ho\s*gay[aie]|kar\s*(?:diya|di|liya|li)|हो गया|हो गई|कर दिया|कर ली)\s*[.!।]*$|\s(?:le|kharid|de|bhej)\s*(?:liya|liye|li|diya|diye|di)\s*[.!]*$|(?:har|every|हर)\s+[\d०-९]+\s*(?:min|ghant|hour|hr|मिनट|घंट).*(?:yaad|remind|याद)|(?:meeting|call|appointment|interview|exam|flight|train|मीटिंग|कॉल)\s+(?:hai|है)\s*[.!।]*$|^what did i do |\s(?:ko|pe|par|को|पर)\s+(?:.+\s)?(?:kar|daa?l|rakh|shift|कर|डाल|रख)\S*(?:\s+(?:do|दो))?\s*[.!।]*$/iu,
+      /(?<![\p{L}\p{M}])(?:tasks?|to-?dos?|list|kaam(?!\s+kar)|pehle|bach[ae]|baa?ki|left|remaining|reminders?|alarms?|yaad\s+(?:rakhna|dila\w*)|(?:likh|note\s+kar)\s+lo|रिमाइंडर|याद\s+रखना|टास्क|काम(?!\s+कर)|लिस्ट|पहले|बचा|बचे|बाकी|बाक़ी)(?![\p{L}\p{M}])|\b(?:do|on my list|start) (?:first|next)\b|\b(?:finish|overdue|tick it|mark it|waiting for|waits? for|ruk[ae]|atk[ae])\b|^(?:please\s+)?(?:mark|tick|move|shift|postpone|push|reschedule|finished|completed|call|phone|ring|remind|visit|meet|buy|pay|collect|pick up)\s|\s(?:done|ho\s*gay[aie]|kar\s*(?:diya|di|liya|li)|हो गया|हो गई|कर दिया|कर ली)\s*[.!।]*$|\s(?:le|kharid|de|bhej)\s*(?:liya|liye|li|diya|diye|di)\s*[.!]*$|(?:har|every|हर)\s+(?:[\d०-९]+\s*)?(?:min|ghant|hour|hr|मिनट|घंट).*(?:yaad|remind|याद|ko\s+(?:bol|kaho|keh)|को\s+(?:बोल|कह))|(?:meeting|call|appointment|interview|exam|flight|train|मीटिंग|कॉल)\s+(?:hai|है)\s*[.!।]*$|^what did i do |\s\p{L}+n[aie]\s+hai(?=\s|[.!]|$)|(?:ना|नी|ने)\s+है(?=\s|[.!।]|$)|\s(?:ko|pe|par|को|पर)\s+(?:.+\s)?(?:kar|daa?l|rakh|shift|कर|डाल|रख)\S*(?:\s+(?:do|दो))?\s*[.!।]*$/iu,
     load: async () => (await import("./task-manager")).taskManager,
   },
   {
     key: "automations",
     // Also a line that is one without the word: "every day at 7 tell me the weather", "jab battery low ho to batao".
     words:
-      /(?<![\p{L}\p{M}])(?:automations?|ऑटोमेशन\p{M}*|आटोमेशन|ऑटोमेशन्स|apne aap|अपने आप|by (?:itself|themselves|yourself)|on your own|set ?ups?|सेटअप|schedule(?:d)?|शेड्यूल|chalega|every|daily|weekdays|har|roz|when(?:ever)?|jab|हर|रोज़?|जब|battery|बैटरी|meeting se)(?![\p{L}\p{M}])/iu,
+      /(?<![\p{L}\p{M}])(?:automations?|ऑटोमेशन\p{M}*|आटोमेशन|ऑटोमेशन्स|apne aap|अपने आप|by (?:itself|themselves|yourself)|on your own|set ?ups?|सेटअप|schedule(?:d)?|शेड्यूल|chalega|every|daily|weekdays|har|roz|when(?:ever)?|jab|हर|रोज़?|जब|battery|बैटरी|meeting se|next one)(?![\p{L}\p{M}])/iu,
     load: async () => (await import("./automation-manager")).automationManager,
   },
   {
@@ -124,14 +124,15 @@ const maybe = (section: SectionManager, line: string): boolean =>
   );
 
 const NO =
-  /^\s*(?:no|nope|cancel|leave it|nahi|nahin|na|mat karo|rehne do|नहीं|मत करो|रहने दो)[\s.!।]*$/iu;
+  /^\s*(?:(?:no|nope|cancel|leave it|don'?t|nahi|nahin|na|mat kar(?:o|na)|rehne do|chhodo|jane do|नहीं|मत करो|रहने दो|छोड़ो)[\s,.!।]*)+$/iu;
 const ASK_WAITS_MS = 5 * 60_000;
 let asked: { key: string; at: number } | null = null;
 
+/** A section asked something and waits for the answer. */
+export const sectionWaits = (): boolean => asked !== null && Date.now() - asked.at < ASK_WAITS_MS;
 /** A section's words are in the line, or a section waits for an answer. */
 export const sectionNamed = (line: string): boolean =>
-  (asked !== null && Date.now() - asked.at < ASK_WAITS_MS) ||
-  SECTIONS.some((section) => maybe(section, line));
+  sectionWaits() || SECTIONS.some((section) => maybe(section, line));
 
 /** The answer of the first section that knows one of the lines (as typed, then as understood); null when none does. */
 export async function manageSection(

@@ -24,7 +24,8 @@
     "workflows/saved/outlook-week-if-connected",
     "workflows/saved/inbox-desk-triage",
     "workflows/saved/inbox-week-triage",
-    "workflows/saved/slack-digest-if-connected"
+    "workflows/saved/slack-digest-if-connected",
+    "workflows/templates/inbox-triage"
   ],
   "example": "3 of 14 need you. Draft for the bank is ready.",
   "inputs": [],

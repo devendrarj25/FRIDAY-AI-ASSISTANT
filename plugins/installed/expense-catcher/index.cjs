@@ -16,19 +16,22 @@ const fresh = () => ({ drafts: [], done: [], next: 1 });
 
 const AMOUNT =
   /(?:₹|\brs\.?|\binr\b)\s*([\d,]+(?:\.\d{1,2})?)|\b([\d,]+(?:\.\d{1,2})?)\s*(?:₹|rs\b|inr\b|rupees\b)/i;
+/** "A/C X1234 debited by 250.0": State Bank names no currency. */
+const BARE_AMOUNT =
+  /\b(?:debited|credited)\s+(?:by|with|for)\s+()?([\d,]+(?:\.\d{1,2})?)(?![\d/-])/i;
 const amountIn = (text) => {
-  const hit = AMOUNT.exec(text);
+  const hit = AMOUNT.exec(text) || BARE_AMOUNT.exec(text);
   const n = hit ? Number((hit[1] || hit[2]).replace(/,/g, "")) : NaN;
   return n > 0 && n < 1e9 ? n : 0;
 };
 const OUT =
-  /\b(?:debited|debit(?:ed)?|spent|paid|purchase|withdrawn|withdrawal|sent|txn of|transaction of|deducted|charged)\b/i;
-const IN = /\b(?:credited|received|deposited|refund(?:ed)?|cashback)\b/i;
+  /\b(?:debited|debit(?:ed)?|spent|paid|purchase|withdrawn|withdrawal|sent|txn of|transaction of|deducted|charged)\b|डेबिट|कटे|काटे|निकाले|भुगतान/i;
+const IN = /\b(?:credited|received|deposited|refund(?:ed)?|cashback)\b|क्रेडिट|जमा|प्राप्त/i;
 const NOT_A_PAYMENT =
   /\b(?:otp|one[- ]time|verification code|do not share|pre-?approved|loan offer|apply now|win |won |lucky|offer valid|get upto|get up to|declined|failed|unsuccessful|could not be processed|will be debited|is due|due on|due date|payment request|has requested|requested money|autopay .*(?:scheduled|set)|e-?mandate .*(?:created|registered))\b/i;
 /** The payee is what stands after "to", "at" or "from" up to the next part of such a message. */
 const STOP =
-  "(?=\\s+(?:on|via|ref|upi|using|dated|avl|bal|from|to|at|by|for|is|has|if|not|info)\\b|[.;,(\\n]|\\s-|$)";
+  "(?=\\s+(?:on|via|ref(?:no)?|not you|upi|using|dated|avl|bal|from|to|at|by|for|is|has|if|not|info)\\b|[.;,(\\n]|\\s-|$)";
 const PAYEE = {
   expense: [
     new RegExp(`\\b(?:to|towards)\\s+(?:vpa\\s+)?([^\\s].{1,60}?)${STOP}`, "i"),
@@ -38,12 +41,14 @@ const PAYEE = {
     /\binfo:?\s*([^\s.;]{3,60})/i,
   ],
   income: [
-    new RegExp(`\\b(?:from|by)\\s+(?:vpa\\s+)?([^\\s].{1,60}?)${STOP}`, "i"),
+    new RegExp(`\\bfrom\\s+(?:vpa\\s+)?([^\\s].{1,60}?)${STOP}`, "i"),
+    new RegExp(`\\bby\\s+(?:vpa\\s+)?([^\\s].{1,60}?)${STOP}`, "i"),
     /\bvpa\s+([\w.-]+@\w+)/i,
     /\binfo:?\s*([^\s.;]{3,60})/i,
   ],
 };
-const NO_PAYEE = /^(?:a\/?c|account|acct|your|the|you|bank|card|\[number|xx|\*|\d)/i;
+const NO_PAYEE =
+  /^(?:a\/?c|account|acct|your|the|you|bank|card|\[number|xx|\*|\d|(?:neft|imps|rtgs|upi|transfer|cash|cheque)\b)/i;
 
 /** One bank or UPI message as a draft, or why it is none. */
 function readMessage(raw, now) {
@@ -66,9 +71,11 @@ function readMessage(raw, now) {
   const payee = PAYEE[side]
     .map((rule) => clip(rule.exec(text)?.[1], 60).replace(/^(?:m\/s|mr|ms)\.?\s+/i, ""))
     .find((name) => name.length > 1 && !NO_PAYEE.test(name));
-  const near = /\b(\d{1,2}[-/ .]?(?:\d{1,2}|[A-Za-z]{3})[-/ .]?\d{2,4})\b/.exec(
-    text.replace(AMOUNT, " "),
-  );
+  // Only digits with signs between them are a day: "A/C *1234" is none.
+  const near =
+    /\b(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[-/ .]?[A-Za-z]{3}[-/ .]?\d{2,4})\b/.exec(
+      text.replace(AMOUNT, " "),
+    );
   const read = near
     ? kit.readDay(
         near[1]
@@ -209,7 +216,7 @@ module.exports = {
       if (
         text.length < 20 ||
         text.length > 1000 ||
-        !/\b(?:a\/?c|acct?|account|card|upi|vpa|bank|wallet)\b/i.test(text)
+        !/\b(?:a\/?c|acct?|account|card|upi|vpa|bank|wallet)\b|खात[ाे]|बैंक|यूपीआई/i.test(text)
       )
         continue;
       const draft = readMessage(text, at(one));

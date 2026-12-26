@@ -102,7 +102,7 @@ import {
 import {
   CAPABILITY_WORDS,
   capabilityRoute,
-  DAY_ASK,
+  asksOfAll,
   helpSubject,
   NAMED_ORDER,
   OPENS_PAGE,
@@ -111,10 +111,13 @@ import {
 import {
   manageSection,
   sectionNamed,
+  sectionWaits,
   type SectionResult,
   type SectionTurn,
 } from "./brain/section-managers";
 import type { ToolManagementResult } from "./brain/tool-manager";
+import { ownerLine, verbLast } from "./brain/owner-line";
+import { meant, namedIn, resetTalk, talkAbout, talkGoesOn } from "./brain/talk-focus";
 import type { ReviewFinding } from "./self/self-review";
 import { considerCollaboration, type CollaborationDecision } from "./brain/multi-model";
 import { noteUnderstanding, recordCollaboration, recordDecision } from "./brain/decision-trace";
@@ -966,7 +969,7 @@ const layerForTier = (tier: MemoryTier, scope?: string): MemoryLayer => {
 
 const seedMemory = (): MemoryRecord[] => [
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "long-term",
     title: "Owner",
     snippet: `${identity.owner} (${identity.handle}) created and publishes this FRIDAY project. Disclose only when asked who owns or made FRIDAY.`,
@@ -975,7 +978,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: true,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "long-term",
     title: "Tone",
     snippet: identity.voice + ". Short answers first, detail on request.",
@@ -984,7 +987,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: true,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "long-term",
     title: "Approval rule",
     snippet: "Never run write or exec tools without an explicit yes from the user.",
@@ -993,7 +996,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: true,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "project",
     title: "FRIDAY desk",
     snippet:
@@ -1003,7 +1006,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: false,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "project",
     title: "Code style",
     snippet: "TypeScript strict, small modules, no hardcoded colours — semantic tokens only.",
@@ -1012,7 +1015,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: false,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "knowledge",
     title: "Models manager",
     snippet: "27 providers, catalog installs pull from official vendor sources only.",
@@ -1851,6 +1854,17 @@ class BrainStore {
     this.chatHandlers.tool = toolHandler;
     window.friday.onChatTool?.(toolHandler);
     window.friday.onChatTool?.((event) => this.noteDraftEvent({ kind: "tool", event }));
+    window.friday.onChatModelLoading?.((event) => {
+      if (event.requestId !== this.activeRequestId) return;
+      this.armWatchdog();
+      const run = this.state.runs.find((item) => item.id === this.state.activeRunId);
+      const execute = run?.stages.find((stage) => stage.id === "execute");
+      if (!execute) return;
+      const seconds = Math.ceil((event.etaMs ?? 0) / 1000);
+      execute.state = "running";
+      execute.detail = `Loading ${event.model}${seconds > 0 ? `, about ${seconds} s` : ""}`;
+      this.emit(false);
+    });
     window.friday.onChatToolProposal?.((event) => void this.noteOffer(event));
     const doneHandler = (event: ChatEventOf<"onChatDone">) => {
       if (event.requestId !== this.activeRequestId) return;
@@ -2442,7 +2456,7 @@ class BrainStore {
 
   remember(layer: MemoryLayer, title: string, snippet: string, pinned = false) {
     this.state.memory = [
-      { id: nextId("mem"), layer, title, snippet, score: 0.9, at: Date.now(), pinned },
+      { id: nextId("recall"), layer, title, snippet, score: 0.9, at: Date.now(), pinned },
       ...this.state.memory,
     ].slice(0, 200);
     this.push("ok", `memory written — [${layer}] ${title}`);
@@ -2842,14 +2856,24 @@ class BrainStore {
     const history = this.state.messages.map((m) => ({ role: m.role, text: m.text }));
     const tContext = Date.now();
     affect.observePrompt(text);
+    // Text FRIDAY composed from a transcript, a page or a file is answered and never read as a command.
+    const content = options.promptOrigin === "content";
+    // His line in the spelling every grammar reads, and with the name in place of "usko" and "the second one".
+    const typed = content ? text : ownerLine(text);
+    if (!content) talkGoesOn();
+    const pointed = content ? null : meant(typed);
+    const said = pointed && "line" in pointed ? pointed.line : typed;
     const understanding = understandTurn({
-      text,
+      text: said,
       history,
       endpoint: surface === "voice" ? "voice" : "chat",
     });
     const ctx = understanding.context;
     const contextMs = Date.now() - tContext;
     const work = ctx.resolved;
+    // The note behind his words ("(Context: previous request was …)") is for a model. A handler that answers by the words
+    // of a line would answer the request before once more.
+    const bare = work.startsWith(`${said}\n(`) ? said : work;
     const understood = understanding.resolvedIntent;
     const understandMs = contextMs;
     try {
@@ -2958,9 +2982,7 @@ class BrainStore {
       return;
     }
 
-    // Text FRIDAY composed from a transcript, a page or a file is answered and never read as a command: no plan, queue,
-    // setting, install, desktop or tool handler sees it.
-    const content = options.promptOrigin === "content";
+    // No plan, queue, setting, install, desktop or tool handler sees composed text (`content`).
     // Only words typed in this window lift it; a heard, sent or composed line never does.
     if (
       options.promptOrigin === "typed" &&
@@ -2977,7 +2999,7 @@ class BrainStore {
       });
       return;
     }
-    const planned = content ? null : everydayPlan(work);
+    const planned = content ? null : everydayPlan(bare);
     if (planned) {
       stampUnderstanding("everyday plan — no model");
       void this.answerFromBaseline(run, {
@@ -3095,7 +3117,7 @@ class BrainStore {
         return;
       }
 
-      const doctorReply = handleDoctorCommand(work);
+      const doctorReply = handleDoctorCommand(bare);
       if (doctorReply) {
         stampUnderstanding("doctor command — no model");
         void this.answerFromBaseline(run, {
@@ -3107,7 +3129,7 @@ class BrainStore {
         return;
       }
 
-      const modelsReply = handleModelsCommand(work);
+      const modelsReply = handleModelsCommand(bare);
       if (modelsReply) {
         stampUnderstanding("models question — no model");
         void this.answerFromBaseline(run, {
@@ -3119,7 +3141,7 @@ class BrainStore {
         return;
       }
 
-      const imageRequest = parseImageRequest(work);
+      const imageRequest = parseImageRequest(bare);
       if (imageRequest) {
         stampUnderstanding("draw a picture — no chat model");
         void runImageRequest(imageRequest).then((text) =>
@@ -3128,7 +3150,7 @@ class BrainStore {
         return;
       }
 
-      const installerReply = handleInstallerCommand(work);
+      const installerReply = handleInstallerCommand(bare);
       if (installerReply) {
         stampUnderstanding("installer command — no model");
         void this.answerFromBaseline(run, {
@@ -3194,7 +3216,7 @@ class BrainStore {
 
       // The settings reader sees where the line came from: a spoken or unmarked yes never applies a change that needs the screen.
       const baseline = withSettingsOrigin(options.promptOrigin, () =>
-        baselineRespond(work, {
+        baselineRespond(bare, {
           ongoing: ctx.ongoing,
           social: this.momentForGreeting(care.feeling.label),
         }),
@@ -3252,7 +3274,7 @@ class BrainStore {
     const waiting = this.agentWait;
     this.agentWait = null;
     if (waiting && waiting.after === this.state.runs[1]?.id) {
-      void this.manageToolTurn(run, [text, work], surface, {
+      void this.manageToolTurn(run, [said, work], surface, {
         otherwise: answerOrThink,
         phrase: toBrain,
         answered: () => stampUnderstanding("the owner's answer to an agent, or a command"),
@@ -3291,21 +3313,32 @@ class BrainStore {
     }
     // "Create a tool" - "What should it do?" - "turn celsius into fahrenheit": the answer is the order.
     const goal =
-      this.toolGoalAskedIn === this.state.runs[1]?.id && !TOOL_NAME_WORDS.test(text)
-        ? toolGoalOf(text, this.goalKind)
+      this.toolGoalAskedIn === this.state.runs[1]?.id && !TOOL_NAME_WORDS.test(said)
+        ? toolGoalOf(said, this.goalKind)
         : null;
     this.toolGoalAskedIn = null;
+    // "Wo band karo" with several just named, or none of that kind: which one is meant is not for her to guess.
+    if (!goal && pointed && "ask" in pointed && !sectionWaits()) {
+      stampUnderstanding("asks which one is meant — no model");
+      void this.answerFromBaseline(run, {
+        handled: true,
+        kind: "action",
+        text: pointed.ask,
+        confidence: 1,
+      });
+      return;
+    }
     const wide =
-      hasDesktop && (DAY_ASK.test(text) || helpSubject(text) !== "" || OPENS_PAGE.test(text));
+      hasDesktop && (asksOfAll(said) || helpSubject(said) !== "" || OPENS_PAGE.test(said));
     if (
       goal ||
       TOOL_NAME_WORDS.test(work) ||
-      ABILITY_ASK.test(text) ||
-      sectionNamed(text) ||
+      ABILITY_ASK.test(said) ||
+      sectionNamed(said) ||
       wide ||
-      (NAMED_ORDER.test(text) && isDesktopApp())
+      (NAMED_ORDER.test(said) && isDesktopApp())
     ) {
-      void this.manageToolTurn(run, [goal ?? text, goal ?? work], surface, {
+      void this.manageToolTurn(run, [goal ?? said, goal ?? work], surface, {
         otherwise: answerOrThink,
         wide,
         phrase: (managed) => {
@@ -3369,7 +3402,8 @@ class BrainStore {
           text: "There is nothing to take back: your last request has changed nothing. One that waits for your yes can be refused in Self-management.",
         };
       else if (sectionNamed(lines[0])) {
-        const section = await manageSection(lines, {
+        const turned = verbLast(lines[0]);
+        const section = await manageSection(turned ? [lines[0], turned, lines[1]] : lines, {
           voice: surface === "voice",
           runId: run.id,
           ...(next.attached ? { attached: true } : {}),
@@ -3394,7 +3428,9 @@ class BrainStore {
       if (managed) spoken = manager.spokenAnswer(managed);
       const work = managed
         ? lines[0]
-        : (lines.find((line) => manager.parseCapabilityCommand(line)) ??
+        : ([lines[0], verbLast(lines[0]) ?? "", lines[1]].find((line) =>
+            manager.parseCapabilityCommand(line),
+          ) ??
           (await manager.withKindWord(lines[0])) ??
           lines[0]);
       const found = manager.parseCapabilityCommand(work);
@@ -3414,6 +3450,7 @@ class BrainStore {
         });
         if (managed) spoken = manager.spokenAnswer(managed);
         changing = Boolean(managed && manager.CHANGE_KINDS.has(managed.kind));
+        if (!managed && (command.kind === "can-do" || command.kind === "list")) resetTalk();
       }
     } catch (error) {
       this.push("warn", `tool manager unavailable: ${String(error)}`);
@@ -3431,6 +3468,10 @@ class BrainStore {
         `${managed.about ?? CAPABILITY_WORDS[managed.tree ?? "tools"].one} command: ${managed.kind}`,
       );
       if (changing && managed.ok) this.changedIn = run.id;
+      const named = namedIn(managed);
+      // A search that found nothing leaves nothing to point at: "run it" is not about the one before.
+      if (!named.length && (managed.kind === "can-do" || managed.kind === "list")) resetTalk();
+      talkAbout(named);
       // The answer shows private words, so this chat line never reaches a cloud model or memory later.
       if (managed.sensitive) this.privateRuns.set(run.id, "");
       if (managed.kind !== "run") this.commandRun = run.id;
@@ -4595,6 +4636,7 @@ class BrainStore {
     this.pendingAction?.(false);
     this.pendingAction = null;
     persistAndResetConversation();
+    resetTalk();
     this.state.messages = [];
     this.state.runs = [];
     this.state.activeRunId = null;
@@ -5399,7 +5441,7 @@ class BrainStore {
     if (stage.id === "persist" && this.state.settings.autoLearn && shouldWriteLessons()) {
       this.state.memory = [
         {
-          id: nextId("mem"),
+          id: nextId("recall"),
           layer: "conversation" as MemoryLayer,
           title: run.prompt.slice(0, 48),
           snippet: `${run.intentLabel} request handled by ${run.agents.map((a) => a.name).join(", ")}.`,

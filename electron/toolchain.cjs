@@ -192,8 +192,10 @@ const refreshProcessPathWithin = async (root = "", ms = 1500, opts = {}) => {
   return outcome;
 };
 
-const semver = (text) => {
-  if (!text) return null;
+const semver = (answer) => {
+  if (!answer) return null;
+  // Java names the options it was given on the first line ("Picked up JAVA_TOOL_OPTIONS: -Dhost=127.0.0.1").
+  const text = String(answer).replace(/^Picked up \w+:.*(?:\r?\n|$)/gm, "");
   const m = /(\d+\.\d+(?:\.\d+)?(?:[-.\w]*)?)/.exec(text.split(/\r?\n/)[0] || text);
   return m ? m[1].replace(/[.,]$/, "") : null;
 };
@@ -1692,7 +1694,8 @@ const TOOLS = [
   }),
   T("MSYS2", "Developer Tools", {
     cmd: "gcc",
-    args: ["--version"],
+    // What gcc answers is the compiler's version, not MSYS2's (a date): against the newest MSYS2 it always read as old.
+    noVersionProbe: true,
     winget: "MSYS2.MSYS2",
     url: "https://www.msys2.org/",
     source: "msys2.org",

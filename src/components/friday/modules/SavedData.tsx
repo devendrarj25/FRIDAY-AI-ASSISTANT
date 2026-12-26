@@ -62,6 +62,7 @@ function Collection({
             variant="outline"
             className={SMALL}
             disabled={!count}
+            title={count ? undefined : "Nothing is saved yet"}
             aria-label={`Export ${one.title} as CSV`}
             onClick={() => save("csv")}
           >
@@ -73,6 +74,7 @@ function Collection({
             variant="outline"
             className={SMALL}
             disabled={!count}
+            title={count ? undefined : "Nothing is saved yet"}
             aria-label={`Export ${one.title} as JSON`}
             onClick={() => save("json")}
           >
@@ -84,6 +86,7 @@ function Collection({
             variant="outline"
             className={SMALL}
             disabled={!count || open.changing}
+            title={count ? undefined : "Nothing is saved yet"}
             aria-label={`Clear ${one.title}`}
             onClick={() =>
               ask({

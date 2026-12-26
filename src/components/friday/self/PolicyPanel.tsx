@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { askConfirm } from "@/lib/friday/ask-owner";
-import { autonomy, type AutonomySettings } from "@/lib/friday/self/autonomy";
+import { AUTONOMY_RANGES, autonomy, type AutonomySettings } from "@/lib/friday/self/autonomy";
 import { useAutonomy } from "@/lib/friday/self/use-self";
 
 const ROW =
@@ -167,7 +167,7 @@ export function PolicyPanel() {
       destructive: true,
     });
     if (!yes) return;
-    autonomy.reset();
+    autonomy.reset({ keepStop: true });
     toast.success("Autonomy policy reset to FRIDAY's defaults");
   };
 
@@ -192,13 +192,14 @@ export function PolicyPanel() {
         {toggle("autonomyEnabled")}
         <Choice
           label="Approval level"
-          hint="Strict asks for everything. Balanced runs safe work. Trusted also runs reviewed work."
+          hint="Strict asks for everything. Balanced runs safe work. Trusted also runs reviewed work. Full autonomy runs all of it."
           value={settings.approvalLevel}
           onChange={(approvalLevel) => patch({ approvalLevel })}
           options={[
             { value: "strict", label: "Strict — ask every time" },
             { value: "balanced", label: "Balanced — safe work runs" },
             { value: "trusted", label: "Trusted — safe + reviewed run" },
+            { value: "full", label: "Full autonomy — never asks" },
           ]}
         />
         <Choice
@@ -216,16 +217,14 @@ export function PolicyPanel() {
           label="Max concurrent tasks"
           hint="Autonomous work stops above this many running tasks."
           value={settings.maxConcurrentTasks}
-          min={1}
-          max={8}
+          {...AUTONOMY_RANGES.maxConcurrentTasks}
           onChange={(maxConcurrentTasks) => patch({ maxConcurrentTasks })}
         />
         <NumberField
           label="Idle cycle (minutes)"
           hint="How often the improvement pass runs."
           value={settings.idleCycleMinutes}
-          min={5}
-          max={240}
+          {...AUTONOMY_RANGES.idleCycleMinutes}
           onChange={(idleCycleMinutes) => patch({ idleCycleMinutes })}
         />
       </HudPanel>
@@ -253,8 +252,7 @@ export function PolicyPanel() {
           label="Research depth"
           hint="Passes per idle cycle."
           value={settings.researchDepth}
-          min={1}
-          max={10}
+          {...AUTONOMY_RANGES.researchDepth}
           onChange={(researchDepth) => patch({ researchDepth })}
         />
         {toggle("learningEnabled")}
@@ -263,8 +261,7 @@ export function PolicyPanel() {
           label="Memory retention (days)"
           hint="How long non-permanent memories are kept."
           value={settings.memoryRetentionDays}
-          min={7}
-          max={730}
+          {...AUTONOMY_RANGES.memoryRetentionDays}
           onChange={(memoryRetentionDays) => patch({ memoryRetentionDays })}
         />
         <p className="mt-3 break-words text-note text-muted-foreground">
@@ -290,8 +287,7 @@ export function PolicyPanel() {
           label="Max parallel models"
           hint="Upper bound for one multi-model turn."
           value={settings.maxParallelModels}
-          min={1}
-          max={8}
+          {...AUTONOMY_RANGES.maxParallelModels}
           onChange={(maxParallelModels) => patch({ maxParallelModels })}
         />
       </HudPanel>

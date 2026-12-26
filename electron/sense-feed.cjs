@@ -155,6 +155,7 @@ function createSenseFeed(deps = {}) {
       try {
         stat = await fs.promises.lstat(path.join(folder, name));
       } catch {
+        known.delete(name);
         return;
       }
       if (!stat.isFile()) return;
@@ -190,9 +191,17 @@ function createSenseFeed(deps = {}) {
     }
     if (downloads !== mine) return;
     try {
-      const watcher = fs.watch(folder, { persistent: false }, (_kind, file) => {
+      const watcher = fs.watch(folder, { persistent: false }, (kind, file) => {
         const name = String(file || "");
-        if (!name || HALF_FILE.test(name) || known.has(name) || settling.has(name)) return;
+        if (!name || HALF_FILE.test(name) || settling.has(name)) return;
+        if (known.has(name)) {
+          // One that was deleted is new again when it is downloaded a second time.
+          if (kind === "rename")
+            fs.promises.lstat(path.join(folder, name)).catch((error) => {
+              if (error?.code === "ENOENT") known.delete(name);
+            });
+          return;
+        }
         known.add(name);
         settle(folder, name, known);
       });

@@ -167,6 +167,7 @@ export function WatchingSettings() {
                 size="sm"
                 variant="outline"
                 disabled={!row.on}
+                title={!row.on ? "It is not running" : undefined}
                 onClick={() => stopRow(row.id)}
               >
                 Stop

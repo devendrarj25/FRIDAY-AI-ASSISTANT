@@ -219,6 +219,7 @@ export function RevertCenter({ turn }: { turn: number }) {
             size="sm"
             variant="outline"
             disabled={!sha || busy === "inspect"}
+            title={!sha ? "Choose or paste a commit first" : undefined}
             onClick={() => inspect(sha)}
           >
             {busy === "inspect" ? (

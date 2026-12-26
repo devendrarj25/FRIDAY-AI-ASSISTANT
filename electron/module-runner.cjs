@@ -97,7 +97,8 @@ async function runJobs({ root, pack, jobs, tier, network, timeoutMs, runPack }) 
     timeoutMs: timeoutMs || DEFAULT_TIMEOUT_MS,
   });
   const answers = done.ok && done.result?.ok ? done.result.value?.value : null;
-  if (Array.isArray(answers)) return { ok: true, answers, ms: done.ms };
+  if (Array.isArray(answers))
+    return { ok: true, answers, ms: done.ms, ...(done.private ? { private: true } : {}) };
   return {
     ok: false,
     ms: done.ms,

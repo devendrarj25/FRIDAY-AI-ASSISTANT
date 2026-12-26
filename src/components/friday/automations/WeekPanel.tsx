@@ -3,7 +3,7 @@ import { useState } from "react";
 import { CalendarClock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
-import { SOURCES, weekOf } from "@/lib/friday/automations";
+import { SOURCES, canStart, weekOf } from "@/lib/friday/automations";
 import { clockOf, dayName } from "@/lib/friday/workflow-agenda";
 import { SOURCE_ICON } from "./source-icon";
 import type { AutomationsState } from "./use-automations";
@@ -22,7 +22,7 @@ export function WeekPanel({
   const { list, now, supported } = state;
   const [open, setOpen] = useState<ReadonlySet<number>>(() => new Set());
   const days = list ? weekOf(list.rows, now) : [];
-  const waits = list?.rows.filter((row) => row.on && row.byEvent && !row.byTime).length ?? 0;
+  const waits = list?.rows.filter((row) => canStart(row) && row.byEvent && !row.byTime).length ?? 0;
   return (
     <HudPanel
       title="Next 7 days"

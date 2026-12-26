@@ -222,10 +222,11 @@ const CASES: WorkflowCase[] = [
       expect((await tasks(bench, "(2026-12)")).map((row) => `${row.title} ${row.due}`)).toEqual([
         "GSTR-1 (2026-12) Fri 11 Dec 18:00",
         "GSTR-3B and the tax (2026-12) Sun 20 Dec 18:00",
+        "GSTR-9 of the past year (above ₹2 crore of turnover) (2026-12) Thu 31 Dec 18:00",
       ]);
       // A second look adds no second task.
       await bench.run("gst-return-calendar");
-      expect(await tasks(bench, "(2026-12)")).toHaveLength(2);
+      expect(await tasks(bench, "(2026-12)")).toHaveLength(3);
       const dates = async (filer: string, now: Date) => {
         vi.setSystemTime(now);
         const ran = await bench.run("gst-return-calendar", { inputs: { filer }, preview: true });
@@ -242,6 +243,9 @@ const CASES: WorkflowCase[] = [
       );
       expect((await dates("Composition", jan)).join()).toMatch(
         /^ ?CMP-08 of the quarter: by 2027-01-18/,
+      );
+      expect((await dates("Composition", new Date(2026, 5, 7))).join()).toMatch(
+        /^GSTR-4 of the past year: by 2026-06-30/,
       );
       // After the table ends it gives no date.
       vi.setSystemTime(new Date(2027, 3, 7));
@@ -305,6 +309,7 @@ const CASES: WorkflowCase[] = [
     setup: (bench) => {
       bench.file("documents/Form 16 2026.pdf", "sixteen");
       bench.file("documents/rent receipt april.pdf", "rent");
+      bench.file("documents/Form 130 Acme.pdf", "one thirty");
     },
     run: { inputs: { year: "2026" } },
     breaks: "filesystem/files#mkdir",
@@ -314,6 +319,7 @@ const CASES: WorkflowCase[] = [
       );
       expect(bench.read("Tax papers 2026/Form 16 2026.pdf")).toBe("sixteen");
       expect(bench.read("Tax papers 2026/rent receipt april.pdf")).toBe("rent");
+      expect(bench.read("Tax papers 2026/Form 130 Acme.pdf")).toBe("one thirty");
       expect(bench.has("documents/Form 16 2026.pdf")).toBe(true);
     },
   },
@@ -338,7 +344,11 @@ const CASES: WorkflowCase[] = [
     breaks: "productivity/money-desk#add_expense",
     check: async (result, bench) => {
       expect(result.value("gst")).toMatchObject({ valid: true, state: "Maharashtra" });
-      expect((await spent(bench, "Sharma"))[0]).toMatchObject({ amount: 11800 });
+      expect((await spent(bench, "Sharma"))[0]).toMatchObject({
+        amount: 11800,
+        // The day of the bill, not the day it was read.
+        date: "2026-12-20",
+      });
       const filed = "Bills/2026-12/2026-12 Sharma 11800.pdf";
       expect([bench.has(filed), bench.has("Bills/scan1.pdf")]).toEqual([true, false]);
       expect((await bench.undo(result.runId)).error).toBeUndefined();

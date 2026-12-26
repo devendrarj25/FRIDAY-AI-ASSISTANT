@@ -206,7 +206,11 @@ describe("the workflows of before", () => {
       expect([old, ids.has(old) ? old : owner.get(old)]).toEqual([old, now]);
       expect(ids.has(now), now).toBe(true);
     }
-    expect(owner.size + [...ids].filter((id) => id in split).length).toBe(117);
+    // Beside them the five example workflows of the first versions, each taken over by one.
+    const first = [...owner.keys()].filter((alias) => !(alias in split));
+    expect(first).toHaveLength(5);
+    for (const alias of first) expect(alias).toMatch(/^workflows\/(?:templates|schedules)\//);
+    expect(owner.size - first.length + [...ids].filter((id) => id in split).length).toBe(117);
   });
 
   it("keep the owner's switch: one he had on makes the real one on", () => {

@@ -16,25 +16,26 @@ import {
   StatusPill,
 } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
-import { matchesRunFilter, relativeTime, type ToolRun } from "../tools/tool-model";
+import {
+  askerWords,
+  decisionWords,
+  matchesRunFilter,
+  relativeTime,
+  tookWords,
+  type ToolRun,
+} from "../tools/tool-model";
 import { useWords } from "./words";
 
 /** Lines the panel shows at most. */
 export const RECENT_RUNS = 50;
-
-const DECISION_LABEL: Record<string, string> = {
-  allow: "allowed",
-  asked: "asked you",
-  ask: "asked you",
-  deny: "denied",
-  denied: "denied",
-};
 
 export function RunsPanel({
   runs,
   error,
   now,
   nameOf,
+  askerOf = () => "",
+  actionOf = (action) => action,
   onRetry,
   onRunAgain,
   onClear,
@@ -47,6 +48,10 @@ export function RunsPanel({
   now: number;
   /** An item's name for its id (the id when it is no longer listed). */
   nameOf: (id: string) => string;
+  /** The name of an item of any kind, for the one that asked for a run; "" when it is not listed. */
+  askerOf?: ((id: string) => string) | undefined;
+  /** The action of a run in plain words. */
+  actionOf?: ((action: string) => string) | undefined;
   onRetry: () => void;
   /** Puts this run's action and its example in the Test box. */
   onRunAgain: (run: ToolRun) => void;
@@ -65,7 +70,12 @@ export function RunsPanel({
     <HudPanel
       title="Recent runs"
       icon={History}
-      hint="inputs are not kept"
+      // The tab counts every run of today; a full list says that it holds only the newest.
+      hint={
+        all.length === RECENT_RUNS
+          ? `the newest ${RECENT_RUNS} · inputs are not kept`
+          : "inputs are not kept"
+      }
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <FilterTabs
@@ -121,12 +131,12 @@ export function RunsPanel({
             <span key="t" className="flex flex-col">
               <span className="text-foreground">{nameOf(run.id)}</span>
               <span className="font-mono text-note text-muted-foreground">
-                {run.action || "run"}
-                {run.via ? ` · ${run.via}` : ""}
+                {run.action ? actionOf(run.action) : "run"}
+                {run.via ? ` · ${askerWords(run.via, askerOf)}` : ""}
               </span>
             </span>,
             <span key="d" className="text-note text-muted-foreground">
-              {DECISION_LABEL[run.decision] ?? (run.decision || "—")}
+              {decisionWords(run.decision) || "—"}
             </span>,
             <span key="r" className="flex max-w-[22rem] items-center gap-1.5">
               <StatusPill
@@ -140,7 +150,7 @@ export function RunsPanel({
               ) : null}
             </span>,
             <span key="m" className="font-mono text-note text-muted-foreground">
-              {run.ms} ms
+              {tookWords(run.ms)}
             </span>,
             <Button
               key="a"
@@ -148,7 +158,7 @@ export function RunsPanel({
               variant="outline"
               className="h-7 px-2 text-note"
               title="Put it and its example in the Test box"
-              aria-label={`Run again: ${nameOf(run.id)} ${run.action || "run"}`}
+              aria-label={`Run again: ${nameOf(run.id)} ${run.action ? actionOf(run.action) : "run"}`}
               onClick={() => onRunAgain(run)}
             >
               <RotateCcw className="size-3" />

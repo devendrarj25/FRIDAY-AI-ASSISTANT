@@ -617,7 +617,13 @@ export async function routeSkills(prompt: string): Promise<SkillRun[]> {
   }
   // A skill that had nothing to do with the request must not reach the answer as if it had produced something, and a
   // question for a missing input is worth asking only when no other skill answered.
-  const useful = runs.filter((run) => !run.notApplicable);
+  // "Bijli bill kitna tha", "petrol kitne ka hai": a value is not asked for then.
+  const past =
+    runs.some((run) => run.asks || run.needsInput?.length) &&
+    (await import("./skill-match")).noSum(prompt);
+  const useful = runs.filter(
+    (run) => !run.notApplicable && !(past && (run.asks || run.needsInput?.length)),
+  );
   return useful.some((run) => run.ok) ? useful.filter((run) => !run.asks) : useful.slice(0, 1);
 }
 

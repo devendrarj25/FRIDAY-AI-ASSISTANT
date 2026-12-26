@@ -20,7 +20,7 @@
     "विषय पर रिसर्च रिपोर्ट बना दो",
     "रिसर्च करके वर्ड फाइल बना दो"
   ],
-  "aliases": ["workflows/saved/research-brief-local"],
+  "aliases": ["workflows/saved/research-brief-local", "workflows/templates/research-brief"],
   "example": "Topic: heat pumps in Rajasthan. Six sources, one page.",
   "inputs": [
     {

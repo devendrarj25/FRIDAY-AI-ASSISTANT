@@ -10,6 +10,19 @@ const rowsOnly = (input) => {
   if (input.csv ?? input.table ?? input.text) return input;
   const [ask, ...lines] = String(input.prompt ?? "").split(/\r?\n/);
   const body = lines.filter((line) => line.trim());
+  // "Convert to json: name,amount" and rows below: the names of the columns stand behind the colon.
+  const heading = /^[^:]*:\s*(\S.*)$/.exec(ask)?.[1];
+  const split = ["\t", ",", ";", "|"].find(
+    (one) =>
+      heading?.includes(one) &&
+      body.length > 0 &&
+      body[0].split(one).length === heading.split(one).length,
+  );
+  if (split)
+    return rowsOnly({
+      ...input,
+      prompt: [ask.slice(0, ask.indexOf(":")), heading, ...body].join("\n"),
+    });
   const mark = ["\t", ",", ";", "|"].find(
     (one) => body.length > 1 && body.every((line) => line.includes(one)),
   );
@@ -729,7 +742,17 @@ const ASKS_ABOUT =
 const PASTED_ONLY = new Set(["dat-csv-profile", "dat-table-convert"]);
 const HOLDS_DATA = /[\n"“”`{}<=@]|[:：]\s*\S|https?:|\d{4,}/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Profile and convert CSV tables and compute statistics: that is what this skill does. Say it like: 3 day moving average of 3, 5, 8, 10.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -767,7 +790,7 @@ export async function run(input = {}) {
           error: "Nothing was pasted to work on.",
           ...(ASKS_ABOUT.test(prompt) ? {} : { needsInput: NEEDS[p.id] ?? ["text"] }),
         };
-      misses.push({ part: p.id, result: { error: "nothing was pasted to work on" } });
+      misses.push({ part: p.id, result: { error: "Paste the text to work on." } });
       continue;
     }
     let r;
@@ -790,9 +813,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

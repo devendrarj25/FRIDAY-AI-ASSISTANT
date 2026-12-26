@@ -1069,7 +1069,12 @@ async def dispatch(method: str, params: dict, send) -> dict:
         replies: dict[str, list[str]] = {}
         errors: list[str] = []
         recall_t0 = time.perf_counter() if os.environ.get("FRIDAY_DEBUG_TURN_TIMING") == "1" else None
-        recalled = await memory.recall(params["prompt"], voice=params.get("routingSurface") == "voice")
+        # Somebody else's question (a guest of a messenger channel, strict boolean): the model gets nothing of the
+        # owner's, neither what is remembered nor his rules, so it cannot tell what it was never given.
+        guest = params.get("guest") is True
+        recalled = (
+            [] if guest else await memory.recall(params["prompt"], voice=params.get("routingSurface") == "voice")
+        )
         if recall_t0 is not None:
             print(
                 f"[friday.turn] kernel memory.recall {(time.perf_counter() - recall_t0) * 1000:.0f}ms",
@@ -1104,6 +1109,8 @@ async def dispatch(method: str, params: dict, send) -> dict:
         # The desktop's one retry after a model refused the turn as longer than its window (strict boolean).
         if params.get("compact") is True:
             turn_limits["compact"] = True
+        if guest:
+            turn_limits["guest"] = True
 
         async def persist_replies() -> None:
             for model_id, chunks in replies.items():

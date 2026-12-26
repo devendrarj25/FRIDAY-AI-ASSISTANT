@@ -10,9 +10,10 @@
 import { useSyncExternalStore } from "react";
 import { EmptyState, HudPanel, StatusPill } from "@/components/friday/ui";
 import { coreBrain } from "@/lib/friday/brain/core-brain";
-import { useGovernance, useTaskGraph } from "@/lib/friday/self/use-self";
-import { memory } from "@/lib/friday/self/memory-engine";
+import { useGovernance, useMemory, useTaskGraph } from "@/lib/friday/self/use-self";
 import { modelRegistry } from "@/lib/friday/brain/model-registry";
+import { useBrain } from "@/lib/friday/use-brain";
+import { memoryRows } from "./memory/memory-rows";
 
 const LIVE = new Set(["running", "queued", "paused", "interrupted"]);
 
@@ -21,7 +22,8 @@ export function BrainNowPanel() {
   const turn = coreBrain.lastTurn();
   const graphs = useTaskGraph().graphs.filter((graph) => LIVE.has(graph.state));
   const governance = useGovernance();
-  const pending = governance.pending.length;
+  const pending = governance.items.filter((item) => item.stage === "waiting-approval").length;
+  const records = memoryRows(useMemory().items, useBrain().memory).length;
   const names = new Map(modelRegistry.list().map((record) => [record.id, record.name]));
 
   return (
@@ -93,8 +95,8 @@ export function BrainNowPanel() {
         </div>
 
         <p className="text-data text-muted-foreground">
-          Waiting for your approval: {pending} · Memory records: {memory.getSnapshot().items.length}{" "}
-          · Turns: {coreBrain.getSnapshot().turns}
+          Waiting for your approval: {pending} · Memory records: {records} · Turns:{" "}
+          {coreBrain.getSnapshot().turns}
         </p>
       </div>
     </HudPanel>

@@ -8,14 +8,19 @@ const given = read();
 const prompt = String(given.prompt || "");
 if (prompt) {
   const now = given.today || new Date().toISOString().slice(0, 10);
-  given.exam ||= dates(prompt).find((date) => date > now) || comingDate(prompt, now);
+  given.exam ||=
+    dates(prompt).find((date) => date > now) || dates(prompt)[0] || comingDate(prompt, now);
   given.hoursPerDay ??= /(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|ghante|ghanta|घंटे|घंटा)/i.exec(prompt)?.[1];
   // "topics: Polity 30h, Economy 20h, Maps" or one topic a line under the request
   const named =
     /(?:topics?|subjects?|chapters?|syllabus|vishay|विषय|अध्याय)\s*(?:are|is|hain|hai|हैं)?\s*[:：-]\s*([^\n]+)/i.exec(
       prompt,
     )?.[1];
-  given.topics ||= (named ? named.split(/[,;]/) : linesOf(pasted(prompt)))
+  // "... 3 ghante roz: maths, reasoning, english": a list in one line behind the colon.
+  const under = pasted(prompt) || (/^[^\n]*?[:：]\s+([^\n]*[,;][^\n]*)$/.exec(prompt)?.[1] ?? "");
+  given.topics ||= (
+    named ? named.split(/[,;]/) : linesOf(under).length === 1 ? under.split(/[,;]/) : linesOf(under)
+  )
     .map((line) => line.replace(/^[-*•\d.)\s]+(?=\p{L})/u, "").trim())
     .filter((line) => /\p{L}/u.test(line) && line.length < 80)
     .map((line) => {

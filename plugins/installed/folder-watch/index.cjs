@@ -74,7 +74,10 @@ function lookThrough(ctx, now) {
     endings[ending] = (endings[ending] || 0) + 1;
   }
   const named = (list) => list.slice(0, 20).map((row) => row.relative);
-  const junk = files.filter((row) => JUNK.test(row.name));
+  // FRIDAY keeps the last good copy of her own settings as .bak: those are no leftovers.
+  const junk = files.filter(
+    (row) => JUNK.test(row.name) && !/^(?:config|plugins|backup)\//.test(row.relative),
+  );
   const twins = [...byName.values()].filter((list) => list.length > 1);
   return {
     at: now,

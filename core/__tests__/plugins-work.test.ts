@@ -437,7 +437,10 @@ describe("Business Desk", () => {
           const d = new Date(row.at);
           return `${row.id.split(":")[0]} ${d.getMonth() + 1}/${d.getDate()}`;
         });
-    expect(year({ gst: "Monthly" })).toHaveLength(24);
+    expect(year({ gst: "Monthly" })).toHaveLength(25);
+    expect(year({ gst: "Monthly" }).filter((row) => row.startsWith("gstr9"))).toEqual([
+      "gstr9 12/31",
+    ]);
     expect(year({ gst: "Quarterly (QRMP)" }).filter((row) => row.startsWith("pmt06"))).toEqual([
       "pmt06 2/25",
       "pmt06 3/25",
@@ -451,6 +454,7 @@ describe("Business Desk", () => {
     expect(year({ gst: "Composition" })).toEqual([
       "cmp08 1/18",
       "cmp08 4/18",
+      "gstr4 6/30",
       "cmp08 7/18",
       "cmp08 10/18",
     ]);

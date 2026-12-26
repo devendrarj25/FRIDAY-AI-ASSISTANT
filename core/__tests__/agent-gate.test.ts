@@ -236,7 +236,8 @@ describe("the wiring in the main process", () => {
 
   it("a look passes the gate, a change passes it with its list, and only from FRIDAY's own window", () => {
     const call = part("async function callAgent(", 'ipcMain.handle("agents:record"');
-    expect(call).toMatch(/gateToolCall\(agentId, "safe"/);
+    // A read, except the first look of an added agent that asked for the internet: that one is a question.
+    expect(call).toMatch(/gateToolCall\(agentId, firstRunRisk\(item\?\.id, "safe"\), args\)/);
     expect(call).toMatch(/fromMainWindow\(event\) \? \{ approve: approveAgentChange \}/);
     expect(call).toMatch(/allowDisabled:[^:]*fromMainWindow\(event\)/);
     expect(part("function approveAgentChange(", "async function callAgent(")).toContain(

@@ -130,6 +130,8 @@ export function fillApprovalPrompt(template: string, plan: AgentPlanValue): stri
   return String(template || "")
     .replaceAll("{count}", String(count))
     .replaceAll("{size}", String(plan.reclaim || plan.size || ""))
+    .replaceAll("{reclaim}", String(plan.reclaim || plan.size || ""))
+    .replaceAll("{dest}", String(plan["dest"] ?? ""))
     .replaceAll("{folder}", String(plan.folder || ""))
     .replaceAll("{olderThanDays}", String(plan.olderThanDays ?? ""));
 }
@@ -173,6 +175,15 @@ export function defaultInputFor(agent: ScheduledAgent): Record<string, unknown> 
   return folder ? { folder } : {};
 }
 
+/** A question an agent asked before an update of FRIDAY replaced it, or before the owner removed it, is taken back. */
+export function withdrawForGoneAgents(present: readonly string[]): void {
+  const here = new Set(present);
+  governance.withdraw((item) => {
+    const asker = /^gov:agent:(agents\/[^:]+):/.exec(item.id)?.[1];
+    return Boolean(asker) && !here.has(asker as string);
+  }, "taken back: that agent is not here any more");
+}
+
 export function desktopAgentHost(): AgentSchedulerHost {
   return {
     listEnabledAgents: async () => {
@@ -187,6 +198,7 @@ export function desktopAgentHost(): AgentSchedulerHost {
       const source = rows.length
         ? rows
         : ((await listCapabilities())?.items ?? []).filter((item) => item.tree === "agents");
+      if (source.length) withdrawForGoneAgents(source.map((item) => String(item.id)));
       return source
         .filter((item) => item.enabled && typeof item.id === "string")
         .map((item) => ({

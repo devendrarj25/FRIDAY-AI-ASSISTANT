@@ -48,6 +48,7 @@ const LAZY_EDGE_MODULES = [
  * source scan in the test knows them; they are not filtered from the build log.
  */
 const QUIET_BOTH_WAYS_MODULES = [
+  "src/components/friday/PermissionsPanel.tsx",
   "src/lib/friday/ask.ts",
   "src/lib/friday/automations-awareness.ts",
   "src/lib/friday/automations-host.ts",
@@ -77,7 +78,9 @@ const QUIET_BOTH_WAYS_MODULES = [
   "src/lib/friday/learn-from-me.ts",
   "src/lib/friday/page-addresses.ts",
   "src/lib/friday/prompt-library.ts",
+  "src/lib/friday/self/bank-history.ts",
   "src/lib/friday/self/workflow-schedule.ts",
+  "src/lib/friday/update-store.ts",
   "src/lib/friday/voice-library.ts",
   "src/lib/friday/voice-tone.ts",
 ];

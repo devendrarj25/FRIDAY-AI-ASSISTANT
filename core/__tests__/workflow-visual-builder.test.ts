@@ -106,7 +106,8 @@ describe("Workflow Visual Builder wiring", () => {
     // Only the Run button is real; a draft that is not saved can only be previewed.
     expect(runs).toContain('dryRun: mode !== "real"');
     expect(read("src/components/friday/workflows/RunPanel.tsx")).toContain("{draft ? null : (");
-    expect(builder).toContain("governance.approve(asking.id)");
+    expect(builder).toContain("allowGateItem(asking.id)");
+    expect(builder).not.toContain("governance.approve(");
   });
 });
 

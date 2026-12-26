@@ -331,7 +331,7 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
             size="sm"
             variant="link"
             className="h-auto p-0 text-meta"
-            onClick={() => jump({ section: "cloud" })}
+            onClick={() => jump({ section: "cloud", open: "keys" })}
           >
             See them under Cloud keys.
           </Button>

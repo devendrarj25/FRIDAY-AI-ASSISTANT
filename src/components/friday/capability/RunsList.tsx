@@ -4,11 +4,21 @@ import { History } from "lucide-react";
 import { EmptyState, LoadingState, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { toolRuns, type ToolRunRecord } from "@/lib/friday/brain/tool-forge";
+import { decisionWords, tookWords } from "../tools/tool-model";
 import { deferEffect } from "@/lib/friday/defer-effect";
 
 const SHOWN = 20;
 
-export function RunsList({ id, runsVersion }: { id: string; runsVersion: number }) {
+export function RunsList({
+  id,
+  runsVersion,
+  actionOf = (action) => action,
+}: {
+  id: string;
+  runsVersion: number;
+  /** The action of a run in plain words. */
+  actionOf?: ((action: string) => string) | undefined;
+}) {
   const [runs, setRuns] = useState<ToolRunRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,11 +53,15 @@ export function RunsList({ id, runsVersion }: { id: string; runsVersion: number 
           <span className="font-mono text-muted-foreground">
             {new Date(run.at).toLocaleString()}
           </span>
-          <span className="font-mono text-foreground">{run.action || "run"}</span>
+          <span className="font-mono text-foreground">
+            {run.action ? actionOf(run.action) : "run"}
+          </span>
           <StatusPill label={run.ok ? "ok" : "failed"} tone={run.ok ? "accent" : "destructive"} />
-          {run.decision ? <span className="text-muted-foreground">{run.decision}</span> : null}
+          {run.decision ? (
+            <span className="text-muted-foreground">{decisionWords(run.decision)}</span>
+          ) : null}
           {typeof run.ms === "number" ? (
-            <span className="font-mono text-muted-foreground">{run.ms} ms</span>
+            <span className="font-mono text-muted-foreground">{tookWords(run.ms)}</span>
           ) : null}
           {run.error ? (
             <span className="w-full break-words text-destructive">{run.error}</span>

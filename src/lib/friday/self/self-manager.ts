@@ -450,7 +450,7 @@ class SelfManager {
         id: `repair:${check.id}`,
         kind: "repair",
         title: `Repair ${check.label}`,
-        rationale: check.detail || `${check.label} reported ${check.status}.`,
+        rationale: check.cause || check.detail || `${check.label} reported ${check.status}.`,
         risk: check.fix ? "safe" : "review",
         evidence: `doctor/${check.id} → ${check.status}`,
         state: "open",

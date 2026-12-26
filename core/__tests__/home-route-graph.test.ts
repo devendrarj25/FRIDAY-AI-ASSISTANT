@@ -153,7 +153,8 @@ const ON_DEMAND = [
  *
  * Held at 7510 KB (measured 7482) with the sections of 2026-12-26 (automations, prompts, packs, tasks, channels,
  * collections, rules): they had brought 7749 KB in front of the first screen, and the modules pinned above moved behind
- * import() instead of a higher number.
+ * import() instead of a higher number. Measured 7503 after the review of those sections: what follows a talk ("usko band
+ * karo", "the second one") reads every line and came in, the first-run permissions and the steps of a turn moved out.
  */
 const HOME_SOURCE_BUDGET_KB = 7510;
 

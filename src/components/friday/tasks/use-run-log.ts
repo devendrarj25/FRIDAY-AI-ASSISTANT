@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CAPABILITY_TREES } from "@/lib/friday/brain/capability-words";
 import { toolRuns } from "@/lib/friday/brain/tool-forge";
 import { deferEffect } from "@/lib/friday/defer-effect";
-import { desktopApi, isDesktopApp } from "@/lib/friday/desktop";
-import type { RunLine } from "@/lib/friday/tasks-activity";
+import { desktopApi, isDesktopApp, pluginFacts, type PluginFacts } from "@/lib/friday/desktop";
+import { actionWords, type RunLine } from "@/lib/friday/tasks-activity";
 
 /** The newest lines of each kind: a busy kind must not push the quiet ones out. Main answers at most 100 per read. */
 const PER_KIND = 100;
@@ -25,6 +25,8 @@ export type RunLog = {
   error: string | null;
   reload: () => void;
   nameOf: (id: string) => string;
+  /** What a line did, in plain words: the event a plugin heard ("FRIDAY starts"), the action of anything else. */
+  actionOf: (id: string, action: string) => string;
 };
 
 /** "tools/data/pdf-desk" without its name: "pdf desk"; "connectors/mcp:files" is "files". */
@@ -36,6 +38,7 @@ export function useRunLog(active: boolean): RunLog {
   const [runs, setRuns] = useState<RunLine[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [facts, setFacts] = useState<PluginFacts | null>(null);
   const named = useRef(false);
 
   const load = useCallback(async () => {
@@ -49,6 +52,7 @@ export function useRunLog(active: boolean): RunLog {
     }
     if (named.current) return;
     try {
+      setFacts(await pluginFacts());
       const listed = await bridge()?.listCapabilities?.();
       if (!listed?.items) return;
       named.current = true;
@@ -76,8 +80,13 @@ export function useRunLog(active: boolean): RunLog {
   }, [active, load]);
 
   const nameOf = useCallback((id: string) => names.get(id) ?? plainName(id), [names]);
+  const actionOf = useCallback(
+    (id: string, action: string) =>
+      facts?.events.find((event) => event.hook === action)?.summary ?? actionWords(id, action),
+    [facts],
+  );
   return useMemo(
-    () => ({ supported, runs, error, reload: () => void load(), nameOf }),
-    [supported, runs, error, load, nameOf],
+    () => ({ supported, runs, error, reload: () => void load(), nameOf, actionOf }),
+    [supported, runs, error, load, nameOf, actionOf],
   );
 }

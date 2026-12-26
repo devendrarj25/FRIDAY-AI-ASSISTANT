@@ -36,6 +36,7 @@ import {
   type WorkflowStep,
 } from "@/lib/friday/brain/workflow-model";
 import { desktopApi } from "@/lib/friday/desktop";
+import { allowGateItem } from "@/lib/friday/self/gate-allow";
 import { governance, type GovItem } from "@/lib/friday/self/governance";
 import { workflowBuilder, type BuilderView } from "@/lib/friday/workflow-builder-store";
 import { clearTriggerSwitches } from "@/lib/friday/workflow-trigger-switches";
@@ -412,11 +413,7 @@ export function BuilderPanel({
             </ul>
             {saving && asking ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  size="sm"
-                  className={SMALL_BUTTON}
-                  onClick={() => governance.approve(asking.id)}
-                >
+                <Button size="sm" className={SMALL_BUTTON} onClick={() => allowGateItem(asking.id)}>
                   Yes, save it
                 </Button>
                 <Button

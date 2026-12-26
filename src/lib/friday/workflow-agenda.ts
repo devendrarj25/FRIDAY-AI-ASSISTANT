@@ -4,6 +4,7 @@
  */
 import type { WorkflowPackManifest } from "./brain/workflow-forge";
 import { nextRunOf } from "./self/workflow-schedule";
+import { dayStart } from "./task-counts";
 
 export type AgendaRow = {
   id: string;
@@ -16,13 +17,6 @@ export type AgendaRow = {
 export type AgendaDay = { start: number; rows: AgendaRow[] };
 
 const TIMES = 3;
-
-const dayStart = (at: number, add = 0): number => {
-  const day = new Date(at);
-  day.setHours(0, 0, 0, 0);
-  day.setDate(day.getDate() + add);
-  return day.getTime();
-};
 
 /** The next `days` days, today first; a day nothing starts on is left out. */
 export function agendaOf(

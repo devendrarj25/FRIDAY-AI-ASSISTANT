@@ -37,6 +37,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { brain } from "@/lib/friday/brain-engine";
 import { useCapabilities, type CapabilityItem } from "@/lib/friday/capability-trees";
+import { isMcpService, useConnectors } from "@/lib/friday/connectors";
 import { featureForPath } from "@/lib/friday/flow-page-features";
 import { flowStudio } from "@/lib/friday/flow-studio-store";
 import { ALL_NAV_ITEMS, NAV_GROUPS, SETTINGS_NAV, navLabel } from "@/lib/friday/navigation";
@@ -45,7 +46,7 @@ import { PAGE_ADDRESSES, capabilityLink } from "@/lib/friday/page-addresses";
 import { palette, registeredPaletteActions, type PaletteAction } from "@/lib/friday/palette";
 import { paletteRows, withRecent, type PaletteEntry } from "@/lib/friday/palette-search";
 import { autonomy, describeStop } from "@/lib/friday/self/autonomy";
-import { SETTINGS_INDEX } from "@/lib/friday/settings-index";
+import { SETTINGS_PLACES } from "@/lib/friday/settings-index";
 import { wiringPanel } from "@/lib/friday/wiring-panel";
 
 /** The chosen row, in the same colours as the open entry of the sidebar. */
@@ -107,6 +108,7 @@ function Finder({ onLife }: { onLife: (mode: "restart" | "shutdown") => void }) 
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { items } = useCapabilities();
+  const { connectors } = useConnectors();
   const [query, setQuery] = useState("");
   const [recent] = useState(readRecent);
   const typed = useDeferredValue(query);
@@ -135,15 +137,14 @@ function Finder({ onLife }: { onLife: (mode: "restart" | "shutdown") => void }) 
         act: go(path, { section: section.key }),
       })),
     );
-    const settings: Row[] = SETTINGS_INDEX.map((entry) => ({
-      id: `settings:${entry.section}`,
-      group: "Settings",
-      label: entry.label,
-      kind: "Settings",
-      ...(entry.holds.length ? { hint: entry.holds.join(", ") } : {}),
-      words: [entry.section, ...entry.holds, ...(entry.also ?? [])],
+    const settings: Row[] = SETTINGS_PLACES.map((row) => ({
+      id: `settings:${row.id}`,
+      group: "Settings" as const,
+      label: row.label,
+      kind: row.where === "Section" ? "Settings" : row.where,
+      words: row.words,
       icon: Settings,
-      act: go("/settings", { section: entry.section }),
+      act: go("/settings", row.place),
     }));
     const listed: Row[] = items
       .filter((item) => item.tree in TREE && !item.hidden)
@@ -168,6 +169,21 @@ function Finder({ onLife }: { onLife: (mode: "restart" | "shutdown") => void }) 
           act: go(to, search),
         };
       });
+    const services: Row[] = connectors.map((service) => {
+      const server = isMcpService(service);
+      return {
+        id: `connectors/${service.id}`,
+        group: "Items",
+        label: service.name,
+        kind: `${server ? "MCP server" : "Service"}${service.connected ? "" : ", not connected"}`,
+        hint: service.description,
+        words: [service.id, service.category],
+        icon: Cable,
+        act: server
+          ? go("/connectors", { section: "servers", item: service.id.slice(4) })
+          : go("/connectors", { section: "services", item: service.id }),
+      };
+    });
     const own: PaletteAction[] = [
       {
         id: "stop-everything",
@@ -247,10 +263,18 @@ function Finder({ onLife }: { onLife: (mode: "restart" | "shutdown") => void }) 
         action.run?.();
       },
     }));
-    return [...pages, ...sections, ...actions, ...settings, ...listed];
-  }, [items, navigate, onLife, pathname]);
+    return [...pages, ...sections, ...actions, ...settings, ...listed, ...services];
+  }, [items, connectors, navigate, onLife, pathname]);
 
-  const groups = useMemo(() => paletteRows(rows, typed, recent), [rows, typed, recent]);
+  const groups = useMemo(() => {
+    // With nothing typed only the sections are named: the settings inside them are far too many to read.
+    const shown = typed.trim()
+      ? rows
+      : rows.filter(
+          (row) => row.group !== "Settings" || !row.id.includes("/") || recent.includes(row.id),
+        );
+    return paletteRows(shown, typed, recent);
+  }, [rows, typed, recent]);
   const byId = useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
   const question = query.trim();
   // The best row is chosen until the owner moves to another one.

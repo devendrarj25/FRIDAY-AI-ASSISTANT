@@ -25,6 +25,7 @@ import {
   type AutomationStatus,
 } from "@/lib/friday/automations-sections";
 import { backgroundTasks } from "@/lib/friday/self/background-tasks";
+import { allowGateItem } from "@/lib/friday/self/gate-allow";
 import { governance } from "@/lib/friday/self/governance";
 import { SettleStrip, type SettleItem } from "../capability/SettleStrip";
 import { SummaryTiles, type SummaryTile } from "../capability/SummaryTiles";
@@ -70,7 +71,7 @@ function settleOf(
             title: item.title,
             lines: [item.rationale, ...item.evidence.slice(0, 8)],
             confirmLabel: "Yes, do it",
-            run: () => governance.approve(item.id),
+            run: () => allowGateItem(item.id),
             decline: { label: "No, not this time", run: () => governance.reject(item.id) },
           }),
       },
@@ -218,7 +219,11 @@ export function AutomationsPage() {
   const badges = {
     all: {
       ...(list ? { count: count("all") } : {}),
-      ...(count("attention") ? { warning: `${count("attention")} need attention` } : {}),
+      ...(count("attention")
+        ? {
+            warning: `${count("attention")} ${count("attention") === 1 ? "needs" : "need"} attention`,
+          }
+        : {}),
     },
     upkeep: jobs.running ? {} : { warning: "the upkeep is paused" },
   };

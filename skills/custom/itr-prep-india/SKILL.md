@@ -33,7 +33,7 @@ Goal: the owner opens the portal himself with the form chosen, every figure read
 
 ## Papers to collect
 
-- Form 16 from each employer of the year; payslips if the job changed.
+- Form 16 from each employer of the year (Form 130 for the tax year 2026-27 and later, given out by 15 June 2027); payslips if the job changed.
 - AIS, TIS and 26AS from the portal (he downloads them himself).
 - Interest certificates (savings, FD, post office), dividend list.
 - Broker's capital gains statement; sale and purchase deed for property.

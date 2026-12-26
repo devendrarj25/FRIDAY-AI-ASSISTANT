@@ -223,8 +223,10 @@ describe("ModelsAttention", () => {
     (window as unknown as { friday?: unknown }).friday = {
       localModelStatus: async () => ({
         runners: [
-          { id: "ollama", name: "Ollama", state: "runner-stopped" },
-          { id: "lmstudio", name: "LM Studio", state: "runner-stopped" },
+          { id: "ollama", name: "Ollama", state: "runner-stopped", canStart: true },
+          { id: "lmstudio", name: "LM Studio", state: "runner-stopped", canStart: true },
+          // Not on this PC: it answers "stopped" too, and there is nothing to start.
+          { id: "jan", name: "Jan", state: "runner-stopped", canStart: false },
         ],
       }),
     };

@@ -8,7 +8,8 @@
 import { RULE_APPS } from "./rule-match";
 import type { RuleScope, RuleWork } from "./rule-scope";
 
-export type RuleTarget = { number: number } | { words: string };
+/** `own`: counted among his own rules ("pehla rule"), never the built-in ones before them. */
+export type RuleTarget = { number: number; own?: true } | { words: string };
 export type RuleListFilter = "" | "on" | "off" | "waiting" | "mine";
 
 export type RuleCommand =
@@ -108,7 +109,16 @@ function placeAtStart(text: string, projects: KnownProjects): RuleScope | null {
   return null;
 }
 
-/** "3", "no. 3", "number 3", "#3", or the words of a rule. */
+/** "Pehla rule", "the second rule", "तीसरा नियम". */
+const PLACES = [
+  "first|1st|pehl[aie]|pahl[aie]|पहल[ाेी]",
+  "second|2nd|dusr[aie]|doosr[aie]|दूसर[ाेी]",
+  "third|3rd|teesr[aie]|tisr[aie]|तीसर[ाेी]",
+  "fourth|4th|chauth[aie]|चौथ[ाेी]",
+  "fifth|5th|paanchv[aie]|panchv[aie]|पाँचव[ाेी]ं?|पांचव[ाेी]ं?",
+].map((words) => new RegExp(`^(?:${words})$`, "iu"));
+
+/** "3", "no. 3", "number 3", "#3", "pehla", or the words of a rule. */
 function targetOf(said: string): RuleTarget | null {
   const text = tidy(said)
     .replace(/^(?:the|my|your|that|this|mera|meri|mere|wo|woh|ye|yeh|मेरा|मेरे|वो|यह|ये)\s+/iu, "")
@@ -116,6 +126,8 @@ function targetOf(said: string): RuleTarget | null {
     .replace(/\s+(?:wala|wali|waala|vala|ka|ke|ko|वाला|वाले|का|को)$/iu, "")
     .replace(/[\s?.!।]+$/u, "")
     .trim();
+  const place = PLACES.findIndex((words) => words.test(text));
+  if (place >= 0) return { number: place + 1, own: true };
   const number = /^(?:no\.?|number|num|#|नंबर)?\s*(\d{1,3}|[०-९]{1,3})$/iu.exec(text);
   if (number)
     return {
@@ -136,7 +148,7 @@ const ON_EN = "(?:turn|switch) on|enable|activate|resume";
 const REMOVE_EN = "delete|remove|drop|forget";
 const DO = "(?:karo|kar do|kar dijiye|kijiye|kar|करो|कर दो|कीजिए|कर दीजिए|do|दो)?";
 const OFF_HI = `(?:band|off|disable|बंद|बन्द|ऑफ) ?${DO}`;
-const ON_HI = `(?:chalu|shuru|on|enable|wapas chalu|चालू|शुरू|ऑन) ?${DO}`;
+const ON_HI = `(?:(?:wapas|phir se|dobara|वापस|फिर से) )?(?:chalu|shuru|on|enable|wapas chalu|चालू|शुरू|ऑन) ?${DO}`;
 const REMOVE_HI = `(?:hatao|hata do|hata|delete|mitao|mita do|हटाओ|हटा दो|मिटाओ|मिटा दो|डिलीट) ?${DO}`;
 
 const NOT =
@@ -256,6 +268,14 @@ const READS: readonly Read[] = [
     `^(?:tum |aap |तुम |आप )?(?:kaun(?: ?kaun)? ?(?:sa|si|se)|konse|kitne|कौन(?: कौन)? ?(?:से|सा)|कितने) (?<state>band|chalu|बंद|चालू)? ?RULES (?:hain?|follow karti ho|follow karte ho|maanti ho|manti ho|हैं?|मानती हो|फॉलो करती हो)${END}`,
     (hit, projects) => listed(hit, projects),
   ),
+  match(
+    `^(?:mer[eia] |apn[eia] |my |मेरे |अपने )(?:(?:saar[eia]|sab|sabhi|own) )?RULES(?: (?:list|ki list))?${END}`,
+    () => ({ kind: "list", filter: "mine" }),
+  ),
+  match(
+    `^(?:abhi |फ़िलहाल |अभी )?(?:kaun(?: ?kaun)? ?(?:sa|si|se)|konse|kitne|कौन(?: कौन)? ?(?:से|सा)|कितने) (?:RULES|RULE) (?:abhi |filhaal |अभी )?(?:chal rah[aei]|lag rah[aei]|lage(?: hue)?|laagu|on|chalu|चल रहे|लग रहे|लागू|चालू|ऑन) (?:hain?|हैं?)${END}`,
+    () => ({ kind: "list", filter: "on" }),
+  ),
   match(`^RULES (?:dikhao|dikha do|batao|list|दिखाओ|दिखा दो|बताओ)${END}`, () => ({
     kind: "list",
     filter: "",
@@ -373,7 +393,7 @@ const READS: readonly Read[] = [
     (hit, projects) => fresh(hit, projects),
   ),
   match(
-    `^(?<text>.{8,}?)[,.;:]?\\s+(?:and |please )?(?:make|keep|save|add|note) (?:it|this|that)(?: as)? (?:a |my |your )?(?:new |standing )?RULE${END}`,
+    `^(?<text>.{8,}?)[,.;:]?\\s+(?:and |please )?(?:make|keep|save|add|note|remember) (?:it|this|that)(?: as)? (?:a |my |your )?(?:new |standing )?RULE${END}`,
     (hit, projects) => fresh(hit, projects),
   ),
   match(

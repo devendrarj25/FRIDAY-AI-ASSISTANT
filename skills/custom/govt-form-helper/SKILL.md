@@ -16,7 +16,7 @@ Goal: he goes once, with the right papers. FRIDAY prepares; he logs in, types th
 ## Steps
 
 1. **Which form, and new or correction?** One question if it is not clear.
-2. **Run `scripts/papers.mjs`** with `{"service":"passport-new","have":["Aadhaar","PAN"]}`. Services: passport-new, passport-renew, driving-licence, epf, aadhaar, pan, voter.
+2. **Run `scripts/papers.mjs`** with `{"service":"passport-new","have":["Aadhaar","PAN"]}`. Services: passport-new, passport-renew, driving-licence, driving-licence-renew, epf, aadhaar, pan, voter.
 3. **Check the spelling** of name, father's name, birth date and address across all papers. One difference is the usual reason for a refusal; say which paper to correct first.
 4. **Photo and signature:** give the size, then use the exam photo skill for exact pixels and KB.
 5. **One PDF per proof**, small, readable, named "address-proof.pdf".

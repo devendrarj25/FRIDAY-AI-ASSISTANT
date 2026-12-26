@@ -297,7 +297,8 @@ const until = async (test: () => boolean) => {
 };
 const fill = async (node: Element | null, value: string) => {
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(node, value);
+    const proto = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+    Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(node, value);
     node!.dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
@@ -548,7 +549,7 @@ describe("Modules: Details and Test", () => {
     await until(() => named("Output text") !== null);
     expect(calls["verifyToolPack"]).toHaveBeenCalledTimes(1);
     expect(calls["invokeModulePack"]).not.toHaveBeenCalled();
-    const field = named("Parameters of run")!.querySelector("input");
+    const field = named("Parameters of run")!.querySelector("input, textarea");
     await fill(field, "D:\\Bills");
     await click(button("Test selected"));
     await until(() => calls["invokeModulePack"]!.mock.calls.length === 1);

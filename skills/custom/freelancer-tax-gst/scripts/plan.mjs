@@ -44,7 +44,10 @@ if (!rules) stop(`I have no rate table for ${fy}. It starts at FY 2024-25.`);
 
 const goods =
   input.supply === "goods" ||
-  (!input.supply && /goods|products?|shop|dukaan|dukan|maal|trading|दुकान|माल/.test(text));
+  (!input.supply &&
+    /goods|products?|shop|dukaan|dukan|maal|trad(?:er|ing)|kirana|retail|wholesale|vyapar|दुकान|माल|व्यापारी/.test(
+      text,
+    ));
 const state = input.state
   ? String(input.state)
   : (law.gstRegistration.goodsTwentyLakh.find((name) => text.includes(name.toLowerCase())) ?? "");
@@ -67,11 +70,18 @@ const abroad =
 const mustNow = receipts > limit || (goods && otherState);
 
 const cash = number(input.cashPercent) ?? rateFor(text, /cash|nakad|नकद/) ?? 0;
+// The 50% option is for the listed professions alone. Making videos or posts is not among them, though the return has a
+// code for it; work on commission is out of the business option as well.
+const creator =
+  !input.kind && /influenc|youtub|content creat|blogg|vlog|instagram|reels|यूट्यूब|इन्फ्लुएंसर/.test(text);
+const agent = !input.kind && /commission|affiliate|brokerage|\bagent\b|कमीशन/.test(text);
 const option = law.presumptive.find(
-  (row) => row.kind === (goods || input.kind === "business" ? "business" : "profession"),
+  (row) =>
+    row.kind ===
+    (goods || creator || agent || input.kind === "business" ? "business" : "profession"),
 );
 const roof = cash <= 5 ? option.digitalLimit : option.limit;
-const may = receipts <= roof;
+const may = receipts <= roof && !agent && !creator;
 const pct = option.digitalProfitPercent
   ? (option.digitalProfitPercent * (100 - cash) + option.profitPercent * cash) / 100
   : option.profitPercent;
@@ -81,7 +91,11 @@ const taxOf = (profit) => incomeTax(rules, "new", { salary, other: profit });
 const way = may && (real === null || assumed <= real) ? "presumptive" : "real";
 if (!may && real === null)
   stop(
-    `Receipts of ${inr(receipts)} are above the presumptive limit of ${inr(roof)}. I need the yearly expenses to work out the profit.`,
+    agent
+      ? "Work on commission has no presumptive option: neither the 50% of the professions nor the 6% to 8% of a business. I need the yearly expenses to work out the profit."
+      : creator
+        ? "Content work is not in the list of professions of the 50% option, so 50% is not safe to count on, and advert or brand money is often questioned under the business option too. I need the yearly expenses to work out the profit; ask a chartered accountant before you choose a presumptive option."
+        : `Receipts of ${inr(receipts)} are above the presumptive limit of ${inr(roof)}. I need the yearly expenses to work out the profit.`,
   );
 const profit = way === "presumptive" ? assumed : real;
 const tax = taxOf(profit);

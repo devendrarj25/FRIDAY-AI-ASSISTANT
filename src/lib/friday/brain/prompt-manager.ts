@@ -52,6 +52,8 @@ const openAt = (prompt: Pick<SavedPrompt, "id" | "name">) => ({
   route: `${PROMPTS_ROUTE}&prompt=${encodeURIComponent(prompt.id)}`,
 });
 const namesOf = (prompt: SavedPrompt) => [prompt.name, ...prompt.names, prompt.keyword, prompt.id];
+const namedAll = (prompts: readonly SavedPrompt[]) =>
+  prompts.map((prompt) => ({ one: "prompt", name: prompt.name }));
 const slash = (prompt: SavedPrompt) => (prompt.keyword ? ` (/${prompt.keyword})` : "");
 const listed = (prompts: readonly SavedPrompt[]) =>
   prompts
@@ -483,6 +485,7 @@ function list(library: PromptLibrary, filter: string): SectionResult {
     return say({
       kind: "list",
       ok: true,
+      named: namedAll(hits.slice(0, LISTED)),
       text: hits.length
         ? `${hits.length === 1 ? "One prompt fits" : `${hits.length} prompts fit`} “${filter}”:\n${listed(hits.slice(0, LISTED))}`
         : `No prompt fits “${filter}”. Say “show my prompts” to see them, or “create a prompt for ${filter}”.`,
@@ -494,6 +497,7 @@ function list(library: PromptLibrary, filter: string): SectionResult {
       kind: "list",
       ok: true,
       text: `${group.label}, ${rows.length} ${rows.length === 1 ? "prompt" : "prompts"}:\n${listed(rows.slice(0, 20))}`,
+      named: namedAll(rows.slice(0, LISTED)),
       links: [{ label: `Open ${group.label}`, route: `${PROMPTS_ROUTE}&group=${group.key}` }],
     });
   }
@@ -722,6 +726,7 @@ async function manage(line: string, options: SectionOptions): Promise<SectionRes
         text: hits.length
           ? `For “${command.about}”:\n${listed(hits.slice(0, 5))}`
           : `I have no prompt for “${command.about}”. Shall I write one? Say “create a prompt for ${command.about}”.`,
+        named: namedAll(hits.slice(0, 5)),
         chips: hits.length
           ? hits
               .slice(0, 3)

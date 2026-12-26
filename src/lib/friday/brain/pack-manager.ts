@@ -21,7 +21,7 @@ import { CAPABILITY_TREES, CAPABILITY_WORDS, treeOf } from "./capability-words";
 import { parsePackCommand, type PackCommand } from "./pack-commands";
 import type { SectionOptions, SectionResult } from "./section-managers";
 import { governance } from "../self/governance";
-import { namedRow, nameSaid, plain } from "./section-words";
+import { namedRow, nameSaid, plain, subjectWord } from "./section-words";
 import { meaningWords } from "./tool-phrases";
 
 export const PACKS_ROUTE = "/plugins?section=packs";
@@ -85,7 +85,9 @@ export function insideOf(pack: Pack): string {
 /** The packs a subject means ("studying", "paisa", "पढ़ाई"), the best first. */
 export function packsAbout(all: readonly Pack[], subject: string): Pack[] {
   // "For studying" is for study.
-  const want = meaningWords(subject.replace(/(\p{L}{4,})ing\b/giu, "$1"));
+  const want = meaningWords(
+    subject.replace(/(\p{L}{4,})ing\b/giu, "$1").replace(/[\p{L}\p{M}]+/gu, subjectWord),
+  );
   const scored = all.map((pack) => {
     const own = new Set(meaningWords([pack.name, ...pack.names, pack.about].join(" ")));
     const inside = new Set(meaningWords(pack.items.map((item) => item.name).join(" ")));
@@ -311,6 +313,7 @@ async function manage(line: string, _options: SectionOptions): Promise<SectionRe
       kind: "list",
       ok: true,
       text: `${all.length} packs${on.length ? `, on now: ${on.map((pack) => pack.name).join(", ")}` : ", none is on"}.\n${all.map((pack) => `- ${pack.name}${pack.on ? " (on)" : ""}: ${pack.about || countsOf(pack.items)}`).join("\n")}\nSay “what is in the ${all[0]?.name ?? "Study"} pack” or “turn it on” with its name.`,
+      named: all.map((pack) => ({ one: "pack", name: pack.name })),
       spoken: `There are ${all.length} packs: ${all.map((pack) => pack.name).join(", ")}. ${on.length ? `On now: ${on.map((pack) => pack.name).join(", ")}.` : "None is on."}`,
     });
   }

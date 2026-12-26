@@ -73,9 +73,7 @@ function CoreRow() {
         size="sm"
         variant="link"
         className="h-auto p-0"
-        onClick={() =>
-          router.navigate({ to: "/settings", search: { section: "general" } as never })
-        }
+        onClick={() => router.navigate({ to: "/settings", search: { section: "brain" } as never })}
       >
         Open Brain settings
       </Button>

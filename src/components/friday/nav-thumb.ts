@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useRouter } from "@tanstack/react-router";
 
 /**
  * The sidebar highlight that slides to the active page. One absolutely
@@ -44,4 +45,26 @@ export function useNavThumb(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-place when the caller's inputs change
   }, watch);
   return thumbRef;
+}
+
+/**
+ * Keeps the row of the open page in view, also when a link, Back or FRIDAY opened it. On a new page it runs after the
+ * router has put its remembered scroll places back: that is what moved the sidebar away from the row again.
+ */
+export function useRevealOpenRow(
+  navRef: RefObject<HTMLElement | null>,
+  watch: ReadonlyArray<unknown>,
+): void {
+  const router = useRouter();
+  useEffect(() => {
+    const reveal = () =>
+      navRef.current
+        ?.querySelector('a[aria-current="page"]')
+        ?.scrollIntoView?.({ block: "nearest" });
+    reveal();
+    return router.subscribe("onRendered", (event) => {
+      if (event.pathChanged) reveal();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller names what else re-places the rows
+  }, [router, ...watch]);
 }

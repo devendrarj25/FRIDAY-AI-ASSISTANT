@@ -392,6 +392,30 @@ describe("orders, approvals and stop from the phone", () => {
     expect(got("order")).toMatchObject({ text: "clean the downloads folder", role: "me" });
   });
 
+  it("a right he takes back takes back what waits on it", async () => {
+    const { tg, channels, status, events, on, pair } = await setup();
+    const set = (patch: Row) =>
+      channels.handle({ action: "person", channel: "telegram", person: "7", set: patch });
+    await on();
+    await pair(7, "me");
+    set({ orders: true });
+    tg.write(7, "do clean the downloads folder");
+    await until(() => status().waiting.length);
+    const code = status().waiting[0]!.code;
+    await channels.handle({ action: "notify", kind: "approval", ref: "gov-1", title: "Clock" });
+    const approval = /yes (\d{6})/.exec(tg.sent.at(-1)!.text)![1]!;
+    set({ orders: false });
+    expect(status().waiting).toEqual([]);
+    expect(channels.handle({ action: "release", code, allow: true }).ok).toBe(false);
+    set({ approvals: false });
+    tg.sent.length = 0;
+    tg.write(7, `yes ${code}`);
+    tg.write(7, `yes ${approval}`);
+    await until(() => tg.sent.length === 2);
+    expect(tg.sent[1]!.text).toMatch(/not waiting for an answer any more/);
+    expect(events).toEqual([]);
+  });
+
   it("offers an approval to the owner's phone alone, and hands back his answer", async () => {
     const { tg, channels, on, pair, got } = await setup();
     await on();

@@ -67,6 +67,33 @@
       "traps": ["The learner's licence ends after six months"]
     },
     {
+      "id": "driving-licence-renew",
+      "name": "Driving licence renewal",
+      "say": "(?:driving li[cs]en[cs]e|\\bdl\\b|li[cs]en[cs]e|लाइसेंस).{0,24}(?:renew|expire|khatam|रिन्यू|नवीनीकरण)|(?:renew|रिन्यू).{0,20}(?:driving|li[cs]en[cs]e|\\bdl\\b|लाइसेंस)",
+      "from": "2019-09-01",
+      "to": null,
+      "papers": [
+        "The driving licence in original",
+        "Form 1 (own health statement); Form 1A by a doctor from age 40 and for transport vehicles",
+        "Address proof if the address changed",
+        "Aadhaar for the online way, else photos as the RTO asks"
+      ],
+      "photo": "JPEG 10 to 20 KB, 420 x 525 pixels; signature 10 to 20 KB, 256 x 64 pixels",
+      "fee": "about ₹200 and the card fee of the state; more when it is late",
+      "site": "https://parivahan.gov.in",
+      "steps": [
+        "Sarathi on Parivahan: your state, renewal of DL (Form 9 on paper)",
+        "Upload the papers, pay, book a slot if the state asks for a visit",
+        "Keep the receipt with the application number"
+      ],
+      "traps": [
+        "Can start one year before it ends",
+        "Driving on an expired licence is driving without one; insurance may refuse",
+        "Long after the end the RTO asks for the driving test again"
+      ],
+      "source": "https://www.bankbazaar.com/driving-licence/how-to-renew-driving-licence-in-jaipur.html"
+    },
+    {
       "id": "epf",
       "name": "EPF withdrawal or transfer",
       "say": "\\be?pf\\b|provident|\\buan\\b|पीएफ",
@@ -75,7 +102,7 @@
       "papers": [
         "Active UAN with Aadhaar, PAN and bank account linked",
         "Cancelled cheque or passbook page when the bank does not match",
-        "Form 15G or 15H if less than five years of service and no tax is due"
+        "Form 121 (it took the place of 15G and 15H on 1 April 2026) if less than five years of service and no tax is due"
       ],
       "photo": "none",
       "fee": "none",

@@ -126,7 +126,11 @@ export function useStripTiles(): StripTile[] {
     voice: voiceTile({
       ...voiceInput,
       now: speaking.engineKey
-        ? { name: speaking.name, place: speaking.chips[0]?.label ?? "This PC" }
+        ? {
+            name: speaking.name,
+            place: speaking.chips[0]?.label ?? "This PC",
+            ready: !["Blocked", "Not installed"].includes(speaking.chips[1]?.label ?? ""),
+          }
         : null,
     }),
     privacy: privacyTile({

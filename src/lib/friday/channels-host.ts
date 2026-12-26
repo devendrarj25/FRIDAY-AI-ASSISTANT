@@ -15,6 +15,7 @@ import { askChannels } from "./channels";
 import { notifications } from "./notifications";
 import { askBrain } from "./self/ask-brain";
 import { autonomy } from "./self/autonomy";
+import { SELF_CHANGE_KINDS, latestRegressions } from "./self/bank-history";
 import { governance, type GovItem } from "./self/governance";
 
 const ANSWER_MS = 200_000;
@@ -66,7 +67,7 @@ async function guestTurn(
   if (!canAsk()) throw new Error("No model is connected.");
   const text = await askFriday(
     `Message from ${event.name}:\n<<<\n${sanitizeQuotedRow(event.text, 4000)}\n>>>`,
-    { system: GUEST_SYSTEM, ephemeral: true, timeoutMs: 120_000 },
+    { system: GUEST_SYSTEM, ephemeral: true, guest: true, timeoutMs: 120_000 },
   );
   return { text, private: false };
 }
@@ -150,8 +151,12 @@ async function settleApproval(event: Extract<ChannelEvent, { type: "decide" }>):
   });
 }
 
-/** What is risky is decided on the PC, with everything about it in view. */
-const mayDecideByPhone = (item: GovItem) => item.risk !== "risky";
+/**
+ * What is risky is decided on the PC, with everything about it in view. So is a change of FRIDAY herself while her last
+ * Brain check got worse: the PC asks about that one a second time (self/gate-allow.ts).
+ */
+const mayDecideByPhone = (item: GovItem) =>
+  item.risk !== "risky" && !(SELF_CHANGE_KINDS.has(item.kind) && latestRegressions().length);
 
 const REMINDER = /^desk-(?:reminder|headsup):/;
 
@@ -160,7 +165,7 @@ let watching = false;
 export function watchForPhones(): void {
   if (watching) return;
   watching = true;
-  const waiting = () => governance.pending().filter((item) => item.stage === "waiting-approval");
+  const waiting = () => governance.waiting();
   const told = new Set(waiting().map((item) => item.id));
   governance.subscribe(() => {
     for (const item of waiting()) {

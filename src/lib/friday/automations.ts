@@ -18,6 +18,7 @@ import { describeSchedule, nextRunOf } from "./self/workflow-schedule";
 import { describeTrigger, runRoute, triggerNeeds } from "./self/workflow-triggers";
 import { senseSwitch } from "./senses";
 import { nextOccurrence, parseRecurrence, scheduleTextOf, type Recurrence } from "./speech-parse";
+import { dayStart } from "./task-counts";
 import { repeatWords } from "./task-words";
 import { clockOf } from "./workflow-agenda";
 
@@ -276,10 +277,12 @@ export function pluginRows(
       events.flatMap((event) => event?.sense ?? []),
       facts.toggles,
     );
+    // Switched on, but nothing runs before the owner says yes to what it asks for: no time and no event of it counts.
+    const needsYes = plugin.enabled && Boolean(plugin.needsGrant) && !plugin.granted;
     const heard = events.filter((event) => !event?.sense || !silent.includes(event.sense)).length;
     const why = !plugin.enabled
       ? ""
-      : plugin.needsGrant && !plugin.granted
+      : needsYes
         ? "It waits for your yes to what it asks for."
         : plugin.paused
           ? "It failed again and again, so it rests for half an hour."
@@ -305,10 +308,10 @@ export function pluginRows(
         byEvent: hooks.length > 0,
         state: plugin.enabled ? (why ? "attention" : "on") : ("ready" as AutomationState),
         on: plugin.enabled,
-        ...(plugin.enabled && plugin.needsGrant && !plugin.granted ? { needsYes: true } : {}),
+        ...(needsYes ? { needsYes: true } : {}),
         why,
         nextAfter:
-          plugin.enabled && rules.length
+          plugin.enabled && !needsYes && rules.length
             ? (after: number) => {
                 const next = rules
                   .map((rule) => nextOccurrence(rule, after))
@@ -564,15 +567,11 @@ export function sortAutomations(rows: readonly Automation[], now: number): Autom
   );
 }
 
+/** It is on and nothing holds it back: a time or an event really starts it. */
+export const canStart = (row: Automation): boolean => row.on && !row.needsYes && !row.gaveUp;
+
 export type WeekRow = { automation: Automation; times: number[]; more: boolean };
 export type WeekDay = { start: number; rows: WeekRow[] };
-
-const dayStart = (at: number, add = 0): number => {
-  const day = new Date(at);
-  day.setHours(0, 0, 0, 0);
-  day.setDate(day.getDate() + add);
-  return day.getTime();
-};
 
 /** What starts by the clock on each of the next days, today first. A day nothing starts on is left out. */
 export function weekOf(rows: readonly Automation[], now: number, days = 7, times = 3): WeekDay[] {
@@ -628,7 +627,7 @@ export type EventRow = {
   label: string;
   /** The settings switches of the senses it needs, on and off. */
   senses: { toggle: string; label: string; hint: string; on: boolean }[];
-  /** Automations that react and are on, then those that would when they are switched on. */
+  /** Automations that react now, then those that would once they are switched on or allowed. */
   live: Automation[];
   waiting: Automation[];
 };
@@ -646,7 +645,7 @@ export function eventRows(
 ): EventRow[] {
   const reacting = (keys: readonly string[]) => {
     const all = rows.filter((row) => facts.kindsOf(row).some((kind) => keys.includes(kind)));
-    return { live: all.filter((row) => row.on), waiting: all.filter((row) => !row.on) };
+    return { live: all.filter(canStart), waiting: all.filter((row) => !canStart(row)) };
   };
   const sensesOf = (toggles: readonly string[]) =>
     [...new Set(toggles.filter(Boolean))].map((toggle) => {

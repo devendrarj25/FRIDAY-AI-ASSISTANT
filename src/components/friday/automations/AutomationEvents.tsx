@@ -1,6 +1,6 @@
 /** Events: what can happen on this PC, who reacts, and the switch that lets FRIDAY notice it at all. */
 import { useMemo, useState } from "react";
-import { RadioTower } from "lucide-react";
+import { ChevronsDown, RadioTower } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, FilterTabs, HudPanel, LoadingState, ToggleRow } from "@/components/friday/ui";
 import { eventRows, type Automation, type EventRow } from "@/lib/friday/automations";
@@ -9,6 +9,8 @@ import { SOURCE_ICON } from "./source-icon";
 import type { AutomationsState } from "./use-automations";
 
 const CHIPS = 6;
+/** Events drawn before "Show more". */
+const STEP = 10;
 
 function Chips({ rows, onOpen }: { rows: readonly Automation[]; onOpen: (id: string) => void }) {
   const [all, setAll] = useState(false);
@@ -56,6 +58,7 @@ export function AutomationEvents({
 }) {
   const { list, toggles, supported } = state;
   const [filter, setFilter] = useState("used");
+  const [limit, setLimit] = useState(STEP);
   const events = useMemo(
     () =>
       list
@@ -70,6 +73,10 @@ export function AutomationEvents({
   );
   const used = events.filter((row) => row.live.length);
   const deaf = events.filter((row) => row.senses.some((sense) => !sense.on));
+  const pick = (next: string) => {
+    setFilter(next);
+    setLimit(STEP);
+  };
   const shown: EventRow[] = filter === "used" ? used : filter === "switch" ? deaf : events;
 
   return (
@@ -81,7 +88,7 @@ export function AutomationEvents({
         <FilterTabs
           label="Which events"
           value={filter}
-          onChange={setFilter}
+          onChange={pick}
           tabs={[
             { key: "used", label: `In use (${used.length})` },
             { key: "switch", label: `Not watched (${deaf.length})` },
@@ -99,59 +106,73 @@ export function AutomationEvents({
       ) : !list ? (
         <LoadingState label="Reading the events…" rows={4} />
       ) : shown.length ? (
-        <ul className="divide-y divide-border/60">
-          {shown.map((row) => (
-            <li
-              key={row.key}
-              className="grid gap-x-4 gap-y-2 py-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]"
-            >
-              <div className="min-w-0 space-y-1">
-                <p className="text-sm text-foreground">{row.label}</p>
-                {row.senses.map((sense) => (
-                  <ToggleRow
-                    key={sense.toggle}
-                    label={sense.label}
-                    hint={
-                      sense.on
-                        ? sense.hint
-                        : `Off, so FRIDAY does not notice it.${/^off\b/i.test(sense.hint) ? "" : ` ${sense.hint}`}`
-                    }
-                    on={sense.on}
-                    onToggle={() => state.watch(sense.toggle, !sense.on)}
-                  />
-                ))}
-              </div>
-              <div className="min-w-0 space-y-1.5">
-                {row.live.length ? (
-                  <>
-                    <p className="text-note text-muted-foreground">Reacts now</p>
-                    <Chips rows={row.live} onOpen={onOpen} />
-                  </>
-                ) : null}
-                {row.waiting.length ? (
-                  <>
-                    <p className="text-note text-muted-foreground">Would react when turned on</p>
-                    <Chips rows={row.waiting} onOpen={onOpen} />
-                  </>
-                ) : null}
-                {row.live.length + row.waiting.length === 0 ? (
-                  <p className="text-note text-muted-foreground">Nothing reacts to it yet.</p>
-                ) : null}
-                {row.key in TRIGGER_FORMS ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-note"
-                    aria-label={`New automation: ${row.label}`}
-                    onClick={() => onNew(row.key)}
-                  >
-                    New automation on this
-                  </Button>
-                ) : null}
-              </div>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="divide-y divide-border/60">
+            {shown.slice(0, limit).map((row) => (
+              <li
+                key={row.key}
+                className="grid gap-x-4 gap-y-2 py-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]"
+              >
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm text-foreground">{row.label}</p>
+                  {row.senses.map((sense) => (
+                    <ToggleRow
+                      key={sense.toggle}
+                      label={sense.label}
+                      hint={
+                        sense.on
+                          ? sense.hint
+                          : `Off, so FRIDAY does not notice it.${/^off\b/i.test(sense.hint) ? "" : ` ${sense.hint}`}`
+                      }
+                      on={sense.on}
+                      onToggle={() => state.watch(sense.toggle, !sense.on)}
+                    />
+                  ))}
+                </div>
+                <div className="min-w-0 space-y-1.5">
+                  {row.live.length ? (
+                    <>
+                      <p className="text-note text-muted-foreground">Reacts now</p>
+                      <Chips rows={row.live} onOpen={onOpen} />
+                    </>
+                  ) : null}
+                  {row.waiting.length ? (
+                    <>
+                      <p className="text-note text-muted-foreground">
+                        Would react when turned on or allowed
+                      </p>
+                      <Chips rows={row.waiting} onOpen={onOpen} />
+                    </>
+                  ) : null}
+                  {row.live.length + row.waiting.length === 0 ? (
+                    <p className="text-note text-muted-foreground">Nothing reacts to it yet.</p>
+                  ) : null}
+                  {row.key in TRIGGER_FORMS ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-note"
+                      aria-label={`New automation: ${row.label}`}
+                      onClick={() => onNew(row.key)}
+                    >
+                      New automation on this
+                    </Button>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {shown.length > limit ? (
+            <div className="flex flex-wrap items-center justify-center gap-2 py-3">
+              <span className="text-meta text-muted-foreground">
+                Showing {limit} of {shown.length}
+              </span>
+              <Button size="sm" variant="outline" onClick={() => setLimit(limit + STEP)}>
+                <ChevronsDown className="size-4" /> Show {Math.min(STEP, shown.length - limit)} more
+              </Button>
+            </div>
+          ) : null}
+        </>
       ) : (
         <EmptyState
           icon={RadioTower}
@@ -164,7 +185,7 @@ export function AutomationEvents({
               : "Every event that needs a switch has it on."
           }
           action={
-            <Button size="sm" variant="outline" onClick={() => setFilter("all")}>
+            <Button size="sm" variant="outline" onClick={() => pick("all")}>
               Show all events
             </Button>
           }

@@ -749,7 +749,8 @@ export function bootRuntime(): void {
         snapshot = null;
       }
       const out: CapabilityResource[] = [];
-      for (const group of buildCapabilityGroups(snapshot, scan)) {
+      // The packs come from the installed index below; here are the models and her own tools.
+      for (const group of buildCapabilityGroups(snapshot, scan, [])) {
         const type = WORKSPACE_TYPE[group.kind];
         if (!type) continue;
         for (const item of group.items) {

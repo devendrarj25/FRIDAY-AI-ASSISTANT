@@ -129,6 +129,7 @@ export function N8nWorkflows({ n8n, now }: { n8n: N8nState; now: number }) {
             variant="outline"
             className={SMALL_BUTTON}
             disabled={!all.length}
+            title={!all.length ? "No workflow is listed yet" : undefined}
             onClick={() => saveList(all)}
           >
             <Download className="size-3.5" />

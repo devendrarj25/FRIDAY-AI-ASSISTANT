@@ -35,7 +35,7 @@ const config: CapabilityConfig<SkillsLive> = {
   listTitle: "All Skills",
   address: SKILLS_ADDRESS,
   pinnedField: "skillsPinned",
-  searchPlaceholder: "Search skills by what they do, in any language…",
+  searchPlaceholder: "Search skills in any language…",
   desktopHint: "Open FRIDAY on your PC to see, switch on and add skills.",
   examples: [
     "Work out the paint for a room from its size",

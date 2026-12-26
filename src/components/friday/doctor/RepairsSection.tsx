@@ -128,6 +128,7 @@ export function RepairsSection({
               size="sm"
               variant="ghost"
               disabled={!shown.length}
+              title={!shown.length ? "No line to copy" : undefined}
               onClick={() =>
                 onCopy(
                   shown.map((row) => `${row.at} [${row.level}] ${row.line}`).join("\n"),
@@ -137,7 +138,13 @@ export function RepairsSection({
             >
               <Copy className="size-3.5" /> Copy
             </Button>
-            <Button size="sm" variant="ghost" disabled={log.length < 2} onClick={onClear}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={log.length < 2}
+              title={log.length < 2 ? "No repair to clear" : undefined}
+              onClick={onClear}
+            >
               <Trash2 className="size-3.5" /> Clear log
             </Button>
           </div>

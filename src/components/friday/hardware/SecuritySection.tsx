@@ -4,7 +4,7 @@ import { Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { ErrorState } from "@/components/friday/PageStates";
 import { EmptyState, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
-import type { useWindowsSecurity } from "@/lib/friday/desktop";
+import type { WindowsSecurity, useWindowsSecurity } from "@/lib/friday/desktop";
 import { checkedText } from "@/lib/friday/status-presentation";
 
 const STATE = {
@@ -13,6 +13,30 @@ const STATE = {
   partial: { label: "Partial", tone: "warning" },
   unknown: { label: "Unknown", tone: "muted" },
 } as const;
+
+/** Each protection by its name, with what Windows says of it. Settings shows the same rows. */
+export function SecurityItems({ items }: { items: WindowsSecurity["items"] }) {
+  return (
+    <ul className="space-y-2 text-sm">
+      {items.map((item) => (
+        <li
+          key={item.id}
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/60 pb-2 last:border-0"
+        >
+          <span className="min-w-0">
+            <span className="block text-foreground">{item.label}</span>
+            {item.detail ? (
+              <span className="block break-words text-note text-muted-foreground">
+                {item.detail}
+              </span>
+            ) : null}
+          </span>
+          <StatusPill {...STATE[item.state]} />
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function SecuritySection({
   state,
@@ -77,24 +101,7 @@ export function SecuritySection({
               The last read failed, so this is the one before it: {error}
             </p>
           ) : null}
-          <ul className="space-y-2 text-sm">
-            {security.items.map((item) => (
-              <li
-                key={item.id}
-                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/60 pb-2 last:border-0"
-              >
-                <span className="min-w-0">
-                  <span className="block text-foreground">{item.label}</span>
-                  {item.detail ? (
-                    <span className="block break-words text-note text-muted-foreground">
-                      {item.detail}
-                    </span>
-                  ) : null}
-                </span>
-                <StatusPill {...STATE[item.state]} />
-              </li>
-            ))}
-          </ul>
+          <SecurityItems items={security.items} />
         </>
       ) : (
         <EmptyState

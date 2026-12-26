@@ -203,6 +203,7 @@ export function TodoSection({
             className={SMALL_BUTTON}
             aria-pressed={selecting}
             disabled={!tasks.length}
+            title={tasks.length ? undefined : "There is no to-do to select"}
             onClick={() => (selecting ? stop() : setSelecting(true))}
           >
             <CheckSquare className="size-3.5" /> {selecting ? "Stop selecting" : "Select"}
@@ -241,6 +242,7 @@ export function TodoSection({
             variant="outline"
             className={SMALL_BUTTON}
             disabled={!counts.done}
+            title={counts.done ? undefined : "Nothing is finished yet"}
             onClick={() => clearFinished()}
           >
             <Trash2 className="size-3.5" /> Clear finished
@@ -264,7 +266,7 @@ export function TodoSection({
           value: text,
           onChange: setText,
           label: "Search to-dos",
-          placeholder: "Search titles, notes, steps, lists and people…",
+          placeholder: "Search your to-dos…",
         }}
         selects={[
           {

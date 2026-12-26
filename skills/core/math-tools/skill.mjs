@@ -29,7 +29,7 @@ const heard = (text) =>
 const PARTS = [
   {
     id: "calc",
-    gate: /\d\s*[-+*/^×÷%]\s*\d|sqrt|\bsin\b|\bcos\b|\btan\b|\bln\b|\blog\b|\d!|factorial|power|plus|minus|times|divided|square root|\bmod\b/,
+    gate: /\d\s*[-+*/^×÷%]\s*\d|\d\s*%\s*(?:of|ka|ki)\s+\d|\d\s*(?:ka|ki)\s+[\d.]+\s*%|\baverage\b|\bmean of\b|\bausat\b|औसत|sqrt|\bsin\b|\bcos\b|\btan\b|\bln\b|\blog\b|\d!|factorial|power|plus|minus|times|divided|square root|\bmod\b/,
     run: (() => {
       // Calculator: evaluates an arithmetic expression with its own parser (no eval), so the answer is computed, not guessed.
       const FUNCS = {
@@ -173,25 +173,58 @@ const PARTS = [
       async function run(input = {}) {
         let src = String(input.expression ?? input?.prompt ?? input?.text ?? "").toLowerCase();
         if (src.length > 500) return { ok: false, error: "Expression is too long." };
-        const deg = /\bdeg(?:rees?)?\b|°/.test(src) || input.angle === "deg";
-        if (/\d+(?:\.\d+)?\s*%\s*(?:of|ka|ki)\b/.test(src))
-          return { ok: false, error: "That is a percentage question, not plain arithmetic." };
+        const trig = /\b(?:sin|cos|tan)\b/.test(src);
+        const named = /\bdeg(?:rees?)?\b|°/.test(src) || input.angle === "deg";
+        // "sin 30" means degrees; radians are said, or written with pi or a fraction.
+        const deg =
+          named ||
+          (trig &&
+            input.angle !== "rad" &&
+            !/\brad(?:ians?)?\b|\bpi\b/.test(src) &&
+            /\b(?:sin|cos|tan)\s*\(?\s*(?:0|[1-9]\d+)(?![\d.])/.test(src));
+        if (/\d\s*%/.test(src))
+          src = src
+            .replace(/(?<=\d),(?=(?:\d{2},)*\d{3}\b)/g, "")
+            .replace(/(\d+(?:\.\d+)?)\s*%\s*(?:of|ka|ki)\s+(\d+(?:\.\d+)?)/g, "($1/100*$2)")
+            .replace(/(\d+(?:\.\d+)?)\s*(?:ka|ki)\s+(\d+(?:\.\d+)?)\s*%/g, "($2/100*$1)");
+        if (/\b(?:average|mean|ausat)\b|औसत/.test(src)) {
+          const list = [
+            ...src.replace(/(\d),(?=\d{3}\b)(?! )/g, "$1").matchAll(/-?\d+(?:\.\d+)?/g),
+          ].map(Number);
+          if (list.length < 2)
+            return {
+              ok: false,
+              error: "Give at least two numbers to average, like average of 4, 8 and 15.",
+            };
+          const mean = Number(
+            (list.reduce((sum, one) => sum + one, 0) / list.length).toPrecision(12),
+          );
+          return {
+            ok: true,
+            count: list.length,
+            result: mean,
+            answer: `The average of ${list.length} numbers is ${mean} (sum ${Number(list.reduce((sum, one) => sum + one, 0).toPrecision(12))}).`,
+          };
+        }
         src = src
-          .replace(/[,](?=\d{3}\b)/g, "")
+          // 1,50,000 and 150,000 are both one number.
+          .replace(/(?<=\d),(?=(?:\d{2},)*\d{3}\b)/g, "")
           .replace(/×/g, "*")
           .replace(/÷/g, "/")
           .replace(/\bsquare root of\b/g, "sqrt")
           .replace(
-            /\b(?:what is|what's|calculate|compute|evaluate|solve|find|the value of|equals?|kitna hota hai|kya hai)\b/g,
+            /\b(?:what is|what's|calculate|compute|evaluate|solve|find|the value of|equals?|kitna hota hai|kitna hai|kya hai)\b|कितना (?:होता )?है|कितने होते हैं|क्या है|बताओ/g,
             " ",
           )
+          // "sin 30", "log 1000": a function may be said without brackets.
+          .replace(/\b(sin|cos|tan|log|ln|sqrt|cbrt)\s+(-?\d+(?:\.\d+)?)/g, "$1($2)")
           .replace(/\bplus\b/g, "+")
           .replace(/\bminus\b/g, "-")
           .replace(/\b(?:times|multiplied by|into)\b/g, "*")
           .replace(/\b(?:divided by|over)\b/g, "/")
           .replace(/\bto the power(?: of)?\b/g, "^")
           .replace(/\bfactorial of (\d+)/g, "$1!")
-          .replace(/\bdegrees?\b|\bdeg\b|°/g, " ")
+          .replace(/\bdegrees?\b|\bdeg\b|°|\bradians?\b|\brad\b/g, " ")
           .replace(/[=?]/g, " ")
           .replace(/(\d)\s*x\s*(\d)/g, "$1*$2")
           .replace(/(\))\s*(\d|\()/g, "$1*$2")
@@ -212,7 +245,7 @@ const PARTS = [
           ok: true,
           expression: src,
           result: clean,
-          answer: `${src.replace(/\*/g, " x ")} = ${clean}${deg ? " (angles in degrees)" : ""}`,
+          answer: `${src.replace(/\*/g, " x ")} = ${clean}${deg ? " (angles in degrees)" : trig ? " (angles in radians)" : ""}`,
         };
       }
 
@@ -344,7 +377,7 @@ const PARTS = [
   },
   {
     id: "combinatorics",
-    gate: /choose|\bncr\b|\bnpr\b|factorial|permutation|combination|arrangement|\d!|\bc\(|\bp\(/,
+    gate: /\d\s*[cp]\s*\d|\barrange \d|choose|\bncr\b|\bnpr\b|factorial|permutation|combination|arrangement|\d!|\bc\(|\bp\(/,
     run: (() => {
       // Combinatorics: factorial, nCr, nPr and the number of distinct arrangements of a word (exact, any size).
       const fact = (n) => {
@@ -356,6 +389,15 @@ const PARTS = [
       async function run(input = {}) {
         const t = String(input?.prompt ?? input?.text ?? "").toLowerCase();
         let m;
+        if ((m = /\barrange\s+(?:the\s+)?(\d{1,4})\b/.exec(t))) {
+          const n = BigInt(m[1]);
+          return {
+            ok: true,
+            n: String(n),
+            arrangements: String(fact(n)),
+            answer: `${n} different things can stand in a row in ${fact(n)} ways (${n}!).`,
+          };
+        }
         if (
           (m =
             /arrangements?\s+of\s+(?:the\s+word\s+)?["']?([a-z]{2,20})["']?|permutations?\s+of\s+(?:the\s+word\s+)?["']?([a-z]{2,20})["']?/.exec(
@@ -763,6 +805,11 @@ const SPOKEN = [
   [/रेडियस|त्रिज्या/gi, "radius"],
   [/(?:गोले|वृत्त|सर्कल) का क्षेत्रफल/gi, "area of a circle"],
   [/क्षेत्रफल/gi, "area"],
+  [
+    /(\d+(?:\.\d+)?)\s+(?:aur|और)\s+(\d+(?:\.\d+)?)\s+(?:ka|का)\s+(?:gun(?:a+|aa)|guna|गुणा|गुना)/gi,
+    "$1 * $2",
+  ],
+  [/(\d+(?:\.\d+)?)\s+(?:aur|और)\s+(\d+(?:\.\d+)?)\s+(?:ka|का)\s+(?:jod|yog|जोड़|योग)/gi, "$1 + $2"],
 ];
 /** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
 function inOneTongue(text) {
@@ -782,7 +829,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Calculator, primes, combinations, equations, geometry and fractions: that is what this skill does. Say it like: x^2 - 5x + 6 = 0.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -829,9 +886,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

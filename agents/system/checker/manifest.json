@@ -58,7 +58,8 @@
     {
       "id": "secrets",
       "use": "saf-content-scan",
-      "title": "Secrets in the text"
+      "title": "Secrets in the text",
+      "args": { "part": "saf-secret-scan", "text": "{{prompt}}" }
     }
   ],
   "done": [

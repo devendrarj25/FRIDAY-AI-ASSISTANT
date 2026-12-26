@@ -2,6 +2,7 @@
 import {
   addMonths,
   amountFor,
+  amounts,
   dates,
   given,
   inr,
@@ -24,6 +25,20 @@ const within = (row, day) => row.from <= day && (!row.to || day <= row.to);
 const isLong = (bought, sold, months) => sold > addMonths(bought, months);
 
 const rowsText = String(input.trades ?? input.prompt ?? "");
+if (!input.trades && !input.kind && !/\d{4}[^\n]*,[^\n]*(?:buy|sell)/i.test(rowsText)) {
+  const [rate, long] = /crypto|bitcoin|\bbtc\b|\beth\b|\bvda\b|क्रिप्टो/.test(text)
+    ? ["30% on every gain, no matter how long it was held, and a loss is never set off", null]
+    : /\bgold\b|\bsona\b|sgb|unlisted|सोना/.test(text)
+      ? [
+          "held 24 months or less: added to the income, slab rate; longer: 12.5% without indexation",
+          24,
+        ]
+      : [null, null];
+  if (rate)
+    stop(
+      `${long ? "Gold or unlisted shares" : "Crypto"} sold from 23 July 2024 on: ${rate}; cess of 4% on top (rates checked ${rules.checkedAt}). My table works out listed shares, equity funds and property only.`,
+    );
+}
 const property =
   input.kind === "property" ||
   (!input.trades &&
@@ -33,20 +48,49 @@ const property =
 if (property) saleOfProperty();
 else shares();
 
+/** "25 lakh me 10/06/2010 ko liya, 90 lakh me 03/05/2026 ko becha": two sums in the order of the two verbs. */
+function twoSums(least) {
+  const two = amounts(text).filter((one) => one.scaled || one.value >= least);
+  const [buys, sells] = [
+    text.search(/bought|purchase|\bbuy|khari?d|\bliya\b|\bliye\b|\bli thi\b|ख़रीद|खरीद|लिया|लिए/),
+    text.search(/sold|\bsell|\bsale\b|bech|बेच/),
+  ];
+  if (two.length !== 2 || buys < 0 || sells < 0) return null;
+  return buys < sells ? [two[0].value, two[1].value] : [two[1].value, two[0].value];
+}
+
+/** "Bought shares for 2 lakh on 01/05/2024, sold for 3.5 lakh on 10/10/2025": one lot, bought and sold whole. */
+function oneLot() {
+  if (!/share|stock|equity|mutual fund|शेयर|म्यूचुअल/.test(text)) return [];
+  const days = dates(input.prompt).slice(0, 2).sort();
+  const sums = twoSums(2100);
+  if (days.length < 2 || !sums) return [];
+  const [name, qty] = ["shares", 1];
+  return [
+    { name, qty, side: "buy", day: days[0], price: sums[0] },
+    { name, qty, side: "sell", day: days[1], price: sums[1] },
+  ];
+}
+
 function saleOfProperty() {
   const taken = new Set();
   const days = dates(input.prompt);
   const bought = input.buyDate || days[0];
   const sold = input.sellDate || days[1];
-  const sale =
+  const saleSaid =
     number(input.sellPrice) ?? amountFor(text, /sold|sale|sell|bech[a-z]*|becha|बेचा|बेच/, taken);
-  const cost =
+  const costSaid =
     number(input.buyPrice) ??
     amountFor(text, /bought|purchase[d]?|buy|cost|khari?d[a-z]*|liya|ख़रीदा|खरीदा/, taken);
   const extra =
     number(input.costs) ?? amountFor(text, /brokerage|transfer|expenses?|kharcha/, taken) ?? 0;
   const works =
     number(input.improvement) ?? amountFor(text, /improvement|renovation|construction/, taken) ?? 0;
+  let [sale, cost] = [saleSaid, costSaid];
+  if (!input.sellPrice && !input.buyPrice && (!saleSaid || !costSaid)) {
+    const two = twoSums(10000);
+    if (two) [cost, sale] = two;
+  }
   if (!cost)
     stop(
       "I need the price the property was bought for (stamp duty and registration may be added).",
@@ -114,12 +158,18 @@ function saleOfProperty() {
 }
 
 function shares() {
-  const trades = readTrades(rowsText);
+  let trades = readTrades(rowsText);
+  if (!trades.length) trades = oneLot();
   if (!trades.length)
     stop(
-      "I need the trades: the broker's CSV, or rows like `2024-05-10, INFY, buy, 10, 1450` (or the bought and sold price with both dates for a property).",
+      "I need the trades: the broker's CSV, or rows like `2024-05-10, INFY, buy, 10, 1450` (or the bought and sold price with both dates, for one lot or a property).",
     );
   const books = new Map();
+  const early = trades.find((one) => one.side === "sell" && one.day < rules.equity[0].from);
+  if (early)
+    stop(
+      `The sale of ${early.name} on ${longDate(early.day)} is before 1 April 2018. My table starts there; leave the sales of the years before out.`,
+    );
   const matched = [];
   const short = [];
   // The day decides, and buys of a day come before its sales; intraday is told apart below.
@@ -171,7 +221,7 @@ function shares() {
   const total = round(matched.reduce((sum, row) => sum + row.gain, 0));
   const last = years.at(-1);
   say({
-    answer: `${years.map((y) => `${y.year}: short-term ${inr(y.shortTerm)}, long-term ${inr(y.longTerm)}, tax about ${inr(y.tax)} before cess and surcharge`).join(". ")}. All matched gains together: ${inr(total)}.`,
+    answer: `${years.map((y) => `${y.year}: short-term ${inr(y.shortTerm)}, long-term ${inr(y.longTerm)}, tax about ${inr(y.tax)} before cess and surcharge`).join(". ")}. All matched gains together: ${inr(total)}.${years.some((y) => y.intraday) ? ` Same-day trades of ${inr(years.reduce((sum, y) => sum + y.intraday, 0))} are business income and not in this tax.` : ""}`,
     years,
     totalGain: total,
     check: {

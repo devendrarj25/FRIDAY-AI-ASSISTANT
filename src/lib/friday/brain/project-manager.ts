@@ -134,6 +134,14 @@ async function carryOut(command: ProjectCommand): Promise<SectionResult> {
       },
     );
   }
+  if (command.op === "rename-active") {
+    const active = projectWorkspaces.active();
+    return active
+      ? carryOut({ op: "rename", id: active.id, name: command.name })
+      : say("edit", false, "No project is in use. Say which one: “rename the Site project to …”.", {
+          links: [PAGE],
+        });
+  }
   const row = all.find((item) => item.id === command.id)!;
   switch (command.op) {
     case "show":

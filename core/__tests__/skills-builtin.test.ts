@@ -310,7 +310,9 @@ describe("money and tax", () => {
       mine: "SBI interest 12000",
       theirs: "SBI interest 12500\nHDFC dividend 900",
     });
-    expect(JSON.parse(match.value.output).answer).toMatch(/2 of 2 lines do not match; ₹900/);
+    expect(JSON.parse(match.value.output).answer).toMatch(
+      /2 of 2 lines do not match: sbi interest ₹12,000 against ₹12,500; .*₹900 is in AIS/,
+    );
   });
 
   it("capital gains: first in first out, a day decides long or short, and property both ways", async () => {
@@ -594,7 +596,13 @@ describe("papers and complaints", () => {
     const papers = (
       await worked("govt-form-helper", { prompt: "passport banwana hai", have: ["Aadhaar"] })
     ).result;
-    expect(papers.papers.map((one: Any) => one.have)).toEqual([true, false, false, false]);
+    expect(papers.papers.map((one: Any) => one.have)).toEqual([
+      true,
+      false,
+      false,
+      // The copies of these papers are no paper he could lack.
+      undefined,
+    ]);
     expect(
       (await worked("govt-form-helper", "aadhaar me address badalna hai", "2027-08-01")).result
         .answer,

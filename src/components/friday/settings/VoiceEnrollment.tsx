@@ -306,6 +306,7 @@ export function VoiceEnrollment() {
         <Button
           size="sm"
           disabled={busy || !progress.canBuild || Boolean(recordingId)}
+          title={progress.canBuild ? undefined : "Record the sentences above first"}
           onClick={() => build()}
         >
           {built ? "Build again" : "Build my voice profile"}
@@ -314,6 +315,7 @@ export function VoiceEnrollment() {
           size="sm"
           variant="outline"
           disabled={!built || testing || Boolean(recordingId)}
+          title={!built ? "Build your voice profile first" : undefined}
           onClick={() => test()}
         >
           {testing ? "Listening…" : "Test: say a sentence"}
@@ -322,6 +324,7 @@ export function VoiceEnrollment() {
           size="sm"
           variant="outline"
           disabled={!counts?.total}
+          title={!counts?.total ? "No recording is kept" : undefined}
           onClick={() =>
             clearRecordings().then(() => toast.success("Recordings deleted; the profile is kept"))
           }
@@ -332,6 +335,7 @@ export function VoiceEnrollment() {
           size="sm"
           variant="outline"
           disabled={!counts?.total && !built}
+          title={!counts?.total && !built ? "Nothing of your voice is kept" : undefined}
           onClick={() => forget()}
         >
           {confirmForget ? "Click again to forget" : "Forget my voice"}

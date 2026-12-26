@@ -111,7 +111,7 @@ function kernelTiers(): { name: string; risk: string }[] {
 const SECRET = "owner-walkthrough";
 /** What a scripted model reads back: the tool data of its prompt, without the fence. */
 export function toolDataOf(system: string): string {
-  return [...system.matchAll(/<<<TOOL_DATA\n([\s\S]*?)\nTOOL_DATA>>>/g)]
+  return [...String(system ?? "").matchAll(/<<<TOOL_DATA\n([\s\S]*?)\nTOOL_DATA>>>/g)]
     .map((m) => m[1]!.trim())
     .join("\n");
 }

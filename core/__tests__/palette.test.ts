@@ -112,6 +112,43 @@ describe("what the palette points at", () => {
 });
 
 describe("the palette on screen", () => {
+  it("finds a service by its name and opens it on its page", async () => {
+    const desk = window as { friday?: unknown };
+    const before = desk.friday;
+    const service = (id: string, name: string) => ({ id, name, category: "Chat", description: "" });
+    desk.friday = {
+      isDesktop: true,
+      listConnectors: async () => ({
+        connectors: [service("telegram", "Telegram")],
+        servers: [{ ...service("mcp:files", "My files"), connected: true }],
+      }),
+    };
+    const { default: CommandPalette } = await import("../../src/components/friday/CommandPalette");
+    const view = await mountInRouter(
+      createElement(CommandPalette, { open: true, onLife: () => undefined }),
+    );
+    await settle(8);
+    const box = document.querySelector<HTMLInputElement>('[aria-label="Find anything"]')!;
+    const find = async (text: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await settle(4);
+      return document.querySelector('[cmdk-item][data-selected="true"]')!;
+    };
+    expect((await find("my files")).textContent).toContain("MCP server");
+    const row = await find("telegram");
+    expect(row.textContent).toContain("Service, not connected");
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle(4);
+    expect(view.path()).toBe("/connectors");
+    await view.unmount();
+    desk.friday = before;
+  });
+
   it("opens with Ctrl+K, chooses the best row, runs an action and remembers it", async () => {
     const run = vi.fn();
     const off = registerPaletteActions(() => [

@@ -106,7 +106,18 @@ export function TeachSection() {
               </Button>
             </p>
           ) : null}
-          <Button size="sm" type="submit" disabled={!title.trim() || !text.trim() || offRecord}>
+          <Button
+            size="sm"
+            type="submit"
+            disabled={!title.trim() || !text.trim() || offRecord}
+            title={
+              offRecord
+                ? "Off the record is on: nothing is remembered"
+                : title.trim() && text.trim()
+                  ? undefined
+                  : "Write a title and what she should remember"
+            }
+          >
             Save to memory
           </Button>
           <p className="text-note text-muted-foreground">

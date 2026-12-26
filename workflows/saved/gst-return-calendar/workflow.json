@@ -206,6 +206,39 @@
           "to": "2027-03-31",
           "source": "https://www.caclubindia.com/articles/gstr-due-dates-for-fy-2026-27-with-annual-return-gstr9-and-gst-audit-gstr9c-56945.asp",
           "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "GSTR-4 of the past year",
+          "filer": "Composition",
+          "day": 30,
+          "due": "{{now.month}}-30",
+          "months": ["{{now.year}}-06"],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://www.taxaj.com/learn/gstr-4-annual-return-composition/",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "GSTR-9 of the past year (above ₹2 crore of turnover)",
+          "filer": "Monthly",
+          "day": 31,
+          "due": "{{now.month}}-31",
+          "months": ["{{now.year}}-12"],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://www.caclubindia.com/articles/gst-annual-return-for-fy-2025-26-eligibility-and-last-date--56798.asp",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "what": "GSTR-9 of the past year (above ₹2 crore of turnover)",
+          "filer": "Quarterly, 22nd states, 24th states",
+          "day": 31,
+          "due": "{{now.month}}-31",
+          "months": ["{{now.year}}-12"],
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://www.caclubindia.com/articles/gst-annual-return-for-fy-2025-26-eligibility-and-last-date--56798.asp",
+          "checkedAt": "2026-12-26"
         }
       ],
       "steps": [

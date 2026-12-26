@@ -117,6 +117,7 @@ export function CreatePanel({
               size="sm"
               className="h-8"
               disabled={!supported || forging || !forgeGoal.trim()}
+              title={forgeGoal.trim() ? undefined : `Say first what the ${words.one} should do`}
               onClick={() => onForge()}
             >
               {forging ? (

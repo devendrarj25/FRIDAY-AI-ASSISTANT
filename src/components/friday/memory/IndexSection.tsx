@@ -128,7 +128,7 @@ export function IndexSection() {
               type="submit"
               variant="outline"
               disabled={off || !folder.trim()}
-              title={waits}
+              title={waits ?? (folder.trim() ? undefined : "Write the folder first")}
             >
               <FolderPlus className="size-4" /> Index folder
             </Button>
@@ -161,7 +161,7 @@ export function IndexSection() {
             size="sm"
             variant="outline"
             disabled={off || !query.trim()}
-            title={waits}
+            title={waits ?? (query.trim() ? undefined : "Write what to look for")}
             onClick={() => vectorIndex.search(query)}
           >
             <Search className={cn("size-4", vector.busy && "animate-pulse")} /> Search index

@@ -262,7 +262,7 @@ export function readWorldState(now = Date.now()): WorldSnapshot {
   });
 
   pushCaught(facts, "approvals", "pending", "self/governance.ts", now, () => {
-    const pending = governance.pending();
+    const pending = governance.waiting();
     return {
       value: pending.length
         ? pending
@@ -275,7 +275,7 @@ export function readWorldState(now = Date.now()): WorldSnapshot {
   });
 
   pushCaught(facts, "risks", "known", "self/governance.ts + brain/action-risk.ts", now, () => {
-    const pending = governance.pending();
+    const pending = governance.waiting();
     const risky = pending.filter((item) => item.risk === "risky");
     const degraded = capabilityRegistry
       .getSnapshot()

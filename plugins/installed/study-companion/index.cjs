@@ -250,16 +250,25 @@ module.exports = {
     });
     ctx.tools.register("remove_exam", ({ name }) =>
       change(ctx, (state) => {
-        const left = state.exams.filter(
-          (one) => one.name.toLowerCase() !== String(name).trim().toLowerCase(),
-        );
-        const removed = left.length !== state.exams.length;
-        state.exams = left;
+        const said = String(name).trim().toLowerCase();
+        const same = state.exams.filter((one) => one.name.toLowerCase() === said);
+        // A part of the name is enough while it means one exam only.
+        const near = same.length
+          ? same
+          : state.exams.filter((one) => said && one.name.toLowerCase().includes(said));
+        if (near.length > 1 && !same.length)
+          return {
+            ok: true,
+            removed: false,
+            answer: `Which one: ${near.map((one) => one.name).join(", ")}?`,
+          };
+        const removed = near.length > 0;
+        state.exams = state.exams.filter((one) => !near.includes(one));
         return {
           ok: true,
           removed,
           answer: removed
-            ? `${name} is off the list. The minutes you studied stay.`
+            ? `${near[0].name} is off the list. The minutes you studied stay.`
             : `There is no exam called “${String(name).slice(0, 60)}”.`,
         };
       }),

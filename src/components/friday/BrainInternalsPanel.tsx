@@ -141,7 +141,13 @@ export function BrainInternalsPanel() {
               className="h-8 font-mono text-xs"
               aria-label="Request to route"
             />
-            <Button size="sm" variant="outline" disabled={!request.trim()} onClick={() => ask()}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!request.trim()}
+              title={request.trim() ? undefined : "Type a request first"}
+              onClick={() => ask()}
+            >
               Route
             </Button>
           </div>

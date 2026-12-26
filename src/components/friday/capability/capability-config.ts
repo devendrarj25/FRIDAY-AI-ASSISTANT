@@ -65,6 +65,8 @@ export interface CapabilityConfig<X = undefined> extends PageSetup {
 
   /** A hook of the page: what it returns is `page.extra` in every part below. */
   useExtra?: (page: CapabilityPageState) => X;
+  /** What a line of the run log calls the action it ran, where its own name is a technical one ("on-app-start"). */
+  actionWords?: (action: string, page: Page<X>) => string;
   /** Buttons before Refresh. */
   header?: (page: Page<X>) => ReactNode;
   /** Changes or adds tiles; at most seven are drawn in one row. */
@@ -83,6 +85,8 @@ export interface CapabilityConfig<X = undefined> extends PageSetup {
   details?: {
     /** The first tab: what the item does. The default says what it may do, what it needs and how to ask for it. */
     overview?: (row: CapabilityView, page: Page<X>) => ReactNode;
+    /** "What it may do" in About, where the kind knows more than its list row says; undefined takes the row's. */
+    mayDo?: (row: CapabilityView, page: Page<X>) => readonly string[] | undefined;
     /** The Settings tab of a shipped item (an added one has the fields of its manifest). Undefined hides the tab. */
     settings?: (row: CapabilityView, page: Page<X>) => ReactNode;
     /** More buttons in the header of Details. */

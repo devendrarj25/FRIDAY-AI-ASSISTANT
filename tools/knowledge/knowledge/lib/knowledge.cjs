@@ -31,6 +31,25 @@ const langOf = (value) => {
   return LANG.test(lang) ? lang : "en";
 };
 
+/** "heat pump kya hai", "what is a heat pump?": the encyclopaedia is asked for the subject, not for the question. */
+function topicOf(value) {
+  const said = String(value || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const topic = said
+    .replace(/[?।]+$/, "")
+    .replace(
+      /^(?:what|who|where)(?:'s| is| are| was| were)\s+(?:an?\s+|the\s+)?|^(?:tell me about|explain)\s+/i,
+      "",
+    )
+    .replace(
+      /\s+(?:(?:kya|kaun|kahan|kaise) (?:hai|hain|hota hai|hoti hai|hote hain|the|tha|thi)|ke bare (?:me|mein)(?: (?:batao|bataiye))?|(?:क्या|कौन|कहाँ|कहां) (?:है|हैं|होता है|होती है|होते हैं|था|थे|थी)|के बारे में(?: (?:बताओ|बताइए))?)$/iu,
+      "",
+    )
+    .trim();
+  return topic || said;
+}
+
 /** Plain text from a fragment of HTML: tags dropped, the common entities decoded, spaces folded. */
 function plain(html) {
   return String(html || "")
@@ -158,9 +177,9 @@ function create(deps = {}) {
   }
 
   async function search(input) {
-    const query = String(input.query || "").trim();
+    const query = topicOf(input.query);
     if (!query) return { ok: false, error: "Say what to search for." };
-    const lang = langOf(input.lang);
+    const lang = langOf(input.lang || (/\p{Script=Devanagari}/u.test(query) ? "hi" : ""));
     const limit = Math.max(1, Math.min(20, Number(input.limit) || 5));
     const res = await wget(
       `${wiki(lang)}/w/api.php?action=query&format=json&formatversion=2&list=search` +

@@ -3,14 +3,16 @@
  * got worse: then the owner is asked once more, with what got worse. Every place with an Allow button goes through here.
  */
 import { askConfirm } from "../ask-owner";
-import { SELF_CHANGE_KINDS, latestRegressions } from "./bank-history";
-import { governance } from "./governance";
+import { SELF_CHANGE_KINDS, governance } from "./governance";
 
 /** Allows a waiting item. False: the owner took the yes back, or the item no longer waits. */
 export async function allowGateItem(id: string): Promise<boolean> {
   const item = governance.get(id);
   if (item?.stage !== "waiting-approval") return false;
-  const worse = SELF_CHANGE_KINDS.has(item.kind) ? latestRegressions() : [];
+  // The history of the Brain checks loads only for the change it speaks about, never with the first window.
+  const worse = SELF_CHANGE_KINDS.has(item.kind)
+    ? (await import("./bank-history")).latestRegressions()
+    : [];
   if (
     worse.length &&
     !(await askConfirm({

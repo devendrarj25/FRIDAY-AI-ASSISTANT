@@ -15,7 +15,7 @@ import { PacksPanel } from "@/components/friday/plugins/PacksPanel";
 import { PluginHearsCell } from "@/components/friday/plugins/PluginHearsCell";
 import { PluginOverview } from "@/components/friday/plugins/PluginOverview";
 import { PluginTestBox } from "@/components/friday/plugins/PluginTestBox";
-import { eventWords } from "@/components/friday/plugins/plugin-model";
+import { eventWords, pluginMayDo } from "@/components/friday/plugins/plugin-model";
 import { settlePlugins } from "@/components/friday/plugins/plugin-settle";
 import { usePluginsLive, type PluginsLive } from "@/components/friday/plugins/use-plugins-live";
 import { PLUGINS_ADDRESS } from "@/lib/friday/plugins-sections";
@@ -29,7 +29,7 @@ const config: CapabilityConfig<PluginsLive> = {
   listTitle: "All Plugins",
   address: PLUGINS_ADDRESS,
   pinnedField: "pluginsPinned",
-  searchPlaceholder: "Search plugins, events, or old names…",
+  searchPlaceholder: "Search plugins or events…",
   desktopHint: "Open FRIDAY on your PC to see, switch on and add plugins.",
   // The switch of a shipped plugin asks in main, in plain words, for exactly what the plugin wants.
   mainAsks: (row) => row.origin === "app",
@@ -79,6 +79,7 @@ const config: CapabilityConfig<PluginsLive> = {
     ];
   },
   settle: settlePlugins,
+  actionWords: (action, page) => eventWords(page.extra.facts, action),
   selects: [
     {
       key: "event",
@@ -110,6 +111,10 @@ const config: CapabilityConfig<PluginsLive> = {
   test: (page, row) => <PluginTestBox key={row?.id ?? "pick"} page={page} row={row} />,
   details: {
     overview: (row, page) => <PluginOverview row={row} page={page} />,
+    mayDo: (row, page) => {
+      const plugin = page.extra.plugins?.get(row.id);
+      return plugin && pluginMayDo(plugin);
+    },
     settings: (row, page) =>
       page.extra.settingsOf === row.id ? (
         <PackSettingsFields key={row.id} id={row.id} name={row.name} />

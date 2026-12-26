@@ -57,8 +57,7 @@ export function latestRegressions(): string[] {
   return worse;
 }
 
-/** Kinds of proposal that change FRIDAY herself. They are not approved on a Brain check that just got worse unnoticed. */
-export const SELF_CHANGE_KINDS: ReadonlySet<string> = new Set(["self-upgrade", "code-change"]);
+export { SELF_CHANGE_KINDS } from "./governance";
 
 export function domainResults(results: readonly CategoryResult[]): DomainResult[] {
   const by = new Map<string, DomainResult>();

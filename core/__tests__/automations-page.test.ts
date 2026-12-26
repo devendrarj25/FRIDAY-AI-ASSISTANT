@@ -198,6 +198,10 @@ describe("the Automations page", () => {
     await open("events");
     await until(() => expect(text()).toMatch(/The internet comes or goes/));
     await tab(/^All \(/);
+    // Ten events at a time, so the tab is not a long scroll.
+    await until(() => expect(text()).toMatch(/Showing 10 of \d+/));
+    await press("Show 10 more");
+    await until(() => expect(text()).toMatch(/Showing 20 of \d+/));
     await click(
       [...page().querySelectorAll<HTMLElement>('[role="switch"]')].find((node) =>
         /Lock and unlock/.test(

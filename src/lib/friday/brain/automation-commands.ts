@@ -32,6 +32,10 @@ export type AutomationCommand =
       model?: string | null;
     }
   | { kind: "setups-ready" }
+  /** Which are saved; with `what`, also what a work setup is. */
+  | { kind: "setups"; what?: boolean }
+  | { kind: "setup-open"; name: string }
+  | { kind: "setup-make"; name: string; open: string[] }
   | { kind: "setup-add"; name: string };
 
 /** Hindi words of these commands in Roman letters. */
@@ -43,7 +47,7 @@ const SPELLED: [RegExp, string][] = (
     ["मेरे|मेरा|मेरी|अपने|अपना", "mere"],
     ["सारे|सभी|सब", "sab"],
     [
-      "kaun\\s?s[ai]|konsi|kon\\s?s[aei]|कौन\\s*सी|कौनसी|कौन\\s*कौन\\s*से|कौन\\s*से|कौन\\s*सा|कौनसे",
+      "kaun\\s?s[aei]|konsi|kon\\s?s[aei]|कौन\\s*सी|कौनसी|कौन\\s*कौन\\s*से|कौन\\s*से|कौन\\s*सा|कौनसे",
       "kaun se",
     ],
     ["क्या\\s*क्या|क्या", "kya"],
@@ -118,7 +122,7 @@ const target = (raw: string): string =>
     .trim();
 
 const LIST = new RegExp(
-  `^(?:(?:show|list|see|display|give me|tell me(?: about)?|what are|which are|dikhao|batao)\\s+)?(?:me\\s+)?(?:(?:all|of|my|your|the|mere|sab|active|running|paused|broken|failed|failing|ready|kaun se|which|what|how many|kitne|kya)\\s+)*${A}(?:\\s+(?:list|dikhao|batao|are (?:on|active|running|scheduled|paused|off|there|broken|ready|failing)|do (?:i|you) have|kaun se(?: hain)?|chalu hain?|band hain?|hain?|hai kya|need attention|failed|chal rahe hain))*$`,
+  `^(?:(?:show|list|see|display|give me|tell me(?: about)?|what are|which are|dikhao|batao)\\s+)?(?:me\\s+)?(?:(?:all|of|my|your|the|mere|sab|active|running|paused|broken|failed|failing|ready|kaun se|which|what|how many|kitne|kya)\\s+)*${A}(?:\\s+(?:list|dikhao|batao|are (?:on|active|running|scheduled|paused|off|there|broken|ready|failing)|chal rah[aei] hain?|do (?:i|you) have|kaun se(?: hain)?|chalu hain?|band hain?|hain?|hai kya|need attention|failed|chal rahe hain))*$`,
   "i",
 );
 const statusIn = (text: string): "all" | "on" | "paused" | "attention" | "ready" =>
@@ -159,6 +163,19 @@ export function parseAutomationCommand(line: string, now = Date.now()): Automati
   const named = HAS.test(text);
   // "aaj kya kya schedule par hai", "what is scheduled for tomorrow", "next 7 days me kya chalega": asked of all at once.
   if (!named && WHAT_IS_DUE.test(text)) return { kind: "week", day: DAY(text) };
+  if (/^when (?:does|will|is) the next one(?: (?:run|start|due))?$/i.test(text))
+    return { kind: "next" };
+  const due =
+    /^(aaj|kal|is hafte|today|tomorrow)\s+(?:kaun se|which|what|kya)\s+(?:work ?flows?|agents?|plug-?ins?)\s+(?:chalega|will run|runs?)$/i.exec(
+      text,
+    ) ??
+    /^(?:which|what)\s+(?:work ?flows?|agents?|plug-?ins?)\s+(?:will\s+run|runs?|(?:is|are)\s+going\s+to\s+run)\s+(today|tomorrow|this\s+week)$/i.exec(
+      text,
+    );
+  if (due) return { kind: "week", day: DAY(text) };
+  // "Startup pe friday apne aap khulti hai kya" is about a switch of this PC, not about an automation.
+  if (!named && /\b(?:start ?up|boot)\b.*\b(?:khul|chal|open|start|launch)\w*/i.test(text))
+    return null;
   if (!named && !ALONE.test(text)) return implied(line, text, asks, now);
 
   if (
@@ -348,6 +365,45 @@ function parseSetup(text: string): AutomationCommand | null {
       .replace(/^(?:(?:the|my|mere|mera|work)\s+)+/i, "")
       .replace(/\s+work$/i, "")
       .trim();
+  if (
+    /^(?:what (?:is|are) (?:an? )?work set ?ups?|(?:ye |yeh )?work set ?ups? (?:kya (?:hai|hain|hota hai|hote hain)|ka matlab(?: kya hai)?))$/i.test(
+      text,
+    )
+  )
+    return { kind: "setups", what: true };
+  if (
+    /^(?:(?:show|list|see|me|my|mere|mera|sab|all|saved|which|what|how many|kaun se|kitne|are)\s+)*(?:work\s+)?(?:set ?ups|set ?up(?=\s+(?:list|dikhao|kaun se|kitne)))(?:\s+(?:list|dikhao|batao|kaun se|kitne|are|saved|save|do i have|hai|hain))*$/i.test(
+      text,
+    )
+  )
+    return { kind: "setups" };
+  const make =
+    /^(?:(?:mera|mere|ek|naya|mere liye)\s+)*(.{2,40}?)\s+(?:work\s+)?set ?up\s+(?:banao|bana\s+do)\s*(?::|,|-|\bjisme\b|\bjo\b)\s*(.+?)(?:\s+(?:khole|khule|khulen|khul\s+jaye|kholo|ho|hon))?$/i.exec(
+      text,
+    ) ??
+    /^(?:make|create|save)\s+(?:me\s+)?(?:an?\s+|my\s+|the\s+|new\s+)*(.{2,40}?)\s+(?:work\s+)?set ?up\s*(?::|with|that opens|which opens)\s*(?!these\b|my open\b)(.+)$/i.exec(
+      text,
+    );
+  if (make) {
+    const open = make[2]!
+      .split(/\s*,\s*|\s+(?:and|aur|और)\s+/i)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (open.length) return { kind: "setup-make", name: name(make[1]!), open };
+  }
+  const opens =
+    /^(?:open|launch|start|run)\s+(?:my\s+|the\s+)?(.{2,40}?)\s+(?:work\s+)?set ?up$/i.exec(text) ??
+    /^(.{2,40}?)\s+(?:(?:ka|ki|wala)\s+)?(?:work\s+)?set ?up\s+(?:kholo|khol\s+do|chalao|chala\s+do|(?:chalu|shuru|open|launch|start)\s+(?:karo|kar\s+do))$/i.exec(
+      text,
+    );
+  // The setup of FRIDAY herself, of Windows or of a device is none of his.
+  if (
+    opens &&
+    !/^(?:friday|windows?|pc|computer|laptop|new|naya|printer|wi-?fi|router|python|node|phone|the|first|initial)\b/i.test(
+      name(opens[1]!),
+    )
+  )
+    return { kind: "setup-open", name: name(opens[1]!) };
   const SETUP = "(?:the\\s+|my\\s+|mere\\s+)?(.{2,40}?)\\s+(?:work\\s+)?set ?up";
   const volume =
     new RegExp(

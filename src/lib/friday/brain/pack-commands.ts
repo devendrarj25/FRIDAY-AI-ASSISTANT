@@ -138,6 +138,10 @@ export function parsePackCommand(prompt: string): PackCommand | null {
     ).exec(line) ??
     re(
       `^(.{2,60}?)\\s+ke\\s+liye\\s+(?:koi\\s+|kaunse\\s+|kya\\s+|achha\\s+|accha\\s+)*${P}(?:\\s+(?:hai|achha|accha|sahi|theek|lagao|batao|chahiye|rahega|kaunse))*$`,
+    ).exec(line) ??
+    // "Kaunsa pack dukan ke liye sahi rahega"
+    re(
+      `^(?:kaunse|koi)\\s+${P}\\s+(?:hai\\s+)?(.{2,60}?)\\s+ke\\s+liye(?:\\s+(?:hai|achha|accha|sahi|theek|best|lagao|batao|chahiye|rahega|kya))*$`,
     ).exec(line);
   if (m) return { kind: "suggest", about: m[1]!.trim() };
 
@@ -157,7 +161,7 @@ export function parsePackCommand(prompt: string): PackCommand | null {
       `^(?:show|explain|describe|open)\\s+(?:me\\s+)?(?:what is in\\s+)?${MY}(.{1,60}?)\\s+pack$`,
     ).exec(line) ??
     re(
-      `^${MY}(.{1,60}?)\\s+pack\\s+(?:me\\s+kya(?:\\s+kya)?(?:\\s+hai)?|kya\\s+(?:karta\\s+)?hai|kya\\s+karta|dikhao|batao)$`,
+      `^${MY}(.{1,60}?)\\s+pack\\s+(?:me\\s+kya(?:\\s+kya)?(?:\\s+(?:hai|aata hai|milega))?|kya\\s+(?:karta\\s+)?hai|kya\\s+karta|dikhao|batao)$`,
     ).exec(line);
   if (m) return { kind: "what", target: named(m[1]) };
   return null;

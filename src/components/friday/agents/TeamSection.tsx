@@ -13,8 +13,9 @@ import {
 import { ErrorState } from "@/components/friday/PageStates";
 import { agentMemory } from "@/lib/friday/self/agent-memory";
 import { describeSchedule } from "@/lib/friday/self/workflow-schedule";
+import { LIST_STEP } from "../capability/CapabilityTable";
 import { SELECT_CLASS } from "../tools/tool-args";
-import { statePill } from "../tools/tool-model";
+import { matchesStatus, statePill } from "../tools/tool-model";
 import { memorySpace, partLabel, partTree } from "./agent-view";
 import type { AgentsPage } from "./use-agent-work";
 
@@ -47,13 +48,11 @@ export function TeamSection({ page }: { page: AgentsPage }) {
     );
   const team = page.rows
     .map((row) => ({ row, agent: agents?.get(row.id) }))
-    .sort(
-      (a, b) =>
-        a.row.category.localeCompare(b.row.category) || a.row.name.localeCompare(b.row.name),
-    );
+    .sort((a, b) => a.row.name.localeCompare(b.row.name));
   const states = {
     all: team,
-    on: team.filter(({ row }) => row.actions.some((action) => action.enabled)),
+    on: team.filter(({ row }) => matchesStatus(row, "on")),
+    asks: team.filter(({ row }) => matchesStatus(row, "asks")),
     timed: team.filter(({ row, agent }) => {
       const time = agentMemory.choice(row.id).schedule || agent?.spec?.schedule || "";
       return describeSchedule(time, page.now).next !== null;
@@ -64,7 +63,7 @@ export function TeamSection({ page }: { page: AgentsPage }) {
   };
   const inState = states[show as keyof typeof states] ?? team;
   const inside = inState.filter(({ row }) => role === "all" || row.category === role);
-  const roles = [...new Set(team.map(({ row }) => row.category))];
+  const roles = [...new Set(team.map(({ row }) => row.category))].sort();
   return (
     <HudPanel
       title="Team"
@@ -93,6 +92,7 @@ export function TeamSection({ page }: { page: AgentsPage }) {
           tabs={[
             { key: "all", label: `Everyone (${states.all.length})` },
             { key: "on", label: `On (${states.on.length})` },
+            { key: "asks", label: `Asks (${states.asks.length})` },
             { key: "timed", label: `Has a time (${states.timed.length})` },
             { key: "remembers", label: `Remembers something (${states.remembers.length})` },
           ]}
@@ -100,6 +100,7 @@ export function TeamSection({ page }: { page: AgentsPage }) {
         {inside.length ? (
           <DataTable
             pinLast
+            step={LIST_STEP}
             rowKey={(i) => inside[i]?.row.id ?? i}
             columns={["Agent", "What it may use", "Folder and time", "Do"]}
             rows={inside.map(({ row, agent }) => {

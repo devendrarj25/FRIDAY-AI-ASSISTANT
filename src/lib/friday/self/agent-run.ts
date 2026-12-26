@@ -18,7 +18,7 @@
  */
 import { quotedDataBlock } from "../brain/quoted-data";
 import { looksSensitive } from "../brain/memory-policy";
-import { fillTemplate, holds, textOf, valueAt } from "../brain/workflow-template";
+import { fillTemplate, holds, templateRefs, textOf, valueAt } from "../brain/workflow-template";
 import { normalizeCondition } from "../brain/workflow-model";
 import type { AgentSpec, AgentUse } from "../agent-runtime";
 import { argumentHash } from "./run-receipt";
@@ -45,6 +45,8 @@ export type AgentTool = {
   /** Its output is never read by a model. */
   private?: boolean;
   sensitive?: boolean;
+  /** What it is given can leave this PC: it uses the internet, or gives the words to a model of its own. */
+  leaves?: boolean;
 };
 
 export type AgentCallResult = {
@@ -498,12 +500,26 @@ function codeSteps({ run, spec, risk }: AgentRunContext): AgentRunStep[] {
 
 /* ---------------------------------------------------------------------- act */
 
+/** Does a value name the result of a step that is for the owner's eyes only? */
+const usesPrivate = (run: AgentRunRecord, value: unknown): boolean =>
+  templateRefs(value).some(
+    (ref) =>
+      ref.root === "steps" &&
+      run.steps.some((step) => step.id === ref.name && (step.private || step.sensitive)),
+  );
+
 /** The arguments with their templates filled. A value nobody gave is left out; a required one that is missing is named. */
 function fillArgs(
   context: AgentRunContext,
   step: AgentRunStep,
   tool: AgentTool | undefined,
 ): { args: Record<string, unknown>; missing: string[]; errors: string[] } {
+  if (tool?.leaves && usesPrivate(context.run, step.args))
+    return {
+      args: {},
+      missing: [],
+      errors: ["a private result stays on this PC, so it is not given to it"],
+    };
   const filler = templateContext(context);
   const properties = tool?.params?.properties;
   const args: Record<string, unknown> = {};
@@ -872,9 +888,11 @@ export function factChecks(run: AgentRunRecord, spec: AgentSpec): AgentCheck[] {
   const ran = run.steps.filter((step) => step.state === "done").length;
   if (!checks.length)
     checks.push({
-      name: "Every step",
+      name: ran ? "Every step" : "The request",
       ok: ran > 0,
-      detail: ran ? `${ran} done` : "nothing was done",
+      detail: ran
+        ? `${ran} done`
+        : "none of its tools fits this request. Say it with the figures, the file or the place, or start a model on the Models page",
     });
   for (const mark of spec.done) {
     if (mark.type === "says") continue; // looked at when the report is there

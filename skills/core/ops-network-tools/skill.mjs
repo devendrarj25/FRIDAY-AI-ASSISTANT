@@ -86,6 +86,12 @@ const PARTS = [
             byName.add(port);
         }
         const hits = [...new Set([...ports, ...(ports.size ? [] : byName)])].sort((a, b) => a - b);
+        const beyond = /\bport\s*(\d{5,})\b/.exec(text);
+        if (!hits.length && beyond && Number(beyond[1]) > 65535)
+          return {
+            ok: false,
+            error: `Port ${beyond[1]} does not exist: ports go from 1 to 65535.`,
+          };
         if (!hits.length) {
           return {
             ok: false,
@@ -554,7 +560,17 @@ const NEEDS = {
 const ASKS_ABOUT =
   /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Ports, IP addresses, subnets and HTTP status codes: that is what this skill does. Say which one, with the numbers or the text.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
@@ -601,9 +617,7 @@ export async function run(input = {}) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

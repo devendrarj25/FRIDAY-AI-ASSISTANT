@@ -46,7 +46,7 @@ export const workflowsConfig: CapabilityConfig<WorkflowsExtra> = {
   listTitle: "All Workflows",
   address: WORKFLOWS_ADDRESS,
   pinnedField: "workflowsPinned",
-  searchPlaceholder: "Search workflows, steps, or what you would say…",
+  searchPlaceholder: "Search workflows or steps…",
   desktopHint: "Open FRIDAY on your PC to see, run and build workflows.",
   examples: [
     "Every weekday at 6pm list the files I changed today",

@@ -116,6 +116,7 @@ export function VoiceLibraryPanel() {
           size="sm"
           variant="outline"
           disabled={!picked && !prefs.voice.voiceName.trim()}
+          title={!picked && !prefs.voice.voiceName.trim() ? "Choose a voice first" : undefined}
           onClick={() => {
             const name = picked || prefs.voice.voiceName.trim();
             if (name.startsWith("neural:")) {

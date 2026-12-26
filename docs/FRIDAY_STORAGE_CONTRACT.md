@@ -114,8 +114,8 @@ _Linux tests only, UNVERIFIED on Windows._ All paths are inside the FRIDAY folde
 | --- | --- | --- |
 | Tools the owner added | `tools\custom\<name>` | the pack, its test result and the hash of the tested files |
 | Older versions of an added tool | `backup\capabilities\<name>-v-<stamp>` | the newest 5; they stay when the tool is removed |
-| Settings of added tools and which keys were given | `config\tool-settings.json` | never a key value; keys are in the encrypted secrets store |
-| Runs of every tool | `logs\tool-runs.jsonl` | cleared from the Tools page |
+| Settings of added tools and which keys were given | `config\security\tool-settings.json` | never a key value; keys are in the encrypted secrets store. An older `config\tool-settings.json` moves here once |
+| Runs of every kind | `logs\tool-runs.jsonl`, and the part before it in `logs\tool-runs.1.jsonl` | one row per run: item, starter, result, time; no input and no output. Clear history on the pages removes it |
 | Answers of web toolkits | `cache\toolkits\<toolkit>` | safe to delete |
 | Sample files for Try | `samples` | written on the first Try; an existing file is never replaced |
 | Contacts, snippets and links, UPI id and name, fund holdings | `memory\contacts.private.json`, `memory\snippets.private.json`, `memory\money-desk.private.json`, `memory\mutual-funds.private.json` | private; a `.bak` beside each |
@@ -130,7 +130,51 @@ _Linux tests only, UNVERIFIED on Windows._ All paths are inside the FRIDAY folde
 | Bank branch list | `cache\india-codes` | about 33 MB, only when downloaded |
 | Last results of Windows repairs, QR codes of a share | `cache\toolkits\windows-repair\last-results.json`, `cache\toolkits\local-share` | the QR picture is deleted when the share ends |
 
-Tasks and books have no second store: Tasks & Day Planner and Money Desk use the rows of the To-do panel and of Hisab-kitab.
+Tasks and books have no second store: Tasks & Day Planner and Money Desk use the rows of the Tasks page and of Hisab-kitab.
+
+### What the other capabilities and sections keep
+
+_2026-12-26, Linux tests only, UNVERIFIED on Windows._ The same rules as above: inside the FRIDAY folder, in no package, left by an update and a normal uninstall. The copy made before an update holds `config`, `memory` and `plugins` with the other folders of `OWNERSHIP.backedUp`; `library`, `data`, `logs` and `backup` stay in place and are not copied (section 3).
+
+| What | Where | Note |
+| --- | --- | --- |
+| Which added item may run | `config\security\capability-trust.json` | the exact hash that passed; damaged with no `.bak`, every added item is off |
+| Switches of all six kinds | `config\capabilities.json` | an old id counts for the item that took it over until he switches that one |
+| The owner's yes to a plugin, and the times plugins set | `config\security\plugin-grants.json`, `config\security\plugin-schedule.json` | an older file in `config\` moves here once; the newer copy wins |
+| What a plugin keeps | `plugins\data\<slug>\` (`storage.json`, `memory.json`, `insight.json`) | a plugin outside `plugins\installed` uses `<segment>__<slug>`; 200 values, 64 KB each, 1 MB in all |
+| Records of a module | `data\modules\<segment>-<slug>.json` | at most 8 MB; stay when the module is removed, unless he says otherwise |
+| Runs of workflows | `logs\workflow-runs\<run id>.json` | newest 20 of each workflow, 90 days; private answers never arrive here |
+| Undo of agent runs | `logs\agent-undo` | the last 50 |
+| Kept versions of an item | `backup\capabilities\<id>-v-<stamp>` | the newest 5, with switches and settings, and the data after a removal with data |
+| Shipped items an older FRIDAY had copied | `backup\capabilities` | moved at the first start after 1.3.5.7 when untouched; nothing is deleted |
+| Collections | `library\collections.json`, words read from a source in `library\collections\<key>.json` | the export file carries the sets, never the words or the files |
+| Prompts | `memory\snippets.private.json`, rows of kind `prompt` | the store of the Snippets toolkit; no second one |
+| Packs of his own, and what each pack switched | `config\capability-packs.json` | |
+| Channels, paired people, what a service may do without him | `config\connectors.json`, with the service | no message text is written to disk; keys are in the encrypted secrets store |
+| Outside MCP servers | `config\mcp-servers.json` | names of secret values only |
+| Minutes and uploads of the cloud ears | `config\voice-ear-usage.json` | counted against his limits |
+| Work setups | `config\work-setups.json` | now also quiet, sound level and model |
+| Working copies of added plugins | `temporary\processing\plugin-packs` | safe to delete |
+
+Stores of the window are state files (section 5a), each under its key:
+
+| Key | Holds |
+| --- | --- |
+| `friday.agent-runs.v1` | the last 60 agent runs, private results left out |
+| `friday.agent-memory.v1`, `friday.agent-schedule.v1` | notes, folder and time of each agent; when it last came |
+| `friday.workflow-triggers.v1`, `friday.workflow-trigger-switches.v1` | when a trigger last fired, failures in a row; the switch of each trigger |
+| `friday.background-jobs.v1` | jobs switched off, the pause, last times |
+| `friday.personal-desk.v1` | to-dos (an older store; the Tasks page is the same one) |
+| `friday.brain.identity.v1` | the rule book |
+| `friday.skill-trials.v1` | how a learned skill did before it came into use |
+| `friday.terminal.v1` | his saved commands, at most 200; a line with a key is refused |
+| `friday.n8n.settings.v1`, `friday.n8n.runs.v1` | four settings; the last 50 runs |
+| `friday.work-setup-before.v1` | what was set before a work setup, to put it back |
+| `friday.upgrade-options.v1` | choices of the Import page |
+
+**Export everything** (Settings, Backup & Restore) is one file with preferences, memory, rules, paired people, collections, automation settings, to-dos, n8n switches, saved commands, prompts, packs and work setups. It does not hold the n8n address, model favourites, routing or the autonomy dial. A restore adds what is missing and leaves what is there; paired people come back paused.
+
+**Going back to 1.3.5.7** keeps the data: its code opened a root this build had used, on Linux.
 
 ### FRIDAY Test has a program folder of its own
 

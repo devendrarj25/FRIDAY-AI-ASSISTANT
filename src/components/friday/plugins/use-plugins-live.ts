@@ -3,6 +3,7 @@
  * permissions, and the notes. Read from main, again when the list changes or a plugin writes a new note; no timer.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { CapabilityPageState } from "@/components/friday/capability/use-capability-page";
 import { deferEffect } from "@/lib/friday/defer-effect";
@@ -34,6 +35,10 @@ export interface CardAnswer {
   text: string;
 }
 
+/** The three parts of Events and permissions, each a tab of its own (`?section=events&part=`). */
+const EVENTS_PARTS = ["yes", "events", "permissions"] as const;
+export type EventsPart = (typeof EVENTS_PARTS)[number];
+
 export function usePluginsLive(page: CapabilityPageState) {
   const { supported, rows, refresh, runsVersion, openRow } = page;
   const { toggles } = usePreferences();
@@ -46,6 +51,16 @@ export function usePluginsLive(page: CapabilityPageState) {
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [answers, setAnswers] = useState<Readonly<Record<string, CardAnswer>>>({});
+
+  const [eventsPart, setEventsPart] = useState<EventsPart>("yes");
+  // A link to one part is applied once, while rendering; the page then takes it out of the address.
+  const { part } = (useSearch({ strict: false, shouldThrow: false }) ?? {}) as { part?: string };
+  const [linked, setLinked] = useState<string | undefined>();
+  if (linked !== part) {
+    setLinked(part);
+    const named = EVENTS_PARTS.find((key) => key === part);
+    if (named) setEventsPart(named);
+  }
 
   const load = useCallback(async () => {
     if (!supported) return;
@@ -208,6 +223,12 @@ export function usePluginsLive(page: CapabilityPageState) {
     toggles,
     /** The open plugin, when it has settings. */
     settingsOf,
+    /** The open part of Events and permissions, and the way to one from anywhere on the page. */
+    eventsPart,
+    showEvents: (next: EventsPart) => {
+      setEventsPart(next);
+      page.setSection("events");
+    },
     allow,
     setSense,
     press,

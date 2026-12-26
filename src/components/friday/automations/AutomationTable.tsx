@@ -110,6 +110,7 @@ export function AutomationTable({
   return (
     <DataTable
       pinLast
+      step={20}
       rowKey={(index) => rows[index]?.id ?? index}
       columns={["Automation", "Starts", "Last run", "State", "Do"]}
       rows={rows.map((row) => {

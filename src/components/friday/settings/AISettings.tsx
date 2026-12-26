@@ -150,6 +150,7 @@ function YouTab() {
         </div>
         <p className="label-xs mt-3 text-muted-foreground">About you</p>
         <Textarea
+          aria-label="About you"
           value={userState.about}
           onChange={(e) => userProfile.update({ about: e.target.value })}
           placeholder="Anything she should know about you — work, language, habits. Not used as a greeting name."
@@ -157,6 +158,7 @@ function YouTab() {
         />
         <p className="label-xs mt-3 text-muted-foreground">Standing notes</p>
         <Textarea
+          aria-label="Standing notes"
           value={userState.notes}
           onChange={(e) => userProfile.update({ notes: e.target.value })}
           placeholder='Facts to keep — same store as saying "remember that …".'

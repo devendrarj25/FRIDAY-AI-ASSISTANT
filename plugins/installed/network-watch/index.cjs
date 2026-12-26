@@ -84,7 +84,7 @@ function reason({ local, wifi, reach, line }) {
             ? "Move closer to the router or use the 5 GHz network near it."
             : "Pause big downloads and test again in a few minutes.",
         }
-      : { where: "", online: true, why: "the internet works", fix: "" };
+      : { where: "", online: true, why: "The internet works", fix: "" };
   }
   if (checks.length && !named)
     return line.ok

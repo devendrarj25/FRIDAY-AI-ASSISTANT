@@ -129,6 +129,7 @@ export function TestPanel({
           variant="outline"
           className="ml-auto h-8"
           disabled={!supported || busy || !testRow || !action}
+          title={testRow ? undefined : `Pick ${aWord(words.one)} first`}
           onClick={() => test.run()}
         >
           {busy ? (

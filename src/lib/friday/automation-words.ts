@@ -299,10 +299,10 @@ const ORDER_END =
   /[\s,]+(?:iska |iski |isko |iske liye )?(?:ek |naya )*(?:automation|ऑटोमेशन) (?:banao|bana do|banana|laga do|बनाओ|बना दो)[.!।\s]*$/iu;
 
 const REMIND =
-  /(?<![\p{L}\p{M}])(?:remind(?:er)?s?|yaad (?:dila\p{L}*|kara\p{L}*|rakh\p{L}*)|याद (?:दिला|करा|रख)[\p{L}\p{M}]*|alert me|tell me|notify me|let me know|(?:mujhe )?(?:batao|bata dena|bata do|batana)|(?:मुझे )?(?:बताना|बता देना|बताओ))(?![\p{L}\p{M}])/iu;
+  /(?<![\p{L}\p{M}])(?:remind(?:er)?s?|yaad (?:dila\p{L}*|kara\p{L}*|rakh\p{L}*)|याद (?:दिला|करा|रख)[\p{L}\p{M}]*|\p{L}+n[ae] ko (?:bolo|bolna|kehna|kaho)|alert me|tell me|notify me|let me know|(?:mujhe )?(?:batao|bata dena|bata do|batana)|(?:मुझे )?(?:बताना|बता देना|बताओ))(?![\p{L}\p{M}])/iu;
 /** "Remind me" alone asks for words of the owner's own; "tell me the weather" asks her to look something up. */
 const REMIND_ONLY =
-  /(?<![\p{L}\p{M}])(?:remind(?:er)?s?|yaad (?:dila\p{L}*|kara\p{L}*|rakh\p{L}*)|याद (?:दिला|करा|रख)[\p{L}\p{M}]*)(?![\p{L}\p{M}])/iu;
+  /(?<![\p{L}\p{M}])(?:remind(?:er)?s?|yaad (?:dila\p{L}*|kara\p{L}*|rakh\p{L}*)|याद (?:दिला|करा|रख)[\p{L}\p{M}]*|\p{L}+n[ae] ko (?:bolo|bolna|kehna|kaho))(?![\p{L}\p{M}])/iu;
 
 /** The words of a reminder without "remind me to". */
 export function reminderText(text: string): string {
@@ -313,7 +313,7 @@ export function reminderText(text: string): string {
         "",
       )
       .replace(
-        /\s*(?:(?:ka|ki|ke|ke liye|का|की|के|के लिए)\s+)?(?:(?:mujhe|मुझे)\s+)?(?:yaad (?:dila\p{L}*|kara\p{L}*)(?: (?:dena|do))?|याद (?:दिला|करा)[\p{L}\p{M}]*(?: (?:देना|दो))?|reminder (?:laga|set|bana)\p{L}*(?: (?:do|dena|karo))?|bata (?:do|dena)|batao|batana)$/iu,
+        /\s*(?:(?:ka|ki|ke|ke liye|का|की|के|के लिए)\s+)?(?:(?:mujhe|मुझे)\s+)?(?:yaad (?:dila\p{L}*|kara\p{L}*)(?: (?:dena|do))?|याद (?:दिला|करा)[\p{L}\p{M}]*(?: (?:देना|दो))?|reminder (?:laga|set|bana)\p{L}*(?: (?:do|dena|karo))?|ko (?:bolo|bolna|kehna|kaho)|bata (?:do|dena)|batao|batana)$/iu,
         "",
       ),
   );

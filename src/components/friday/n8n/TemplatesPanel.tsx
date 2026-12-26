@@ -197,6 +197,7 @@ export function TemplatesPanel({
               size="sm"
               variant="outline"
               disabled={reading || !repo.trim()}
+              title={!repo.trim() ? "Type a repository first" : undefined}
               onClick={() => github()}
             >
               {reading ? (

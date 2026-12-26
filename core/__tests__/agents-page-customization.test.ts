@@ -220,7 +220,12 @@ const until = async (test: () => boolean) => {
 };
 const fill = async (node: Element | null, value: string) => {
   await act(async () => {
-    const proto = node instanceof HTMLSelectElement ? HTMLSelectElement : HTMLInputElement;
+    const proto =
+      node instanceof HTMLSelectElement
+        ? HTMLSelectElement
+        : node instanceof HTMLTextAreaElement
+          ? HTMLTextAreaElement
+          : HTMLInputElement;
     Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(node, value);
     node!.dispatchEvent(
       new Event(node instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }),

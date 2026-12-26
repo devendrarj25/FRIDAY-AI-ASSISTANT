@@ -6,7 +6,7 @@ import { useState } from "react";
 import { FlaskConical, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { GrowingText } from "@/components/friday/GrowingText";
 import { StatusPill } from "@/components/friday/ui";
 import { ArgsForm } from "@/components/friday/capability/ArgsForm";
 import type { Page } from "@/components/friday/capability/capability-config";
@@ -116,6 +116,7 @@ export function SkillTestBox({
           variant="outline"
           className="ml-auto h-8"
           disabled={!supported || running || !row}
+          title={row ? undefined : "Pick a skill first"}
           onClick={() => run(now.words, now.fields)}
         >
           {running ? (
@@ -130,16 +131,13 @@ export function SkillTestBox({
         <>
           <label className="block space-y-1.5">
             <span className="label-xs text-muted-foreground">Say it as you would in chat</span>
-            <Input
+            <GrowingText
               id="tool-test-input"
               value={now.words}
               placeholder="In English, Hinglish or Hindi, with the values in it"
               disabled={running}
-              className="h-8 text-xs"
               onChange={(event) => setTyped({ ...now, words: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void run(now.words, now.fields);
-              }}
+              onEnter={() => void run(now.words, now.fields)}
             />
           </label>
           {tries.length ? (

@@ -134,6 +134,7 @@ export function CheckTab() {
         <div className="flex flex-wrap gap-2">
           <Button
             variant={config.updateChannel === "test" ? "outline" : "default"}
+            aria-pressed={config.updateChannel !== "test"}
             disabled={c.locked}
             onClick={() =>
               c.run("channel-stable", async () => {
@@ -153,6 +154,7 @@ export function CheckTab() {
           </Button>
           <Button
             variant={config.updateChannel === "test" ? "default" : "outline"}
+            aria-pressed={config.updateChannel === "test"}
             disabled={c.locked}
             onClick={() =>
               c.run("channel-test", async () => {

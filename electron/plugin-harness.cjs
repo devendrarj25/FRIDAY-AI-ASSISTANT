@@ -118,12 +118,12 @@ const oneLine = (error) => String((error && error.message) || error || "failed")
 
 async function ask(plugin, method, args) {
   const work = current.getStore();
-  if (work) work.asking += 1;
+  if (work && (work.asking += 1) === 1 && work.stepAside) work.timer = setTimeout(work.stepAside, 2000);
   const since = Date.now();
   try {
     return await sendAsk(plugin, method, args);
   } finally {
-    if (work) { work.asking -= 1; work.waited += Date.now() - since; }
+    if (work) { work.asking -= 1; work.waited += Date.now() - since; if (!work.asking) clearTimeout(work.timer); }
   }
 }
 function sendAsk(plugin, method, args) {
@@ -399,14 +399,17 @@ onMessage((msg) => {
   if (msg.op === "stop") exitNow(0);
   if (msg.op === "close") { void close(msg.plugin.id).then(() => answer({ id: msg.id, ok: true })); return; }
   const id = msg.plugin.id;
+  const key = msg.op === "invoke" || msg.urgent ? "i:" + id : job.shared ? "shared" : id;
+  // A command that waits for FRIDAY (for the yes of the owner, which can take minutes) lets the next one of its plugin go.
+  let stepAside;
+  const aside = new Promise((resolve) => { stepAside = resolve; });
   const run = async () => {
     // The shared worker runs its events one after another: what was running when it hangs is the plugin that hung.
     send({ type: "begin", id: msg.id });
-    try { answer({ id: msg.id, ...(await current.run({ id: msg.id, asking: 0, waited: 0 }, () => perform(msg))) }); }
+    try { answer({ id: msg.id, ...(await current.run({ id: msg.id, asking: 0, waited: 0, ...(key.startsWith("i:") ? { stepAside } : {}) }, () => perform(msg))) }); }
     catch (error) { answer({ id: msg.id, ok: false, error: oneLine(error) }); }
   };
-  const key = msg.op === "invoke" || msg.urgent ? "i:" + id : job.shared ? "shared" : id;
-  const next = (lines.get(key) || Promise.resolve()).then(run);
+  const next = Promise.race([(lines.get(key) || Promise.resolve()).then(run), aside]);
   lines.set(key, next);
   void next.finally(() => { if (lines.get(key) === next) lines.delete(key); });
 });

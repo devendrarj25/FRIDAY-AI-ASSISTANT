@@ -2,7 +2,7 @@
  * The agents that move or remove files never lose one: only whole-file twins count as duplicates, a move never lands on
  * a file, empty marker files stay, and what is removed can be brought back.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -100,6 +100,18 @@ describe("duplicates are the same to the last byte", () => {
       expect(kept?.kind).toBe("deleted");
       expect(kept?.from).toContain(folder);
     });
+
+  it("without Documents, Downloads and Pictures it does not go through what programs keep in the home folder", async () => {
+    put(".config/program/one.bin", like("A"));
+    put(".config/program/two.bin", like("A"));
+    vi.stubEnv("HOME", folder);
+    vi.stubEnv("USERPROFILE", folder);
+    try {
+      expect((await agent("duplicate-file-cleaner").plan({})).candidates).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("downloads-cleanup keeps the fresh copy when the old one is stale", async () => {
     put("old.zip", like("A"), 200);

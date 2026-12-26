@@ -318,7 +318,13 @@ export function AutomationCreate({
             placeholder="When or how often, and what should happen…"
             className="h-9 min-w-[16rem] flex-1"
           />
-          <Button type="submit" size="sm" className="h-9" disabled={thinking || !text.trim()}>
+          <Button
+            type="submit"
+            size="sm"
+            className="h-9"
+            disabled={thinking || !text.trim()}
+            title={text.trim() ? undefined : "Say when and what first"}
+          >
             {thinking ? <Loader2 className="size-3.5 animate-spin" /> : null}
             Show the plan
           </Button>

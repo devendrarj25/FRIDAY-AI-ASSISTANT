@@ -3813,6 +3813,9 @@ const CONNECTORS = {
           const address = text(hook?.parameters?.path).replace(/^\/+|\/+$/g, "");
           if (!address)
             return { ok: false, error: `${name} has no webhook, so only n8n itself can run it.` };
+          // The address stands in the workflow, which may come from anywhere: it stays under /webhook/.
+          if (address.split("/").some((part) => /^\.{1,2}$/.test(part)))
+            return { ok: false, error: `${name} has a webhook address FRIDAY does not call.` };
           if (!found.body?.active) return { ok: false, error: `${name} is switched off in n8n.` };
           const method = text(hook.parameters.httpMethod || "GET").toUpperCase();
           const payload =

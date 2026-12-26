@@ -31,6 +31,7 @@ export function ActivityPanel({ page }: { page: Page<WorkflowsExtra> }) {
           error={page.recentError}
           now={page.now}
           nameOf={page.nameOf}
+          askerOf={page.nameOfAny}
           onRetry={() => void page.loadRuns()}
           onRunAgain={page.runAgain}
           onClear={page.clearRuns}

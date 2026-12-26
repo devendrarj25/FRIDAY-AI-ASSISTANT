@@ -105,6 +105,19 @@ const teach = (title: string, words: string) => teachDurable("knowledge", title,
 const search = () => document.querySelector('[aria-label="Search memory"]');
 
 describe("one list", () => {
+  it("never gives a record of the quick list the id of a durable one, also when both are made at one moment", () => {
+    vi.spyOn(Date, "now").mockReturnValue(1_900_000_000_000);
+    for (let n = 0; n < 40; n += 1) {
+      brain.remember("knowledge", `Quick ${n}`, `quick words ${n}`);
+      teachDurable("knowledge", `Kept ${n}`, `kept words ${n}`);
+    }
+    const ids = memoryRows(memory.getSnapshot().items, brain.getSnapshot().memory).map(
+      (row) => row.id,
+    );
+    expect(ids.length).toBeGreaterThan(40);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("shows a record of both stores once, and every record can be reached", async () => {
     teach("Landlord", "The landlord is called Mr Sharma and lives in Pune.");
     brain.remember("knowledge", "Landlord", "The landlord is called Mr Sharma and lives in Pune.");

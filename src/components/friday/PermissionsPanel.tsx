@@ -52,7 +52,14 @@ function Row({
       {item.hint ? <p className="mt-1 text-meta text-warning">{item.hint}</p> : null}
       <div className="mt-2 flex flex-wrap gap-2">
         {item.state !== "on" ? (
-          <Button size="sm" onClick={onOpen} disabled={!item.canOpen}>
+          <Button
+            size="sm"
+            onClick={onOpen}
+            disabled={!item.canOpen}
+            title={
+              item.canOpen ? undefined : "Opens a page of Windows Settings, so it needs Windows"
+            }
+          >
             <ExternalLink className="size-3.5" aria-hidden="true" />
             {item.pageLabel}
           </Button>

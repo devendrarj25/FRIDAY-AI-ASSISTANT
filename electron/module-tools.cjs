@@ -165,7 +165,10 @@ function withTools({ runPack, call, describe = () => null, added = false }) {
       describe,
     };
     let given = {};
+    // What it was given of the owner's own things stays his alone, whatever the module says of its answer.
+    let hidden = false;
     for (let round = 0; ; round += 1) {
+      if (hidden) done.private = true;
       const list = answers();
       const value = Array.isArray(list) && list[0]?.ok ? list[0].value : null;
       const calls = Array.isArray(value?.calls) ? value.calls : null;
@@ -180,10 +183,15 @@ function withTools({ runPack, call, describe = () => null, added = false }) {
           error: "The module asked for too much at once, so it was stopped.",
         });
       const asked = await ask(calls, limits);
+      hidden ||= calls.some((one) => {
+        const facts = describe(one?.tool, isPlain(one?.args) ? one.args : {});
+        return facts?.private === true || facts?.sensitive === true;
+      });
+      if (hidden) done.private = true;
       if (asked.bad) return end({ ...asked.bad, value: null });
       given = { ...given, ...asked.given };
       done = await start({ ...job.args, given });
-      if (!done.ok) return done;
+      if (!done.ok) return hidden ? { ...done, private: true } : done;
     }
   };
 }

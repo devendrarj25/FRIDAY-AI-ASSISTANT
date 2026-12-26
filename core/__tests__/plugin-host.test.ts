@@ -64,7 +64,92 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
+describe("a small PC with room for one plugin worker", () => {
+  const bindSmall = () => {
+    const { createCapabilityHost } = require_(path.resolve("electron/capability-host.cjs")) as Any;
+    const table = JSON.parse(fs.readFileSync("config/capability-ttl.json", "utf8"));
+    const host = createCapabilityHost({
+      registry: plugins.hostRegistry,
+      drivers: { plugin: plugins.hostDriver },
+      tier: "T0",
+      table,
+    });
+    const roots = { appRoot: ROOT, workspaceRoot: root };
+    plugins.bindHost({ host, roots, services: services(), poolMax: 1 });
+    return { host, roots };
+  };
+
+  it("runs two shipped plugins side by side, because they share one worker", async () => {
+    const { host, roots } = bindSmall();
+    const ids = ["plugins/installed/privacy-guard", "plugins/installed/scam-shield"];
+    for (const id of ids) {
+      expect(plugins.setGrant(roots, id, true).ok).toBe(true);
+      expect(plugins.setEnabled(roots, id, true).ok).toBe(true);
+    }
+    const lease = await host.ensure(ids[0]);
+    const done = await plugins.invoke(
+      roots,
+      ids[1],
+      "check_message",
+      { text: "Your parcel is held, pay now" },
+      services(),
+    );
+    expect(done, done.error).toMatchObject({ ok: true });
+    lease.release();
+    await host.stopAll("test");
+  });
+
+  it("lets a command of an added plugin wait for its place instead of failing", async () => {
+    const { host, roots } = bindSmall();
+    for (const slug of ["first", "second"]) {
+      writePlugin(root, {
+        slug,
+        manifest: { api: 2, entry: "main.cjs", tools: ["go"] },
+        files: {
+          "main.cjs": `module.exports = { register(ctx) { ctx.tools.register("go", () => "${slug}"); } };`,
+        },
+      });
+    }
+    const lease = await host.ensure(pluginId("first"));
+    const waiting = plugins.invoke(roots, pluginId("second"), "go", {}, services());
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    lease.release();
+    await expect(waiting).resolves.toMatchObject({ ok: true, result: "second" });
+    await host.stopAll("test");
+  });
+});
+
 describe("a plugin asks FRIDAY, and she decides", () => {
+  it("answers the other commands of a plugin while one of them waits for the owner's yes", async () => {
+    const theme = "tools/system/windows-settings#set_theme";
+    writePlugin(root, {
+      slug: "asker",
+      granted: true,
+      manifest: {
+        api: 2,
+        entry: "main.cjs",
+        permissions: ["tools"],
+        tools: ["change", "look"],
+        uses: [theme],
+      },
+      files: {
+        "main.cjs": `module.exports = { register(ctx) {
+          ctx.tools.register("change", () => ctx.friday.tool("${theme}", { mode: "dark" }));
+          ctx.tools.register("look", () => "seen");
+        } };`,
+      },
+    });
+    let yes: (value: Any) => void = () => {};
+    const asked = new Promise((resolve) => (yes = resolve));
+    const base = services();
+    const slow = { ...base, broker: { ...base.broker, runTool: () => asked } };
+    const change = run("asker", "change", {}, slow);
+    const look = run("asker", "look", {}, slow);
+    await expect(look).resolves.toMatchObject({ ok: true, result: "seen" });
+    yes({ ok: true, value: { mode: "dark" } });
+    await expect(change).resolves.toMatchObject({ ok: true, result: { ok: true } });
+  });
+
   it("runs an entry in dist/ from exactly the bytes that were allowed, and not after they changed", async () => {
     const helper = path.join("dist", "part.cjs");
     const dir = writePlugin(root, {

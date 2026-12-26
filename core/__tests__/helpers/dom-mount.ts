@@ -42,6 +42,10 @@ export async function mountInRouter(
 ): Promise<
   Mounted & {
     path: () => string;
+    /** What stands after the path in the address. */
+    search: () => Record<string, unknown>;
+    /** One step back in the history of the mounted app. */
+    back: () => Promise<void>;
     go: (to: string, search?: Record<string, string>) => Promise<void>;
   }
 > {
@@ -61,6 +65,13 @@ export async function mountInRouter(
   return {
     ...mounted,
     path: () => router.state.location.pathname,
+    search: () => router.state.location.search as Record<string, unknown>,
+    back: async () => {
+      await act(async () => {
+        router.history.back();
+        await Promise.resolve();
+      });
+    },
     /** Follows a link inside the mounted app. */
     go: async (to, search = {}) => {
       await act(async () => {
