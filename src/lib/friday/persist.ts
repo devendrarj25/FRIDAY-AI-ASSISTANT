@@ -22,6 +22,8 @@ type StateApi = {
   ) => Promise<{ dropped: number; files: number }>;
   signalHalted?: (halted: boolean) => boolean;
   storageIdentity?: { id: string; root: string | null } | null;
+  /** Every stored body of the FRIDAY folder at once, read while the page loads (only when the browser copy is not its). */
+  readAllState?: () => Record<string, unknown> | null;
 };
 
 const api = (): StateApi | undefined =>
@@ -29,24 +31,104 @@ const api = (): StateApi | undefined =>
 
 const IDENTITY_KEY = "friday.storage.identity";
 
+/** Kept in the browser copy alone up to 1.3.5.7: never dropped before the FRIDAY folder is known to hold them. */
+const ONCE_BROWSER_ONLY = [
+  "friday.voice.notes.v1",
+  "friday.voice.preferences.v1",
+  "friday.voice.cloudUsage.v1",
+];
+/** `{ [namespace]: print of the text the folder last took }` for the stores above. */
+const ON_DISK_KEY = "friday.storage.onDisk";
+
+function onDisk(): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(ON_DISK_KEY) || "{}");
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A short print of a text, to know it again (FNV-1a and its length). Not a security check. */
+function printOf(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  }
+  return `${text.length}-${(hash >>> 0).toString(36)}`;
+}
+
+function noteOnDisk(namespace: string, text: string | null): void {
+  if (!ONCE_BROWSER_ONLY.includes(namespace)) return;
+  try {
+    const prints = onDisk();
+    if (text === null) delete prints[namespace];
+    else prints[namespace] = printOf(text);
+    window.localStorage.setItem(ON_DISK_KEY, JSON.stringify(prints));
+  } catch {
+    /* storage blocked: there is then no browser copy to lose either */
+  }
+}
+
+/** What the folder holds and the browser storage had no room for: read from here for as long as the page lives. */
+const beyondBrowser = new Map<string, unknown>();
+
+/**
+ * Puts one body into the browser copy. When it does not fit, the older copy goes too (it would be read as the newest at
+ * the next start), and the stamp with it: the next start then takes everything from the folder again.
+ */
+function cacheInBrowser(namespace: string, value: unknown): boolean {
+  try {
+    window.localStorage.setItem(namespace, JSON.stringify(value));
+    beyondBrowser.delete(namespace);
+    return true;
+  } catch {
+    beyondBrowser.set(namespace, value);
+    try {
+      if (hasDiskStore()) {
+        window.localStorage.removeItem(namespace);
+        window.localStorage.removeItem(IDENTITY_KEY);
+      }
+    } catch {
+      /* storage blocked: there is no older copy either */
+    }
+    return false;
+  }
+}
+
 /**
  * The selected FRIDAY folder is the only store. The browser copy lives with
  * Chromium's profile, so a deleted/changed root would otherwise leave a second
  * store behind (old chats and settings reappearing after a clean reinstall).
  * The main process stamps each root with an id; when the cached stamp does not
- * match, the whole FRIDAY browser cache is dropped before anything hydrates.
+ * match, the whole FRIDAY browser cache is dropped before anything hydrates, and filled again from the folder at once:
+ * a store that reads only the browser copy (the saved chats) would else begin empty and write that over the folder.
+ * Without a folder (none chosen, or its disk is not connected) nothing is dropped, and a store the folder has not taken
+ * yet waits for `keepOnDisk`.
  */
 function alignWithRoot(): void {
   if (typeof window === "undefined") return;
   const identity = api()?.storageIdentity;
-  if (!identity?.id) return; // browser preview, or no folder selected yet
+  if (!identity?.id || !identity.root) return; // browser preview, or no folder selected yet
   try {
     if (window.localStorage.getItem(IDENTITY_KEY) === identity.id) return;
+    const prints = onDisk();
+    const carried = ONCE_BROWSER_ONLY.filter((key) => {
+      const text = window.localStorage.getItem(key);
+      return text !== null && prints[key] !== printOf(text);
+    });
+    const kept = new Set([IDENTITY_KEY, ON_DISK_KEY, ...carried]);
     const stale = Object.keys(window.localStorage).filter(
-      (key) => key.startsWith("friday.") && key !== IDENTITY_KEY,
+      (key) => key.startsWith("friday.") && !kept.has(key),
     );
     for (const key of stale) window.localStorage.removeItem(key);
-    window.localStorage.setItem(IDENTITY_KEY, identity.id);
+    // What is carried over meets the new folder as a stranger: it is joined with what is there, not laid over it.
+    for (const key of carried) noteOnDisk(key, null);
+    const folder = api()?.readAllState?.() ?? {};
+    const all = Object.entries(folder)
+      .filter(([key, body]) => key.startsWith("friday.") && !kept.has(key) && body !== null)
+      .map(([key, body]) => cacheInBrowser(key, body));
+    if (all.every(Boolean)) window.localStorage.setItem(IDENTITY_KEY, identity.id);
   } catch {
     /* storage blocked — the disk copy stays authoritative on its own */
   }
@@ -72,13 +154,8 @@ function flushLocalState(): void {
     localTimer = null;
   }
   if (typeof window === "undefined") return;
-  for (const [namespace, value] of unsaved) {
-    try {
-      window.localStorage.setItem(namespace, JSON.stringify(value));
-    } catch {
-      /* storage blocked — the desktop copy below still persists the record */
-    }
-  }
+  // Where the browser copy has no room or is blocked, the desktop copy still persists the record.
+  for (const [namespace, value] of unsaved) cacheInBrowser(namespace, value);
   unsaved.clear();
 }
 
@@ -88,6 +165,9 @@ export function readLocalState<T>(namespace: string): T | null {
   try {
     if (unsaved.has(namespace)) {
       return JSON.parse(JSON.stringify(unsaved.get(namespace))) as T;
+    }
+    if (beyondBrowser.has(namespace)) {
+      return JSON.parse(JSON.stringify(beyondBrowser.get(namespace))) as T;
     }
     const raw = window.localStorage.getItem(namespace);
     return raw ? (JSON.parse(raw) as T) : null;
@@ -166,6 +246,16 @@ function signalHalted(bridge: StateApi | undefined, value: unknown): boolean {
     return false;
   }
 }
+/** Hands one body to the desktop, which answers true once it is in the folder. */
+function send(bridge: StateApi | undefined, namespace: string, value: unknown): void {
+  void bridge
+    ?.setState?.(namespace, value)
+    .then((saved) => {
+      if (saved) noteOnDisk(namespace, JSON.stringify(value));
+    })
+    .catch(() => undefined);
+}
+
 /** Namespaces this session has already written — never overwritten by a restore. */
 const written = new Set<string>();
 
@@ -186,7 +276,7 @@ export function writeState(namespace: string, value: unknown): void {
   // A Stop everything the main process did not take only reaches it through the saved copy: write it now, not in 400 ms.
   if (!taken && (value as { halted?: unknown } | null)?.halted === true) {
     pending.delete(namespace);
-    void bridge.setState(namespace, value).catch(() => undefined);
+    send(bridge, namespace, value);
     return;
   }
   pendingBody.set(namespace, value);
@@ -195,7 +285,7 @@ export function writeState(namespace: string, value: unknown): void {
     setTimeout(() => {
       pending.delete(namespace);
       pendingBody.delete(namespace);
-      void bridge.setState?.(namespace, value).catch(() => undefined);
+      send(bridge, namespace, value);
     }, 400),
   );
 }
@@ -252,15 +342,10 @@ export function flushPendingState(): void {
   const bridge = api();
   for (const [namespace, timer] of [...pending]) {
     clearTimeout(timer);
+    const body = pendingBody.get(namespace);
     pending.delete(namespace);
     pendingBody.delete(namespace);
-    if (!bridge?.setState) continue;
-    try {
-      const raw = window.localStorage.getItem(namespace);
-      if (raw !== null) void bridge.setState(namespace, JSON.parse(raw)).catch(() => undefined);
-    } catch {
-      /* the next write retries */
-    }
+    if (bridge?.setState && body !== undefined) send(bridge, namespace, body);
   }
 }
 
@@ -306,11 +391,65 @@ export function restoreFromDisk<T>(namespace: string, apply: (value: T) => void)
     if (value === null || value === undefined) return;
     if (written.has(namespace)) return;
     if (cached !== null && JSON.stringify(cached) === JSON.stringify(value)) return;
-    try {
-      window.localStorage.setItem(namespace, JSON.stringify(value));
-    } catch {
-      /* cache is optional */
-    }
+    cacheInBrowser(namespace, value);
     apply(value);
+  });
+}
+
+type StorageLike = Pick<Storage, "getItem" | "setItem">;
+
+/** The browser storage (null without one) for a synchronous store: every write also goes to the FRIDAY folder. */
+export function mirroredStorage(): StorageLike | null {
+  if (typeof localStorage === "undefined") return null;
+  const storage = localStorage;
+  return {
+    getItem: (key) => storage.getItem(key),
+    setItem: (key, text) => {
+      // First the folder: a full browser storage must not cost the copy that counts.
+      writeState(key, JSON.parse(text));
+      storage.setItem(key, text);
+    },
+  };
+}
+
+/**
+ * Brings a store that was once in the browser copy alone together with its copy in the FRIDAY folder, when its module
+ * loads. The folder counts, except where it has none, or where the browser copy changed after the folder last took it
+ * (an older version, or a write that was cut off): then the browser copy is written there. Two copies that never met
+ * are joined with `merge(browser, folder)`. `apply` gets what the store should now hold when it read something else.
+ */
+export function keepOnDisk<T>(
+  namespace: string,
+  merge: (browser: T, folder: T) => T,
+  apply: (value: T) => void = () => undefined,
+): void {
+  if (typeof window === "undefined" || !hasDiskStore()) return;
+  const textOf = (value: T | null) => (value === null ? null : JSON.stringify(value));
+  const start = textOf(readLocalState<T>(namespace));
+  void readDiskState<T>(namespace).then((folder) => {
+    const browser = readLocalState<T>(namespace);
+    const text = textOf(browser);
+    if (folder === null || folder === undefined) {
+      if (browser !== null) writeState(namespace, browser);
+      return;
+    }
+    const theirs = JSON.stringify(folder);
+    const last = onDisk()[namespace];
+    if (text === theirs) return noteOnDisk(namespace, theirs);
+    const unchanged = text === start && (start === null || last === printOf(start));
+    if (browser === null || unchanged) {
+      try {
+        window.localStorage.setItem(namespace, theirs);
+      } catch {
+        /* the folder's copy is applied below all the same */
+      }
+      noteOnDisk(namespace, theirs);
+      return apply(folder);
+    }
+    if (last && text === start) return writeState(namespace, browser);
+    const joined = merge(browser, folder);
+    writeState(namespace, joined);
+    flushLocalState();
+    apply(joined);
   });
 }

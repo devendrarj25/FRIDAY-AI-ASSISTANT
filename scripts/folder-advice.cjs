@@ -51,8 +51,8 @@ function assess(root) {
     if (/[^\x00-\x7F]/.test(bare))
       return {
         ok: false,
-        note: "the FRIDAY folder has letters outside plain ASCII: some build tools may not read such a path (unverified on Windows)",
-        fix: "Move FRIDAY to a folder with an ASCII name such as C:\\FRIDAY-AI-ASSISTANT or D:\\FRIDAY.",
+        note: "the FRIDAY folder has letters outside plain ASCII: any name works for FRIDAY; no build in such a folder was tried on Windows yet",
+        fix: "Nothing has to be moved. Only if a build step names this path as its error: rename the folder and run npm run setup again.",
       };
   }
   return { ok: true, note: "a plain local folder", fix: "" };

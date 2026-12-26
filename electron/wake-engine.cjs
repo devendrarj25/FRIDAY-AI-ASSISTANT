@@ -43,7 +43,7 @@ function run(exe, args, timeout = 30000) {
         timeout,
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024,
-        env: { ...process.env, FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "" },
+        env: { ...process.env, ...paths.rootEnv() },
       },
       (error, stdout, stderr) =>
         resolve({
@@ -252,7 +252,7 @@ async function ensureWorker() {
       ...process.env,
       PYTHONUNBUFFERED: "1",
       PYTHONIOENCODING: "utf-8",
-      FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
+      ...paths.rootEnv(),
     },
   });
   trackOwned("wake", child, py[0]);

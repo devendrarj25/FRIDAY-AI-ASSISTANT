@@ -963,16 +963,22 @@ function bundledInterpreterRels(platform = process.platform) {
     : ["python/bin/python3", "python/bin/python"];
 }
 
+/** `<FRIDAY folder>/runtime`, where the packed tools are unpacked; "" before a folder is chosen. */
+function ownRuntimeDir() {
+  try {
+    const paths = require("./friday-paths.cjs");
+    return paths.hasRoot() ? paths.dir("runtime") : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Python that already ships with FRIDAY, before any installer.
  * `root` is the runtime folder (tests pass a temp dir). Node stays the
  * built-in process engine, which is the runtime that launched FRIDAY.
  */
-function bundledInterpreter(
-  id,
-  root = process.env.FRIDAY_RUNTIME || "",
-  platform = process.platform,
-) {
+function bundledInterpreter(id, root = ownRuntimeDir(), platform = process.platform) {
   if (!root || id !== "venv") return null;
   for (const rel of bundledInterpreterRels(platform)) {
     const file = path.join(root, rel);

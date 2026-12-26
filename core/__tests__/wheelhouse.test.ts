@@ -1007,6 +1007,9 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
         "Add-Type -AssemblyName System.IO.Compression.FileSystem",
         "[System.IO.Compression.ZipFile]::CreateFromDirectory($src, $wheelhousePack)",
         "function Test-VoiceCore { return $false }",
+        // No GPU build of ONNX Runtime in this world (the fill helper that keeps one has its own tests).
+        `$fillHelper = '${path.join(w.dir, "no-helper.py")}'`,
+        fnText("Test-GpuOnnx"),
         fnText("Test-PipHashMismatch"),
         fnText("Get-PackPins"),
         fnText("Test-PinFile"),

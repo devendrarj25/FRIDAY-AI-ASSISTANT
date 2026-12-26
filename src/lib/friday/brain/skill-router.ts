@@ -22,6 +22,7 @@
  */
 
 import type { ToolParamsSchema } from "../capability-trees";
+import { notToRun } from "./capability-words";
 import { shortlist } from "./intent-examples";
 import { foldScript, routable } from "./lexicon";
 import { invokeSkill, listSkills, type SkillManifest } from "./skill-forge";
@@ -587,7 +588,8 @@ export async function routeSkills(prompt: string): Promise<SkillRun[]> {
   turnMark("skill", "list");
   let skills: SkillRow[];
   try {
-    skills = await listSkills();
+    const banned = notToRun(prompt);
+    skills = (await listSkills()).filter((skill) => !banned(skill));
   } catch {
     turnDone("skill", "list", "failed");
     return [];

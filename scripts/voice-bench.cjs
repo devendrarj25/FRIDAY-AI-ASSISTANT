@@ -290,8 +290,8 @@ function ct2Folder(engine, flags) {
 function pythonOf(flags) {
   return (
     flags.python ||
-    process.env.FRIDAY_PYTHON ||
-    (process.platform === "win32" ? "python" : "python3")
+    require("./explicit-python.cjs").explicitPython(process.env.FRIDAY_PYTHON) ||
+    require("./python-runtime.cjs").resolveVenvPython()
   );
 }
 

@@ -280,10 +280,11 @@ describe("the table", () => {
     }
   });
 
-  it("ships with the app: the config copy does not exclude it", () => {
+  it("ships with the app: it is on the list of the config files that are packed", () => {
     const builder = read("electron-builder.yml");
     expect(builder).toMatch(/- from: config\n\s+to: config/);
-    expect(builder).not.toContain("sensitive-markers");
+    expect(builder).toContain('- "sensitive-markers.json"');
+    expect(builder).not.toContain('"!sensitive-markers');
   });
 });
 

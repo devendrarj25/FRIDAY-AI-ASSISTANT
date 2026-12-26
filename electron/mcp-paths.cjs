@@ -16,10 +16,7 @@ function resolveLauncher({
   const script = packaged
     ? path.join(root, "app.asar.unpacked", "electron", "friday-mcp.cjs")
     : path.join(root, "electron", "friday-mcp.cjs");
-  const bundled = layout.findToolFile("node-win", [
-    runtimeRoot || process.env.FRIDAY_RUNTIME || "",
-    path.join(root, "runtime"),
-  ]);
+  const bundled = layout.findToolFile("node-win", [runtimeRoot || "", path.join(root, "runtime")]);
   return {
     script,
     command: bundled || execPath || process.execPath,

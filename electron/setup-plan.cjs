@@ -29,7 +29,7 @@
  *              variables, FRIDAY Core's launch and the kernel follow), `speedGate` (the measured floor that moves the
  *              pick one step down) and `backend` (cuda, vulkan or cpu).
  *   packages   CUDA 12 libraries only with an NVIDIA GPU whose driver reports CUDA 12; the GPU stack by driver tier
- *              (`gpuStack`: CUDA 13 libraries from 580, the CUDA 12.9 extras from 576, DirectML below); the ONNX Runtime variant; heavy
+ *              (`gpuStack`: the CUDA 12.9 extras from driver 576, DirectML below); the ONNX Runtime variant; heavy
  *              extras are listed as offered, not installed.
  *   voice      electron/voice-weights.cjs `voiceInstallPlan`, read only, its decision carried in the same object.
  *
@@ -2100,11 +2100,13 @@ function planPackages(f, deps, tight = false) {
   let cudaLibs;
   const cudaWheels = wheelInfo("cuda-libs", deps);
   const noGpu = noGpuText(f, view, deps);
+  // Files another CUDA family wrote over (engine-install.cjs cudaPairFault) are found by name, but they are not the pair.
   const libsPresent =
-    deps.installed?.["cuda-libs"] === true ||
-    cuda.runtimeFilesFound === true ||
-    f.cudaRuntimeFilesFound === true ||
-    (cuda.cublas12 === true && cuda.cudnn9 === true);
+    !deps.installed?.cudaPairFault &&
+    (deps.installed?.["cuda-libs"] === true ||
+      cuda.runtimeFilesFound === true ||
+      f.cudaRuntimeFilesFound === true ||
+      (cuda.cublas12 === true && cuda.cudnn9 === true));
   if (!card) {
     cudaLibs = {
       action: "skip",
@@ -2174,9 +2176,9 @@ function planPackages(f, deps, tight = false) {
   }
   if (cudaLibs.action === "skip") skipped.push({ id: "cuda-libs", reason: cudaLibs.reason });
 
-  // The GPU stack the driver can run (engine-install.cjs gpuStackFor, decision D-8): CUDA 13 libraries with the newest ONNX
-  // Runtime of PyPI from driver 580, the CUDA 12.9 extras with the newest final CUDA 12 ONNX Runtime of its feed (read at
-  // run time, `wheel:onnxruntime-gpu-cu12`) for 576 to 579, DirectML below that or when the driver version is unknown. The speech libraries above (CUDA 12, for the ear) are the same on every tier.
+  // The GPU stack the driver can run (engine-install.cjs gpuStackFor, decision D-8): one CUDA family for the whole
+  // environment, the one the ear needs (CUDA 12): its extras with the newest final CUDA 12 ONNX Runtime of its feed (read at
+  // run time, `wheel:onnxruntime-gpu-cu12`) from driver 576, DirectML below that or when the driver version is unknown.
   const stack = card
     ? require("./engine-install.cjs").gpuStackFor(card.driver ?? f.driverVersion, card.computeCap)
     : { tier: "none", bundles: [] };

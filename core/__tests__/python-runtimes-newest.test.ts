@@ -180,10 +180,20 @@ describe("installPinnedWheels reuses what is already the newest", () => {
     );
     return { out, execs };
   };
-  it("installed == newest: no pip call at all", async () => {
+  it("installed == newest: no pip call at all (one look at its own files)", async () => {
     const { out, execs } = await run("12.9.2.10");
     expect(out).toMatchObject({ ok: true, reused: true });
-    expect(execs).toEqual([]);
+    expect(execs.filter((args) => args.includes("pip"))).toEqual([]);
+    expect(execs).toEqual([["-c", engines.DAMAGED_FILES_PROBE, "nvidia-cublas-cu12"]]);
+  });
+  it("installed == newest but its files were written over: it is put in again", async () => {
+    const { out } = await run("12.9.2.10", {
+      exec: async (_exe: string, args: string[]) => ({
+        code: args.includes(engines.DAMAGED_FILES_PROBE) ? 0 : 1,
+        output: args.includes(engines.DAMAGED_FILES_PROBE) ? "damaged 3" : "",
+      }),
+    });
+    expect(out.reused).not.toBe(true);
   });
   it("installed newer than the plan is kept too", async () => {
     expect((await run("12.10.0.1")).out.reused).toBe(true);

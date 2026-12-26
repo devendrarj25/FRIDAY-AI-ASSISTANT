@@ -22,6 +22,9 @@ docs/README.md
 docs/FRIDAY_MCP.md
 docs/FRIDAY_PROVIDERS_AND_SECRETS.md
 docs/FRIDAY_SKILLS.md
+docs/FRIDAY_STORAGE_CONTRACT.md
+docs/FRIDAY_ARCHITECTURE_BASELINE.md
+docs/FRIDAY_BUILD_AND_RELEASE.md
 config/mcp-surface.json
 
 # Published history and recorded snapshots: byte-for-byte as released or generated.

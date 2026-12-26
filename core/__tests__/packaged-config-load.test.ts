@@ -419,25 +419,23 @@ describe("readiness stall", () => {
 
 describe("the runtime state a used FRIDAY folder keeps in config/ stays out of the package", () => {
   const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
-  /** The `/config/` lines of .gitignore that name one runtime file or a folder of the owner's state. */
-  const ignoredState = read(".gitignore")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("/config/"))
-    .map((line) => line.slice("/config/".length));
-  const files = ignoredState.filter((name) => !name.endsWith("/*"));
-  const folders = ignoredState
-    .filter((name) => name.endsWith("/*"))
-    .map((name) => name.slice(0, -2));
+  const contract = require_(path.join(ROOT, "electron/friday-contract.cjs")) as {
+    PATHS: { path: string; kind: string }[];
+    classOf: (rel: string) => { kind: string };
+    isHers: (rel: string) => boolean;
+  };
+  /** Every name in config/ the one table explains as the owner's, or as a record of this PC. */
+  const files = contract.PATHS.filter(
+    (row) =>
+      row.path.startsWith("config/") && !row.path.endsWith("/") && !contract.isHers(row.path),
+  ).map((row) => row.path.slice("config/".length));
 
-  it("names every ignored config file in the config filter of electron-builder.yml", () => {
+  it("knows each of them, and the filter is a list of FRIDAY's own names only", () => {
     const entry = builder().extraResources?.find(
       (item): item is FileSet => typeof item !== "string" && item.from === "config",
     );
     const filter = entry?.filter ?? [];
-    expect(files.length).toBeGreaterThanOrEqual(23);
-    for (const name of files) expect(filter, name).toContain(`!${name}`);
-    for (const name of folders) expect(filter, name).toContain(`!${name}/**`);
+    expect(files.length).toBeGreaterThanOrEqual(30);
     for (const name of [
       "friday.json",
       "models.json",
@@ -451,41 +449,34 @@ describe("the runtime state a used FRIDAY folder keeps in config/ stays out of t
       "builtins-last.json",
       "services.json",
       ".seed-state.json",
-      "*.bak",
     ])
       expect(files, name).toContain(name);
-    // Every exclusion the filter holds is an ignored name, so the two lists cannot drift apart.
-    const excluded = filter.filter((item) => item.startsWith("!")).map((item) => item.slice(1));
-    for (const name of excluded)
-      expect([...files, ...folders.map((folder) => `${folder}/**`)], name).toContain(name);
+    for (const line of filter.filter((item) => !item.startsWith("!")))
+      expect(contract.isHers(`config/${line.replace(/\*\*$/, "x")}`), line).toBe(true);
   });
 
-  it("covers every untracked config/ file the code writes (kernel, main process)", () => {
+  it("covers every untracked config/ file the code writes (kernel, main process), and one nobody listed", () => {
     // The kernel writes companion.json (pairing tokens), builtins-sync writes builtins-last.json, startup reads the
     // owner's services.json. None is tracked, so a used checkout would otherwise ship them.
     expect(read("kernel/main.py")).toContain('"companion.json"');
     expect(read("electron/builtins-sync.cjs")).toContain('"builtins-last.json"');
     expect(read("electron/startup.cjs")).toContain('"config/services.json"');
-    const entry = builder().extraResources?.find(
-      (item): item is FileSet => typeof item !== "string" && item.from === "config",
-    );
-    for (const name of ["companion.json", "builtins-last.json", "services.json"]) {
-      expect(entry?.filter, name).toContain(`!${name}`);
-      expect(files, name).toContain(name);
-    }
+    for (const name of [...files, "a-name-nobody-listed.json", "user/a.json", "security/b.json"])
+      expect(contract.isHers(`config/${name}`), name).toBe(false);
   });
 
   it("makes the build verifier refuse every one of them inside resources/config", () => {
+    // It asks the table for each packed file, so there is no list to forget a name in.
+    const { strangers } = require_("../../scripts/pack-plan.cjs") as {
+      strangers: (names: string[]) => string[];
+    };
+    const his = [...files, "user/a.json", "security/b.json", "kernel.yaml.bak"].map(
+      (name) => `config/${name}`,
+    );
+    expect(strangers(["config/kernel.yaml", ...his, "app.asar", "elevate.exe"])).toEqual(his);
     const source = read("scripts/verify-build.cjs");
-    const listed = [
-      ...(/const privateFiles = \[([\s\S]*?)\];/.exec(source)?.[1] ?? "").matchAll(/"([^"]+)"/g),
-    ].map((match) => match[1]);
-    for (const name of files.filter((item) => !item.includes("*")))
-      expect(listed, name).toContain(name);
-    expect(listed.length).toBe(files.filter((item) => !item.includes("*")).length);
-    // The *.bak line is checked by extension, the two folders by name.
-    expect(source).toContain("/\\.bak$/i");
-    for (const folder of folders) expect(source).toContain(`"${folder}"`);
+    expect(source).toContain('require("./pack-plan.cjs").strangers(names)');
+    expect(source).toContain("failed += leaked.length");
   });
 
   it("packs the shipped config and leaves the owner's runtime files behind (real filter, throwaway folder)", () => {

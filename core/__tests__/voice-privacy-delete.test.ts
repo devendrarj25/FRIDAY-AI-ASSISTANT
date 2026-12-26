@@ -184,8 +184,10 @@ describe("delete voice data clears the voiceprint and the audio caches", () => {
 
   it("reports the voiceprint it removed and that nothing is enrolled afterwards", () => {
     const print = seed(root, "voiceprint.json", "{}");
+    const kept = seed(path.join(root, "security"), "voiceprint.json", "{}");
     const out = privacy.clearVoiceData();
-    expect(out.removed).toBe(1);
+    expect(out).toMatchObject({ removed: 1, bytes: 4, failed: 0 });
+    expect(fs.existsSync(kept)).toBe(false);
     expect(out.enrolled).toBe(false);
     expect(fs.existsSync(print)).toBe(false);
   });

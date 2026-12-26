@@ -116,7 +116,7 @@ function run(exe, args, timeout = 60000) {
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024,
         env: childEnv(process.env, {
-          FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
+          ...paths.rootEnv(),
         }),
       },
       (error, stdout, stderr) =>
@@ -539,7 +539,7 @@ function speakerWorker(py) {
     role: "tts",
     script: py[0],
     args: () => [...py[1], runtimeScript(), "--serve"],
-    env: () => ({ FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "" }),
+    env: () => paths.rootEnv(),
     idleUnloadMs: ttsIdleUnloadMs(),
     init: speakerInit,
     spawn: (exe, args, options) => {
@@ -1418,7 +1418,7 @@ function createEdgeStreamer({
       const proc = spawnImpl(py[0], [...py[1], "-u", "-c", EDGE_STREAMER_SOURCE], {
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
-        env: childEnv(process.env, { FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "" }),
+        env: childEnv(process.env, paths.rootEnv()),
       });
       // Each process has its own line buffer, so a stopped one's late output never mixes into the next one's.
       let buffer = "";

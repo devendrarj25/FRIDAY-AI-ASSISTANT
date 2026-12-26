@@ -70,6 +70,9 @@ const SAID: Record<CapabilityKindTree, string> = {
 const bounded = (source: string, flags: string) =>
   new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])(?:${source})(?![\\p{L}\\p{M}\\p{N}_])`, flags);
 
+/** One kind is named, by any of its words. */
+export const kindSaid = (tree: CapabilityKindTree): RegExp => bounded(SAID[tree], "iu");
+
 /** Any of the six kinds is named. */
 export const CAPABILITY_NAME_WORDS = bounded(Object.values(SAID).join("|"), "iu");
 
@@ -122,6 +125,165 @@ export const saysNotTo = (line: string): boolean =>
   /(?:^|[\s,])(?:mat\s+(?:chala|chalu|shuru|run|start|kholo|khol)\S*|(?:chala|chalu|shuru|run|start|khol)\S*(?:\s+kar\S*)?\s+(?:mat|nahi)\b|(?:don'?t|do\s+not|never)\s+(?:run|start|launch|trigger|use))|मत\s+(?:चला|चालू|शुरू|खोल)|(?:चलाना|खोलना)\s+(?:मत|नहीं)/iu.test(
     line,
   );
+
+/** What a line that only switches off, stops or takes away asks for. */
+export type OffOrder = { does: "disable" | "stop" | "remove"; object: string };
+
+const OFF_FIRST: [RegExp, OffOrder["does"]][] = [
+  [/^(?:turn|switch)(?:ing)?\s+off\s+(.+)$/iu, "disable"],
+  [/^(?:turn|switch)\s+(.+?)\s+off$/iu, "disable"],
+  [/^(?:disable|deactivate)\s+(.+)$/iu, "disable"],
+  [/^(?:stop|halt|cancel|end|kill|abort|quit|close|terminate|pause|shut\s+down)\s+(.+)$/iu, "stop"],
+  [/^(?:remove|uninstall|delete|get\s+rid\s+of|take\s+away)\s+(.+)$/iu, "remove"],
+  [
+    /^(?:band|bandh|off|disable|deactivate|बंद|बन्द|ऑफ|ऑफ़)\s+(?:kar\S*(?:\s+(?:do|dena|dijiye))?|कर\S*(?:\s+(?:दो|देना|दीजिए))?)\s+(.+)$/iu,
+    "disable",
+  ],
+  [/^(?:rok\s*(?:o|do|dena)|रोको|रोक\s*(?:दो|देना))\s+(.+)$/iu, "stop"],
+  [/^(?:hatao|hata\s*(?:do|dena)|हटाओ|हटा\s*(?:दो|देना))\s+(.+)$/iu, "remove"],
+];
+const DO =
+  "(?:\\s+(?:kar\\S*(?:\\s+(?:do|dena|dijiye|dijie))?|kijiye|kijie|कर\\S*(?:\\s+(?:दो|देना|दीजिए|दीजिये))?|कीजिए))?";
+const OFF_LAST: [RegExp, OffOrder["does"]][] = [
+  [
+    new RegExp(
+      `^(.+?)\\s+(?:(?:ko|को)\\s+)?(?:off|band|bandh|disable|deactivate|बंद|बन्द|ऑफ|ऑफ़|डिसेबल)${DO}$`,
+      "iu",
+    ),
+    "disable",
+  ],
+  [
+    new RegExp(
+      `^(.+?)\\s+(?:(?:ko|को)\\s+)?(?:rok\\s*(?:o|do|dena)|रोको|रोक\\s*(?:दो|देना)|(?:stop|cancel|स्टॉप|कैंसल)${DO})$`,
+      "iu",
+    ),
+    "stop",
+  ],
+  [
+    new RegExp(
+      `^(.+?)\\s+(?:(?:ko|को)\\s+)?(?:hatao|hata\\s*(?:do|dena)|हटाओ|हटा\\s*(?:दो|देना)|(?:delete|remove|uninstall|डिलीट|रिमूव|अनइंस्टॉल)${DO})$`,
+      "iu",
+    ),
+    "remove",
+  ],
+];
+const ALL_SAID = Object.values(SAID).join("|");
+
+/**
+ * "Turn off workflows/saved/meal-week-plan", "Money Keeper band karo", "मासिक बिल हटा दो": an order that switches off,
+ * stops or takes away, and what it names. Null for every other line, a question and a refusal among them.
+ */
+export function offOrder(line: string): OffOrder | null {
+  const said = String(line ?? "")
+    .replace(/[’]/g, "'")
+    .replace(/[\s?.!।,]+$/u, "")
+    .replace(
+      /^(?:\s*(?:(?:please|pls|plz|friday|फ्राइडे|फ़्राइडे|hey|ok|okay|zara|ज़रा|just|kindly|abhi|अभी|(?:can|could|will|would)\s+you)(?=[\s,])[\s,]*))+/iu,
+      "",
+    )
+    .replace(
+      /(?:[\s,]+(?:please|pls|plz|friday|now|right\s+now|for\s+now|abhi|अभी|completely|immediately|turant|तुरंत))+$/iu,
+      "",
+    )
+    .trim();
+  if (!said || said.length > 300 || /\n/.test(said)) return null;
+  if (
+    /^(?:why|is|are|was|were|does|did|do|how|when|what|which|who|where|if|kya|agar|क्या|क्यों|don'?t|never)(?=\s)|(?:^|\s)(?:mat|nahi|nahin|kyun|kyu|kaise|मत|नहीं|क्यों|कैसे)(?=\s|$)/iu.test(
+      said,
+    )
+  )
+    return null;
+  for (const [pattern, does] of [...OFF_FIRST, ...OFF_LAST]) {
+    const object = pattern
+      .exec(said)?.[1]
+      ?.replace(/^(?:(?:the|my|your|this|that|mera|meri|mere|apna|apni|apne|मेरा|मेरी|मेरे)\s+)+/iu, "")
+      .replace(/^["'`“”]+|["'`“”]+$/gu, "")
+      .replace(/\s+(?:ko|को)$/iu, "")
+      .trim();
+    if (object) return { does, object };
+  }
+  return null;
+}
+
+/** One spelling of an id or a name: "Weekly meal plan", "weekly-meal-plan" and "the weekly meal plan workflow" are one. */
+export const oneSpelling = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[-_#/\\:.,]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+const KIND_ROUND = new RegExp(`^(?:(?:${ALL_SAID})\\s+)|(?:\\s+(?:${ALL_SAID}))$`, "giu");
+const bareSpelling = (text: string): string =>
+  oneSpelling(text.replace(/[-_]+/g, " ").trim().replace(KIND_ROUND, ""));
+
+type NamedPart = { id: string; name?: string; aliases?: unknown };
+const oldIds = (aliases: unknown): string[] =>
+  (Array.isArray(aliases)
+    ? aliases
+    : aliases && typeof aliases === "object"
+      ? Object.keys(aliases)
+      : []
+  ).filter((id): id is string => typeof id === "string" && id.includes("/"));
+
+/** Every way one part is named outright: its id and its old ones, with and without their folders, and its name. */
+export function namesOfPart(item: NamedPart): Set<string> {
+  const ids = [item.id, ...oldIds(item.aliases)];
+  return new Set(
+    [
+      ...ids.map(oneSpelling),
+      // "saved/meal-week-plan", "meal-week-plan", "workflows/meal-week-plan"
+      ...ids.flatMap((id) => {
+        const parts = id.split("/").filter(Boolean);
+        return [
+          oneSpelling(parts.slice(1).join(" ")),
+          oneSpelling(parts.at(-1)!),
+          oneSpelling(`${parts[0]} ${parts.at(-1)}`),
+        ];
+      }),
+      ...(item.name ? [oneSpelling(item.name), bareSpelling(item.name)] : []),
+    ]
+      // "FRIDAY Insight band karo", "My week in review": the word in front may be the call or the owner's own "my".
+      .flatMap((name) => [name, name.replace(/^(?:friday|my|the) (?=\S)/, "")])
+      .filter(Boolean),
+  );
+}
+
+/** The name of a toolkit's action that ends something ("stop the radio" is the radio's own). */
+export const ENDS_ITSELF = /^(?:stop|cancel|close|end|pause|off|turn_off)(?:_|$)/;
+
+/** The object of an order is this part and nothing else. */
+export function isNamedBy(object: string, item: NamedPart): boolean {
+  const names = namesOfPart(item);
+  return [oneSpelling(object), bareSpelling(object)].some((said) => names.has(said));
+}
+
+/** The things an order lists: "Focus block and Money Keeper". The whole comes first: a name may hold an "and". */
+export const listedIn = (object: string): string[] => [
+  object,
+  ...object.split(/\s*,\s*(?:and\s+|aur\s+|और\s+)?|\s+(?:and|aur|और)\s+/iu).filter(Boolean),
+];
+
+/**
+ * Which parts a line forbids to start: an order to switch off, stop or remove never runs the part it names, whatever
+ * else its words resemble. Quick for every other line. A name of one word is an everyday word too ("stop the radio"),
+ * so for a toolkit the caller decides which of its actions may answer.
+ */
+export function notToRun(
+  line: string,
+  { exactly = false }: { exactly?: boolean } = {},
+): (item: NamedPart) => boolean {
+  const order = offOrder(line);
+  if (!order) return () => false;
+  const said = listedIn(order.object);
+  const whole = ` ${oneSpelling(order.object)} `;
+  return (item) =>
+    said.some((object) => isNamedBy(object, item)) ||
+    (!exactly &&
+      [item.name ?? "", item.id, ...oldIds(item.aliases)]
+        .map(oneSpelling)
+        .some((name) => name.includes(" ") && whole.includes(` ${name} `)));
+}
 
 const NOBODY = /^(?:me|us|you|it|this|that|yourself|mere|mujhe|hamare|मेरे|हमारे)$/iu;
 /** The subject the owner asks help with, or "" when the line is another one. */

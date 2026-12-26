@@ -27,7 +27,6 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { drain, runSliced } = require("./slice.cjs");
 const { shippedIdOf } = require("./friday-contract.cjs");
-const { isOnlyHis } = require("./legacy-items.cjs");
 
 const SNAPSHOT_FILE = path.join("config", "builtins-last.json");
 const STATE_FILE = path.join("config", "capabilities.json");
@@ -44,11 +43,15 @@ const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
  */
 const IGNORED_NAMES = [
   "__pycache__",
+  ".pytest_cache",
+  ".ruff_cache",
+  ".mypy_cache",
   "node_modules",
   ".git",
   "thumbs.db",
   "desktop.ini",
   ".ds_store",
+  ".gitkeep",
 ];
 const IGNORED_SUFFIXES = [".pyc"];
 const isIgnored = (name) => {
@@ -352,7 +355,7 @@ function reconcile({ appRoot, workspaceRoot, built, caps, snapshot }, report, no
         const key = id.toLowerCase();
         // One that only moved out of the owner's folders ships as before, under its new id; one of his own never shipped.
         const moved = built.byId.has(shippedIdOf(key));
-        if (moved || isOnlyHis(key)) delete removedBuiltins[key];
+        if (moved || require("./legacy-items.cjs").isOnlyHis(key)) delete removedBuiltins[key];
         else if (!built.byId.has(key) && !removedBuiltins[key]) {
           removedBuiltins[key] = { since: built.release };
           report.removed.push(key);

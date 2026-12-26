@@ -343,37 +343,32 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
     expect(config.differentialPackage).toBeUndefined();
     const entry = config.extraResources.find((item) => item.from === "workflows");
     expect(entry?.to).toBe("workflows");
-    const starterItems = (
-      require_(path.join(ROOT, "scripts/builtins-manifest.cjs")) as {
-        USER_STATE_ITEMS: Record<string, string[]>;
-      }
-    ).USER_STATE_ITEMS;
-    const { OWNER_SEGMENTS } = require_(path.join(ROOT, "electron/friday-contract.cjs")) as {
-      OWNER_SEGMENTS: Record<string, string[]>;
+    // Every folder in which his files can lie is a positive list, written from the one table (npm run arrange).
+    const { packList, PATHS } = require_(path.join(ROOT, "electron/friday-contract.cjs")) as {
+      packList: (top: string) => string[];
+      PATHS: { path: string; kind: string }[];
     };
-    // The capability trees drop the compiled caches first, then the owner's own folders whole and the starter-kit items a used checkout holds
-    // (one list in scripts/builtins-manifest.cjs; the manifest and the package agree on it).
-    for (const tree of ["modules", "skills", "tools", "agents", "plugins"]) {
-      const filter = config.extraResources.find((item) => item.from === tree)?.filter ?? [];
-      expect(filter.slice(0, 3), tree).toEqual(["**/*", "!**/__pycache__/**", "!**/*.pyc"]);
-      const own = OWNER_SEGMENTS[tree]!;
-      expect(filter.slice(3), tree).toEqual([
-        ...own.map((segment) => `!${segment}/**`),
-        ...(starterItems[tree] ?? [])
-          .filter((item) => !own.includes(item.split("/")[0]!))
-          .map((item) => `!${item}/**`),
-      ]);
+    for (const from of [
+      "modules",
+      "skills",
+      "tools",
+      "agents",
+      "plugins",
+      "workflows",
+      "config",
+      "resources",
+      "installer",
+    ]) {
+      const filter = config.extraResources.find((item) => item.from === from)?.filter ?? [];
+      expect(filter, from).toEqual(packList(from));
+      expect(filter, from).not.toContain("**/*");
+      expect(filter.slice(-2), from).toEqual(["!**/__pycache__/**", "!**/*.pyc"]);
+      for (const { path: at, kind } of PATHS.filter((row) => row.path.startsWith(`${from}/`)))
+        if (kind === "settings" || kind === "data" || kind === "custom") {
+          const glob = at.slice(from.length + 1) + (at.endsWith("/") ? "**" : "");
+          expect(filter, at).not.toContain(glob);
+        }
     }
-    expect(entry?.filter).toEqual([
-      "**/*",
-      ...OWNER_SEGMENTS["workflows"]!.map((segment) => `!${segment}/**`),
-      "!active/**",
-      "!history/**",
-      "!schedules/**",
-      ...(starterItems["workflows"] ?? []).map((item) => `!${item}/**`),
-      "!**/__pycache__/**",
-      "!**/*.pyc",
-    ]);
   });
 
   it("writes builtins.json from the tree that is packed and fails the build when the pack differs", async () => {
@@ -418,7 +413,8 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
       }
       for (const dropped of ["active", "history", "schedules"])
         expect(fs.existsSync(path.join(resources, "workflows", dropped)), dropped).toBe(false);
-      expect(fs.existsSync(path.join(resources, "workflows", "index.ts"))).toBe(true);
+      // The list of a tree is source; the app needs only the items.
+      expect(fs.existsSync(path.join(resources, "workflows", "index.ts"))).toBe(false);
       expect(fs.readdirSync(path.join(resources, "workflows", "core")).length).toBeGreaterThan(5);
 
       const manifest = api.writeBuiltins({
@@ -579,9 +575,9 @@ describe("a used FRIDAY folder never leaks into the package", () => {
       "build/repair-runtime.ps1",
       "build/install-python.ps1",
       "build/remove-source-root-data.ps1",
+      "build/uninstall-steps.ps1",
       "build/installer.nsh",
       "build/friday-version.nsh",
-      "build/icon.ico",
       "build/license.txt",
     ];
     const never = [
@@ -634,19 +630,65 @@ describe("a used FRIDAY folder never leaks into the package", () => {
     ).USER_STATE_ITEMS;
     for (const tree of ["agents", "modules", "plugins", "skills", "tools", "workflows"]) {
       const seeded = (items[tree] ?? []).map((item) => `${item}/manifest.json`);
-      const shipped = ["core/kept-item/manifest.json", "manifests/kept.json"];
+      const shipped = {
+        agents: ["core/kept-item/manifest.json", "system/kept-item/manifest.json"],
+        modules: ["communication/kept-item/manifest.json", "repo-import/manifest.json"],
+        plugins: ["core/kept-item/plugin.json"],
+        skills: ["core/kept-item/SKILL.md", "system/kept-item/manifest.json"],
+        tools: ["media/kept-item/tool.json", "math/kept-item/tool.json"],
+        workflows: ["core/kept-item/workflow.json"],
+      }[tree]!;
       expect(seeded.length, tree).toBeGreaterThan(0);
-      const his = OWNER_SEGMENTS[tree]!.map((segment) => `${segment}/neighbour/manifest.json`);
-      expect(his.length, tree).toBeGreaterThan(0);
+      // His folders, a loose manifest, and a folder nobody has listed.
+      const his = [
+        ...OWNER_SEGMENTS[tree]!.map((segment) => `${segment}/neighbour/manifest.json`),
+        "manifests/his.json",
+        "my-own/his-item/manifest.json",
+      ];
       // Beside a seeded item that does not lie in a folder of the owner's, everything else ships.
       const beside = seeded
         .filter((file) => !OWNER_SEGMENTS[tree]!.includes(file.split("/")[0]!))
         .slice(0, 1)
         .filter((file) => file.split("/").length > 2)
-        .map((file) => `${file.split("/")[0]}/neighbour/manifest.json`);
+        .map((file) => `${file.split("/")[0]}/neighbour/manifest.json`)
+        // workflows/templates holds nothing of FRIDAY's any more.
+        .filter((file) => file !== "templates/neighbour/manifest.json");
       expect(await pack(tree, [...shipped, ...seeded, ...his, ...beside]), tree).toEqual(
         [...shipped, ...beside].sort(),
       );
+    }
+  });
+
+  it("packs no setting, key, import or picture of his from config and resources, whatever its name", async () => {
+    const his = {
+      config: [
+        "provider-keys.json",
+        "provider-keys.json.bak",
+        "mcp-servers.json",
+        "window-layouts.json",
+        "a-name-nobody-listed.json",
+        "kernel.yaml.new",
+        "user/rules.json",
+        "security/grants.json",
+        "connector-imports/mail.json",
+      ],
+      resources: [
+        "voices/me.wav",
+        "assets/photo.png",
+        "sounds/a.wav",
+        "fonts/a.ttf",
+        "icons/mine.ico",
+        "a-file-of-his.txt",
+      ],
+    };
+    const hers = {
+      config: ["kernel.yaml", "friday-version.json", "voice/pronunciation-map.json"],
+      resources: ["icons/friday.ico", "samples/notes.txt", "builtins.json", "wake/friday.onnx"],
+    };
+    for (const from of ["config", "resources"] as const) {
+      const work = await pack(from, [...hers[from], ...his[from]]);
+      if (from === "config") expect(work).toEqual([...hers[from]].sort());
+      else for (const file of his[from]) expect(work, file).not.toContain(file);
     }
   });
 

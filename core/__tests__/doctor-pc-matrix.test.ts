@@ -272,7 +272,9 @@ describe("every Doctor row of every PC type has a repair entry, a ladder, a re-c
   it("each driver tier plans the bundle the Doctor row checks", () => {
     const ids = (facts: Facts) =>
       (planOf(facts).required as any[]).filter((r) => r.action !== "skip").map((r) => r.id);
-    expect(ids(driver("581.80"))).toContain("cuda13-libs");
+    // One CUDA family per environment, the ear's: a CUDA 13 driver gets the CUDA 12 set too.
+    expect(ids(driver("581.80"))).toContain("cuda12-ort-libs");
+    expect(ids(driver("581.80"))).not.toContain("cuda13-libs");
     expect(ids(driver("577.00"))).toContain("cuda12-ort-libs");
     expect(ids(driver("530.41"))).not.toContain("cuda13-libs");
     expect(ids(noGpu(16))).not.toContain("cuda13-libs");

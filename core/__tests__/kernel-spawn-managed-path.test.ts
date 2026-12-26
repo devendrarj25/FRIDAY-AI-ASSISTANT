@@ -24,6 +24,7 @@ describe("kernel spawn PATH", () => {
     expect(before.slice(call)).toMatch(/\}\s*catch/);
     // The spawn env copies process.env after that call, so the kernel inherits the new PATH.
     expect(main.slice(spawnAt, spawnAt + 120)).toContain("env: {");
-    expect(main.slice(spawnAt, spawnAt + 200)).toContain("...process.env");
+    // Without another program's PYTHONHOME or PYTHONPATH (electron/python-places.cjs isolatedPythonEnv); PATH stays.
+    expect(main.slice(spawnAt, spawnAt + 200)).toContain("isolatedPythonEnv(process.env)");
   });
 });

@@ -198,7 +198,8 @@ function scanUi(root) {
 
 /* --------------------------------------------------------- capabilities */
 
-const CAP_TREES = ["agents", "skills", "tools", "modules", "plugins", "workflows", "models"];
+// models/ is no source tree: it holds only what was downloaded.
+const CAP_TREES = ["agents", "skills", "tools", "modules", "plugins", "workflows"];
 
 function scanCapabilities(root) {
   const trees = [];

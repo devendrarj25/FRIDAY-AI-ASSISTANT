@@ -1,6 +1,6 @@
 {
-  "$generated": "GENERATED FILE — do not edit. Source of truth: electron/friday-contract.cjs (SOURCE_LAYOUT). Regenerate with `node scripts/arrange-project.cjs --fix`.",
-  "version": 2,
+  "$generated": "GENERATED FILE — do not edit. Source of truth: electron/friday-contract.cjs (PATHS and SOURCE_LAYOUT). Regenerate with `node scripts/arrange-project.cjs --fix`.",
+  "version": 3,
   "owner": "Devendra Singh Meena (devendrarj25)",
   "trees": {
     "code": {
@@ -8,7 +8,6 @@
         "src/routes",
         "src/components/friday",
         "src/components/ui",
-        "src/hooks",
         "src/lib/friday",
         "src/lib/friday/brain",
         "src/lib/friday/self",
@@ -20,10 +19,11 @@
         "scripts",
         "scripts/git-hooks",
         "builder",
+        "docs",
         "installer",
+        "public",
         "updater",
-        "testing",
-        "system"
+        "testing"
       ]
     },
     "capabilities": {
@@ -31,11 +31,7 @@
         "agents/core",
         "agents/custom",
         "agents/installed",
-        "agents/manifests",
         "agents/system",
-        "models/cloud",
-        "models/configs",
-        "models/downloaded",
         "models/local",
         "models/manifests",
         "modules/ai",
@@ -43,21 +39,14 @@
         "modules/communication",
         "modules/custom",
         "modules/developer",
-        "modules/manifests",
         "modules/system",
-        "modules/ui",
         "plugins/core",
+        "plugins/data",
         "plugins/disabled",
         "plugins/installed",
-        "plugins/manifests",
-        "plugins/marketplace",
-        "plugins/sandbox",
-        "plugins/updates",
         "skills/core",
         "skills/custom",
-        "skills/experimental",
         "skills/installed",
-        "skills/manifests",
         "skills/system",
         "tools/applications",
         "tools/automation",
@@ -69,7 +58,6 @@
         "tools/documents",
         "tools/filesystem",
         "tools/knowledge",
-        "tools/manifests",
         "tools/math",
         "tools/media",
         "tools/network",
@@ -77,104 +65,2548 @@
         "tools/system",
         "tools/text",
         "tools/time",
-        "workflows/active",
         "workflows/core",
-        "workflows/history",
-        "workflows/manifests",
-        "workflows/saved",
-        "workflows/schedules",
-        "workflows/templates"
+        "workflows/saved"
       ]
     },
     "data": {
       "folders": [
-        "backup/config",
-        "backup/database",
+        ".friday-trash",
+        "assets",
+        "backup",
         "backup/memory",
-        "backup/plugins",
         "backup/releases",
-        "brain-data/instructions",
+        "backups",
+        "brain-data",
         "brain-data/knowledge",
-        "brain-data/learned-context",
         "brain-data/personality",
-        "brain-data/preferences",
-        "brain-data/goals",
-        "brain-data/reflections",
-        "brain-data/skills-learned",
-        "config/ai",
-        "config/memory",
-        "config/paths",
-        "config/permissions",
-        "config/plugins",
-        "config/system",
-        "config/user",
-        "config/network",
+        "browser",
+        "cache",
+        "cache/stt",
+        "config",
         "config/security",
-        "config/updates",
-        "config/voice",
-        "conversations/active",
-        "conversations/attachments",
-        "conversations/exports",
-        "conversations/history",
-        "conversations/sessions",
-        "conversations/summaries",
-        "conversations/pinned",
+        "config/user",
+        "data",
+        "data/modules",
+        "database",
         "database/backups",
-        "database/indexes",
-        "database/migrations",
-        "database/exports",
-        "debug/crash-dumps",
+        "debug",
         "debug/diagnostics",
-        "debug/errors",
-        "debug/performance",
         "debug/reports",
-        "debug/traces",
-        "memory/archived",
+        "downloads",
+        "glossary",
+        "installer/installers",
+        "installer/logs",
+        "installer/manifests",
+        "installer/packs",
+        "library",
+        "library/imported/fonts",
+        "library/imported/images",
+        "library/imported/sounds",
+        "library/items",
+        "logs",
+        "logs/agent-undo",
+        "memory",
         "memory/consolidations",
         "memory/daily",
-        "memory/embeddings",
-        "memory/episodic",
         "memory/imports",
-        "memory/indexes",
         "memory/permanent",
         "memory/runbooks",
         "memory/semantic",
-        "memory/temporary",
-        "memory/working",
         "memory/summaries",
-        "releases/current",
-        "releases/installers",
-        "releases/manifests",
-        "releases/previous",
-        "releases/notes",
-        "resources/animations",
-        "resources/assets",
-        "resources/fonts",
-        "resources/icons",
-        "resources/logo",
-        "resources/sounds",
-        "resources/samples",
-        "resources/themes",
-        "resources/wake",
-        "temporary/cache",
+        "preferences",
+        "profiles",
+        "projects",
+        "Restored",
+        "runtime",
+        "runtime/engines",
+        "sandbox",
+        "security",
+        "security/credentials",
+        "state",
+        "system",
+        "temporary",
         "temporary/downloads",
-        "temporary/generated",
         "temporary/processing",
-        "temporary/sessions",
-        "temporary/uploads"
+        "training",
+        "updates",
+        "updates/pending",
+        "voices",
+        "workspace"
       ]
     }
   },
+  "kinds": {
+    "source": {
+      "label": "FRIDAY's own",
+      "group": "hers",
+      "hers": true,
+      "backup": false,
+      "putBack": false,
+      "move": false,
+      "pack": true,
+      "phases": {
+        "install": "keep",
+        "update": "replace",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "keep"
+      }
+    },
+    "shipped": {
+      "label": "Comes with FRIDAY",
+      "group": "hers",
+      "hers": true,
+      "backup": false,
+      "putBack": false,
+      "move": false,
+      "pack": true,
+      "phases": {
+        "install": "keep",
+        "update": "replace",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "keep"
+      }
+    },
+    "program": {
+      "label": "The installed program",
+      "group": "hers",
+      "hers": false,
+      "backup": false,
+      "putBack": false,
+      "move": false,
+      "pack": false,
+      "phases": {
+        "install": "unpack",
+        "update": "replace",
+        "uninstall-keep": "remove",
+        "uninstall-erase": "remove",
+        "reinstall": "replace"
+      }
+    },
+    "settings": {
+      "label": "Your settings",
+      "group": "data",
+      "hers": false,
+      "backup": "files",
+      "putBack": true,
+      "move": true,
+      "pack": false,
+      "phases": {
+        "install": "make",
+        "update": "keep",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "keep"
+      }
+    },
+    "data": {
+      "label": "Your data",
+      "group": "data",
+      "hers": false,
+      "backup": "files",
+      "putBack": true,
+      "move": true,
+      "pack": false,
+      "phases": {
+        "install": "make",
+        "update": "keep",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "keep"
+      }
+    },
+    "custom": {
+      "label": "Yours",
+      "group": "custom",
+      "hers": false,
+      "backup": "files",
+      "putBack": true,
+      "move": true,
+      "pack": false,
+      "phases": {
+        "install": "make",
+        "update": "keep",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "keep"
+      }
+    },
+    "download": {
+      "label": "Downloaded",
+      "group": "installed",
+      "hers": false,
+      "backup": "stat",
+      "putBack": false,
+      "move": true,
+      "pack": false,
+      "phases": {
+        "install": "make",
+        "update": "keep",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "keep"
+      }
+    },
+    "install": {
+      "label": "Installed on this PC",
+      "group": "installed",
+      "hers": false,
+      "backup": "stat",
+      "putBack": false,
+      "move": true,
+      "pack": false,
+      "phases": {
+        "install": "make",
+        "update": "keep",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "check"
+      }
+    },
+    "generated": {
+      "label": "Can be made again",
+      "group": "other",
+      "hers": false,
+      "backup": false,
+      "putBack": false,
+      "move": false,
+      "pack": false,
+      "phases": {
+        "install": "make",
+        "update": "rebuild",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "rebuild"
+      }
+    },
+    "backup": {
+      "label": "Safety copies",
+      "group": "other",
+      "hers": false,
+      "backup": false,
+      "putBack": false,
+      "move": false,
+      "pack": false,
+      "phases": {
+        "install": "make",
+        "update": "keep",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "remove",
+        "reinstall": "keep"
+      }
+    },
+    "unknown": {
+      "label": "Not known to FRIDAY",
+      "group": "custom",
+      "hers": false,
+      "backup": false,
+      "putBack": false,
+      "move": false,
+      "pack": false,
+      "phases": {
+        "install": "keep",
+        "update": "keep",
+        "uninstall-keep": "keep",
+        "uninstall-erase": "ask",
+        "reinstall": "keep"
+      }
+    }
+  },
+  "paths": [
+    {
+      "path": ".cache/",
+      "kind": "generated",
+      "about": "cache of the build",
+      "extra": "tool caches",
+      "clear": true
+    },
+    {
+      "path": ".editorconfig",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": ".env*",
+      "kind": "settings",
+      "about": "keys for the command window"
+    },
+    {
+      "path": ".friday-boot-probe",
+      "kind": "generated",
+      "about": "that the folder can be written"
+    },
+    {
+      "path": ".friday-dev/",
+      "kind": "generated",
+      "about": "FRIDAY folder of a developer without one"
+    },
+    {
+      "path": ".friday-trash/",
+      "kind": "data",
+      "about": "files FRIDAY put aside, for Undo",
+      "make": true,
+      "by": "electron/agent-files.cjs",
+      "store": false,
+      "extra": "files FRIDAY put aside"
+    },
+    {
+      "path": ".git/",
+      "kind": "backup",
+      "about": "history of the repository"
+    },
+    {
+      "path": ".gitattributes",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": ".github/",
+      "kind": "source",
+      "about": "workflows, actions and templates of the repository"
+    },
+    {
+      "path": ".gitignore",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": ".gitleaksignore",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": ".npmrc",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": ".output/",
+      "kind": "generated",
+      "about": "build output"
+    },
+    {
+      "path": ".prettierignore",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": ".prettierrc",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": ".ruff_cache/",
+      "kind": "generated",
+      "about": "check cache"
+    },
+    {
+      "path": ".tanstack/",
+      "kind": "generated",
+      "about": "build cache"
+    },
+    {
+      "path": ".venv/",
+      "kind": "generated",
+      "about": "Python environment of a checkout"
+    },
+    {
+      "path": "AGENTS.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "agents/",
+      "kind": "custom",
+      "about": "agents",
+      "area": "shared",
+      "floor": false
+    },
+    {
+      "path": "agents/core/",
+      "kind": "shipped",
+      "about": "built-in agents",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "agents/custom/",
+      "kind": "custom",
+      "about": "agents you made or imported",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "agents/index.ts",
+      "kind": "source",
+      "about": "list of the folder for the tests"
+    },
+    {
+      "path": "agents/installed/",
+      "kind": "custom",
+      "about": "agents you added",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "agents/manifests/",
+      "kind": "custom",
+      "about": "agents of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "agents/system/",
+      "kind": "shipped",
+      "about": "built-in agents",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "ai/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "area": "shared",
+      "retired": true
+    },
+    {
+      "path": "App/",
+      "kind": "program",
+      "about": "the installed FRIDAY; Setup replaces it whole",
+      "extra": "an installed copy of the app next to the data"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "assets/",
+      "kind": "custom",
+      "about": "pictures and recordings FRIDAY made for you",
+      "area": "data",
+      "make": true,
+      "by": "electron/image-generation.cjs",
+      "store": false
+    },
+    {
+      "path": "AUDIT.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "backend/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "area": "program",
+      "retired": true
+    },
+    {
+      "path": "backup/",
+      "kind": "backup",
+      "about": "copies made before an update or a change",
+      "area": "data",
+      "make": true,
+      "by": "electron/update-safety.cjs"
+    },
+    {
+      "path": "backup/memory/",
+      "kind": "backup",
+      "about": "copies of the memory",
+      "make": true,
+      "by": "kernel/memory_store.py"
+    },
+    {
+      "path": "backup/releases/",
+      "kind": "backup",
+      "about": "settings and memory before each update",
+      "make": true,
+      "by": "electron/update-safety.cjs"
+    },
+    {
+      "path": "backups/",
+      "kind": "backup",
+      "about": "copies made before an import or a repair",
+      "area": "data",
+      "make": true,
+      "by": "electron/import-transaction.cjs"
+    },
+    {
+      "path": "boot.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "brain-data/",
+      "kind": "data",
+      "about": "who FRIDAY is for you",
+      "area": "data",
+      "make": true,
+      "by": "electron/main.cjs"
+    },
+    {
+      "path": "brain-data/knowledge/",
+      "kind": "custom",
+      "about": "documents you gave her",
+      "make": true,
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "brain-data/personality/",
+      "kind": "data",
+      "about": "her character, as you wrote it",
+      "make": true,
+      "by": "kernel/router.py"
+    },
+    {
+      "path": "browser/",
+      "kind": "data",
+      "about": "profile of FRIDAY's browser",
+      "area": "data",
+      "make": true,
+      "by": "electron/browser-live.cjs",
+      "store": false
+    },
+    {
+      "path": "builder/",
+      "kind": "source",
+      "about": "build commands",
+      "area": "program"
+    },
+    {
+      "path": "cache/",
+      "kind": "generated",
+      "about": "cache",
+      "area": "data",
+      "make": true,
+      "by": "electron/friday-paths.cjs",
+      "clear": true
+    },
+    {
+      "path": "cache/downloads/",
+      "kind": "generated",
+      "about": "downloads that are not finished",
+      "by": "electron/storage-manager.cjs"
+    },
+    {
+      "path": "cache/stt/",
+      "kind": "download",
+      "about": "models that hear",
+      "make": true,
+      "by": "electron/hardware.cjs"
+    },
+    {
+      "path": "cache/wheels/",
+      "kind": "download",
+      "about": "Python packages, kept to repair without the net",
+      "by": "scripts/setup-training.cjs"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "Character/",
+      "kind": "generated",
+      "about": "the figure of FRIDAY",
+      "by": "electron/character/runtime.cjs",
+      "extra": "the figure of FRIDAY, unpacked"
+    },
+    {
+      "path": "CLAUDE.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "components.json",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "config/",
+      "kind": "settings",
+      "about": "your settings; the files FRIDAY brings lie beside them",
+      "area": "shared",
+      "floor": false,
+      "make": true,
+      "by": "electron/friday-paths.cjs"
+    },
+    {
+      "path": "config/.seed-state.json",
+      "kind": "generated",
+      "about": "which starter items were placed"
+    },
+    {
+      "path": "config/advisory-allow.json",
+      "kind": "shipped",
+      "about": "known advisories and why they do not apply"
+    },
+    {
+      "path": "config/agent-toolkit.json",
+      "kind": "shipped",
+      "about": "programs setup installs for the work of an agent"
+    },
+    {
+      "path": "config/agents-lock.json",
+      "kind": "shipped",
+      "about": "lock of the rulebook"
+    },
+    {
+      "path": "config/app-profiles.json",
+      "kind": "shipped",
+      "about": "how to drive well-known Windows programs"
+    },
+    {
+      "path": "config/brain-wiring-ledger.json",
+      "kind": "shipped",
+      "about": "parts of the brain that nothing uses yet"
+    },
+    {
+      "path": "config/build-root.json",
+      "kind": "settings",
+      "about": "where this PC builds"
+    },
+    {
+      "path": "config/builtins-last.json",
+      "kind": "generated",
+      "about": "which built-in items the last start saw"
+    },
+    {
+      "path": "config/capabilities.json",
+      "kind": "settings",
+      "about": "what you switched on and off"
+    },
+    {
+      "path": "config/capability-packs.json",
+      "kind": "settings",
+      "about": "packs you installed"
+    },
+    {
+      "path": "config/capability-ttl.json",
+      "kind": "shipped",
+      "about": "how long an idle item keeps running"
+    },
+    {
+      "path": "config/chat-tiers.json",
+      "kind": "shipped",
+      "about": "which model answers which question"
+    },
+    {
+      "path": "config/cmd-chain-lock.json",
+      "kind": "shipped",
+      "about": "lock of setup, Doctor and build"
+    },
+    {
+      "path": "config/cognitive-baseline.json",
+      "kind": "shipped",
+      "about": "expected results of the brain test"
+    },
+    {
+      "path": "config/companion-features.json",
+      "kind": "settings",
+      "about": "what the phone may do"
+    },
+    {
+      "path": "config/companion.json",
+      "kind": "settings",
+      "about": "your phone"
+    },
+    {
+      "path": "config/connector-imports/",
+      "kind": "custom",
+      "about": "connection files you imported",
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "config/connectors.json",
+      "kind": "settings",
+      "about": "your connections"
+    },
+    {
+      "path": "config/dev-changesets.json",
+      "kind": "settings",
+      "about": "changes FRIDAY proposed"
+    },
+    {
+      "path": "config/download-hosts.json",
+      "kind": "shipped",
+      "about": "hosts FRIDAY may download from"
+    },
+    {
+      "path": "config/feeds.json",
+      "kind": "settings",
+      "about": "your news feeds"
+    },
+    {
+      "path": "config/first-run.json",
+      "kind": "settings",
+      "about": "that the first start is done"
+    },
+    {
+      "path": "config/format-atlas.json",
+      "kind": "shipped",
+      "about": "file formats and what opens them"
+    },
+    {
+      "path": "config/friday-camera.json",
+      "kind": "settings",
+      "about": "your camera choice"
+    },
+    {
+      "path": "config/friday-core.json",
+      "kind": "shipped",
+      "about": "FRIDAY's own language model"
+    },
+    {
+      "path": "config/friday-preferences.json",
+      "kind": "settings",
+      "about": "how FRIDAY speaks and looks"
+    },
+    {
+      "path": "config/friday-runtime-llm.json",
+      "kind": "shipped",
+      "about": "engines that run a language model here"
+    },
+    {
+      "path": "config/friday-runtime.json",
+      "kind": "shipped",
+      "about": "engines that run speech here"
+    },
+    {
+      "path": "config/friday-screen-vision.json",
+      "kind": "settings",
+      "about": "whether FRIDAY may see the screen"
+    },
+    {
+      "path": "config/friday-settings.json",
+      "kind": "settings",
+      "about": "your settings"
+    },
+    {
+      "path": "config/friday-storage.json",
+      "kind": "settings",
+      "about": "where the browser part keeps things"
+    },
+    {
+      "path": "config/friday-version.json",
+      "kind": "shipped",
+      "about": "the version and What's New"
+    },
+    {
+      "path": "config/friday.json",
+      "kind": "settings",
+      "about": "your choices from an older FRIDAY"
+    },
+    {
+      "path": "config/github.json",
+      "kind": "settings",
+      "about": "your GitHub connection"
+    },
+    {
+      "path": "config/gpu-driver-floors.json",
+      "kind": "shipped",
+      "about": "graphics drivers that are new enough"
+    },
+    {
+      "path": "config/hinglish-lexicon.json",
+      "kind": "shipped",
+      "about": "Hinglish words"
+    },
+    {
+      "path": "config/http-collections.json",
+      "kind": "settings",
+      "about": "your saved requests"
+    },
+    {
+      "path": "config/install-extensions.json",
+      "kind": "shipped",
+      "about": "what the Install Manager offers"
+    },
+    {
+      "path": "config/install-extensions.user.json",
+      "kind": "settings",
+      "about": "programs you added to the Install Manager"
+    },
+    {
+      "path": "config/kernel.yaml",
+      "kind": "shipped",
+      "about": "defaults of the service"
+    },
+    {
+      "path": "config/local-runners.json",
+      "kind": "shipped",
+      "about": "programs that run models on this PC"
+    },
+    {
+      "path": "config/mcp-servers.json",
+      "kind": "settings",
+      "about": "other tools you connected"
+    },
+    {
+      "path": "config/mcp-surface.json",
+      "kind": "shipped",
+      "about": "tools other programs may ask FRIDAY for"
+    },
+    {
+      "path": "config/memory-consolidation.json",
+      "kind": "shipped",
+      "about": "when memory is tidied"
+    },
+    {
+      "path": "config/memory-cues.json",
+      "kind": "shipped",
+      "about": "words that point to a memory"
+    },
+    {
+      "path": "config/models.json",
+      "kind": "settings",
+      "about": "your model choices"
+    },
+    {
+      "path": "config/models.yaml",
+      "kind": "shipped",
+      "about": "defaults of the model choice"
+    },
+    {
+      "path": "config/net-line-tiers.json",
+      "kind": "shipped",
+      "about": "how fast a line is"
+    },
+    {
+      "path": "config/paths.json",
+      "kind": "settings",
+      "about": "folders you chose"
+    },
+    {
+      "path": "config/permissions.json",
+      "kind": "settings",
+      "about": "what you allowed"
+    },
+    {
+      "path": "config/production-capability-map.json",
+      "kind": "shipped",
+      "about": "what the installed app must be able to do"
+    },
+    {
+      "path": "config/project-structure.json",
+      "kind": "shipped",
+      "about": "this table as data (generated)"
+    },
+    {
+      "path": "config/provider-access.json",
+      "kind": "settings",
+      "about": "paid access, on or off"
+    },
+    {
+      "path": "config/provider-endpoints.json",
+      "kind": "settings",
+      "about": "addresses of your providers"
+    },
+    {
+      "path": "config/provider-keys.json",
+      "kind": "settings",
+      "about": "your API keys, encrypted"
+    },
+    {
+      "path": "config/providers.json",
+      "kind": "settings",
+      "about": "your providers"
+    },
+    {
+      "path": "config/quarantine-rules.json",
+      "kind": "shipped",
+      "about": "orders in a foreign text that are taken out"
+    },
+    {
+      "path": "config/radio-favourites.json",
+      "kind": "settings",
+      "about": "your radio stations"
+    },
+    {
+      "path": "config/reading-list.json",
+      "kind": "settings",
+      "about": "your reading list"
+    },
+    {
+      "path": "config/runner-matrix.json",
+      "kind": "shipped",
+      "about": "which model runs in which program"
+    },
+    {
+      "path": "config/security/",
+      "kind": "settings",
+      "about": "what you allowed and trust",
+      "make": true,
+      "by": "electron/safe-write.cjs"
+    },
+    {
+      "path": "config/sensitive-markers.json",
+      "kind": "shipped",
+      "about": "words that keep a text on this PC"
+    },
+    {
+      "path": "config/services.json",
+      "kind": "settings",
+      "about": "services you run"
+    },
+    {
+      "path": "config/setup-requirements.json",
+      "kind": "shipped",
+      "about": "what setup installs"
+    },
+    {
+      "path": "config/setup-thresholds.json",
+      "kind": "shipped",
+      "about": "limits of the PC check"
+    },
+    {
+      "path": "config/test-literals-allow.json",
+      "kind": "shipped",
+      "about": "values a test may write out"
+    },
+    {
+      "path": "config/tool-sources/",
+      "kind": "shipped",
+      "about": "where the tools are published"
+    },
+    {
+      "path": "config/toolchain-manifest.json",
+      "kind": "shipped",
+      "about": "programs packed into the EXE"
+    },
+    {
+      "path": "config/toolchain-versions.json",
+      "kind": "shipped",
+      "about": "which versions of Node, Python and Git fit"
+    },
+    {
+      "path": "config/training-envs.json",
+      "kind": "shipped",
+      "about": "the training kits"
+    },
+    {
+      "path": "config/training-envs/",
+      "kind": "shipped",
+      "about": "packages of each training kit"
+    },
+    {
+      "path": "config/update-flow-lock.json",
+      "kind": "shipped",
+      "about": "lock of the update"
+    },
+    {
+      "path": "config/user/",
+      "kind": "settings",
+      "about": "your own rules for the build desk",
+      "make": true,
+      "by": "electron/dev-workflow.cjs"
+    },
+    {
+      "path": "config/version-caps.json",
+      "kind": "shipped",
+      "about": "versions held back, and until when"
+    },
+    {
+      "path": "config/voice-audio-tuning.json",
+      "kind": "shipped",
+      "about": "tuning of the microphone"
+    },
+    {
+      "path": "config/voice-ear-usage.json",
+      "kind": "settings",
+      "about": "how much cloud listening was used"
+    },
+    {
+      "path": "config/voice-hardware-validation.json",
+      "kind": "shipped",
+      "about": "voice measurements"
+    },
+    {
+      "path": "config/voice/",
+      "kind": "shipped",
+      "about": "pronunciation and voice test tables"
+    },
+    {
+      "path": "config/wheelhouse.lock.json",
+      "kind": "shipped",
+      "about": "Python packages packed into the EXE"
+    },
+    {
+      "path": "config/window-layouts.json",
+      "kind": "settings",
+      "about": "your window layouts"
+    },
+    {
+      "path": "config/work-setups.json",
+      "kind": "settings",
+      "about": "your work setups"
+    },
+    {
+      "path": "config/workflow-lock.json",
+      "kind": "shipped",
+      "about": "lock of the GitHub workflows"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "conversations/",
+      "kind": "data",
+      "about": "old place of chats; they are in state and database",
+      "area": "data",
+      "retired": true
+    },
+    {
+      "path": "core/",
+      "kind": "source",
+      "about": "contracts and tests of the whole project",
+      "area": "program"
+    },
+    {
+      "path": "core/config/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "core/event_bus/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "core/orchestrator/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "core/security/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "core/services/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "data/",
+      "kind": "data",
+      "about": "what modules and tools keep",
+      "area": "data",
+      "make": true,
+      "by": "electron/module-data.cjs",
+      "putBack": "missing"
+    },
+    {
+      "path": "data/modules/",
+      "kind": "data",
+      "about": "what each module keeps",
+      "make": true,
+      "by": "electron/module-data.cjs",
+      "putBack": "missing"
+    },
+    {
+      "path": "database/",
+      "kind": "data",
+      "about": "friday.sqlite3: chats, tasks and settings of the service",
+      "area": "data",
+      "make": true,
+      "by": "electron/friday-paths.cjs"
+    },
+    {
+      "path": "database/backups/",
+      "kind": "data",
+      "about": "database files you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "debug/",
+      "kind": "generated",
+      "about": "diagnosis",
+      "make": true,
+      "by": "scripts/env-registry.cjs",
+      "extra": "debug captures"
+    },
+    {
+      "path": "debug/diagnostics/",
+      "kind": "generated",
+      "about": "results of Doctor",
+      "make": true,
+      "by": "scripts/env-registry.cjs"
+    },
+    {
+      "path": "debug/reports/",
+      "kind": "data",
+      "about": "reports and kept voice clips",
+      "make": true,
+      "by": "electron/voice-privacy.cjs",
+      "store": false
+    },
+    {
+      "path": "dist-desktop/",
+      "kind": "generated",
+      "about": "the window, built"
+    },
+    {
+      "path": "dist/",
+      "kind": "generated",
+      "about": "build output"
+    },
+    {
+      "path": "docs/",
+      "kind": "source",
+      "about": "documents",
+      "area": "program"
+    },
+    {
+      "path": "downloads/",
+      "kind": "download",
+      "about": "files you downloaded",
+      "area": "data",
+      "make": true,
+      "by": "electron/friday-paths.cjs"
+    },
+    {
+      "path": "electron-builder.yml",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "electron/",
+      "kind": "source",
+      "about": "the Windows program: windows, files, updates, keys",
+      "area": "program"
+    },
+    {
+      "path": "engines/",
+      "kind": "install",
+      "about": "old place of engines; they are in runtime/engines",
+      "retired": true,
+      "extra": "downloaded engines"
+    },
+    {
+      "path": "eslint.config.js",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "experimental/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "area": "shared",
+      "retired": true
+    },
+    {
+      "path": "FRIDAY-FOLDERS.txt",
+      "kind": "generated",
+      "about": "this map in plain words"
+    },
+    {
+      "path": "friday.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "FRIDAY_STATE.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "frontend/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "area": "program",
+      "retired": true
+    },
+    {
+      "path": "glossary/",
+      "kind": "data",
+      "about": "words you corrected",
+      "area": "data",
+      "make": true,
+      "by": "kernel/glossary_learn.py",
+      "putBack": "missing"
+    },
+    {
+      "path": "INSTALL.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "installer/",
+      "kind": "source",
+      "about": "sources of Setup",
+      "area": "shared"
+    },
+    {
+      "path": "installer/build/",
+      "kind": "source",
+      "about": "Setup itself and its helpers",
+      "pack": true
+    },
+    {
+      "path": "installer/installers/",
+      "kind": "install",
+      "about": "the Setup and portable EXE you built",
+      "make": true,
+      "by": "scripts/place-build.cjs",
+      "extra": "downloaded installers",
+      "move": false
+    },
+    {
+      "path": "installer/logs/",
+      "kind": "generated",
+      "about": "logs of Setup",
+      "make": true,
+      "by": "electron/storage-manager.cjs",
+      "extra": "installer logs"
+    },
+    {
+      "path": "installer/manifests/",
+      "kind": "install",
+      "about": "which build is the newest",
+      "make": true,
+      "by": "scripts/place-build.cjs",
+      "extra": "installer manifests",
+      "move": false
+    },
+    {
+      "path": "installer/packs/",
+      "kind": "install",
+      "about": "weights packed for another PC",
+      "make": true,
+      "by": "scripts/place-build.cjs",
+      "extra": "weights packed for another PC",
+      "move": false
+    },
+    {
+      "path": "integrity.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds",
+      "extra": "install integrity record"
+    },
+    {
+      "path": "inventory.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds",
+      "extra": "install inventory"
+    },
+    {
+      "path": "kernel/",
+      "kind": "source",
+      "about": "the service in Python: tools, memory, database, voice",
+      "area": "program"
+    },
+    {
+      "path": "knowledge/",
+      "kind": "data",
+      "about": "old place of documents; they are in brain-data/knowledge",
+      "area": "data",
+      "retired": true
+    },
+    {
+      "path": "library/",
+      "kind": "custom",
+      "about": "files you uploaded and files FRIDAY made for you",
+      "area": "data",
+      "make": true,
+      "by": "electron/library.cjs",
+      "store": false
+    },
+    {
+      "path": "library/imported/",
+      "kind": "custom",
+      "about": "what you imported",
+      "by": "electron/import-classify.cjs",
+      "store": false
+    },
+    {
+      "path": "library/imported/fonts/",
+      "kind": "custom",
+      "about": "fonts you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs",
+      "store": false
+    },
+    {
+      "path": "library/imported/images/",
+      "kind": "custom",
+      "about": "images you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs",
+      "store": false
+    },
+    {
+      "path": "library/imported/sounds/",
+      "kind": "custom",
+      "about": "sounds you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs",
+      "store": false
+    },
+    {
+      "path": "library/items/",
+      "kind": "custom",
+      "about": "the files themselves",
+      "make": true,
+      "by": "electron/library.cjs",
+      "store": false
+    },
+    {
+      "path": "LICENSE",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "logs/",
+      "kind": "generated",
+      "about": "logs",
+      "area": "data",
+      "make": true,
+      "by": "electron/friday-paths.cjs"
+    },
+    {
+      "path": "logs/agent-undo/",
+      "kind": "data",
+      "about": "files an agent changed, for Undo",
+      "make": true,
+      "by": "electron/agent-files.cjs",
+      "store": false
+    },
+    {
+      "path": "manifest.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "memory/",
+      "kind": "data",
+      "about": "what FRIDAY remembers",
+      "area": "data",
+      "make": true,
+      "by": "kernel/main.py"
+    },
+    {
+      "path": "memory/consolidations/",
+      "kind": "data",
+      "about": "memory, tidied",
+      "make": true,
+      "by": "electron/memory-consolidation-files.cjs"
+    },
+    {
+      "path": "memory/daily/",
+      "kind": "data",
+      "about": "memory day by day",
+      "make": true,
+      "by": "kernel/memory_mirror.py"
+    },
+    {
+      "path": "memory/imports/",
+      "kind": "data",
+      "about": "chats you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "memory/permanent/",
+      "kind": "data",
+      "about": "memory files you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "memory/runbooks/",
+      "kind": "data",
+      "about": "how a task was done",
+      "make": true,
+      "by": "src/lib/friday/self/runbooks.ts"
+    },
+    {
+      "path": "memory/semantic/",
+      "kind": "data",
+      "about": "tables you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "memory/summaries/",
+      "kind": "data",
+      "about": "short summaries",
+      "make": true,
+      "by": "electron/memory-consolidation-files.cjs"
+    },
+    {
+      "path": "memory/vectors/",
+      "kind": "data",
+      "about": "search index of the memory",
+      "by": "kernel/main.py"
+    },
+    {
+      "path": "models/",
+      "kind": "download",
+      "about": "models: language, speech, hearing, wake word",
+      "area": "shared",
+      "make": true,
+      "by": "electron/friday-paths.cjs"
+    },
+    {
+      "path": "models/adapters/",
+      "kind": "data",
+      "about": "trained on your data",
+      "by": "electron/finetune.cjs",
+      "store": false
+    },
+    {
+      "path": "models/candidates/",
+      "kind": "data",
+      "about": "trained on your data",
+      "by": "electron/finetune.cjs",
+      "store": false
+    },
+    {
+      "path": "models/embedders/",
+      "kind": "data",
+      "about": "trained on your data",
+      "by": "electron/finetune.cjs",
+      "store": false
+    },
+    {
+      "path": "models/friday-core/",
+      "kind": "download",
+      "about": "FRIDAY's own language model",
+      "by": "electron/friday-core.cjs"
+    },
+    {
+      "path": "models/huggingface/",
+      "kind": "download",
+      "about": "models from Hugging Face",
+      "by": "electron/hf-runner.cjs"
+    },
+    {
+      "path": "models/local/",
+      "kind": "download",
+      "about": "models you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "models/manifests/",
+      "kind": "download",
+      "about": "facts of the models you imported",
+      "make": true,
+      "by": "electron/import-classify.cjs"
+    },
+    {
+      "path": "models/ollama/",
+      "kind": "download",
+      "about": "models of Ollama that FRIDAY downloads",
+      "env": "OLLAMA_MODELS"
+    },
+    {
+      "path": "modules/",
+      "kind": "custom",
+      "about": "modules",
+      "area": "shared",
+      "floor": false
+    },
+    {
+      "path": "modules/ai/",
+      "kind": "custom",
+      "about": "modules FRIDAY set up for you at the first start",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "modules/automation/",
+      "kind": "shipped",
+      "about": "built-in modules",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "modules/communication/",
+      "kind": "shipped",
+      "about": "built-in modules",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "modules/custom/",
+      "kind": "custom",
+      "about": "modules you made or imported",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "modules/developer/",
+      "kind": "shipped",
+      "about": "built-in modules",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "modules/index.ts",
+      "kind": "source",
+      "about": "list of the folder for the tests"
+    },
+    {
+      "path": "modules/manifests/",
+      "kind": "custom",
+      "about": "modules of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "modules/repo-import/",
+      "kind": "shipped",
+      "about": "built-in module"
+    },
+    {
+      "path": "modules/system/",
+      "kind": "shipped",
+      "about": "built-in modules",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "modules/system/usage-analytics/",
+      "kind": "custom",
+      "about": "starter item FRIDAY placed for you"
+    },
+    {
+      "path": "modules/ui/",
+      "kind": "custom",
+      "about": "modules of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "node_modules/",
+      "kind": "generated",
+      "about": "packages of Node.js"
+    },
+    {
+      "path": "package-lock.json",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "package.json",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "permissions.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "plugins/",
+      "kind": "custom",
+      "about": "plugins",
+      "area": "shared",
+      "floor": false
+    },
+    {
+      "path": "plugins/core/",
+      "kind": "shipped",
+      "about": "built-in plugins",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "plugins/data/",
+      "kind": "data",
+      "about": "what each plugin keeps",
+      "make": true,
+      "by": "electron/plugins.cjs",
+      "extra": "what the plugins keep"
+    },
+    {
+      "path": "plugins/disabled/",
+      "kind": "custom",
+      "about": "plugins you put aside",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "plugins/index.ts",
+      "kind": "source",
+      "about": "list of the folder for the tests"
+    },
+    {
+      "path": "plugins/installed/",
+      "kind": "custom",
+      "about": "plugins you added",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "plugins/manifests/",
+      "kind": "custom",
+      "about": "plugins of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "plugins/marketplace/",
+      "kind": "custom",
+      "about": "plugins of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "plugins/sandbox/",
+      "kind": "custom",
+      "about": "plugins of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "plugins/updates/",
+      "kind": "custom",
+      "about": "plugins of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "preferences/",
+      "kind": "settings",
+      "about": "your voice samples and voice privacy",
+      "area": "data",
+      "make": true,
+      "by": "electron/voice-enroll.cjs",
+      "putBack": "missing"
+    },
+    {
+      "path": "profiles/",
+      "kind": "data",
+      "about": "data of FRIDAY Test",
+      "make": true,
+      "by": "electron/friday-paths.cjs",
+      "store": false,
+      "extra": "browser and tool profiles"
+    },
+    {
+      "path": "projects/",
+      "kind": "custom",
+      "about": "your projects",
+      "area": "data",
+      "make": true,
+      "by": "electron/project-workspaces.cjs",
+      "store": false
+    },
+    {
+      "path": "providers/",
+      "kind": "data",
+      "about": "empty folder of an older FRIDAY",
+      "area": "shared",
+      "retired": true
+    },
+    {
+      "path": "public/",
+      "kind": "source",
+      "about": "static files of the window",
+      "area": "program"
+    },
+    {
+      "path": "pyrightconfig.json",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "README.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "registry.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "release-notes.md",
+      "kind": "generated",
+      "about": "notes of the release being made"
+    },
+    {
+      "path": "RELEASE.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "release/",
+      "kind": "generated",
+      "about": "the EXE, built"
+    },
+    {
+      "path": "releases/",
+      "kind": "generated",
+      "about": "build output of older commands",
+      "area": "program",
+      "floor": false
+    },
+    {
+      "path": "releases/notes/",
+      "kind": "source",
+      "about": "published release notes"
+    },
+    {
+      "path": "reports/",
+      "kind": "generated",
+      "about": "results of voice measurements",
+      "by": "scripts/voice-bench.cjs",
+      "extra": "measurements"
+    },
+    {
+      "path": "requirements.txt",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "resources/",
+      "kind": "custom",
+      "about": "pictures, fonts and sounds an older FRIDAY imported here",
+      "area": "shared",
+      "floor": false,
+      "store": false
+    },
+    {
+      "path": "resources/assets/",
+      "kind": "custom",
+      "about": "pictures you imported (old place)",
+      "sub": true,
+      "store": false
+    },
+    {
+      "path": "resources/build-channel.json",
+      "kind": "generated",
+      "about": "facts of this build",
+      "pack": true,
+      "store": false
+    },
+    {
+      "path": "resources/build-info.json",
+      "kind": "generated",
+      "about": "facts of this build",
+      "pack": true,
+      "store": false
+    },
+    {
+      "path": "resources/builtins.json",
+      "kind": "generated",
+      "about": "facts of this build",
+      "pack": true,
+      "store": false
+    },
+    {
+      "path": "resources/fonts/",
+      "kind": "custom",
+      "about": "fonts you imported (old place)",
+      "sub": true,
+      "store": false
+    },
+    {
+      "path": "resources/icons/",
+      "kind": "custom",
+      "about": "icons you imported; FRIDAY's own lie beside them",
+      "floor": false,
+      "store": false
+    },
+    {
+      "path": "resources/icons/friday.ico",
+      "kind": "shipped",
+      "about": "icon of FRIDAY, in all sizes"
+    },
+    {
+      "path": "resources/samples/",
+      "kind": "shipped",
+      "about": "files for the Try buttons"
+    },
+    {
+      "path": "resources/sounds/",
+      "kind": "custom",
+      "about": "sounds you imported (old place)",
+      "sub": true,
+      "store": false
+    },
+    {
+      "path": "resources/speech/",
+      "kind": "shipped",
+      "about": "speech parts packed into the EXE"
+    },
+    {
+      "path": "resources/toolchain/",
+      "kind": "shipped",
+      "about": "programs packed into the EXE"
+    },
+    {
+      "path": "resources/voices/",
+      "kind": "custom",
+      "about": "recorded voices (old place)",
+      "sub": true,
+      "store": false
+    },
+    {
+      "path": "resources/wake/",
+      "kind": "shipped",
+      "about": "the wake word of FRIDAY"
+    },
+    {
+      "path": "Restored/",
+      "kind": "data",
+      "about": "files you brought back",
+      "make": true,
+      "by": "tools/filesystem/recycle-bin/index.cjs",
+      "store": false,
+      "extra": "files the owner brought back"
+    },
+    {
+      "path": "root.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "ruff.toml",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "runtime/",
+      "kind": "install",
+      "about": "Python, engines and tools of FRIDAY",
+      "area": "data",
+      "make": true,
+      "by": "electron/friday-paths.cjs"
+    },
+    {
+      "path": "runtime/.venv.*",
+      "kind": "install",
+      "about": "an environment while it is changed for a new one"
+    },
+    {
+      "path": "runtime/.venv/",
+      "kind": "install",
+      "about": "the Python environment of the service",
+      "by": "scripts/setup-python.cjs"
+    },
+    {
+      "path": "runtime/browsers/",
+      "kind": "install",
+      "about": "the browser for web tasks",
+      "env": "PLAYWRIGHT_BROWSERS_PATH"
+    },
+    {
+      "path": "runtime/engines/",
+      "kind": "install",
+      "about": "engines: llama.cpp, pictures, FFmpeg",
+      "make": true,
+      "by": "electron/engine-install.cjs"
+    },
+    {
+      "path": "runtime/FRIDAY_Node/",
+      "kind": "install",
+      "about": "Node.js of the Install Manager (old place of runtime/node)",
+      "retired": true
+    },
+    {
+      "path": "runtime/FRIDAY_Python/",
+      "kind": "install",
+      "about": "the Python all environments are built on",
+      "by": "electron/toolchain.cjs"
+    },
+    {
+      "path": "runtime/FRIDAY_Python_embed/",
+      "kind": "install",
+      "about": "Python of the Install Manager (old place of runtime/python)",
+      "retired": true
+    },
+    {
+      "path": "runtime/Hugging_Face_runner/",
+      "kind": "install",
+      "about": "runner for models of Hugging Face",
+      "by": "electron/hf-runner.cjs"
+    },
+    {
+      "path": "runtime/installers/",
+      "kind": "install",
+      "about": "installers and packages that were fetched",
+      "by": "electron/engine-install.cjs"
+    },
+    {
+      "path": "runtime/logs/",
+      "kind": "install",
+      "about": "logs of setup",
+      "by": "scripts/friday-root.cjs"
+    },
+    {
+      "path": "runtime/node/",
+      "kind": "install",
+      "about": "the Node.js packed into the EXE",
+      "by": "electron/runtime-layout.cjs"
+    },
+    {
+      "path": "runtime/python-uv/",
+      "kind": "install",
+      "about": "a Python uv fetched",
+      "by": "scripts/python-runtime.cjs"
+    },
+    {
+      "path": "runtime/python/",
+      "kind": "install",
+      "about": "the Python packed into the EXE",
+      "by": "electron/runtime-layout.cjs"
+    },
+    {
+      "path": "samples/",
+      "kind": "generated",
+      "about": "copies of the Try files",
+      "by": "electron/tool-samples.cjs",
+      "extra": "copies of the Try files"
+    },
+    {
+      "path": "sandbox/",
+      "kind": "custom",
+      "about": "experiments",
+      "area": "data",
+      "make": true,
+      "by": "electron/sandbox-lab.cjs",
+      "store": false
+    },
+    {
+      "path": "scripts/",
+      "kind": "source",
+      "about": "setup, build, update, Doctor and documents",
+      "area": "program"
+    },
+    {
+      "path": "SECURITY.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "security/",
+      "kind": "settings",
+      "about": "encrypted keys, trust and your voiceprint",
+      "area": "data",
+      "make": true,
+      "by": "electron/credentials.cjs"
+    },
+    {
+      "path": "security/credentials/",
+      "kind": "settings",
+      "about": "your keys, encrypted",
+      "make": true,
+      "by": "electron/credentials.cjs"
+    },
+    {
+      "path": "skills/",
+      "kind": "custom",
+      "about": "skills",
+      "area": "shared",
+      "floor": false
+    },
+    {
+      "path": "skills/core/",
+      "kind": "shipped",
+      "about": "built-in skills",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "skills/custom/",
+      "kind": "custom",
+      "about": "skills you made or imported",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "skills/experimental/",
+      "kind": "custom",
+      "about": "skills of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "skills/index.ts",
+      "kind": "source",
+      "about": "list of the folder for the tests"
+    },
+    {
+      "path": "skills/installed/",
+      "kind": "custom",
+      "about": "skills you added",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "skills/manifests/",
+      "kind": "custom",
+      "about": "skills of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "skills/system/",
+      "kind": "shipped",
+      "about": "built-in skills",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "src/",
+      "kind": "source",
+      "about": "the window: pages, components and the part of the brain in it",
+      "area": "program"
+    },
+    {
+      "path": "state/",
+      "kind": "data",
+      "about": "your chats, and where each page was left",
+      "area": "data",
+      "make": true,
+      "by": "electron/state-store.cjs",
+      "putBack": "missing"
+    },
+    {
+      "path": "storage.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "system/",
+      "kind": "generated",
+      "about": "records of updates",
+      "area": "shared",
+      "make": true,
+      "by": "electron/update-record.cjs"
+    },
+    {
+      "path": "system/update-archive.json",
+      "kind": "generated",
+      "about": "what the last update laid down",
+      "extra": "the archive baseline"
+    },
+    {
+      "path": "system/update-archive.json*",
+      "kind": "generated",
+      "about": "what the last update laid down"
+    },
+    {
+      "path": "system/update-record.json",
+      "kind": "generated",
+      "about": "record of the last update",
+      "extra": "the shared update record"
+    },
+    {
+      "path": "system/update.lock*",
+      "kind": "generated",
+      "about": "that an update runs"
+    },
+    {
+      "path": "tasks/",
+      "kind": "data",
+      "about": "old place of tasks; they are in database",
+      "area": "data",
+      "retired": true
+    },
+    {
+      "path": "temporary/",
+      "kind": "generated",
+      "about": "scratch",
+      "area": "data",
+      "make": true,
+      "by": "electron/friday-paths.cjs",
+      "clear": true
+    },
+    {
+      "path": "temporary/downloads/",
+      "kind": "generated",
+      "about": "scratch of downloads",
+      "make": true,
+      "by": "electron/toolchain.cjs"
+    },
+    {
+      "path": "temporary/processing/",
+      "kind": "generated",
+      "about": "scratch of imports",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "TestApp/",
+      "kind": "program",
+      "about": "the installed FRIDAY Test; it has an uninstaller of its own",
+      "extra": "an installed copy of FRIDAY Test next to the data",
+      "other": true
+    },
+    {
+      "path": "testing/",
+      "kind": "source",
+      "about": "material the tests and measurements read",
+      "area": "program"
+    },
+    {
+      "path": "testing/memory-bench/owner*",
+      "kind": "custom",
+      "about": "your own memory test",
+      "store": false
+    },
+    {
+      "path": "tools/",
+      "kind": "custom",
+      "about": "toolkits",
+      "area": "shared",
+      "floor": false
+    },
+    {
+      "path": "tools/applications/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/automation/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/browser/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/custom/",
+      "kind": "custom",
+      "about": "toolkits you made or imported",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/data/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/developer/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/developer/log-tailer/",
+      "kind": "custom",
+      "about": "starter item FRIDAY placed for you"
+    },
+    {
+      "path": "tools/devices/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/documents/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/filesystem/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/filesystem/fs-archive/",
+      "kind": "custom",
+      "about": "starter item FRIDAY placed for you"
+    },
+    {
+      "path": "tools/filesystem/fs-search/",
+      "kind": "custom",
+      "about": "starter item FRIDAY placed for you"
+    },
+    {
+      "path": "tools/index.ts",
+      "kind": "source",
+      "about": "list of the folder for the tests"
+    },
+    {
+      "path": "tools/knowledge/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/manifests/",
+      "kind": "custom",
+      "about": "toolkits of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "tools/math/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/media/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/network/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/network/http-client/",
+      "kind": "custom",
+      "about": "starter item FRIDAY placed for you"
+    },
+    {
+      "path": "tools/productivity/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/system/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/system/clipboard/",
+      "kind": "custom",
+      "about": "starter item FRIDAY placed for you"
+    },
+    {
+      "path": "tools/text/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "tools/time/",
+      "kind": "shipped",
+      "about": "built-in toolkits",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "training/",
+      "kind": "install",
+      "about": "training kits",
+      "make": true,
+      "by": "scripts/setup-training.cjs",
+      "extra": "local training data"
+    },
+    {
+      "path": "transfers.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "tsconfig.json",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "updater/",
+      "kind": "source",
+      "about": "update commands",
+      "area": "program"
+    },
+    {
+      "path": "updates/",
+      "kind": "download",
+      "about": "fetched versions and records of updates",
+      "area": "data",
+      "make": true,
+      "by": "electron/update-safety.cjs"
+    },
+    {
+      "path": "updates/pending/",
+      "kind": "download",
+      "about": "a version that waits for you",
+      "make": true,
+      "by": "electron/storage-manager.cjs"
+    },
+    {
+      "path": "version.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "VERSIONING.md",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "vite.config.ts",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "vite.electron.config.ts",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "vitest.config.ts",
+      "kind": "source",
+      "about": "document or setting of the project"
+    },
+    {
+      "path": "voice-eval/",
+      "kind": "data",
+      "about": "your labelled recordings for a voice test",
+      "by": "kernel/ears_eval.py",
+      "store": false,
+      "extra": "the owner's labelled recordings"
+    },
+    {
+      "path": "voices/",
+      "kind": "custom",
+      "about": "voices and voice files",
+      "area": "data",
+      "make": true,
+      "by": "electron/import-classify.cjs",
+      "store": false
+    },
+    {
+      "path": "workflows/",
+      "kind": "custom",
+      "about": "workflows",
+      "area": "shared",
+      "floor": false
+    },
+    {
+      "path": "workflows/active/",
+      "kind": "custom",
+      "about": "workflows of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "workflows/core/",
+      "kind": "shipped",
+      "about": "built-in workflows",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "workflows/history/",
+      "kind": "custom",
+      "about": "workflows of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "workflows/index.ts",
+      "kind": "source",
+      "about": "list of the folder for the tests"
+    },
+    {
+      "path": "workflows/manifests/",
+      "kind": "custom",
+      "about": "workflows of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "workflows/saved/",
+      "kind": "custom",
+      "about": "workflows you saved",
+      "make": true,
+      "by": "electron/capabilities.cjs"
+    },
+    {
+      "path": "workflows/schedules/",
+      "kind": "custom",
+      "about": "workflows of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "workflows/templates/",
+      "kind": "custom",
+      "about": "workflows of yours from an older FRIDAY",
+      "retired": true
+    },
+    {
+      "path": "workspace.json",
+      "kind": "generated",
+      "about": "record FRIDAY rebuilds"
+    },
+    {
+      "path": "workspace/",
+      "kind": "custom",
+      "about": "FRIDAY's work for you",
+      "area": "data",
+      "make": true,
+      "by": "kernel/main.py",
+      "store": false
+    }
+  ],
+  "runtimes": [
+    {
+      "id": "python",
+      "name": "Python",
+      "place": "runtime/FRIDAY_Python/",
+      "outside": [
+        "%LOCALAPPDATA%\\Programs\\Python"
+      ]
+    },
+    {
+      "id": "kernel-env",
+      "name": "Python packages of FRIDAY",
+      "place": "runtime/.venv/"
+    },
+    {
+      "id": "python-packed",
+      "name": "Python packed into the EXE",
+      "place": "runtime/python/",
+      "was": [
+        "runtime/FRIDAY_Python_embed/"
+      ]
+    },
+    {
+      "id": "node",
+      "name": "Node.js",
+      "place": "runtime/node/",
+      "was": [
+        "runtime/FRIDAY_Node/"
+      ],
+      "outside": [
+        "%ProgramFiles%\\nodejs"
+      ]
+    },
+    {
+      "id": "gpu",
+      "name": "Graphics card parts (CUDA, DirectML)",
+      "place": "runtime/.venv/"
+    },
+    {
+      "id": "engines",
+      "name": "Engines (llama.cpp, pictures)",
+      "place": "runtime/engines/",
+      "was": [
+        "engines/"
+      ]
+    },
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "place": "runtime/engines/ffmpeg/",
+      "outside": [
+        "%LOCALAPPDATA%\\Microsoft\\WinGet"
+      ]
+    },
+    {
+      "id": "browsers",
+      "name": "Browser for web tasks",
+      "place": "runtime/browsers/",
+      "env": "PLAYWRIGHT_BROWSERS_PATH",
+      "outside": [
+        "%LOCALAPPDATA%\\ms-playwright"
+      ]
+    },
+    {
+      "id": "ollama-models",
+      "name": "Models of Ollama",
+      "place": "models/ollama/",
+      "env": "OLLAMA_MODELS",
+      "outside": [
+        "%USERPROFILE%\\.ollama\\models"
+      ]
+    },
+    {
+      "id": "huggingface",
+      "name": "Models from Hugging Face",
+      "place": "models/huggingface/",
+      "env": "HF_HOME",
+      "outside": [
+        "%USERPROFILE%\\.cache\\huggingface"
+      ]
+    },
+    {
+      "id": "models",
+      "name": "FRIDAY's own models",
+      "place": "models/"
+    },
+    {
+      "id": "speech-models",
+      "name": "Models that hear",
+      "place": "cache/stt/"
+    },
+    {
+      "id": "hf-runner",
+      "name": "Hugging Face runner",
+      "place": "runtime/Hugging_Face_runner/"
+    },
+    {
+      "id": "training",
+      "name": "Training kits",
+      "place": "training/"
+    },
+    {
+      "id": "wheels",
+      "name": "Python packages, kept",
+      "place": "cache/wheels/"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "outside": [
+        "%LOCALAPPDATA%\\Programs\\Ollama"
+      ]
+    },
+    {
+      "id": "tesseract",
+      "name": "Tesseract",
+      "outside": [
+        "%ProgramFiles%\\Tesseract-OCR"
+      ],
+      "ownOutside": [
+        "%LOCALAPPDATA%\\FRIDAY\\tools\\tessdata"
+      ]
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "outside": [
+        "%ProgramFiles%\\Git"
+      ]
+    },
+    {
+      "id": "npm-tools",
+      "name": "Tools installed with npm",
+      "outside": [
+        "%APPDATA%\\npm"
+      ]
+    }
+  ],
   "transient": {
     "emptyDirs": [
-      "debug/reports",
       "debug/diagnostics",
-      "debug/errors",
-      "debug/crash-dumps",
-      "debug/performance",
-      "debug/traces",
-      "temporary/cache",
-      "temporary/generated",
       "temporary/processing"
     ],
     "removeGlobs": [

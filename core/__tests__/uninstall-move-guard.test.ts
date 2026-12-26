@@ -1137,7 +1137,7 @@ describe("the root guard refuses a drive, a system folder and a folder above the
     expect(call).toBeGreaterThan(body.indexOf('StrLen $0 "$FridayUnRoot"'));
     expect(call).toBeLessThan(body.indexOf("LAST-LINE DATA GUARD"));
     expect(call).toBeLessThan(body.indexOf("close-friday.ps1"));
-    expect(call).toBeLessThan(body.indexOf('RMDir /r "$FridayUnRoot"'));
+    expect(call).toBeLessThan(body.indexOf('RMDir /r /REBOOTOK "$FridayUnRoot"'));
     expect(call).toBeLessThan(body.indexOf("remove-source-root-data.ps1"));
     // One call, in the body both modes share (not inside the keep-only or delete-only branch).
     expect([...body.matchAll(/Call un\.FridayRefuseUnsafeRoot/g)]).toHaveLength(1);

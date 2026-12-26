@@ -276,22 +276,35 @@ describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
     expect(
       [...listed].filter((dir) => !dir.endsWith("/data") && !retired.includes(dir)).sort(),
     ).toEqual(seeded.filter((dir) => !tracked(dir)).sort());
-    // 2. .gitignore names each of them (and plugins/data, the runtime data of the plugins).
-    const ignore = fs.readFileSync(path.join(ROOT, ".gitignore"), "utf8").split(/\r?\n/);
-    for (const dir of listed) expect(ignore, dir).toContain(`/${dir}/`);
-    // 3. The package filters of electron-builder.yml carry the same ids, tree by tree.
+    // 2. and 3. None of them is source, so Git passes it by and the package leaves it out: both lists are written from PATHS.
+    const { classOf, packList } = require_("../../electron/friday-contract.cjs") as {
+      classOf: (rel: string) => { kind: string };
+      packList: (top: string) => string[];
+    };
+    for (const dir of listed)
+      expect(["custom", "data"], dir).toContain(classOf(`${dir}/manifest.json`).kind);
+    if (hasGit) {
+      const asked = listed.map((dir) => `${dir}/manifest.json`);
+      const said = spawnSync("git", ["check-ignore", "--no-index", "--stdin"], {
+        cwd: ROOT,
+        input: asked.join("\n"),
+        encoding: "utf8",
+      });
+      expect(said.stdout.trim().split(/\r?\n/)).toEqual(asked);
+    }
     const yaml = require_("js-yaml") as {
       load: (text: string) => { extraResources: { from: string; filter?: string[] }[] };
     };
     const config = yaml.load(fs.readFileSync(path.join(ROOT, "electron-builder.yml"), "utf8"));
     for (const [tree, items] of Object.entries(builtins.USER_STATE_ITEMS)) {
       const filter = config.extraResources.find((row) => row.from === tree)?.filter ?? [];
-      // By name, or with the whole folder of the owner's it lies in, which never ships.
-      for (const item of items) {
-        const segment = item.split("/")[0]!;
-        const pattern = isOwnerSegment(tree, segment) ? segment : item;
-        expect(filter, `${tree}/${item}`).toContain(`!${pattern}/**`);
-      }
+      expect(filter).toEqual(packList(tree));
+      // Its folder is not packed at all, or the item is taken out of it by name.
+      for (const item of items)
+        expect(
+          !filter.includes(`${item.split("/")[0]}/**`) || filter.includes(`!${item}/**`),
+          `${tree}/${item}`,
+        ).toBe(true);
     }
   });
 });

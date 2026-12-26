@@ -157,7 +157,7 @@ describe("uninstall with all data erased removes the FRIDAY folder itself", () =
     );
     expect(erase).toContain('-ReleaseRoot "$FridayUnRoot"');
     expect(erase.indexOf("close-friday.ps1")).toBeLessThan(
-      erase.indexOf('RMDir /r "$FridayUnRoot"'),
+      erase.indexOf('RMDir /r /REBOOTOK "$FridayUnRoot"'),
     );
     // A source checkout is the owner's code: nothing in it is stopped or removed as a whole.
     const source = nsh.slice(

@@ -77,7 +77,9 @@ describe("ownership by proof", () => {
     expect(leave).toContain("/SD IDNO IDYES friday_confirm_delete");
     const list = fn("un.FridayListForeign");
     expect(list).toContain("Call un.FridayIsOwnName");
-    expect(list).toContain("They go too.");
+    // What is named goes only after a yes of its own (No is the default, and what a silent answer gives).
+    expect(leave).toContain("Delete them too?");
+    expect(leave).toContain("/SD IDNO IDNO friday_others_stay IDCANCEL friday_others_cancel");
     // A silent run with no confirmation never asks and never deletes a folder it was not told to.
     expect(leave).toContain('StrCpy $FridayUnConfirmRoot "0"');
   });
@@ -86,7 +88,7 @@ describe("ownership by proof", () => {
     const pre = fn("un.FridayDataPagePre");
     expect(pre).toContain('${AndIf} $FridayUnProven != "1"');
     expect(pre).toContain(
-      "Delete all FRIDAY data too - the whole folder $FridayUnRoot with everything in it",
+      "Delete all FRIDAY data too - the whole folder $FridayUnShown (cannot be undone)",
     );
   });
 });
@@ -134,18 +136,18 @@ describe("the silent switch", () => {
         uninstall.launchPlan(loose, "erase", { pid: 5, platform: "win32" }).options.env
           .FRIDAY_UNINSTALL_ARGS,
       ).toBe("/S /DELETEDATA");
-      expect(uninstall.confirmation(loose, "erase").detail).not.toContain("WHOLE");
+      expect(uninstall.confirmation(loose, "erase").detail).not.toContain("goes, with everything");
     }
     const said = uninstall.confirmation(adopted, "erase").detail;
-    expect(said).toContain(`The WHOLE folder ${root} goes`);
-    expect(said).toContain("keeps retrying");
+    expect(said).toContain(`FRIDAY's folder ${root} goes, with everything of FRIDAY's in it`);
+    expect(said).toContain("named and removed at your next sign-in");
     const checkout = info(
       { AdoptedRoot: root },
       (f) => f === `${root}\\scripts\\build-windows.cmd`,
     );
     expect(checkout.source).toBe(true);
     expect(uninstall.confirmation(checkout, "erase").detail).toContain(
-      "source code, Git history and build output stay",
+      "It is also the folder of FRIDAY's source code: FRIDAY asks about the code next.",
     );
   });
 
@@ -173,7 +175,7 @@ describe("stopping everything first, and retrying what is left", () => {
 
   it("always passes -ReleaseRoot when the whole folder goes, and warns when the helper is missing or a holder remains", () => {
     expect(body).toContain('-InstallDir "$INSTDIR" -ReleaseRoot "$FridayUnRoot"');
-    const stop = body.indexOf("close-friday.ps1");
+    const stop = body.indexOf('-ReleaseRoot "$FridayUnRoot"');
     expect(body.slice(stop, stop + 4000)).toContain("WARNING: the helper that stops programs");
     expect(body).toContain("WARNING: a program still uses the FRIDAY folder");
   });
@@ -188,7 +190,7 @@ describe("stopping everything first, and retrying what is left", () => {
   it("a whole delete with leftovers still reaches the sweeper, which forgets the pointer only after the folder is gone", () => {
     // The sweeper root is blanked for a folder that is not owned, and for a keep with leftovers, never for a whole delete.
     expect(body).toContain(
-      '${If} $FridayUnKept != ""\n    ${AndIf} $FridayUnWhole != "1"\n    ${AndIf} $FridayUnWipeSource != "1"\n      StrCpy $FridayUnRoot ""',
+      '${If} $FridayUnKept != ""\n    ${AndIf} $FridayUnWhole != "1"\n    ${AndIf} $FridayUnGone != "1"\n      StrCpy $FridayUnRoot ""',
     );
     expect(body).not.toContain('${OrIf} $FridayUnKept != ""\n      StrCpy $FridayUnRoot ""');
     expect(body).toContain('"FRIDAY_SWEEP_FORGET"');

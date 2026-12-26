@@ -125,11 +125,13 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const clock = () =>
   new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+/** The invented folder of the browser preview, where there is no PC to show. */
+const PREVIEW_ROOT = "preview:\\workspace";
 const FS: Record<string, string[]> = {
-  "C:\\FRIDAY\\workspace": ["my-project", "notes", "models", "README.md"],
-  "C:\\FRIDAY\\workspace\\my-project": ["src", "package.json", "vite.config.ts"],
-  "C:\\FRIDAY\\workspace\\notes": ["daily.md", "ideas.md"],
-  "C:\\FRIDAY\\workspace\\models": ["qwen2.5-32b.gguf", "bge-m3.gguf"],
+  [PREVIEW_ROOT]: ["my-project", "notes", "models", "README.md"],
+  [`${PREVIEW_ROOT}\\my-project`]: ["src", "package.json", "vite.config.ts"],
+  [`${PREVIEW_ROOT}\\notes`]: ["daily.md", "ideas.md"],
+  [`${PREVIEW_ROOT}\\models`]: ["qwen2.5-32b.gguf", "bge-m3.gguf"],
 };
 
 class OpsStore {
@@ -156,7 +158,8 @@ class OpsStore {
     terminal: [
       { id: uid(), kind: "out", text: "FRIDAY shell — type `help` for the command list." },
     ],
-    cwd: "C:\\FRIDAY\\workspace",
+    // On the PC: the FRIDAY folder, whatever its name, as soon as initTerminal has asked; empty means that folder.
+    cwd: terminalAvailable() ? "" : PREVIEW_ROOT,
     shell: "cmd",
     shells: [],
     runningCommand: null,
@@ -905,12 +908,12 @@ class OpsStore {
       case "cd": {
         const target = args.join(" ");
         if (!target || target === "\\" || target === "/") {
-          this.set({ cwd: "C:\\FRIDAY\\workspace" });
+          this.set({ cwd: PREVIEW_ROOT });
           return;
         }
         if (target === "..") {
           const parts = cwd.split("\\");
-          if (parts.length > 3) parts.pop();
+          if (parts.length > 2) parts.pop();
           this.set({ cwd: parts.join("\\") });
           return;
         }

@@ -304,7 +304,9 @@ describe("the locked chain never reaches it", () => {
   it.each(chain)("%s does not mention the build", (file) => {
     const text = read(file);
     expect(text).not.toContain("build-friday-runtime");
-    expect(text).not.toContain("friday-runtime.json");
+    // The package carries the file as a setting, like every shipped file of config/; no step of the build reads it.
+    const used = text.replace(/^\s*- "friday-runtime\.json"$/m, "");
+    expect(used).not.toContain("friday-runtime.json");
   });
 
   it("no workflow runs it", () => {

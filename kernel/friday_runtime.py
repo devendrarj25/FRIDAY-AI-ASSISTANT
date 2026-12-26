@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import ort_providers
+import paths
 import voice_budget
 
 NAME = "FRIDAY Runtime"
@@ -103,10 +104,9 @@ _FALSE = ("0", "false", "no", "off")
 def _config_cache_flag() -> bool:
     """``voice_runtime.optimized_cache`` of ``kernel.yaml``; false when the file, key or YAML reader is absent."""
     names = [os.environ.get("FRIDAY_CONFIG_DIR", "").strip()]
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    if root:
-        names.append(str(Path(root) / "config"))
-    names.append(str(Path(__file__).resolve().parent.parent / "config"))
+    if paths.known_root():
+        names.append(str(paths.place("config")))
+    names.append(str(paths.code_config("")))
     for base in names:
         candidate = Path(base) / "kernel.yaml" if base else None
         if candidate is None or not candidate.is_file():
@@ -148,8 +148,7 @@ def _cpu_signature() -> str:
 
 
 def _default_cache_dir() -> Path:
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    return (Path(root) if root else Path.home() / ".friday") / "cache" / "ort-graphs"
+    return paths.place("cache", "ort-graphs")
 
 
 def _cache_file(sha256: str, ort: Any, cache_dir: Path | None) -> Path:

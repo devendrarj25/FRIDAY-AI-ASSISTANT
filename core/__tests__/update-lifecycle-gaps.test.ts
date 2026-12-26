@@ -12,7 +12,6 @@ import { updatesSource } from "./helpers/updates-source";
 
 const require = createRequire(import.meta.url);
 const safety = require("../../electron/update-safety.cjs");
-const contract = require("../../electron/friday-contract.cjs");
 const friday = require("../../electron/friday-paths.cjs");
 
 let root = "";
@@ -146,58 +145,39 @@ describe("work an update would cut short", () => {
   });
 });
 
-describe("Change FRIDAY folder > Copy my data copies every owner-data folder", () => {
-  it("lists each data, backed-up and shared folder of OWNERSHIP unless it is explicitly skipped", () => {
-    const folders = contract.migrationFolders();
-    for (const name of [
-      "security",
-      "brain-data",
-      "library",
-      "knowledge",
-      "state",
-      "tasks",
-      "projects",
-      "workspace",
-      "preferences",
-      "skills",
-      "agents",
-      "plugins",
-      "modules",
-      "workflows",
-      "tools",
-    ])
-      expect(folders).toContain(name);
-    const owned = new Set([
-      ...contract.OWNERSHIP.data,
-      ...contract.OWNERSHIP.backedUp,
-      ...contract.OWNERSHIP.shared,
-    ]);
-    for (const name of owned) {
-      if (contract.MIGRATION_SKIPPED.includes(name)) continue;
-      expect(folders, `${name} is owner data and must be migrated or listed as skipped`).toContain(
-        name,
-      );
-    }
-    for (const name of ["updates", "backup", "temporary", "installer"])
-      expect(folders).not.toContain(name);
-  });
-
-  it("uses that list in the move and stops the AI service before copying", () => {
-    expect(main).toMatch(
-      /MIGRATED_FOLDERS = require\("\.\/friday-contract\.cjs"\)\.migrationFolders\(\)/,
+describe("Change FRIDAY folder > Copy my data", () => {
+  const source = (name: string) =>
+    main.slice(
+      main.indexOf(`async function ${name}(`),
+      main.indexOf("\n}\n", main.indexOf(`async function ${name}(`)),
     );
-    expect(main).toMatch(/const stopped = await stopKernel\(\);\s*const report = stopped/);
+
+  it("stops the AI service before copying, and starts it again on the old folder when the copy failed", () => {
+    const copy = source("migrateWorkspaceData");
+    expect(copy).toMatch(/const stopped = await stopKernel\(\);\s*const report = stopped/);
+    expect(copy.indexOf("await rootMove.copyOwn(from, to")).toBeGreaterThan(0);
+    expect(copy.lastIndexOf("restartKernel()")).toBeGreaterThan(copy.indexOf('phase: "failed"'));
   });
 
-  it("reports every source file as arrived and none missing after a whole copy", async () => {
-    const from = path.join(root, "from");
-    const to = path.join(root, "to");
-    fs.mkdirSync(path.join(from, "a"), { recursive: true });
-    fs.writeFileSync(path.join(from, "a", "one.txt"), "1");
-    fs.writeFileSync(path.join(from, "two.txt"), "2");
-    const done = await friday.copyVerified(from, to);
-    expect(done).toMatchObject({ ok: true, sourceCount: 2, targetCount: 2, missing: 0 });
-    expect(fs.readFileSync(path.join(to, "a", "one.txt"), "utf8")).toBe("1");
+  it("changes the folder only after everything arrived", () => {
+    const change = source("changeFridayFolder");
+    const failed = change.indexOf("if (!copied.ok) return previousRoot;");
+    expect(failed).toBeGreaterThan(change.indexOf("await migrateWorkspaceData("));
+    expect(change.indexOf("setWorkspaceRoot(resolvedRoot)")).toBeGreaterThan(failed);
+    expect(change.indexOf("rootMove.settle(")).toBeGreaterThan(
+      change.indexOf("setWorkspaceRoot(resolvedRoot)"),
+    );
+  });
+
+  it("no page loaded for the old folder can save into the new one, and the pages load again", () => {
+    expect(main).toMatch(
+      /ipcMain\.handle\("state:set", async \(event, namespace, value\) => \{\s*if \(isPageOfOldFolder\(event\.sender\)\) return false;/,
+    );
+    const change = source("changeFridayFolder");
+    expect(change.indexOf("folderEpoch += 1")).toBeLessThan(
+      change.indexOf("setWorkspaceRoot(resolvedRoot)"),
+    );
+    expect(change).toContain("if (moving) reloadPages(");
   });
 });
 

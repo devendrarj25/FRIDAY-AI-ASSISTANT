@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -139,4 +140,42 @@ describe("what the new release publishes is still read by the old updater", () =
     expect(engine.compareBuilds("1.2.5.8-test.2", "1.2.5.8")).toBeLessThan(0);
     expect(engine.compareBuilds("1.2.5.8-test.2", "1.2.5.8-test.1")).toBeGreaterThan(0);
   });
+});
+
+/**
+ * The folder update of 1.3.5.7 is what an owner without Git runs next: its rules, written down as they were (tag v1.3.5.7,
+ * scripts/update-root-archive.cjs and electron/friday-contract.cjs). What it refuses or leaves out could never arrive.
+ */
+describe("the folder update of 1.3.5.7 can still bring everything", () => {
+  const listed = spawnSync("git", ["ls-files", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const files = (listed.stdout || "")
+    .split("\0")
+    .filter((rel) => rel && fs.existsSync(path.join(root, rel)));
+  const NEVER_WRITTEN =
+    /^(?:memory|conversations|brain-data|database|security|voices|downloads|logs|backups?|temporary|library|knowledge|data|state|preferences|tasks|projects|workspace|sandbox|browser|cache|\.cache|runtime|updates|app|testapp|profiles|engines|training|debug|models|installer\/(?:installers|logs|manifests)|resources\/voices|(?:agents|skills|plugins)\/(?:installed|custom)|plugins\/disabled|tools\/custom|modules\/(?:custom|ai)|workflows\/saved)(?:\/|$)/i;
+
+  it("the four files by which it knows a FRIDAY archive are where it looks", () => {
+    for (const rel of [
+      "package.json",
+      "config/friday-version.json",
+      "electron/main.cjs",
+      "scripts/update-root.cjs",
+    ])
+      expect(fs.existsSync(path.join(root, rel)), rel).toBe(true);
+    expect(JSON.parse(read("package.json")).name).toBe("friday");
+  });
+
+  it.skipIf(listed.status !== 0 || !files.length)(
+    "no shipped file lies where it never writes, is hidden by .gitignore, or differs from another by its case",
+    () => {
+      expect(files.filter((rel) => NEVER_WRITTEN.test(rel))).toEqual([]);
+      const ignored = require_(path.join(root, "electron/importer.cjs")).gitignoreMatcher(root);
+      expect(files.filter((rel) => ignored(rel))).toEqual([]);
+      expect(new Set(files.map((rel) => rel.toLowerCase())).size).toBe(files.length);
+    },
+  );
 });

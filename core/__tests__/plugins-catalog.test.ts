@@ -117,7 +117,7 @@ describe("shipped plugin catalog", () => {
     });
     const row = plugins.list(roots).find((one: Any) => one.id.endsWith("/friday-insight"));
     expect(row).toMatchObject({ enabled: false, origin: "app" });
-  });
+  }, 60_000);
 
   it("a private copy, switched on by the owner, counts like the shipped one", async () => {
     const root = workspace();

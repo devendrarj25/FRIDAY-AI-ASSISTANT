@@ -187,6 +187,7 @@ contextBridge.exposeInMainWorld("friday", {
   // The identity is read synchronously at bridge creation so the renderer can
   // discard a browser cache that belongs to a different or deleted root.
   storageIdentity: storageIdentity(),
+  readAllState: () => ipcRenderer.sendSync("state:all"),
   getState: (namespace) => ipcRenderer.invoke("state:get", namespace),
   // Several namespaces in one round trip: { [namespace]: body | null }.
   getStateMany: (namespaces) => ipcRenderer.invoke("state:getMany", namespaces),
@@ -253,6 +254,8 @@ contextBridge.exposeInMainWorld("friday", {
   pcApps: (force) => ipcRenderer.invoke("system:apps", force === true),
   pcPeripherals: (force) => ipcRenderer.invoke("system:peripherals", force === true),
   selfAtlas: () => ipcRenderer.invoke("self:atlas"),
+  // The FRIDAY folder: "last", "look" (true reads every file), "map", "whose" (a path), "repair", "tidy" (paths), "undo".
+  selfFolder: (op, value) => ipcRenderer.invoke("self:folder", op, value),
   openWindowsSecurity: () => ipcRenderer.invoke("system:open-security"),
 
   // Live measured telemetry (one shared sampler in the main process).

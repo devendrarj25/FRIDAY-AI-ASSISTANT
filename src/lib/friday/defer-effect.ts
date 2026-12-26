@@ -63,10 +63,3 @@ export function staggerEffects(
     for (const h of handles) cancel(h);
   };
 }
-
-/** Skeleton bar width in the 50–90% band. Stable for one id, no clock or random. */
-export function skeletonWidth(seed: string): string {
-  let hash = 0;
-  for (const ch of seed) hash = (hash + ch.charCodeAt(0)) % 41;
-  return `${50 + hash}%`;
-}

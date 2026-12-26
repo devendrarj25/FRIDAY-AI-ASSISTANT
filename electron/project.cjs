@@ -14,7 +14,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFile } = require("child_process");
-const { resolveManagedPython } = require("./python.cjs");
+const { namedPython, resolveManagedPython } = require("./python.cjs");
 
 const WIN = process.platform === "win32";
 
@@ -97,8 +97,8 @@ function locate(relative, ctx = {}) {
 /* ------------------------------------------------------------------ SQLite */
 
 /**
- * The kernel writes to FRIDAY_DATA_DIR/friday.sqlite3 (see kernel/main.py and
- * the env block in electron/main.cjs). Older builds looked for friday.db in
+ * The kernel's database is <root>/database/friday.sqlite3 (below profiles/test for FRIDAY Test; kernel/paths.py). The
+ * place in userData is only the one of a first run without a FRIDAY folder. Older builds looked for friday.db in
  * userData, which never existed, so a healthy first run was reported as a
  * failure. Both names are accepted; the canonical one is created on demand.
  */
@@ -106,7 +106,14 @@ function databasePath(userData) {
   return path.join(userData, "data", "friday.sqlite3");
 }
 
-function databaseCandidates(userData, root) {
+function databaseCandidates(userData, root, databaseFile = null) {
+  // FRIDAY Test has a database of its own (profiles/test): the real one is never read or repaired from there.
+  if (
+    databaseFile &&
+    root &&
+    path.resolve(databaseFile) !== path.join(path.resolve(root), "database", "friday.sqlite3")
+  )
+    return [databaseFile];
   // The selected FRIDAY folder owns the database. userData paths stay in the
   // list only so a pre-workspace first run and older installs are still found.
   return [
@@ -179,9 +186,10 @@ function resolveDatabasePython({ install = null, root = null } = {}, options = {
     ? `no managed interpreter (tried: ${missing.join(", ")})`
     : "no managed interpreter";
 
-  const envPy = options.env?.FRIDAY_PYTHON ?? process.env.FRIDAY_PYTHON;
-  if (envPy) {
-    tried.push(envPy);
+  // Named in quotes, or a path that is gone (an older install): the first is read without them, the second is passed by.
+  const envPy = namedPython(options.env ?? process.env);
+  if (envPy) tried.push(envPy);
+  if (envPy && (!/[\\/]/.test(envPy) || exists(envPy))) {
     return {
       exe: envPy,
       source: "env",
@@ -229,7 +237,12 @@ const runPython = (code, timeout = 30_000, install = null, workspaceRoot = null)
  * integrity check. Uses the kernel's own schema so there is exactly one
  * definition of the tables (kernel/db.py stays the single source of truth).
  */
-async function ensureDatabase({ userData = os.tmpdir(), root = null, install = null } = {}) {
+async function ensureDatabase({
+  userData = os.tmpdir(),
+  root = null,
+  install = null,
+  databaseFile = null,
+} = {}) {
   const log = [];
   // The selected FRIDAY folder is authoritative. Legacy/bootstrap locations are
   // only a migration source: the newest one found is copied in once and never
@@ -237,7 +250,8 @@ async function ensureDatabase({ userData = os.tmpdir(), root = null, install = n
   const canonical = root
     ? path.join(root, "database", "friday.sqlite3")
     : process.env.FRIDAY_DB_PATH || databasePath(userData);
-  const file = process.env.FRIDAY_DB_PATH && !root ? process.env.FRIDAY_DB_PATH : canonical;
+  const file =
+    databaseFile || (process.env.FRIDAY_DB_PATH && !root ? process.env.FRIDAY_DB_PATH : canonical);
   const dir = path.dirname(file);
 
   try {
@@ -247,7 +261,9 @@ async function ensureDatabase({ userData = os.tmpdir(), root = null, install = n
   }
 
   if (root && !exists(file)) {
-    const legacy = databaseCandidates(userData, root).find((c) => c !== file && exists(c));
+    const legacy = databaseCandidates(userData, root, databaseFile).find(
+      (c) => c !== file && exists(c),
+    );
     if (legacy && isSqliteFile(legacy)) {
       try {
         fs.copyFileSync(legacy, file);
@@ -271,14 +287,26 @@ async function ensureDatabase({ userData = os.tmpdir(), root = null, install = n
   const script = [
     "import sys, sqlite3, json",
     `sys.path.insert(0, ${JSON.stringify(path.dirname(dbModule))})`,
+    "from pathlib import Path",
     "from db import SCHEMA",
+    `file = Path(${JSON.stringify(file)})`,
+    "restored = None",
+    "if not file.exists():",
+    "    # A lost or set-aside file comes back from its newest good copy, as at the start of the service.",
+    "    try:",
+    "        from db import COPY_PREFIX",
+    "        from failure_guard import database_copies, restore_database",
+    "        days = database_copies(file.parent.parent / 'backup' / 'database', COPY_PREFIX)",
+    "        restored = restore_database(file, [*reversed(days), Path(str(file) + '.bak')])",
+    "    except ImportError:",
+    "        pass",
     `conn = sqlite3.connect(${JSON.stringify(file)})`,
     "conn.executescript(SCHEMA)",
     "conn.commit()",
     "integrity = conn.execute('PRAGMA integrity_check').fetchone()[0]",
     "tables = [r[0] for r in conn.execute(\"SELECT name FROM sqlite_master WHERE type='table'\")]",
     "conn.close()",
-    "print(json.dumps({'integrity': integrity, 'tables': tables}))",
+    "print(json.dumps({'integrity': integrity, 'tables': tables, 'restored': restored.name if restored else None}))",
   ].join("\n");
 
   const { ok, out, python: picked } = await runPython(script, 60_000, install, root);
@@ -309,6 +337,7 @@ async function ensureDatabase({ userData = os.tmpdir(), root = null, install = n
 
   const valid = isSqliteFile(file);
   log.push(created ? `created ${file}` : `verified ${file}`);
+  if (report?.restored) log.push(`restored from the copy ${report.restored}`);
   if (report) log.push(`${report.tables.length} table(s) · integrity ${report.integrity}`);
   return {
     ok: valid && (!report || report.integrity === "ok"),

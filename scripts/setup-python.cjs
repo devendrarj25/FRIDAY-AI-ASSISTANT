@@ -12,7 +12,7 @@
  *
  * `--phase` runs only the named phases, in this order: runtimes (setup step 4, Python packages and runtimes: venv, pip,
  * kernel and capability packages, import check, then the check of the voice runners, which `--phase voice-runtimes` also
- * runs alone), gpu-libs (step 5, GPU libraries: the CUDA 12 and CUDA 13 libraries and the GPU build of ONNX Runtime; on a
+ * runs alone), gpu-libs (step 5, GPU libraries: the CUDA 12 libraries and the GPU build of ONNX Runtime; on a
  * PC with no NVIDIA card, or whose plan keeps the CPU, one line and nothing else), engines (step 6, Model runners),
  * ollama-models and local-models (step 7, Chat models), voice-packs and voice-models (step 8, Voice packs and models;
  * the GPU speech proof runs at the end of voice-models, it needs the voice models). The model phases are handed to
@@ -205,6 +205,11 @@ if (win && !process.env.FRIDAY_ROOT) {
     /* no recorded folder yet: the steps that need it say so */
   }
 }
+// The stores of the browser, Ollama and Hugging Face for this run and everything it starts (electron/tool-places.cjs).
+if (win)
+  require("./electron-module.cjs")
+    .load("tool-places.cjs")
+    .applyToolPlaces({ root: process.env.FRIDAY_ROOT });
 /** The venv's pip versions before this run's installs (one `pip list`), for the per-package record. Declared here for the same reason. */
 let pipBefore = null;
 let pyVersionMemo = "";
@@ -496,7 +501,26 @@ const CUDA_LIBS_PROBE = [
     "def ok(m, d):",
     "    s = u.find_spec(m)",
     "    return bool(s and s.submodule_search_locations and any((pathlib.Path(p) / 'bin' / d).is_file() for p in s.submodule_search_locations))",
-    "raise SystemExit(0 if ok('nvidia.cublas', 'cublas64_12.dll') and ok('nvidia.cudnn', 'cudnn64_9.dll') else 1)",
+    // The two files alone do not prove the pair: cuDNN of CUDA 13 writes the same names. Both installed, or a library that is
+    // not the one its own wheel recorded, is a pair to put in again.
+    "def whole():",
+    "    import importlib.metadata as m, os",
+    "    try:",
+    "        m.version('nvidia-cudnn-cu13')",
+    "        return False",
+    "    except m.PackageNotFoundError:",
+    "        pass",
+    "    for name in ('nvidia-cublas-cu12', 'nvidia-cudnn-cu12'):",
+    "        try:",
+    "            files = m.files(name) or []",
+    "        except m.PackageNotFoundError:",
+    "            continue",
+    "        for f in files:",
+    "            if f.size is not None and f.suffix.lower() == '.dll':",
+    "                if not os.path.isfile(f.locate()) or os.path.getsize(f.locate()) != f.size:",
+    "                    return False",
+    "    return True",
+    "raise SystemExit(0 if ok('nvidia.cublas', 'cublas64_12.dll') and ok('nvidia.cudnn', 'cudnn64_9.dll') and whole() else 1)",
   ].join("\n"),
 ];
 const capture = (exe, args, opts = {}) =>
@@ -629,14 +653,7 @@ function runtimesStillVerified() {
 // phase switch so a run of only the later phases can use them (a `const` read before its line throws).
 // The GPU tables are the Install Manager's own (electron/engine-install.cjs): which stack a driver can run, the
 // health session, the driver floors and the PyPI mirrors. Setup never stops when they cannot be read.
-const {
-  gpuStackFor,
-  GPU_HEALTH_PROBE,
-  CUDA13_DRIVER_FLOOR,
-  CUDA12_DRIVER_FLOOR,
-  PIP_BUNDLES,
-  pypiMirrors,
-} = (() => {
+const { gpuStackFor, GPU_HEALTH_PROBE, CUDA12_DRIVER_FLOOR, PIP_BUNDLES, pypiMirrors } = (() => {
   try {
     return require("./electron-module.cjs").load("engine-install.cjs");
   } catch {
@@ -1302,6 +1319,8 @@ function installWithMethods(extra, options = {}) {
   if (options.bundle && !options.wheelhouse) {
     const house = prefetchBundleWheels([options.bundle]);
     try {
+      // The other CUDA family's cuDNN writes the same files: it leaves only once every new wheel is on disk and checked.
+      if (!clearSharedCudaFiles(options.bundle, house)) return false;
       return installWithMethods(extra, {
         ...options,
         bundle: undefined,
@@ -1431,6 +1450,53 @@ function installWithMethods(extra, options = {}) {
     }
   }
   return false;
+}
+
+/**
+ * Before a CUDA library bundle is installed: the wheels of the other CUDA family that write the same files, and this
+ * bundle's own copy of them, are removed together (engine-install.cjs `sharesFiles`; removing one alone would delete the files of
+ * the other), or this bundle's own copy alone when its files were already written over. Nothing is removed before every new
+ * wheel lies checked in the folder of the pool: `false` then, and the installed set stays as it is.
+ */
+function clearSharedCudaFiles(name, house, deps = {}) {
+  const tables = deps.engines || engineTables();
+  const bundle = tables?.PIP_BUNDLES?.[name];
+  if (!bundle?.sharesFiles?.length || typeof tables.installedDists !== "function") return true;
+  const sites = [(deps.sitePackagesDir || sitePackagesDir)()].filter(Boolean);
+  const have = tables.installedDists(sites);
+  const others = bundle.sharesFiles.filter((dist) => have.has(dist));
+  const own = bundle.parts
+    .map((part) => part.dist)
+    .filter(
+      (dist) =>
+        have.has(dist) &&
+        (others.some((other) => other.replace(/-cu\d+$/, "") === dist.replace(/-cu\d+$/, "")) ||
+          tables.distFilesDamaged(dist, sites).length > 0),
+    );
+  if (!others.length && !own.length) return true;
+  const say = deps.log || log;
+  if (!house || house.complete === false) {
+    say(
+      `NOTE the new ${bundle.id} could not be fetched completely, so the installed files stay as they are (npm run doctor tries again)`,
+    );
+    return false;
+  }
+  say(
+    others.length
+      ? `${others.join(", ")} wrote over files of ${bundle.id}; they are removed and the right ones are put in`
+      : `files of ${bundle.id} are damaged or gone; they are put in again`,
+  );
+  return (
+    (deps.run || run)(python, [
+      "-m",
+      "pip",
+      "uninstall",
+      "--yes",
+      "--disable-pip-version-check",
+      ...others,
+      ...own,
+    ]).status === 0
+  );
 }
 
 /**
@@ -2396,9 +2462,17 @@ function restoreGpuOnnxRuntime() {
   }
 }
 
+/** The CUDA family (12 or 13) of the installed onnxruntime-gpu, read from its own metadata; 0 when it does not say. */
+function installedOrtFamily() {
+  return engineTables()?.ortGpuFamily?.([sitePackagesDir()].filter(Boolean)) || 0;
+}
+
 /** The GPU stack tier a restored ONNX Runtime build belongs to: "directml", "cuda12", "cuda13", or "" when unknown. */
 function restoreTier(gpu, deps = {}) {
   if (gpu.name === "onnxruntime-directml") return "directml";
+  // The build that is there says itself which CUDA family it is: it comes back from the source of that family.
+  const family = (deps.ortGpuFamily || installedOrtFamily)();
+  if (family) return `cuda${family}`;
   const stackFor = deps.gpuStackFor !== undefined ? deps.gpuStackFor : gpuStackFor;
   if (typeof stackFor !== "function") return "";
   const tier = stackFor((deps.driver || nvidiaDriverVersion)()).tier;
@@ -3261,9 +3335,9 @@ function installTierLibraries(stack, { force = false } = {}) {
 
 /**
  * The GPU build of ONNX Runtime, when this PC's plan says so (`onnxruntime` variant gpu). The NVIDIA driver picks the stack
- * (electron/engine-install.cjs gpuStackFor): CUDA 13 libraries and the newest ONNX Runtime of PyPI from driver 580, the CUDA
- * 12.9 set and the newest final CUDA 12 ONNX Runtime of its official feed from 576, DirectML below that; the stack's
- * libraries are installed first, in order. The same resolved, hash-checked wheel the Install Manager installs
+ * (electron/engine-install.cjs gpuStackFor): the CUDA 12.9 set and the newest final CUDA 12 ONNX Runtime of its official
+ * feed from driver 576, DirectML below that (CUDA 13 only once the ear runs on it: one environment holds one family); the
+ * stack's libraries are installed first, in order. The same resolved, hash-checked wheel the Install Manager installs
  * (electron/engine-install.cjs PINNED_WHEELS, the resolver's stored answer), in the same order as its bundle: the wheel is
  * downloaded and verified first, a copy of the CPU wheel is kept, the CPU wheel is removed (two builds never sit together,
  * they share one module), the GPU wheel is installed, and a health check must pass. A failure puts the CPU wheel back from
@@ -3395,6 +3469,7 @@ function installedOrtGpu() {
       dist: "onnxruntime-gpu",
       version: build.versions?.["onnxruntime-gpu"] || "",
       tier: "cuda",
+      family: typeof installedOrtFamily === "function" ? installedOrtFamily() : 0,
     };
   if (build?.directml)
     return {
@@ -3419,8 +3494,10 @@ function ortIsCurrent(have) {
   let tier = have.tier === "directml" ? "directml" : "cuda13";
   if (have.tier === "cuda" && typeof tables?.gpuStackFor === "function") {
     const stack = tables.gpuStackFor(nvidiaDriverVersion());
-    // A driver that now fits another stack than the installed build: the stack of the driver decides.
+    // A driver that now fits another stack than the installed build: the stack of the driver decides. A build of the other
+    // CUDA family is never current, whatever its version number says (both builds use one project name).
     if (stack.tier === "directml") return false;
+    if (have.family && stack.tier !== `cuda${have.family}`) return false;
     tier = stack.tier;
   } else if (have.tier === "directml" && typeof tables?.gpuStackFor === "function") {
     if (tables.gpuStackFor(nvidiaDriverVersion()).tier !== "directml") return false;
@@ -3685,7 +3762,7 @@ function installGpuOnnxRuntime() {
   const driver = nvidiaDriverVersion();
   const stack = gpuStackFor(driver);
   log(
-    `NVIDIA driver ${driver || "unknown"}: ${stack.tier} stack (CUDA 13 libraries need driver ${CUDA13_DRIVER_FLOOR}+, the CUDA 12 set ${CUDA12_DRIVER_FLOOR}+, DirectML below)`,
+    `NVIDIA driver ${driver || "unknown"}: ${stack.tier} stack (the CUDA 12 set needs driver ${CUDA12_DRIVER_FLOOR}+, DirectML below)`,
   );
   // A repair of a kept build installs the libraries again even where they read as present.
   const libs = repairKept
@@ -3760,7 +3837,9 @@ function installGpuOnnxRuntime() {
     // An older GPU build that worked before the swap is put back from the same source it came from.
     if (have.usable && have.version && have.dist === ortDist) {
       const back = `${ortDist}==${have.version}`;
-      const ok = (pinned.indexes?.length ? pinned.indexes : [null]).some(
+      // PyPI's CUDA 13 build is not on the CUDA 12 feed: it goes back from PyPI.
+      const from = pinned.indexes?.length && have.family !== 13 ? pinned.indexes : [null];
+      const ok = from.some(
         (index) =>
           pip("install", "--no-deps", ...(index ? ["--index-url", index] : []), back).status === 0,
       );
@@ -3826,6 +3905,46 @@ function installGpuOnnxRuntime() {
   noticeCleared("package:onnxruntime-gpu");
   noticeCleared("package:onnxruntime-directml");
   noticeCleared("package:onnxruntime");
+  if (stack.tier === "cuda12" && typeof dropOtherCudaSet === "function") dropOtherCudaSet();
+}
+
+/**
+ * The CUDA 13 libraries an earlier setup put beside the CUDA 12 set (about 1 GB) have no reader once the CUDA 12 build of
+ * ONNX Runtime is healthy: the ones no other installed package asks for are removed. Best effort, never a stop.
+ */
+function dropOtherCudaSet() {
+  const names = (PIP_BUNDLES?.["cuda13-libs"]?.parts || []).map((part) => part.dist);
+  const probe = [
+    "import importlib.metadata as m, json, re, sys",
+    "norm = lambda n: re.sub(r'[-_.]+', '-', n or '').lower()",
+    "ask = {norm(n) for n in sys.argv[1:]}",
+    "have, needed = set(), set()",
+    "for d in m.distributions():",
+    "    name = norm(d.metadata['Name'])",
+    "    if name in ask:",
+    "        have.add(name)",
+    "        continue",
+    "    for r in d.requires or []:",
+    "        if 'extra ==' not in r:",
+    "            needed.add(norm(re.match(r'[A-Za-z0-9._-]+', r).group(0)))",
+    "print(json.dumps([] if needed & have else sorted(have)))",
+  ].join("\n");
+  try {
+    const found = JSON.parse(String(capture(python, ["-c", probe, ...names]).stdout || "[]"));
+    if (!names.length || !found.length) return;
+    log(`removing the CUDA 13 libraries of an earlier setup (${found.length} packages, not used)`);
+    run(python, [
+      "-m",
+      "pip",
+      "uninstall",
+      "--yes",
+      "--disable-pip-version-check",
+      // The CUDA 12 cuDNN shares its files with the CUDA 13 one: that wheel never goes this way (clearSharedCudaFiles).
+      ...found.filter((name) => !/cudnn/.test(name)),
+    ]);
+  } catch {
+    /* unused files are no fault */
+  }
 }
 
 // Everything above is the runtimes phase. A clean finish is stamped (scripts/verified-stamp.cjs) with this PC, the
@@ -4038,7 +4157,7 @@ function gpuNoticeOpen() {
 }
 
 /**
- * The gpu-libs phase (setup step 5, GPU libraries): the CUDA 12 speech libraries, the CUDA 13 libraries and the GPU build
+ * The gpu-libs phase (setup step 5, GPU libraries): the CUDA 12 speech libraries, their extras and the GPU build
  * of ONNX Runtime this PC's driver can run, then the GPU smoke check. A PC with no NVIDIA card, or whose plan keeps
  * everything on the CPU, prints ONE line and does nothing. A clean finish is stamped (`gpu-libs`); inside the window the
  * next run prints one line. The GPU speech proof is not here: it needs the voice models and runs at the end of voice-models.

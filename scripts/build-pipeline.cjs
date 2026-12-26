@@ -74,7 +74,7 @@ const PHASE_COMMANDS = {
   ],
   "stage-toolchain": ["scripts/stage-toolchain.cjs"],
   "build-renderer": ["npm run build:desktop"],
-  package: ["scripts/builtins-manifest.cjs", "scripts/electron-pack.cjs"],
+  package: ["scripts/pack-plan.cjs", "scripts/builtins-manifest.cjs", "scripts/electron-pack.cjs"],
   "packaged-requires": ["scripts/packaged-requires.cjs"],
   "sign-hook": ["scripts/sign-windows.ps1"],
   manifest: ["scripts/release-manifest.cjs"],
@@ -447,16 +447,16 @@ function lockedWheels(root, manifest, env = process.env) {
 
 /**
  * Writes resources/builtins.json (scripts/builtins-manifest.cjs) from the checkout trees that electron-builder is
- * about to copy, so the installer and the portable EXE carry it. The generator needs electron/capabilities.cjs, which
- * lives inside app.asar once packed, so it runs here and verify-artifacts then proves it against the real pack.
+ * about to copy, so the installer and the portable EXE carry it: the built-in items and, with the plan of the build
+ * (scripts/pack-plan.cjs), every file beside app.asar. The generator needs electron/capabilities.cjs, which lives inside
+ * app.asar once packed, so it runs here and verify-artifacts then proves it against the real pack.
  */
-function writeBuiltins({ root = ROOT, outFile, version } = {}) {
+function writeBuiltins({ root = ROOT, outFile, version, plan } = {}) {
   const out = outFile || path.join(root, "resources", "builtins.json");
-  return require("./builtins-manifest.cjs").write(
-    root,
-    out,
-    version ? { release: version } : undefined,
-  );
+  return require("./builtins-manifest.cjs").write(root, out, {
+    ...(version ? { release: version } : {}),
+    ...(plan ? { plan } : {}),
+  });
 }
 
 /**
@@ -539,72 +539,10 @@ function writeBuildInfoAfter({ root = ROOT, info, version, env = process.env } =
   }
 }
 
-/**
- * The built-in items (the ones builtins.json lists, so the ones the EXE carries) that git does not track: an item the
- * owner made in skills/, tools/, plugins/, agents/ or workflows/ of this build folder. The installer's filters are
- * deny-lists of the seeded starter ids only, so such an item is packed. Returns their paths; [] when the folder is not
- * a git checkout or git cannot answer (never an error).
- */
-function untrackedBuiltins({ root = ROOT, trees = {}, git } = {}) {
-  try {
-    if (!fs.existsSync(path.join(root, ".git"))) return [];
-    const run =
-      git ||
-      ((args) =>
-        spawnDirect("git", args, {
-          cwd: root,
-          encoding: "utf8",
-          timeout: 30_000,
-          maxBuffer: 256 * 1024 * 1024,
-        }));
-    const listed = run(["ls-files", "-z", "--", ...Object.keys(trees)]);
-    if (!listed || listed.status !== 0) return [];
-    const known = new Set();
-    for (const file of String(listed.stdout || "").split("\0")) {
-      if (!file) continue;
-      known.add(file);
-      for (let at = file.lastIndexOf("/"); at > 0; at = file.lastIndexOf("/", at - 1)) {
-        known.add(file.slice(0, at));
-      }
-    }
-    const out = [];
-    for (const list of Object.values(trees)) {
-      for (const item of list || [])
-        if (item && item.path && !known.has(item.path)) out.push(item.path);
-    }
-    return out.sort();
-  } catch {
-    return [];
-  }
-}
-
 const CUSTOM_ITEMS_NOTICE = "other:custom-items";
 
-/**
- * Detection only: nothing is excluded, the EXE of a local build is the owner's own. A local CMD or npm build prints one
- * notice line naming up to ten such items and records the setup notice `other:custom-items` (cleared when none are
- * left). A hosted or CI build fails with the list: an official release is made from tracked files only.
- */
-function checkCustomItems({
-  root = ROOT,
-  trees = {},
-  env = process.env,
-  git,
-  noticeRoot,
-  log = console.log,
-} = {}) {
-  const items = untrackedBuiltins({ root, trees, git });
-  if (!items.length) {
-    setupNotices.clearNotice(CUSTOM_ITEMS_NOTICE, { root: noticeRoot });
-    return { items, action: "none" };
-  }
-  if (env.CI || env.GITHUB_ACTIONS) {
-    const shown = items.slice(0, 50).join(", ");
-    const more = items.length > 50 ? ` (and ${items.length - 50} more)` : "";
-    throw new Error(
-      `a release is built from tracked files only, but git does not track these items that would ship inside the EXE: ${shown}${more}`,
-    );
-  }
+/** Up to ten names on one line, and how many more there are. */
+function shortList(items) {
   const names = [];
   let length = 0;
   for (const item of items.slice(0, 10)) {
@@ -613,18 +551,51 @@ function checkCustomItems({
     length += item.length + 2;
   }
   const rest = items.length - names.length;
-  const text = `these custom items of yours will ship inside the EXE: ${names.join(", ")}${rest ? ` (+${rest} more)` : ""}`;
+  return `${names.join(", ")}${rest ? ` (+${rest} more)` : ""}`;
+}
+
+/**
+ * What the plan of a build (scripts/pack-plan.cjs) leaves out: files in FRIDAY's own folders that she does not bring, so
+ * they are the owner's. They stay where they are and are not in the EXE. A local build prints one notice line naming up to
+ * ten and records the setup notice `other:custom-items` (cleared when none are left). A hosted or CI build fails with the
+ * list: an official release is made from tracked files only. A shipped file he changed is packed as it is, and said.
+ */
+function checkCustomItems({ plan, env = process.env, noticeRoot, log = console.log } = {}) {
+  const items = plan?.left || [];
+  const edited = plan?.edited || [];
+  const hosted = Boolean(env.CI || env.GITHUB_ACTIONS);
+  if (edited.length && !hosted)
+    log(
+      `${PREFIX} NOTICE Changed by you: ${shortList(edited)}. The EXE carries your version of ${edited.length === 1 ? "this file" : "these files"}.`,
+    );
+  if (plan?.how === "none" && !hosted)
+    log(
+      `${PREFIX} NOTICE Your own files: this folder has no list of FRIDAY's files yet (npm run update:root writes one), so a file of yours inside her folders cannot be told apart and would be in the EXE.`,
+    );
+  if (!items.length) {
+    setupNotices.clearNotice(CUSTOM_ITEMS_NOTICE, { root: noticeRoot });
+    return { items, action: "none" };
+  }
+  if (hosted) {
+    const shown = items.slice(0, 50).join(", ");
+    const more = items.length > 50 ? ` (and ${items.length - 50} more)` : "";
+    throw new Error(
+      `a release is built from tracked files only, but these files lie in folders that are packed and git does not track them: ${shown}${more}`,
+    );
+  }
+  const text = `not part of FRIDAY, so left out of the EXE: ${shortList(items)}`;
   setupNotices.recordNotice(
     {
       id: CUSTOM_ITEMS_NOTICE,
       kind: "other",
-      label: "Custom items",
+      label: "Your own files",
       reason: text,
-      repair: "move them out of this folder if they should not ship",
+      repair:
+        "nothing is lost: FRIDAY finds items of yours in this folder; their right place is the custom folder beside",
     },
     { root: noticeRoot, print: false },
   );
-  log(`${PREFIX} NOTICE Custom items: ${text}. They are not tracked by git; the build keeps them.`);
+  log(`${PREFIX} NOTICE Your own files: ${text}. They stay where they are.`);
   return { items, action: "notice" };
 }
 
@@ -2319,6 +2290,7 @@ function prepareEnvironment(
   if (ownerRun) {
     const at = { root: stateRoot };
     const { runId } = state.begin({ by: "build", env, ...at });
+    state.prepareFolder?.(stateRoot);
     // A step that FAILED or is still `running` (a crash, a reboot, a closed window) is not finished: it continues from
     // the setup ledger (scripts/setup-ledger.cjs), which names the items that are not verified yet.
     const finished = (step) => {
@@ -2627,11 +2599,12 @@ function runPhase(phase, options, root) {
         "-c.nsis.uninstallDisplayName=FRIDAY Test - Personal AI Assistant",
       );
     }
-    const written = writeBuiltins({ root, version: options.version });
-    const builtinCount = Object.values(written.trees).reduce((sum, list) => sum + list.length, 0);
-    checkCustomItems({ root, trees: written.trees });
     const buildVersion = artifactVersion(root, options);
     const info = writeBuildInfoBefore({ root, version: buildVersion });
+    const plan = require("./pack-plan.cjs").planOf({ root });
+    const written = writeBuiltins({ root, version: options.version, plan });
+    const builtinCount = Object.values(written.trees).reduce((sum, list) => sum + list.length, 0);
+    checkCustomItems({ plan });
     runNode("scripts/electron-pack.cjs", packArgs, root, { childEnv: builderChildEnv(options) });
     writeBuildInfoAfter({ root, info, version: buildVersion });
     return `packaged ${packArgs.join(" ")}; builtins.json lists ${builtinCount} built-ins`;
@@ -3804,7 +3777,6 @@ module.exports = {
   writeBuildInfoBefore,
   writeBuildInfoAfter,
   updateLockGate,
-  untrackedBuiltins,
   checkCustomItems,
   assertBuiltins,
   runtimeSmokePlan,

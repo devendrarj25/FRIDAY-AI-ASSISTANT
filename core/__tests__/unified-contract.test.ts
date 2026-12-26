@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { TREES as coreTrees } from "../discovery";
-import { fridayFolders } from "../paths";
 
 const root = resolve(__dirname, "../..");
 const require_ = createRequire(import.meta.url);
@@ -31,7 +30,6 @@ describe("unified FRIDAY contract", () => {
     expect(workspace.REQUIRED_FOLDERS ?? contract.requiredFolders()).toEqual(
       contract.requiredFolders(),
     );
-    expect(fridayFolders()).toEqual(contract.requiredFolders());
   });
 
   it("uses one capability-tree definition for both discovery passes", () => {
@@ -66,7 +64,9 @@ describe("unified FRIDAY contract", () => {
   it("keeps TREES segments (including tools/filesystem) on the one folder contract", () => {
     expect(contract.requiredFolders()).toContain("tools/filesystem");
     expect(contract.requiredFolders()).toContain("skills/core");
-    expect(contract.requiredFolders()).toContain("tools/manifests");
+    // A place for loose manifests is known and scanned, but nothing of today writes there, so it is not made.
+    expect(contract.requiredFolders()).not.toContain("tools/manifests");
+    expect(contract.classOf("tools/manifests/mine.json").kind).toBe("custom");
     expect(contract.SOURCE_LAYOUT.trees.capabilities.folders).toEqual(
       contract.capabilityLayoutFolders(),
     );
@@ -92,7 +92,8 @@ describe("unified FRIDAY contract", () => {
     writeFileSync(join(target, "kernel", "main.py"), "print('kernel')\n");
     writeFileSync(join(target, "kernel", "requirements.txt"), "fastapi>=0.115\n");
     workspace.repairWorkspace(target, { files: false });
-    expect(existsSync(join(target, "backend", "api"))).toBe(true);
+    // The empty folders of the older layout are not made any more, in neither place.
+    expect(existsSync(join(target, "backend"))).toBe(false);
     expect(existsSync(join(target, "kernel", "api"))).toBe(false);
     expect(existsSync(join(target, "kernel", "main.py"))).toBe(true);
   });

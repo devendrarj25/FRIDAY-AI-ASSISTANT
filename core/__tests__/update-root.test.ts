@@ -68,7 +68,7 @@ function world(name = "FRIDAY") {
   write(
     seed,
     ".gitignore",
-    "/data/\n/models/*.gguf\nnode_modules\nbackup/**\n/system/update-record.json*\n/system/update.lock*\n",
+    "/data/\n/models/*.gguf\nnode_modules\nbackup/**\n/system/update-*\n/system/update.lock*\n",
   );
   git(seed, "add", "-A");
   git(seed, "commit", "-m", "chore: seed");

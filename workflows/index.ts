@@ -1,7 +1,4 @@
-// FRIDAY · workflows barrel
-export * from "./core";
-export * from "./active";
-export * from "./saved";
-export * from "./templates";
-export * from "./history";
-export * from "./schedules";
+// FRIDAY · workflows: the modules of its folders come from the one table (core/capability-folders.ts).
+import { treeModules } from "../core/capability-folders";
+
+export const workflowModules = treeModules("workflows");

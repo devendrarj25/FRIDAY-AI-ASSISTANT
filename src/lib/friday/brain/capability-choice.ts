@@ -11,6 +11,7 @@ import {
   CAPABILITY_TREES,
   CAPABILITY_WORDS,
   kindsNamed,
+  notToRun,
   treeOf,
   type CapabilityKindTree,
 } from "./capability-words";
@@ -202,10 +203,12 @@ export function chooseCapability(
 ): CapabilityChoice[] {
   const line = String(prompt ?? "").trim();
   if (!line) return [];
+  const banned = notToRun(line);
   const others = items.filter(
     (item) => item.tree !== "tools" && CAPABILITY_TREES.includes(item.tree as CapabilityKindTree),
   );
-  const named = namedItem(line, others);
+  const name = namedItem(line, others);
+  const named = name && !banned(name) ? name : null;
   const row = (
     item: { id: string; name: string; tree: CapabilityKindTree },
     score: number,
@@ -237,7 +240,7 @@ export function chooseCapability(
   const byId = new Map(others.map((item) => [item.id, item] as const));
   for (const pick of scoredActions(line, poolOf(items, others))) {
     const item = byId.get(pick.tool.id)!;
-    if (item.id === named?.id) continue;
+    if (item.id === named?.id || banned(item)) continue;
     // One topic word ("inflation", "birthday") is not a request: a sentence of its own is what says so here. Its own
     // kind's router still reads the looser words.
     if ((pick.close ?? 0) < MIN_SCORE) continue;

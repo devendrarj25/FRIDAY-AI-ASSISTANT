@@ -1,32 +1,63 @@
 /**
  * Data migrations at boot.
  *
- * A newer build opening an older workspace reshapes stored data here, before the kernel starts. It works on the
- * same ledger (database/migrations.json) and the same migration ids as installer/migration/index.ts, which
- * stays the typed list for the TypeScript side. core/__tests__/data-migrations.test.ts fails when the two lists
- * differ. Each migration runs once; the ledger row carries the app version that applied it.
+ * A newer build opening an older workspace reshapes stored data here, before the kernel starts. This is the one list and
+ * the one ledger (database/migrations.json). Each migration runs once; its row carries the app version that applied it.
  *
  * Never throws: a failed step is returned as `error`, earlier steps stay recorded, and boot goes on.
  * FRIDAY_DATA_MIGRATIONS=0 switches it off.
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const paths = require("./friday-paths.cjs");
 const safeWrite = require("./safe-write.cjs");
 
-const ledgerFile = (root) => path.join(root, "database", "migrations.json");
+/** FRIDAY Test has its own data (profiles/test), so its own ledger: what it did says nothing about the other's data. */
+const ledgerFile = (root) =>
+  path.join(paths.layoutBase(root, "database"), "database", "migrations.json");
 
-/** Built-in workspace migrations, oldest first. Keep in step with installer/migration/index.ts. */
+/**
+ * One file to its new name by copy: beside it as `.partial`, compared byte by byte, then renamed. The first file stays.
+ * True when the whole file is there; false (and nothing half) when it could not be done now.
+ */
+function copyChecked(source, target) {
+  const partial = `${target}.partial`;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    safeWrite.copyFileWithRetry(source, partial);
+    if (!fs.readFileSync(partial).equals(fs.readFileSync(source))) throw new Error("not the same");
+    safeWrite.renameWithRetry(partial, target);
+    return true;
+  } catch {
+    try {
+      fs.rmSync(partial, { force: true });
+    } catch {
+      /* thrown away by the next try */
+    }
+    return false;
+  }
+}
+
+/**
+ * Built-in workspace migrations, oldest first. `run` answers false when a file is in use or the disk is full: the step is
+ * not recorded, nothing is broken (the old place is still read), and the next start tries again.
+ */
 const MIGRATIONS = [
   {
     id: "0001-config-capabilities",
     describe: "create config/capabilities.json for persisted capability toggles",
     run(root) {
-      const file = path.join(root, "config", "capabilities.json");
+      const file = path.join(paths.layoutBase(root, "config"), "config", "capabilities.json");
       // A missing main file with a readable .bak is a record the readers still find (capabilities.cjs
       // readStateFile): a fresh {} would hide its forks and tombstones, so nothing is created.
       if (fs.existsSync(file) || safeWrite.readJsonSafe(`${file}.bak`, null).value) return;
       safeWrite.writeJsonSafe(file, {}, 2, { keepBackup: false });
     },
+  },
+  {
+    id: "0002-voiceprint-home",
+    describe: "copy the voiceprint from the Windows user data to security/voiceprint.json",
+    run: (root) => require("./voiceprint.cjs").adoptFormer(root),
   },
 ];
 
@@ -49,9 +80,8 @@ function rowsOf(file, fsApi) {
 }
 
 /**
- * The one rule for reading the ledger, used by boot and by installer/migration (so by the updater): the main
- * file answers when it is a JSON list; otherwise a .bak that is a JSON list answers. Truncated JSON, an empty
- * file, and valid JSON that is not a list ("{}", "null") all count as damaged.
+ * The one rule for reading the ledger: the main file answers when it is a JSON list; otherwise a .bak that is a JSON list
+ * answers. Truncated JSON, an empty file, and valid JSON that is not a list ("{}", "null") all count as damaged.
  * Returns the rows and where they came from ("file", "backup", or "none" when there is no ledger yet), or null
  * when a ledger exists but neither it nor its backup can be read.
  */
@@ -102,7 +132,11 @@ function run(
     const rows = ledger.rows;
     const seen = new Set(rows.map((row) => row && row.id));
     const pending = migrations.filter((migration) => !seen.has(migration.id));
-    if (!pending.length) return { applied: [] };
+    if (!pending.length) {
+      // Nothing to run, but a damaged main file still goes back to what its good backup says.
+      settleLedger(root);
+      return { applied: [] };
+    }
 
     const file = ledgerFile(root);
     // The ledger read from the main file is copied to .bak before anything runs. A ledger read from the backup
@@ -120,10 +154,14 @@ function run(
       }
     }
     const applied = [];
+    const waiting = [];
     let error = null;
     for (const migration of pending) {
       try {
-        migration.run(root);
+        if (migration.run(root) === false) {
+          waiting.push(migration.id);
+          continue;
+        }
       } catch (cause) {
         error = `${migration.id} failed: ${cause && cause.message ? cause.message : cause}`;
         break;
@@ -146,10 +184,42 @@ function run(
         /* a copy of the unchanged ledger is as good as the old backup */
       }
     }
-    return error ? { applied, error } : { applied };
+    return {
+      applied,
+      ...(waiting.length ? { waiting } : {}),
+      ...(error ? { error } : {}),
+    };
   } catch (cause) {
     return { applied: [], error: String(cause && cause.message ? cause.message : cause) };
   }
 }
 
-module.exports = { MIGRATIONS, ledgerFile, readLedger, settleLedger, appliedMigrations, run };
+/** Was this step done here? For a step of one item (`0003-plugin-data/<id>`), which runs where the item is known. */
+const isApplied = (root, id) => appliedMigrations(root).some((row) => row && row.id === id);
+
+/** Records a step that ran outside `run`. False when the ledger cannot be written: the step then runs again. */
+function record(root, id, { now = Date.now } = {}) {
+  const ledger = readLedger(root);
+  if (!ledger) return false;
+  if (ledger.rows.some((row) => row && row.id === id)) return true;
+  try {
+    safeWrite.writeJsonSafe(ledgerFile(root), [...ledger.rows, { id, appliedAt: now() }], 2, {
+      keepBackup: ledger.source === "file",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = {
+  copyChecked,
+  isApplied,
+  record,
+  MIGRATIONS,
+  ledgerFile,
+  readLedger,
+  settleLedger,
+  appliedMigrations,
+  run,
+};

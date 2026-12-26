@@ -386,7 +386,10 @@ function stampCovers(id, file, want = {}, { root, now } = {}) {
   const at = Date.parse(stamp.installedAt);
   const clock = typeof now === "function" ? now() : Date.now();
   if (!Number.isFinite(at) || at > clock + STAMP_FUTURE_MS) return false;
-  if (stamp.path && nodePath.resolve(stamp.path) !== nodePath.resolve(file)) return false;
+  // The FRIDAY folder may have moved since: the recorded place is read inside the folder as it is now.
+  const base = root !== undefined ? root : defaultRoot();
+  const place = stamp.path && require("./managed-install.cjs").placeNow(base, stamp.path);
+  if (place && nodePath.resolve(place) !== nodePath.resolve(file)) return false;
   try {
     const stat = nodeFs.statSync(file);
     if (want.bytes !== undefined && Number(want.bytes) > 0 && stat.size !== Number(want.bytes))

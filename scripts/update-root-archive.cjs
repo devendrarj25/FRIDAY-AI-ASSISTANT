@@ -16,7 +16,8 @@
  *
  * The baseline `system/update-archive.json` ({ commit, branch, at, files: { path: sha256 } }) is what the last archive
  * laid down, so the next run can tell a file you edited from a file that is just old. Without it (the first run) nothing
- * is told apart: every replaced file is saved first, nothing is removed, and the baseline is written for next time.
+ * is told apart: every replaced file is saved first, only what FRIDAY shipped once and no longer ships is taken away
+ * (scripts/retired-files.json, by name and content), every other file stays, and the baseline is written for next time.
  *
  * Exported for tests; the prompts, the clock, the network and the folder are injectable.
  */
@@ -28,6 +29,7 @@ const readline = require("node:readline");
 
 const identity = require("./identity.cjs");
 const table = require("./console-table.cjs");
+const retired = require("./retired-files.cjs");
 
 /** The engine, loaded when first used (it loads this file the same way). */
 const engine = () => require("./update-root.cjs");
@@ -396,12 +398,8 @@ function foreignProblem(dir, repo = "") {
 
 /** The version the archive holds, for one plain line. */
 function archiveVersion(dir) {
-  const v = readJson(path.join(dir, "config", "friday-version.json"));
-  if (v && Number.isInteger(v.major)) {
-    const parts = [v.major, v.minor, v.patch];
-    if (v.fourPart && Number.isInteger(v.revision)) parts.push(v.revision);
-    return parts.join(".");
-  }
+  const named = engine().versionOf(readJson(path.join(dir, "config", "friday-version.json")));
+  if (named) return named;
   return String(readJson(path.join(dir, "package.json"))?.version || "");
 }
 
@@ -616,9 +614,10 @@ const ENGINE_FILE =
   /^(?:system\/update[-.][^/]*|updates\/.*|backups?\/.*|temporary\/.*|runtime\/readiness\.json)$/i;
 
 /**
- * Without a baseline a source file the archive no longer carries cannot be told from yours by its history, so a first
- * run lists the files in the source folders of the archive (its top folders, and loose files at the top) that it does not
- * carry and that are not data, protected, ignored by the archive's .gitignore, engine-owned or inside a folder left out above.
+ * Without a baseline a file the archive does not carry cannot be told from yours by its history. The files FRIDAY shipped
+ * once are known by content (retired-files.cjs); this lists the others in the source folders of the archive (its top
+ * folders, and loose files at the top) that are not data, protected, ignored by the archive's .gitignore, engine-owned or
+ * inside a folder left out above. They are yours as far as anybody can tell: they stay and are named.
  */
 function firstRunExtras({ root, contentRoot, incoming, isProtected, tick = () => {} }) {
   const ignored = gitignoreMatcher(contentRoot);
@@ -660,6 +659,59 @@ function firstRunExtras({ root, contentRoot, incoming, isProtected, tick = () =>
   return extras.sort();
 }
 
+/**
+ * Files FRIDAY shipped once, does not ship any more and nobody changed: in the folder still, whatever the reason (no
+ * baseline, a rollback by an older FRIDAY that put whole folders back). `list` comes with the archive.
+ */
+function retiredHere({ root, list, incoming, isProtected }) {
+  return Object.keys(list).filter(
+    (rel) =>
+      !incoming.has(rel) &&
+      !isOwnerPath(rel) &&
+      !isProtected(rel) &&
+      retired.isRetired(list, rel, path.join(root, ...rel.split("/"))),
+  );
+}
+
+/**
+ * Moves files of the FRIDAY folder into `group` of the snapshot (never deletes one) and takes the folders this emptied
+ * away, but no folder setup makes. Returns the moved names; a file another program holds stays.
+ */
+function moveIntoSnapshot({
+  root,
+  snapshot,
+  group,
+  names,
+  contract = engine().electronModule("friday-contract.cjs"),
+}) {
+  const E = engine();
+  const { renameWithRetry } = E.electronModule("safe-write.cjs");
+  const { classOf } = contract;
+  const moved = [];
+  for (const rel of names) {
+    try {
+      const dest = path.join(snapshot, group, ...rel.split("/"));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      renameWithRetry(path.join(root, ...rel.split("/")), dest);
+      moved.push(rel);
+    } catch {
+      /* a locked file stays where it is */
+    }
+  }
+  for (const rel of moved) {
+    for (let dir = path.posix.dirname(rel); dir !== "."; dir = path.posix.dirname(dir)) {
+      const row = classOf(dir);
+      if (row.make && row.path.toLowerCase() === `${dir}/`.toLowerCase()) break;
+      try {
+        fs.rmdirSync(path.join(root, ...dir.split("/"))); // only an empty folder goes
+      } catch {
+        break;
+      }
+    }
+  }
+  return moved;
+}
+
 async function run(h) {
   const { options, deps, root, branch, step, rows, finish, info, ctl } = h;
   const E = engine();
@@ -689,6 +741,7 @@ async function run(h) {
     "./npm-newest.cjs",
     "./setup-readiness.cjs",
     "./build-pipeline.cjs",
+    "./update-summary.cjs",
   ]) {
     try {
       require(name);
@@ -1329,6 +1382,8 @@ async function run(h) {
   const editedKept = [];
   const ownerKept = [];
   const ownerSkipped = [];
+  const unlisted = [];
+  const inTheWay = [];
   const yoursOnly = [];
   const machineTaken = [];
   const machineKept = [];
@@ -1346,6 +1401,9 @@ async function run(h) {
   const packagesMoved = (lockRel, lockHash) =>
     baseline?.files[lockRel] !== lockHash ||
     baseline?.files["package.json"] !== incomingPackageJson;
+  // Which file may be laid where: the archive's own table and the one here (electron/source-update.cjs placementOf).
+  const place = sourceUpdate.placementOf(scan.contentRoot);
+  const { isHers } = E.electronModule("friday-contract.cjs");
   let protectedSkipped = 0;
   let hashed = 0;
   for (const f of items) {
@@ -1375,6 +1433,11 @@ async function run(h) {
         ownerSkipped.push(dest);
         continue;
       }
+    } else if (!place(dest).ok) {
+      // Not in the archive's own table: FRIDAY does not say that she brings it, so it is not hers to lay down.
+      keepSet.add(dest);
+      unlisted.push(dest);
+      continue;
     } else if (!fs.existsSync(mine)) {
       added.push(dest);
       continue;
@@ -1408,13 +1471,22 @@ async function run(h) {
         editedKept.push(dest);
         keepSet.add(dest);
       } else editedReplaced.push(dest);
+    } else if (!base && (baseline || !isHers(dest))) {
+      // Never laid down here, so this file is yours: it has the name of one FRIDAY brings now. A copy is saved first.
+      inTheWay.push(dest);
+      if (options.keepLocal && !options.discardLocal) {
+        editedKept.push(dest);
+        keepSet.add(dest);
+      }
     }
   }
   const removedUpstream = [];
   const editedGone = [];
+  // A name that differs from an incoming one by its letter case only is that very file on a Windows disk, never a gone one.
+  const incomingFolded = new Set([...incomingNames].map((name) => name.toLowerCase()));
   for (const [name, hash] of Object.entries(baseline?.files || {})) {
     if (
-      incomingNames.has(name) ||
+      incomingFolded.has(name.toLowerCase()) ||
       isOwnerPath(name) ||
       sourceUpdate.isProtectedLocal(name) ||
       ignoredByArchive(name) ||
@@ -1432,6 +1504,21 @@ async function run(h) {
     if (nowHash && nowHash === hash) removedUpstream.push(name);
     else editedGone.push(name);
   }
+  if (!options.keepExtra) {
+    const gone = new Set([...removedUpstream, ...editedGone]);
+    for (const name of retiredHere({
+      root,
+      // The list of the new version; the one here for an archive without one (an older or a forked FRIDAY).
+      list: { ...retired.readRetired(root), ...retired.readRetired(scan.contentRoot) },
+      incoming: { has: (rel) => incomingFolded.has(rel.toLowerCase()) },
+      isProtected: (rel) => sourceUpdate.isProtectedLocal(rel),
+    }))
+      if (!gone.has(name)) removedUpstream.push(name);
+  }
+  // Files of an older FRIDAY that go now are no data of his, though some lie in his folders (config/ai/.gitkeep): the
+  // check after the update must not miss them and put them back.
+  for (const area of Object.values(before.areas))
+    for (const name of removedUpstream) area.files.delete(name);
   const replacing = changed.filter((d) => !keepSet.has(d));
   // A never-copied area (models, installations, caches, downloads, logs) is verified by size, time or name only, so an
   // update must never write there; isOwnerPath already keeps such a path, and this refusal holds if that ever changes.
@@ -1448,21 +1535,21 @@ async function run(h) {
   );
   if (!baseline) {
     out(
-      `No earlier archive is recorded for this folder, so a file you edited cannot be told from an old one: every file that is replaced is saved first, and source files ${branch} does not carry ${options.keepExtra ? "stay where they are (--keep-extra)" : "are moved to the snapshot"}; Undo puts them back.`,
+      `No earlier archive is recorded for this folder, so a file you edited cannot be told from an old one: every file that is replaced is saved first. Files FRIDAY shipped once and no longer ships ${options.keepExtra ? "stay where they are (--keep-extra)" : "are moved to the snapshot"}; every other file stays where it is.`,
     );
   }
   const heartbeat = () => ctl.lock?.touch();
-  // A first run: source files the archive does not carry are found now and moved aside after the swap (never deleted).
-  const extras =
-    !baseline && !options.keepExtra
-      ? firstRunExtras({
-          root,
-          contentRoot: scan.contentRoot,
-          incoming: incomingNames,
-          isProtected: (rel) => sourceUpdate.isProtectedLocal(rel),
-          tick: heartbeat,
-        })
-      : [];
+  // A first run: files in the source folders that neither the archive nor the list of retired files knows. They stay.
+  const goneNow = new Set(removedUpstream);
+  const strangers = baseline
+    ? []
+    : firstRunExtras({
+        root,
+        contentRoot: scan.contentRoot,
+        incoming: incomingNames,
+        isProtected: (rel) => sourceUpdate.isProtectedLocal(rel),
+        tick: heartbeat,
+      }).filter((rel) => !goneNow.has(rel));
   // Room for a copy of every file that is replaced plus the incoming files, before the snapshot is written.
   const sizeOf = (file) => {
     try {
@@ -1476,7 +1563,11 @@ async function run(h) {
     root,
     replaceBytes: changed
       .filter((d) => !keepSet.has(d))
-      .reduce((sum, d) => sum + sizeOf(path.join(root, ...d.split("/"))), 0),
+      .reduce(
+        (sum, d) => sum + sizeOf(path.join(root, ...d.split("/"))),
+        // The snapshot copies the small areas of the owner's data too.
+        E.bytesToCopy(before),
+      ),
     incomingBytes: [...added, ...changed.filter((d) => !keepSet.has(d))].reduce(
       (sum, d) => sum + (incomingSize.get(d) || 0),
       0,
@@ -1543,14 +1634,18 @@ async function run(h) {
     }
   };
   copyInto("replaced", replacing, (rel) => path.join(root, ...rel.split("/")));
-  copyInto("local-files", [...editedReplaced, ...editedKept, ...yoursOnly, ...machineKept], (rel) =>
-    path.join(root, ...rel.split("/")),
+  copyInto(
+    "local-files",
+    [...new Set([...editedReplaced, ...editedKept, ...yoursOnly, ...machineKept, ...inTheWay])],
+    (rel) => path.join(root, ...rel.split("/")),
   );
   copyInto("incoming", [...ownerKept, ...editedKept], (rel) =>
     path.join(scan.contentRoot, ...rel.split("/")),
   );
   manifest.replaced = replacing.length;
   manifest.added = added.length;
+  // What Undo takes out again: each file this update brought new, with the content it was given.
+  manifest.addedFiles = Object.fromEntries(added.map((rel) => [rel, incomingHash.get(rel)]));
   try {
     // What the baseline said before this update: Undo puts it back.
     fs.copyFileSync(
@@ -1573,6 +1668,7 @@ async function run(h) {
       detail: `${table.countText(failedCopies, "data file")} could not be copied (locked or unreadable); ${failedCopies === 1 ? "it stays" : "they stay"} in place untouched`,
     });
   }
+  rows.push(...E.tooBigRows(copiedAreas));
   if (!baseline && replacing.length) {
     rows.push({
       state: "NOTICE",
@@ -1609,7 +1705,9 @@ async function run(h) {
     );
   }
   info.phase = "applied";
-  if (editedReplaced.length) info.needsYou = editedReplaced.slice(0, 200);
+  const yoursReplaced = keepSet.size ? inTheWay.filter((rel) => !keepSet.has(rel)) : inTheWay;
+  if (editedReplaced.length || yoursReplaced.length)
+    info.needsYou = [...editedReplaced, ...yoursReplaced].slice(0, 200);
   ctl.localChanged = editedReplaced.slice(0, 200);
   ctl.archive = { commit, branch };
   rows.push({
@@ -1629,6 +1727,20 @@ async function run(h) {
       state: "KEPT",
       what: "your folders",
       detail: `${table.countText(ownerSkipped.length, "archive file")} aimed at your own data folders (${[...new Set(ownerSkipped.map((n) => n.split("/")[0]))].slice(0, 4).join(", ")}) were not written`,
+    });
+  }
+  if (unlisted.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "not placed",
+      detail: `${table.countText(unlisted.length, "file")} in the archive ${unlisted.length === 1 ? "is" : "are"} not in its own list of what FRIDAY brings and ${unlisted.length === 1 ? "was" : "were"} left out: ${unlisted.slice(0, 4).join(", ")}`,
+    });
+  }
+  if (yoursReplaced.length) {
+    rows.push({
+      state: "NEEDS YOU",
+      what: "your files",
+      detail: `${table.countText(yoursReplaced.length, "file")} of yours had the name of a file FRIDAY brings now; yours ${yoursReplaced.length === 1 ? "is" : "are"} safe in ${posix(path.relative(root, path.join(snapshot, "local-files")))}: ${yoursReplaced.slice(0, 4).join(", ")}`,
     });
   }
   if (yoursOnly.length) {
@@ -1653,17 +1765,7 @@ async function run(h) {
     });
   }
   // A source file that is gone upstream is moved aside, never deleted; an edited one stays.
-  const movedAway = [];
-  for (const rel of removedUpstream) {
-    try {
-      const dest = path.join(snapshot, "removed", ...rel.split("/"));
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      E.electronModule("safe-write.cjs").renameWithRetry(path.join(root, ...rel.split("/")), dest);
-      movedAway.push(rel);
-    } catch {
-      /* a locked file stays where it is */
-    }
-  }
+  const movedAway = moveIntoSnapshot({ root, snapshot, group: "removed", names: removedUpstream });
   if (movedAway.length || editedGone.length) {
     rows.push({
       state: editedGone.length ? "NOTICE" : "DONE",
@@ -1685,23 +1787,11 @@ async function run(h) {
       detail: `${rel} taken from the new version; the newest-packages step below brings it up again`,
     });
   }
-  // First run: the source files the archive does not carry go to removed/ (Undo returns them), never deleted.
-  const extrasMoved = [];
-  for (const rel of extras) {
-    try {
-      const dest = path.join(snapshot, "removed", ...rel.split("/"));
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      E.electronModule("safe-write.cjs").renameWithRetry(path.join(root, ...rel.split("/")), dest);
-      extrasMoved.push(rel);
-    } catch {
-      /* a locked file stays where it is */
-    }
-  }
-  if (extrasMoved.length) {
+  if (strangers.length) {
     rows.push({
-      state: "NOTICE",
-      what: "not in archive",
-      detail: `not in ${branch}: ${table.countText(extrasMoved.length, "file")} moved to ${posix(path.relative(root, path.join(snapshot, "removed")))} (Undo puts them back; --keep-extra leaves them)`,
+      state: "KEPT",
+      what: "not FRIDAY's",
+      detail: `${table.countText(strangers.length, "file")} FRIDAY does not know ${strangers.length === 1 ? "stays" : "stay"} where ${strangers.length === 1 ? "it is" : "they are"}: ${strangers.slice(0, 4).join(", ")}${strangers.length > 4 ? ", ..." : ""}`,
     });
   }
   // The baseline: what this archive laid down, so the next run can tell edits from age.
@@ -1710,7 +1800,8 @@ async function run(h) {
     if (
       sourceUpdate.isProtectedLocal(dest) ||
       ownerKept.includes(dest) ||
-      ownerSkipped.includes(dest)
+      ownerSkipped.includes(dest) ||
+      unlisted.includes(dest)
     )
       continue;
     files[dest] = hash;
@@ -1739,6 +1830,29 @@ async function run(h) {
   }
   ctl.pendingSetup = pendingSetup;
   ctl.record();
+  // What changed, in plain words: read while the old files (replaced/) are at hand, shown at the end (stepVerify).
+  const wasReplaced = new Set(replacing);
+  const textAt = (file) => {
+    try {
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  ctl.changes = {
+    route: "archive",
+    from: record.sourceCommit || "",
+    to: commit,
+    version: { from: folderVersion, to: incomingVersion },
+    added,
+    changed: replacing,
+    removed: movedAway,
+    readOld: (rel) =>
+      wasReplaced.has(rel) ? textAt(path.join(snapshot, "replaced", ...rel.split("/"))) : "",
+    readNew: (rel) => textAt(path.join(root, ...rel.split("/"))),
+    edited: { kept: [...yoursOnly, ...editedKept, ...editedGone], replaced: editedReplaced },
+    his: inTheWay,
+  };
   cleanStaging();
   // The Windows scripts must end their lines with CRLF on disk, or cmd.exe and PowerShell misread them.
   const lfScripts = scriptsWithoutCrlf(root);
@@ -1798,5 +1912,7 @@ module.exports = {
   scriptsWithoutCrlf,
   gitignoreMatcher,
   firstRunExtras,
+  retiredHere,
+  moveIntoSnapshot,
   run,
 };

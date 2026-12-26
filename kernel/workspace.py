@@ -14,6 +14,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import paths
+
 SKIP_DIRS = {
     ".git",
     "node_modules",
@@ -50,19 +52,27 @@ def _skip_dir(name: str) -> bool:
     return name.lower() in SKIP_DIRS_LOWER or name.startswith(".") or name.startswith("$")
 
 
-# FRIDAY's own stores. The kernel database changes on every chat turn, so walking these makes the index
-# rewrite itself. They are skipped only at the top of FRIDAY's own folder (it holds database/ and memory/):
-# a folder called models or library in the owner's own project is still his.
 SCAN_YIELD_EVERY = 500
 SCAN_YIELD_SECONDS = 0.001
 SCAN_FILES_PER_SECOND_OF_INTERVAL = 2000
 SCAN_MAX_INTERVAL = 300.0
 
-FRIDAY_STORE_DIRS_LOWER = {"database", "memory", "state", "backup", "models", "library"}
+# His uploads: the Library page keeps its own index of them, so the watcher leaves the folder to it.
+LIBRARY = "library"
+# The table names single files only this deep (``config/x.json``, ``resources/icons/x.png``); below, the folder decides.
+NAMED_FILE_DEPTH = 2
 
 
-def _is_friday_root(root: Path) -> bool:
-    return (root / "database").is_dir() and (root / "memory").is_dir()
+def _own_entry(root: Path):
+    """In FRIDAY's own folder: which entries are hers and not looked at, asked of the one table (kernel/paths.py).
+
+    Her stores change on every chat turn and her logs on every line, so watching them made the index report a change at
+    every look, and write itself again. Only his work is watched: projects, workspace, his own items and every folder
+    nobody listed. In any other folder everything is his, a folder called models or library too."""
+    if not paths.is_friday_folder(root):
+        return lambda _rel: False
+    source = paths.is_source_folder(root)
+    return lambda rel: rel.lower() == LIBRARY or paths.is_own(rel, source=source)
 
 
 CODE_MARKERS = {
@@ -166,11 +176,12 @@ class Workspace:
         detected: list[Folder] = []
         total_files = total_folders = 0
 
-        own_stores = FRIDAY_STORE_DIRS_LOWER if _is_friday_root(self.root) else set()
+        own = _own_entry(self.root)
         for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = [
-                d for d in dirnames if not _skip_dir(d) and not (dirpath == str(self.root) and d.lower() in own_stores)
-            ]
+            below = os.path.relpath(dirpath, self.root)
+            prefix = "" if below == "." else f"{below}{os.sep}"
+            dirnames[:] = [d for d in dirnames if not _skip_dir(d) and not own(prefix + d)]
+            named = prefix.count(os.sep) <= NAMED_FILE_DEPTH
             total_folders += 1
 
             stack = next((s for marker, s in CODE_MARKERS.items() if marker in filenames), None)
@@ -187,6 +198,8 @@ class Workspace:
                 kind = "other"
 
             for name in filenames:
+                if named and own(prefix + name):
+                    continue
                 fp = Path(dirpath) / name
                 try:
                     current[str(fp)] = fp.stat().st_mtime

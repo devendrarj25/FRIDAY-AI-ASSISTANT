@@ -25,6 +25,7 @@ import file_tools
 import httpx
 import media_tools
 import office_tools
+import paths
 import quarantine
 import sandbox_runner
 import sqlite_read
@@ -833,8 +834,9 @@ class ToolRegistry:
     def _credential(self, target: Path) -> bool:
         """A credential file, or anything in FRIDAY's security folder: no tool reads, copies or writes it."""
         friday = self.root.resolve() if self.root else None
-        inside_security = friday is not None and (friday / "security") in (target, *target.parents)
-        return file_tools.is_sensitive(target) or inside_security
+        # FRIDAY Test keeps its own security folder below its profile; both are closed to the tools of either.
+        closed = {friday / "security", paths.place("security", base=friday)} if friday else set()
+        return file_tools.is_sensitive(target) or not closed.isdisjoint((target, *target.parents))
 
     def _resolve_target(self, rel: str) -> Path:
         # Before the disk is asked: only looking at a folder on another computer already signs in there.

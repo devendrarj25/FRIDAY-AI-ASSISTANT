@@ -72,6 +72,7 @@ const QUIET_BOTH_WAYS_MODULES = [
   "src/lib/friday/collections.ts",
   "src/lib/friday/flow-diagram.ts",
   "src/lib/friday/flow-workflow.ts",
+  "src/lib/friday/folder-health.ts",
   "src/lib/friday/github-updates.ts",
   "src/lib/friday/hub-engine.ts",
   "src/lib/friday/installer-awareness.ts",

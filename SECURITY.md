@@ -145,6 +145,14 @@ What holds for an added tool above holds for an added skill, agent, plugin, work
 - **Known weak spot:** the first command of a sandbox project installs a missing isolation engine without a question (`allowEngineInstall` in `electron/sandbox-lab.cjs`).
 - Tests: `core/__tests__/capability-lifecycle.test.ts`, `core/__tests__/capability-races.test.ts`, `core/__tests__/added-online-first-run.test.ts`, `core/__tests__/one-yes-one-change.test.ts`, `core/__tests__/content-turn-changes-nothing.test.ts`, `core/__tests__/plugin-rules.test.ts`, `core/__tests__/plugin-private-and-data.test.ts`, `core/__tests__/agent-gate.test.ts`, `core/__tests__/workflow-main.test.ts`.
 
+## The folder, the package and the uninstall (2026-12-26; Linux and Wine only, unverified on Windows)
+
+- Nothing of the owner's goes into an EXE. The packed lists are positive, a file no list of FRIDAY's knows is left out and named, and the build fails when a packed place holds one all the same (`scripts/pack-plan.cjs`, `scripts/verify-build.cjs`).
+- An archive cannot write into the owner's places whatever it claims: `mayPlace()` asks the table of this PC as well as the archive's own.
+- FRIDAY's own files in the installed program are held to the size and SHA-256 the build recorded, and a repair takes only a copy with that hash. This finds damage; it does not stop somebody who can also rewrite the record.
+- Erasing refuses a drive, a network share, Windows, Program Files, the user profile and every folder that holds one of the user's own; it never follows a link, names what FRIDAY does not know, and keeps it without a yes of its own.
+- The voiceprint lies encrypted in `security/voiceprint.json`. What FRIDAY tells other programs about their folders (`OLLAMA_MODELS`, `HF_HOME`) is set for the programs she starts, never in Windows.
+
 ## Channels (2026-12-26; stand-ins only)
 
 Writing to FRIDAY from Telegram, Slack or Discord is off until the owner turns a channel on. No real account was used in the tests. Owner file: `electron/channels.cjs`.

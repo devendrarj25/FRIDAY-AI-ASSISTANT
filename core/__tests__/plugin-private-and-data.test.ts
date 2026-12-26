@@ -88,6 +88,40 @@ describe("the data folder of a plugin", () => {
     fs.writeFileSync(path.join(old, "storage.json"), '{"a":1}');
     await desk.plugins.loadEnabled(desk.roots, desk.services);
     const now = path.join(desk.plugins.dataDirFor("", id, desk.root), "storage.json");
+    expect(now).toContain("marketplace__only-one");
     expect(fs.readFileSync(now, "utf8")).toBe('{"a":1}');
+    // The older version still finds its folder after a rollback.
+    expect(fs.readFileSync(path.join(old, "storage.json"), "utf8")).toBe('{"a":1}');
+    // What he deletes is deleted in both places and is not copied back by the next start.
+    expect(capabilities.uninstallPack(desk.roots, id, { data: "remove" }).ok).toBe(true);
+    expect(fs.existsSync(old)).toBe(false);
+    expect(fs.existsSync(path.dirname(now))).toBe(false);
+  });
+
+  it("is never shown empty while it cannot be copied: the plugin goes on with the old folder", async () => {
+    const id = add("marketplace", "waits");
+    const data = path.join(desk.root, "plugins", "data");
+    const old = path.join(data, "waits");
+    fs.mkdirSync(old, { recursive: true });
+    fs.writeFileSync(path.join(old, "storage.json"), '{"a":1}');
+    // Something holds the place of the copy.
+    const real = fs.renameSync;
+    const files = require_("node:fs") as typeof fs;
+    files.renameSync = ((from: string, to: string) => {
+      if (String(to).endsWith("marketplace__waits"))
+        throw Object.assign(new Error("in use"), { code: "EBUSY" });
+      return real(from, to);
+    }) as typeof fs.renameSync;
+    try {
+      await desk.plugins.loadEnabled(desk.roots, desk.services);
+    } finally {
+      files.renameSync = real;
+    }
+    expect(desk.plugins.dataDirFor("", id, desk.root)).toBe(old);
+    expect(fs.readdirSync(data).filter((name) => name.includes("partial"))).toEqual([]);
+    await desk.plugins.loadEnabled(desk.roots, desk.services);
+    const now = desk.plugins.dataDirFor("", id, desk.root) as string;
+    expect(now).toBe(path.join(data, "marketplace__waits"));
+    expect(fs.readFileSync(path.join(now, "storage.json"), "utf8")).toBe('{"a":1}');
   });
 });

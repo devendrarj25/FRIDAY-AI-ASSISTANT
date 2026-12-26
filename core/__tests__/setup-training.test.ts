@@ -224,6 +224,7 @@ describe("arguments and pure helpers", () => {
       "uv",
       "venv",
       "--quiet",
+      "--relocatable",
       "--no-config",
       "--python",
       "3.14",

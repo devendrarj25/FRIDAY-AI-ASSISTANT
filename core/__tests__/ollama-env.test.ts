@@ -87,8 +87,10 @@ describe("ollamaServeEnv", () => {
     expect(ollamaServeEnv({ root: dir, env: {} })["OLLAMA_MAX_LOADED_MODELS"]).toBe("2");
     recordPlan("chat-ctx.json", { OLLAMA_MAX_LOADED_MODELS: "1" });
     expect(ollamaServeEnv({ root: dir, env: {} })["OLLAMA_MAX_LOADED_MODELS"]).toBe("1");
-    expect(ollamaServeEnv({ root: path.join(dir, "none"), env: { A: "b" } })).toEqual({
-      A: "b",
+    // The owner's own store is his; with none set, the store has one place (electron/tool-places.cjs has its own tests).
+    const env = { A: "b", OLLAMA_MODELS: "E:\\mine" };
+    expect(ollamaServeEnv({ root: path.join(dir, "none"), env })).toEqual({
+      ...env,
       OLLAMA_NUM_PARALLEL: "1",
     });
   });

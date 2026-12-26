@@ -15,7 +15,7 @@
  */
 
 import { routable } from "./lexicon";
-import { saysNotTo } from "./capability-words";
+import { notToRun, saysNotTo } from "./capability-words";
 import { capabilityRegistry, type CapabilityResource } from "./capability-registry";
 import { considerCollaboration } from "./multi-model";
 import type { invokeSkill, listSkills } from "./skill-forge";
@@ -620,7 +620,8 @@ export async function routeAgents(
   turnMark("agent", "list");
   let agents: AgentRecord[];
   try {
-    agents = listAgentsFromRegistry();
+    const banned = notToRun(prompt);
+    agents = listAgentsFromRegistry().filter((agent) => !banned(agent));
   } catch {
     turnDone("agent", "list", "failed");
     return [];

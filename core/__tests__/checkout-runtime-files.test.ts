@@ -97,10 +97,11 @@ describe.skipIf(!hasGit)("a checkout used as the FRIDAY folder stays clean in gi
     expect(files.filter((file) => !hidden.has(file))).toEqual([]);
   });
 
-  it("hides none of the tracked sources under models, security and backups (models/*/index.ts included)", () => {
-    const sources = [...tracked].filter((file) => /^(models|security|backups)\//.test(file));
-    expect(sources.length).toBeGreaterThan(0);
-    expect(sources.filter((file) => ignored([file]).size > 0)).toEqual([]);
+  it("hides none of the tracked files, wherever it lies", () => {
+    expect(tracked.size).toBeGreaterThan(1000);
+    const hidden = git(["check-ignore", "--no-index", "--stdin"], [...tracked].join("\n")).stdout;
+    const still = hidden.split(/\r?\n/).filter((file) => file && existsSync(path.join(root, file)));
+    expect(still).toEqual([]);
   });
 
   it("still tracks the files the repository owns", () => {

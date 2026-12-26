@@ -67,6 +67,18 @@ const ALLOW: Allow[] = [
       "The fake python is a bash script for the PowerShell 7 repair tests; that suite is skipped on win32.",
   },
   {
+    file: "core/__tests__/repair-runtime-order.test.ts",
+    rule: "shebang-stub",
+    reason:
+      "The fake python is a bash script for the PowerShell 7 repair tests; both suites are describe.skipIf(win32).",
+  },
+  {
+    file: "core/__tests__/runtime-places.test.ts",
+    rule: "shebang-stub",
+    reason:
+      "The starter of a base Python, inside it.skipIf(win32); a Windows environment has its own python.exe.",
+  },
+  {
     file: "core/__tests__/ci-sec-hardening.test.ts",
     rule: "shebang-stub",
     reason:

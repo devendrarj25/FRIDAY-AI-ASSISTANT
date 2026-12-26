@@ -6,7 +6,7 @@
  * the importer treats as final. The golden test has the real shape of the GitHub main.zip, so a real update is never refused.
  * No network, no clock, no Windows.
  */
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -444,5 +444,28 @@ describe("the caps and the symlink refusal stay", () => {
         fresh(),
       ),
     ).toThrow(/ratio cap/);
+  });
+});
+
+describe("a full disk while an archive is unpacked", () => {
+  it("ends at once with one plain reason: no other tool is tried, and the target stays untouched", async () => {
+    const zip = path.join(sandbox, "full.zip");
+    fs.writeFileSync(zip, makeZip([{ name: "a.txt", data: "a" }]));
+    const target = fresh();
+    const full = Object.assign(new Error("ENOSPC: no space left on device, write"), {
+      code: "ENOSPC",
+    });
+    const write = vi.spyOn(archive, "extractArchiveFile").mockImplementation(() => {
+      throw full;
+    });
+    try {
+      expect(await importer.extractZipDetailed(zip, target)).toEqual({
+        ok: false,
+        error: "the disk is full, there is no room to unpack it",
+      });
+    } finally {
+      write.mockRestore();
+    }
+    expect(fs.existsSync(target)).toBe(false);
   });
 });

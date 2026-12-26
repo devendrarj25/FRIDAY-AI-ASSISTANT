@@ -294,28 +294,6 @@ const ALLOW_TSX: Record<string, number> = {
   "src/components/friday/ui.tsx|class backdrop-blur-sm": 1,
   // static drop-shadow on one small graphic
   "src/components/friday/ui.tsx|style filter": 2,
-  // shadcn primitive, one-shot
-  "src/components/ui/accordion.tsx|class animate-accordion-up": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/accordion.tsx|class animate-accordion-down": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/accordion.tsx|class transition-all": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/input-otp.tsx|class animate-caret-blink": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/input-otp.tsx|class transition-all": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/sidebar.tsx|class transition-all": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/sidebar.tsx|class transition-[width]": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/sidebar.tsx|class transition-[left,right,width]": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/sidebar.tsx|class transition-[margin,opacity]": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/sidebar.tsx|class transition-[width,height,padding]": 1,
-  // shadcn primitive, one-shot
-  "src/components/ui/tabs.tsx|class transition-all": 1,
   // Glass overlay surface; removed by the lean tier
   "src/lib/friday/appearance.ts|class backdrop-blur": 1,
   // one-shot focus or measurement after render, not a loop (voice-audio is the level meter loop)

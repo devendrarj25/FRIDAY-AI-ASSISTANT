@@ -334,6 +334,9 @@ async function extractInto(archive, work) {
     return { ok: true, via: "archive-safe" };
   } catch (error) {
     const message = String(error.message || error);
+    // No other tool finds more room, and one of them waits for an answer nobody can give.
+    if (["ENOSPC", "EDQUOT"].includes(error.code) || /\bENOSPC\b/.test(message))
+      return { ok: false, error: "the disk is full, there is no room to unpack it" };
     if (
       /unsafe archive entry|expands past|truncated archive|more than \d+ entries|above the cap/i.test(
         message,
@@ -921,37 +924,6 @@ async function scanImport({
   };
 }
 
-/** Canonical folders FRIDAY keeps in place so the tree stays organised. */
-const CANONICAL = [
-  "agents/custom",
-  "backups",
-  "brain-data/knowledge",
-  "config",
-  "database/backups",
-  "memory/permanent",
-  "memory/semantic",
-  "models/local",
-  "models/manifests",
-  "modules/custom",
-  "plugins/installed",
-  "resources/assets",
-  "resources/fonts",
-  "resources/icons",
-  "resources/sounds",
-  "skills/custom",
-  "tools/custom",
-  "updates/unsorted",
-  "voices",
-  "memory/imports/chats",
-  "config/connector-imports",
-  "workflows/saved",
-  "workspace/projects",
-];
-
-function ensureLayout(root) {
-  for (const dir of CANONICAL) fs.mkdirSync(path.join(root, dir), { recursive: true });
-}
-
 /** Provenance a manifest carries once Update content placed it. */
 const RELEASE_CONTENT = "release-content";
 /** The content hash written next to the mark: the item as it was when the mark was written. */
@@ -1413,7 +1385,6 @@ async function applyImport({
     return { ok: false, error: "This import is no longer staged — scan it again." };
   }
 
-  ensureLayout(root);
   const info = placementInfo(scan, contentRoot);
 
   const allowed = Array.isArray(areas) && areas.length ? new Set(areas.map(String)) : null;
@@ -1544,7 +1515,11 @@ async function applyImport({
       const { extendedPath } = require("./windows-path-limit.cjs");
       const target = extendedPath(path.join(root, file.dest));
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      copyFileWithRetry(extendedPath(file.full), target);
+      if (file.dest === "scripts/update-root.cjs") {
+        // What puts a cut update right again: whole or untouched, never half written.
+        copyFileWithRetry(extendedPath(file.full), `${target}.partial`);
+        require("./safe-write.cjs").renameWithRetry(`${target}.partial`, target);
+      } else copyFileWithRetry(extendedPath(file.full), target);
       if (/\.json$/i.test(target)) scrubForgedMark(target);
       if (file.extract) extractJobs.push({ target, source: file.full });
       touched.add(file.area);
@@ -1845,7 +1820,6 @@ module.exports = {
   isUserData,
   classify,
   inspectPackage,
-  ensureLayout,
   scanImport,
   applyImport,
   extractDocumentBeside,
@@ -1868,7 +1842,6 @@ module.exports = {
   globRegex,
   patternLines,
   gitignoreMatcher,
-  CANONICAL,
   extractZip,
   extractZipDetailed,
   unlikeItsList,

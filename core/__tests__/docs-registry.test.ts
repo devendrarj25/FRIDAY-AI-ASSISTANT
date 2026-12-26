@@ -31,6 +31,10 @@ type DocsEngine = {
   DOC_ROLES: string[];
   indexBlock: () => string;
   mapBlock: () => string;
+  folderMapBlock: () => string;
+  phaseBlock: () => string;
+  sourceMapBlock: () => string;
+  markdownFiles: (dir?: string) => string[];
   duplicates: () => Array<{ files: string[]; excerpt: string }>;
   inspect: () => {
     missing: string[];
@@ -40,6 +44,7 @@ type DocsEngine = {
     duplicates: Array<{ files: string[]; excerpt: string }>;
     indexStale: boolean;
     mapStale: boolean;
+    staleMaps: string[];
     countDrift: Array<{ file: string; kind: string; stated: number | null; actual: number }>;
     ok: boolean;
   };
@@ -49,6 +54,14 @@ type DocsEngine = {
 };
 
 const docs = require("../../scripts/docs-engine.cjs") as DocsEngine;
+const contract = require("../../electron/friday-contract.cjs") as {
+  PATHS: { path: string; by?: string }[];
+  PHASES: Record<string, string>;
+  phaseTable: (
+    phase: string,
+    options: { source: boolean },
+  ) => { path: string; kind: string; words: string; outside?: boolean }[];
+};
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
 describe("documentation registry", () => {
@@ -175,5 +188,88 @@ describe("documentation registry", () => {
       .filter((rel) => !/[*<>{}]/.test(rel));
     const missing = refs.filter((rel) => !fs.existsSync(path.join(ROOT, rel)));
     expect(missing, "AGENTS.md references that do not exist").toEqual([]);
+  });
+});
+
+/**
+ * Where everything lies, for people and for tools: one table (PATHS), drawn into the documents. A reader must be able to
+ * trust every line of it, so the maps are generated and nothing of the table is left out of them.
+ */
+describe("the maps of the folders", () => {
+  const cellsOf = (line: string) =>
+    line
+      .split("|")
+      .slice(1, -1)
+      .map((cell) => cell.trim());
+
+  it("stand in their documents as the contract says it", () => {
+    expect(docs.inspect().staleMaps, "run `npm run docs:sync`").toEqual([]);
+    expect(read("docs/FRIDAY_STORAGE_CONTRACT.md")).toContain(docs.folderMapBlock());
+    expect(read("docs/FRIDAY_STORAGE_CONTRACT.md")).toContain(docs.phaseBlock());
+    expect(read("docs/FRIDAY_ARCHITECTURE_BASELINE.md")).toContain(docs.sourceMapBlock());
+  });
+
+  it("name every place of the table once, with the file that makes or uses it", () => {
+    const rows = docs
+      .folderMapBlock()
+      .split("\n")
+      .filter((line) => line.startsWith("| `"))
+      .map(cellsOf);
+    expect(rows.map(([place]) => place).sort()).toEqual(
+      contract.PATHS.map((row) => `\`${row.path}\``).sort(),
+    );
+    const files = Object.fromEntries(rows.map((cells) => [cells[0], cells[4]]));
+    for (const row of contract.PATHS)
+      if (row.by) expect(files[`\`${row.path}\``], row.path).toBe(`\`${row.by}\``);
+  });
+
+  /** What the phase table of the document says about a place: its own line, a sort it belongs to, or the place around it. */
+  it("say for each phase what happens to every place, and nothing the contract does not", () => {
+    const sorts: Record<string, (row: { path: string; kind: string }) => boolean> = {
+      "the files of the project in the root": (row) =>
+        row.kind === "source" && !row.path.includes("/"),
+      "every file and folder in `config/`": (row) =>
+        row.kind === "shipped" && row.path.startsWith("config/"),
+      "your settings files in `config/`": (row) =>
+        row.kind === "settings" && /^config\/[^/]+$/.test(row.path),
+      "the records in the root": (row) =>
+        row.kind === "generated" && /^[^/]+\.json$/.test(row.path),
+    };
+    const parts = docs.phaseBlock().split(/^\*\*(.+)\*\*$/m);
+    for (const [phase, title] of Object.entries(contract.PHASES)) {
+      const text = parts[parts.indexOf(title) + 1] ?? "";
+      const said = text
+        .split("\n")
+        .filter((line) => line.startsWith("| ") && !/^\| (?:---|What happens)/.test(line))
+        .map(cellsOf) as [string, string][];
+      const lineOf = (row: { path: string; kind: string; outside?: boolean }) =>
+        said
+          .filter(
+            ([, places]) =>
+              places.split(", ").includes(`\`${row.path}\``) ||
+              (row.path === "*" && places.includes("every name FRIDAY does not know")) ||
+              Object.entries(sorts).some(
+                ([words, is]) => !row.outside && is(row) && places.includes(words),
+              ),
+          )
+          .map(([outcome]) => outcome);
+      for (const row of contract.phaseTable(phase, { source: true })) {
+        let found = lineOf(row);
+        const names = row.path.split("/").filter(Boolean);
+        for (let n = names.length - 1; n > 0 && !found.length && !row.outside; n -= 1)
+          found = lineOf({ path: `${names.slice(0, n).join("/")}/`, kind: "" });
+        expect(found, `${phase}: ${row.path}`).toEqual([
+          `${row.outside ? "outside the root: " : ""}${row.words}`,
+        ]);
+      }
+    }
+  });
+
+  it("leaves the owner's own notes alone: a Markdown file in a folder of his is no document of the project", () => {
+    const files = docs.markdownFiles();
+    expect(files).toContain("docs/FRIDAY_STORAGE_CONTRACT.md");
+    expect(
+      files.filter((rel) => /^(?:projects|library|memory|models|runtime|cache)\//.test(rel)),
+    ).toEqual([]);
   });
 });

@@ -16,7 +16,7 @@ import type { RegistryModel, RegistryState } from "../model-registry";
 import type { GpuState } from "../gpu-state";
 import type { GovernorStatusWithRunners } from "../runner-status";
 import { placementText, runnerLine, runnerRouteLine, visibleRunners } from "../runner-status";
-import { scrubSelfText } from "./self-model";
+import { scrubSelfText } from "./self-privacy";
 
 /** Fleet facts describe this PC and what runs on it: they are private, like the other PC facts. */
 export const FLEET_FACTS_HEADER =

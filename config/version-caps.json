@@ -44,6 +44,23 @@
       }
     },
     {
+      "id": "cuda-12-family",
+      "heldBack": "FRIDAY's Python environment uses the CUDA 12 family on every NVIDIA PC: cuBLAS 12 and cuDNN 9 of CUDA 12 for the ear, and the newest CUDA 12 build of ONNX Runtime from its official feed (1.29.0) in place of the CUDA 13 build on PyPI (1.32.0)",
+      "reason": "CTranslate2 (faster-whisper, the ear) is built for CUDA 12 only (4.9.5, the newest), and the Windows wheels nvidia-cudnn-cu12 and nvidia-cudnn-cu13 9.29.0.40 write the same ten files nvidia/cudnn/bin/cudnn*64_9.dll with different content, so both families in one environment overwrite each other. A driver of 580 or newer runs CUDA 12 programs too. The last change of family came with a major release of CTranslate2 (4.0, CUDA 11 to 12), so the next major release is the time to look again. Read on 2026-12-26.",
+      "source": [
+        "https://opennmt.net/CTranslate2/installation.html",
+        "https://pypi.org/pypi/ctranslate2/json",
+        "https://pypi.org/pypi/nvidia-cudnn-cu12/json",
+        "https://pypi.org/pypi/nvidia-cudnn-cu13/json"
+      ],
+      "change": "electron/engine-install.cjs: when the Windows wheel of the new CTranslate2 loads cublas64_13.dll, set SPEECH_CUDA_FAMILY to 13 and make the speech pair the CUDA 13 libraries; then drop this entry",
+      "lift": {
+        "kind": "pypi-newer-than",
+        "package": "ctranslate2",
+        "version": "4.999"
+      }
+    },
+    {
       "id": "aec-audio-processing-python-3-14",
       "heldBack": "aec-audio-processing is skipped on Python 3.14 and newer",
       "reason": "aec-audio-processing 1.0.1 (newest) has Windows wheels for cp311, cp312 and cp313 only, so pip on 3.14 would try to build it from source; Python 3.14 skips it and the SpeexDSP echo backend (pyaec) stays, which is the designed fallback.",

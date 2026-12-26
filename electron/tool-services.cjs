@@ -42,12 +42,12 @@ const SERVICES = {
   "Hugging Face runner": {
     kind: "process",
     health: { url: "http://127.0.0.1:8083/v1/models" },
-    // exe is the runner's `transformers` command; the environment keeps every
+    // exe is the Python of the runner's own environment, which starts the `transformers` command; the environment keeps every
     // cache inside the FRIDAY folder and the server offline.
-    start: (ctx) => [
-      ctx.exe,
-      ["serve", "--host", "127.0.0.1", "--port", "8083", "--model-timeout", "600"],
-    ],
+    start: (ctx) => {
+      const hf = require("./hf-runner.cjs");
+      return [ctx.exe, ["-c", hf.LAUNCH, ...hf.serveArgs()]];
+    },
     images: ["transformers.exe"],
     needsExe: true,
     note: "the Safetensors / PyTorch model server",

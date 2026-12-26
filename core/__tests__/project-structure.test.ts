@@ -11,7 +11,16 @@ const require = createRequire(import.meta.url);
 const arranger = require("../../scripts/arrange-project.cjs") as {
   loadManifest: () => { trees: Record<string, { folders: string[] }> };
   declaredFolders: (m: unknown) => string[];
-  inspect: () => { missing: string[]; duplicates: { path: string }[]; junk: string[] };
+  inspect: () => {
+    missing: string[];
+    duplicates: { path: string }[];
+    junk: string[];
+    faults: { rule: string; path: string }[];
+  };
+  faults: (files?: string[] | null) => { rule: string; path: string; say: string }[];
+};
+const contract = require("../../electron/friday-contract.cjs") as {
+  foldersToMake: () => { path: string; by?: string }[];
 };
 
 describe("project structure", () => {
@@ -27,21 +36,20 @@ describe("project structure", () => {
     expect(report.missing).toEqual([]);
   });
 
-  it("keeps every memory folder in a fresh clone while ignoring what is stored in them", () => {
-    // /memory/ used to be ignored whole, so a clone had none of the
-    // declared folders and the layout check failed on every CI runner.
+  it("keeps no empty folder in Git: each folder setup makes names the file that uses it", () => {
     const root = path.resolve(__dirname, "..", "..");
-    const ignore = fs.readFileSync(path.join(root, ".gitignore"), "utf8").split("\n");
-    expect(ignore).not.toContain("/memory/");
-    expect(ignore).toEqual(
-      expect.arrayContaining(["/memory/**", "!/memory/*/", "!/memory/*/.gitkeep"]),
-    );
-    const folders = arranger.declaredFolders(arranger.loadManifest());
-    const memory = folders.filter((folder) => folder.startsWith("memory/"));
-    expect(memory).toHaveLength(13);
-    for (const folder of memory) {
-      expect(fs.existsSync(path.join(root, folder, ".gitkeep")), folder).toBe(true);
+    const made = contract.foldersToMake();
+    expect(made.length).toBeGreaterThan(60);
+    for (const row of made) {
+      expect(row.by, row.path).toBeTruthy();
+      expect(fs.existsSync(path.join(root, row.by!)), `${row.path} by ${row.by}`).toBe(true);
     }
+    for (const folder of ["memory/", "projects/", "library/", "downloads/", "config/security/"])
+      expect(made.map((row) => row.path)).toContain(folder);
+  });
+
+  it("the tracked files are clean: a class for each, no double, no left-over, nothing unused, generated parts true", () => {
+    expect(report.faults).toEqual([]);
   });
 
   it("names the repository-root packages the kernel imports so ruff sorts them the same everywhere", () => {

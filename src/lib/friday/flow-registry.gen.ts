@@ -2351,6 +2351,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "self:folder",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "self:health",
       file: "electron/main.cjs",
     },
@@ -2440,6 +2444,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "startup:timeline",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "state:all",
       file: "electron/main.cjs",
     },
     {
@@ -7424,8 +7432,8 @@ export const FLOW_REGISTRY = {
       total: 613,
     },
     ipc: {
-      mapped: 673,
-      total: 673,
+      mapped: 675,
+      total: 675,
     },
     kernel: {
       mapped: 14,

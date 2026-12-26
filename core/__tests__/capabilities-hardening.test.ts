@@ -319,7 +319,9 @@ describe("one ignore list for every hash of an item", () => {
       expect(block, tree).toContain('"!**/*.pyc"');
     }
     const workflows = blocks.find((text) => text.startsWith("workflows\n")) ?? "";
-    expect(workflows).toContain('"!active/**"');
+    // A positive list: his runs, saved ones and history are not on it.
+    expect(workflows).toContain('- "core/**"');
+    expect(workflows).not.toMatch(/- "(?:\*\*\/\*|active|saved|history|schedules)/);
   });
 });
 

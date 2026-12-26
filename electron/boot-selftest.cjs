@@ -70,6 +70,9 @@ function start() {
   ipcMain.on("state:identity", (event) => {
     event.returnValue = null;
   });
+  ipcMain.on("state:all", (event) => {
+    event.returnValue = {};
+  });
 
   let finished = false;
   let scheduled = false;

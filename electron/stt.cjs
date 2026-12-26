@@ -1413,7 +1413,7 @@ function run(exe, args, timeout = 120000, extraEnv = {}) {
         // Never the program folder: a child that stands in it keeps it alive after an uninstall.
         cwd: os.tmpdir(),
         env: childEnv(process.env, {
-          FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
+          ...paths.rootEnv(),
           ...extraEnv,
         }),
       },
@@ -1450,7 +1450,7 @@ function getVoiceWorker() {
     env: () => {
       spawnedDevice = plannedDevice();
       return {
-        FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
+        ...paths.rootEnv(),
         FRIDAY_STT_TIER: "auto",
         // The app's resource governor planned and leased this worker's memory: the worker's own eviction is only the
         // last-resort live guard (kernel/stt.py admit).

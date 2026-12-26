@@ -71,12 +71,10 @@ const ALLOWED: Record<string, string[]> = {
     "core/fixtures/tool-routing/everyday.json",
   ],
   "environment.ts": ["core/__tests__/helpers/environment.ts", "src/lib/friday/environment.ts"],
-  "favicon.png": ["public/favicon.png", "src/renderer/favicon.png"],
   "model-registry.ts": [
     "src/lib/friday/brain/model-registry.ts",
     "src/lib/friday/model-registry.ts",
   ],
-  "paths.ts": ["core/__tests__/helpers/paths.ts", "core/paths.ts"],
   "phrase-bank.ts": ["src/lib/friday/data/phrase-bank.ts", "src/lib/friday/phrase-bank.ts"],
   "requirements.txt": ["kernel/requirements.txt", "requirements.txt"],
   "types.ts": ["core/types.ts", "src/lib/friday/character/types.ts", "src/lib/friday/types.ts"],

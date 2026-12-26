@@ -197,7 +197,7 @@ describe("uninstall data safety", () => {
     expect(nsh).toContain("customUnWelcomePage");
     // the box offers a complete removal only for a folder FRIDAY owns, and a narrower choice for any other folder
     expect(nsh).toContain(
-      "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)",
+      "Delete all FRIDAY data too - complete removal of $FridayUnShown (cannot be undone)",
     );
     expect(nsh).toContain(
       "Delete FRIDAY's own data folders too - the folder and your other files stay (cannot be undone)",
@@ -213,7 +213,7 @@ describe("uninstall data safety", () => {
   it("removes everything FRIDAY created only when the box was ticked", () => {
     const block = nsh.slice(nsh.indexOf("!macro customUnInstall"));
     expect(block).toContain('${If} $FridayUnMode == "delete"');
-    expect(block).toContain('RMDir /r "$FridayUnRoot"');
+    expect(block).toContain('RMDir /r /REBOOTOK "$FridayUnRoot"');
     expect(block).toContain('RMDir /r "$APPDATA\\FRIDAY"');
   });
 });

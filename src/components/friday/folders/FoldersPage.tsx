@@ -1,5 +1,5 @@
 /** Folders: the FRIDAY folder, part by part. Which are read into the index, what each is for, and what is missing. */
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { FolderCog, FolderOpen, FolderTree, Info, Loader2, Radar, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -20,6 +20,17 @@ import {
   useWorkspaceRootState,
   useWorkspaceScan,
 } from "@/lib/friday/desktop";
+import {
+  folderMap,
+  folderReachable,
+  folderReport,
+  repairNow,
+  tidyNow,
+  undoTidyNow,
+  type FolderFinding,
+  type FolderReport,
+} from "@/lib/friday/folder-health";
+import { deferEffect } from "@/lib/friday/defer-effect";
 import { FOLDERS_ADDRESS } from "@/lib/friday/folder-sections";
 import {
   fromScanResult,
@@ -29,7 +40,7 @@ import {
 } from "@/lib/friday/workspace";
 import { usePageLink } from "@/lib/friday/use-page-section";
 import { CapabilityToolbar } from "../capability/CapabilityToolbar";
-import { SettleStrip } from "../capability/SettleStrip";
+import { SettleStrip, type SettleItem } from "../capability/SettleStrip";
 import { SummaryTiles } from "../capability/SummaryTiles";
 import { SMALL_BUTTON } from "../tools/tool-button";
 import {
@@ -63,7 +74,7 @@ function Folders({ root }: { root: string }) {
   const navigate = useNavigate();
   const desktop = isDesktopApp();
   const result = useWorkspaceScan();
-  const [busy, setBusy] = useState<"change" | "scan" | "repair" | null>(null);
+  const [busy, setBusy] = useState<Work | null>(null);
   const [failed, setFailed] = useState("");
 
   // Real scan on the desktop; the browser preview keeps its illustrative data.
@@ -71,13 +82,14 @@ function Folders({ root }: { root: string }) {
     if (result?.exists) return fromScanResult(result);
     return desktop ? null : mockScan(root);
   }, [result, root, desktop]);
-  const rows = useMemo(() => (scan ? folderRows(scan) : []), [scan]);
+  const { whose, report, undoable, look } = useFolderReport(root);
+  const rows = useMemo(() => (scan ? folderRows(scan, whose) : []), [scan, whose]);
   const section = search.section ?? "folders";
   const status: FolderStatus = search.status ?? "all";
   const missing = result?.missing ?? [];
   const gone = desktop && result?.exists === false;
 
-  const during = async (what: "change" | "scan" | "repair", work: () => Promise<void>) => {
+  const during = async (what: Work, work: () => Promise<void>) => {
     setBusy(what);
     setFailed("");
     try {
@@ -103,6 +115,7 @@ function Folders({ root }: { root: string }) {
   const rescan = () =>
     during("scan", async () => {
       const now = await refreshWorkspaceScan(true);
+      await look(true);
       if (now?.exists)
         toast.success(`Read again: ${(now.totals?.files ?? 0).toLocaleString()} files.`);
       else if (desktop) throw new Error("The folder could not be read. Is its drive connected?");
@@ -122,6 +135,102 @@ function Folders({ root }: { root: string }) {
       if (left) throw new Error(`${left} could not be created. Is the drive full or read-only?`);
       toast.success(`Created ${missing.length}.`);
     });
+  /** One yes for exactly the rows he sees, then the work, then a fresh look. */
+  const settle = (
+    what: Work,
+    found: FolderFinding[],
+    ask: { title: string; note: string; confirmLabel: string },
+    work: () => Promise<{ ok: boolean; detail: string }>,
+  ) =>
+    during(what, async () => {
+      const yes = await askConfirm({
+        title: ask.title,
+        lines: [...found.slice(0, 12).map((row) => `${row.path}: ${row.why}`), ask.note],
+        confirmLabel: ask.confirmLabel,
+      });
+      if (!yes) return;
+      const done = await work();
+      await look();
+      if (!done.ok) throw new Error(done.detail);
+      toast.success(`Done: ${done.detail}.`);
+    });
+  const broken = (report?.rows ?? []).filter((row) => row.fix === "repair");
+  const loose = (report?.rows ?? []).filter((row) => row.fix === "tidy");
+  const things = (n: number) => `${n} ${n === 1 ? "thing" : "things"}`;
+  const settling: SettleItem[] = [
+    ...(broken.length
+      ? [
+          {
+            id: "own-files",
+            text: `${broken.length} of FRIDAY's own files ${broken.length === 1 ? "is" : "are"} missing or changed`,
+            detail: broken.map((row) => `${row.path}: ${row.why}`).join("\n"),
+            tone: "destructive" as const,
+            action: {
+              label: "Repair",
+              busy: busy === "own-files",
+              disabled: busy !== null,
+              run: () =>
+                void settle(
+                  "own-files",
+                  broken,
+                  {
+                    title: `Repair ${broken.length === 1 ? "this file" : `these ${broken.length} files`} of the app?`,
+                    note: "Only a copy with the checksum of this version is used, and a changed file is kept in backup first.",
+                    confirmLabel: "Repair",
+                  },
+                  repairNow,
+                ),
+            },
+          },
+        ]
+      : []),
+    ...(loose.length
+      ? [
+          {
+            id: "tidy",
+            text: `${things(loose.length)} misplaced, left over or there twice`,
+            detail: loose.map((row) => `${row.path}: ${row.why}`).join("\n"),
+            tone: "warning" as const,
+            action: {
+              label: "Tidy",
+              busy: busy === "tidy",
+              disabled: busy !== null,
+              run: () =>
+                void settle(
+                  "tidy",
+                  loose,
+                  {
+                    title: `Move ${things(loose.length)}?`,
+                    note: "Nothing is deleted: it goes to backup or to its right place, and Undo brings all of it back.",
+                    confirmLabel: "Tidy",
+                  },
+                  () => tidyNow(loose),
+                ),
+            },
+          },
+        ]
+      : report?.lastTidy && undoable
+        ? [
+            {
+              id: "undo-tidy",
+              text: `${things(report.lastTidy.moved)} tidied away`,
+              tone: "warning" as const,
+              action: {
+                label: "Undo",
+                busy: busy === "undo",
+                disabled: busy !== null,
+                run: () =>
+                  void during("undo", async () => {
+                    const done = await undoTidyNow(report.lastTidy!.id);
+                    await look();
+                    if (!done.ok) throw new Error(done.detail);
+                    toast.success(`Done: ${done.detail}.`);
+                  }),
+              },
+            },
+          ]
+        : []),
+  ];
   const open = async (folder?: string) => {
     if (!desktop) return void toast.error("Folders open in the desktop app.");
     const done = await revealWorkspaceFolder(folder).catch(() => false);
@@ -217,14 +326,15 @@ function Folders({ root }: { root: string }) {
           ]}
         />
         <SettleStrip
-          items={
-            missing.length
+          items={[
+            ...settling,
+            ...(missing.length
               ? [
                   {
                     id: "missing",
                     text: `${missing.length} ${missing.length === 1 ? "folder" : "folders"} of the layout ${missing.length === 1 ? "is" : "are"} missing`,
                     detail: missing.join(", "),
-                    tone: "warning",
+                    tone: "warning" as const,
                     action: {
                       label: `Create ${missing.length} missing`,
                       busy: busy === "repair",
@@ -233,8 +343,8 @@ function Folders({ root }: { root: string }) {
                     },
                   },
                 ]
-              : []
-          }
+              : []),
+          ]}
         />
         <SectionPageTabs
           address={FOLDERS_ADDRESS}
@@ -286,12 +396,52 @@ function Folders({ root }: { root: string }) {
                   `- ${row.name}: ${row.about}, ${row.files} files${row.indexed ? "" : ", not indexed"}`,
               ),
               missing.length ? `missing: ${missing.join(", ")}` : "nothing is missing",
+              ...(report?.rows ?? [])
+                .slice(0, 40)
+                .map((row) => `- ${row.path}: ${row.state}, ${row.why}`),
             ].join("\n")
           }
         />
       </div>
     </AppShell>
   );
+}
+
+type Work = "change" | "scan" | "repair" | "own-files" | "tidy" | "undo";
+/** Undo of a tidying stands on the page for a day; in chat it can be asked for later too. */
+const UNDO_SHOWN_MS = 86_400_000;
+
+/** Whose each folder is, and the last look at what lies in it; `look(true)` looks again now. */
+function useFolderReport(root: string) {
+  const [whose, setWhose] = useState<Record<string, string>>({});
+  const [report, setReport] = useState<FolderReport | null>(null);
+  const [undoable, setUndoable] = useState(false);
+  const look = useCallback(async (fresh = false) => {
+    if (!folderReachable()) return;
+    const seen = await folderReport({ fresh }).catch(() => null);
+    setReport(seen);
+    setUndoable(Boolean(seen?.lastTidy && Date.now() - seen.lastTidy.at < UNDO_SHOWN_MS));
+  }, []);
+  useEffect(() => {
+    let live = true;
+    const cancel = deferEffect(() => void look());
+    if (folderReachable())
+      void folderMap()
+        .then((map) => {
+          if (live && map?.rows)
+            setWhose(
+              Object.fromEntries(
+                map.rows.map((row) => [row.path.slice(0, -1).toLowerCase(), row.label]),
+              ),
+            );
+        })
+        .catch(() => undefined);
+    return () => {
+      live = false;
+      cancel();
+    };
+  }, [look, root]);
+  return { whose, report, undoable, look };
 }
 
 function FolderList({
@@ -382,6 +532,7 @@ function FolderList({
             </span>,
             <span key="w" className="text-note text-muted-foreground">
               {row.about}
+              {row.whose ? ` · ${row.whose}` : ""}
             </span>,
             <span key="f" className="font-mono text-xs">
               {row.files.toLocaleString()}

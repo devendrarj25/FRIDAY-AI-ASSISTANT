@@ -522,9 +522,8 @@ describe("FRIDAY tools catalogue (toolkits)", () => {
     expect(TOOLKIT_IDS).toHaveLength(83);
     expect(new Set(TOOLKIT_IDS).size).toBe(83);
     expect(toolkits.map((toolkit) => toolkit.id)).toEqual(TOOLKIT_IDS);
-    expect(fs.readdirSync(path.join(TOOLS, "custom")).every((name) => name === "index.ts")).toBe(
-      true,
-    );
+    // tools/custom is the owner's: nothing of FRIDAY's lies there.
+    expect(TOOLKIT_IDS.filter((id) => id.startsWith("tools/custom/"))).toEqual([]);
     expect(fs.existsSync(path.join(TOOLS, "health"))).toBe(false);
     for (const { id, dir, manifest } of toolkits) {
       expect(manifest.schema, id).toBe(2);

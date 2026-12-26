@@ -16,7 +16,7 @@ export type CapabilityTree =
 
 /** Which layer a listed item comes from; the main process computes it, the UI only shows it. */
 export type CapabilityStatus =
-  "builtin" | "custom" | "overridden" | "forked-stale" | "identical" | "removed";
+  "builtin" | "custom" | "overridden" | "forked-stale" | "identical" | "removed" | "unbuilt";
 
 export type CapabilityProvenance = "user" | "import" | "marketplace" | "forge" | "release-content";
 
@@ -423,7 +423,12 @@ export function normalizeToolAliases(raw: unknown): Record<string, ToolAliasTarg
   const out: Record<string, ToolAliasTarget> = {};
   for (const [legacy, target] of Object.entries(map)) {
     const record = asRecord(target);
-    const action = typeof target === "string" ? target : String(record?.["action"] ?? "");
+    // An old id whose input chose the action stands for the one it did without any.
+    const byInput = asRecord(record?.["presetByInput"]);
+    const action =
+      typeof target === "string"
+        ? target
+        : String(record?.["action"] ?? byInput?.["default"] ?? "");
     if (!action) continue;
     const preset = asRecord(record?.["preset"]);
     out[legacy] = preset ? { action, preset: { ...preset } } : { action };
@@ -706,6 +711,11 @@ const BADGES: Record<CapabilityStatus, BadgeSpec> = {
     label: "Out of date",
     hint: "The release changed this item; your copy is older.",
     tone: "border-warning/40 text-warning",
+  },
+  unbuilt: {
+    label: "After the next build",
+    hint: "The last update of the FRIDAY folder brought it. It is in the app once the EXE is built and installed.",
+    tone: "text-muted-foreground",
   },
   removed: {
     label: "Not in release",

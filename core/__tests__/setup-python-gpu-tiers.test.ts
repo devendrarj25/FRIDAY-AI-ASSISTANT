@@ -34,16 +34,11 @@ const fn = (signature: string) => {
 };
 
 describe("setup-python takes the GPU tables from engine-install", () => {
-  it("imports the stack picker, the health probe and both driver floors from electron/engine-install.cjs", () => {
+  it("imports the stack picker, the health probe and the driver floor from electron/engine-install.cjs", () => {
     const at = setup.indexOf('load("engine-install.cjs")');
     expect(at).toBeGreaterThan(-1);
     const head = setup.slice(Math.max(0, at - 400), at);
-    for (const name of [
-      "gpuStackFor",
-      "GPU_HEALTH_PROBE",
-      "CUDA13_DRIVER_FLOOR",
-      "CUDA12_DRIVER_FLOOR",
-    ])
+    for (const name of ["gpuStackFor", "GPU_HEALTH_PROBE", "CUDA12_DRIVER_FLOOR"])
       expect(head, name).toContain(name);
   });
 
@@ -128,11 +123,16 @@ describe("installTierLibraries installs the library bundles of the tier, in orde
   type Ctx = { installs: string[][]; files: Record<string, string>; cudaProbe: number };
   function make(
     driver: string,
-    opts: { cudaLibsPresent?: boolean; cudaLibsOld?: boolean; failOn?: string } = {},
+    opts: {
+      cudaLibsPresent?: boolean;
+      cudaLibsOld?: boolean;
+      failOn?: string;
+      family?: number;
+    } = {},
   ) {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-tier-"));
     const ctx: Ctx = { installs: [], files: {}, cudaProbe: opts.cudaLibsPresent ? 0 : 1 };
-    const stack = engine.gpuStackFor(driver);
+    const stack = engine.gpuStackFor(driver, null, opts.family ? { family: opts.family } : {});
     const pinned = new Function(
       "win",
       "process",
@@ -176,8 +176,8 @@ describe("installTierLibraries installs the library bundles of the tier, in orde
     return { out: () => call(stack), ctx, stack, dir };
   }
 
-  it("CUDA 13 (driver 580+): one hashed install of the seven CUDA 13 wheels, no ONNX Runtime wheel", () => {
-    const t = make("581.15");
+  it("CUDA 13 (the day the ear runs on it): one hashed install of the seven CUDA 13 wheels, no ONNX Runtime wheel", () => {
+    const t = make("581.15", { family: 13 });
     const out = t.out();
     expect(out.ok).toBe(true);
     expect(t.ctx.installs).toHaveLength(1);
@@ -292,7 +292,6 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
       "nvidiaDriverVersion",
       "gpuStackFor",
       "GPU_HEALTH_PROBE",
-      "CUDA13_DRIVER_FLOOR",
       "CUDA12_DRIVER_FLOOR",
       "installTierLibraries",
       "formatBytes",
@@ -322,7 +321,6 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
       () => driver,
       engine.gpuStackFor,
       engine.GPU_HEALTH_PROBE,
-      engine.CUDA13_DRIVER_FLOOR,
       engine.CUDA12_DRIVER_FLOOR,
       (stack: { tier: string }) => {
         libs.push(stack.tier);
@@ -335,10 +333,10 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
     return { pips, probes, notices, tiers, libs };
   }
 
-  it("driver 581: CUDA 13 stack, libraries first, health is GPU_HEALTH_PROBE", () => {
+  it("driver 581: the CUDA 12 stack, libraries first, health is GPU_HEALTH_PROBE", () => {
     const out = swap("581.15");
-    expect(out.libs).toEqual(["cuda13"]);
-    expect(out.tiers).toEqual(["cuda13"]);
+    expect(out.libs).toEqual(["cuda12"]);
+    expect(out.tiers).toEqual(["cuda12"]);
     expect(out.probes).toContain(engine.GPU_HEALTH_PROBE);
     expect(out.notices).toEqual([]);
   });

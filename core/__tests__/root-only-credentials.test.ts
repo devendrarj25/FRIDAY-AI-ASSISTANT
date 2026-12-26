@@ -71,6 +71,11 @@ describe("root-only credential storage", () => {
   it("reads models.yaml from the FRIDAY root, not a source checkout", () => {
     const source = readFileSync(path.join(root, "kernel", "main.py"), "utf8");
     expect(source).toContain("FRIDAY_CONFIG_DIR");
-    expect(source).toContain('Path(WORKSPACE_ROOT) / "config"');
+    // The profile's own config folder below the FRIDAY root (kernel/paths.py), FRIDAY Test's below profiles/test.
+    expect(source).toContain('return kernel_base() / "config" if WORKSPACE_ROOT else DATA_DIR');
+    expect(source).toContain(
+      "return paths.profile_root(WORKSPACE_ROOT) if WORKSPACE_ROOT else DATA_DIR",
+    );
+    expect(source).toContain("roots.append(str(config_dir()))");
   });
 });

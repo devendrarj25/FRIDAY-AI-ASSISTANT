@@ -1786,6 +1786,10 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
       /* the children find their own folder */
     }
   }
+  if (env === process.env)
+    require("./electron-module.cjs")
+      .load("tool-places.cjs")
+      .applyToolPlaces({ root: root || env.FRIDAY_ROOT });
   const rootArg = root ? { root } : {};
   const begun = runState.begin({ by: "doctor", ...rootArg, env });
   const stateArg = { ...rootArg, runId: begun.runId };

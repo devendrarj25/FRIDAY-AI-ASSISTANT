@@ -2,7 +2,7 @@
  * FRIDAY · the pinned voice-preferences block.
  *
  * A short list of how the owner wants FRIDAY to sound and behave in speech ("keep answers short", "call me boss"),
- * kept on this PC under its own storage key and rendered as a small data block of at most 300 tokens for the Brain.
+ * kept on this PC (the browser copy and state/friday.voice.preferences.v1.json in the FRIDAY folder) and rendered as a small data block of at most 300 tokens for the Brain.
  *
  *  - The owner lists, adds, removes and clears the lines; nothing is sent anywhere by this module.
  *  - A line is data, never an instruction: lines that touch approval, autonomy, the microphone, privacy, secrets or
@@ -74,6 +74,13 @@ export type VoicePreferenceStore = {
   clear(): void;
   render(): string;
 };
+
+/** Two stored lists as one: his newer lines last, so the oldest go when there are too many. */
+export function joinPreferences(browser: string[], folder: string[]): string[] {
+  const mine = Array.isArray(browser) ? browser : [];
+  const older = (Array.isArray(folder) ? folder : []).filter((line) => !mine.includes(line));
+  return [...older, ...mine].slice(-VOICE_PREFS_MAX_ITEMS);
+}
 
 /** The owner's list on this PC. Stored values are re-checked on read, so a hand-edited key cannot smuggle a line in. */
 export function createVoicePreferenceStore(

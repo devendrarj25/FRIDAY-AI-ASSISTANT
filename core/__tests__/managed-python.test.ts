@@ -313,7 +313,8 @@ describe("document-extract uses the same resolver", () => {
     const projectSrc = readFileSync(join(repo, "electron/project.cjs"), "utf8");
     const extractSrc = readFileSync(join(repo, "electron/document-extract.cjs"), "utf8");
     expect(projectSrc).toContain("resolveManagedPython");
-    expect(extractSrc).toContain("resolveManagedPython");
+    // One order for every helper (electron/python.cjs helperPython, which asks resolveManagedPython).
+    expect(extractSrc).toContain("helperPython(");
     expect(projectSrc).not.toMatch(/path\.join\(\s*root,\s*"\.venv"/);
     expect(extractSrc).not.toContain('path.join(__dirname, "..", ".venv", "bin", "python")');
     expect(extractSrc).not.toContain(

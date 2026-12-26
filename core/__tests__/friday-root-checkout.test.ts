@@ -22,15 +22,6 @@ const root = require_("../../scripts/friday-root.cjs") as {
 };
 const appPaths = require_("../../electron/friday-paths.cjs") as typeof root;
 
-// electron-builder's per-user install location key is Software\<APP_GUID>: the v5 UUID of the appId in
-// electron-builder's own namespace (NsisTarget.js). The constant in scripts/friday-root.cjs must equal it.
-const { UUID } = require_("builder-util-runtime") as {
-  UUID: { parse(value: string): unknown; v5(name: string, namespace: unknown): string };
-};
-const appGuid = String(
-  UUID.v5("dev.friday.desk", UUID.parse("50e065bc-3134-11e6-9bab-38c9862bdaf3")),
-);
-
 const folders: string[] = [];
 const folder = () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "friday-checkout-"));
@@ -434,7 +425,6 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
   type Pick = { root: string; source: string; note?: string; development: boolean };
   const api = root as unknown as {
     workspaceRootOrDev: (o: object) => Pick;
-    holdsFridayData: (dir: string) => boolean;
   };
   const keys = [
     "FRIDAY_WORKSPACE_ROOT",
@@ -635,38 +625,20 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
     expect(seen).toEqual(["D:\\"]);
   });
 
-  it("an empty folder the installer owns (OwnedRoot, AdoptedRoot, program folder parent) is kept", () => {
-    const cmd = folder();
-    const mine = folder();
-    const run = (values: Record<string, string>) => {
+  it("wins over a folder Setup made or adopted and that is still empty, whatever the CMD folder is called", () => {
+    for (const name of ["मेरा FRIDAY & App (1)", "my friday (2)", "App", "x".repeat(80)]) {
+      const cmd = path.join(folder(), name);
+      mkdirSync(cmd);
+      const madeBySetup = folder();
+      mkdirSync(path.join(madeBySetup, "App"));
+      mkdirSync(path.join(madeBySetup, "config", "security"), { recursive: true });
       const recorded: string[] = [];
-      const got = api.workspaceRootOrDev({
-        platform: "win32",
-        project: cmd,
-        record: true,
-        persist: true,
-        deps: {
-          readRegistry: () => mine,
-          readRegistryValue: (key: string, name: string) => values[`${key}|${name}`] ?? null,
-          recordRoot: (r: string) => recorded.push(r),
-        },
-      });
-      return { got, recorded };
-    };
-    for (const values of [
-      { "Software\\FRIDAY|OwnedRoot": mine },
-      { "Software\\FRIDAY|AdoptedRoot": mine },
-      { [`Software\\${appGuid}|InstallLocation`]: path.join(mine, "App") },
-    ]) {
-      const { got, recorded } = run(values);
-      expect(got.root).toBe(mine);
-      expect(got.note).toContain(`FRIDAY_WORKSPACE_ROOT="${cmd}"`);
-      expect(got.note).not.toContain("FRIDAY_USE_CMD_FOLDER");
-      expect(recorded).toEqual([]);
+      const got = pick(cmd, madeBySetup, recorded);
+      expect(got.root).toBe(cmd);
+      expect(got.source).toBe("cmd-override");
+      expect(got.note).toContain(`the CMD folder ${cmd} is the FRIDAY folder`);
+      expect(recorded).toEqual([cmd]);
     }
-    const other = run({ "Software\\FRIDAY|OwnedRoot": folder() });
-    expect(other.got.source).toBe("cmd-override");
-    expect(other.recorded).toEqual([cmd]);
   });
 
   it("no pointer at all records the CMD folder, but only when asked to persist", () => {
@@ -713,7 +685,6 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
     expect(got.root).toBe(cmd);
     expect(got.source).toBe("cmd-override");
     expect(recorded).toEqual([cmd]);
-    expect(api.holdsFridayData(empty)).toBe(false);
   });
 
   it("a pointer that holds data no longer overrides the CMD folder: pointers repaired once, old data untouched", () => {
@@ -803,16 +774,6 @@ describe("the CMD folder against a saved FRIDAY folder pointer", () => {
   });
 });
 
-describe("the installer registry key", () => {
-  it("is the electron-builder APP_GUID of the appId, in the script and nowhere else spelled differently", () => {
-    const source = readFileSync(path.join(__dirname, "../../scripts/friday-root.cjs"), "utf8");
-    expect(source).toContain(`const APP_GUID = "${appGuid}";`);
-    expect(source).not.toContain("Software\\\\dev.friday.desk");
-    const yml = readFileSync(path.join(__dirname, "../../electron-builder.yml"), "utf8");
-    expect(yml).toMatch(/^appId: dev\.friday\.desk$/m);
-  });
-});
-
 /**
  * The installed app loads these scripts from <root>\App\resources\scripts. That folder is program files, never the
  * CMD folder: an older build recorded it as WorkspacePath (the uninstaller then tried to move the program's resources
@@ -893,6 +854,36 @@ describe("a packaged FRIDAY's resources folder", () => {
         expect(recorded).toEqual([]);
       }
     }
+  });
+
+  it("goes on in the folder the owner chose in Settings, by the same rule as the app", () => {
+    const home = withData(folder());
+    const { resources } = installed(home);
+    const chosen = withData(folder());
+    const last = withData(folder());
+    const scripts = root as unknown as { movedHome: (dir: string) => string };
+    const move = require_("../../electron/root-move.cjs") as {
+      settle: (from: string, to: string) => void;
+      follow: (dir: string) => string;
+    };
+    const same = (dir: string, wanted: string) => {
+      expect(scripts.movedHome(dir)).toBe(wanted);
+      expect(move.follow(dir)).toBe(wanted);
+    };
+    same(home, home);
+    move.settle(home, chosen);
+    same(home, chosen);
+    expect(api.fromPackagedProgram(resources)).toBe(chosen);
+    move.settle(chosen, last);
+    same(home, last);
+    move.settle(last, home);
+    same(home, home);
+    same(chosen, home);
+    // A folder that is not there now is no FRIDAY folder: the app asks, it never opens the old data in silence.
+    move.settle(home, path.join(last, "gone"));
+    expect(api.fromPackagedProgram(resources)).toBeNull();
+    writeFileSync(path.join(home, "system", "root-move.json"), "{");
+    same(home, home);
   });
 
   it("with nothing beside App, the saved FRIDAY folder is kept as it is and nothing is written", () => {

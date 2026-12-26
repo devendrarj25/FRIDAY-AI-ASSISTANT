@@ -78,6 +78,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+import paths
 import voice_budget
 from endpointer import EndpointConfig, Endpointer, Observation, TurnTracker, config_for_ears
 from la2_partials import RATE, La2Partials, TurnLanguage
@@ -175,8 +176,7 @@ def engine_spec(name: str) -> EngineSpec | None:
 
 
 def model_root() -> Path:
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    return (Path(root) if root else Path.home() / ".friday") / "models"
+    return paths.place("models")
 
 
 def pin_dir(spec: EngineSpec, root: Path | None = None) -> Path | None:

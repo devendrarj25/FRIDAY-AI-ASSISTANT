@@ -37,8 +37,12 @@ describe("runtime paths", () => {
 
   it("probes the runtime venv the installed app actually uses", () => {
     const source = readFileSync(join(root, "scripts/python-runtime.cjs"), "utf8");
-    expect(source).toContain("FRIDAY_INSTALL_DIR");
-    expect(source).toContain('pythonIn(path.join(root, "..", "runtime"))');
+    // One list of places (electron/python-places.cjs) for the app and the scripts; no variable that nothing sets.
+    for (const file of ["scripts/python-runtime.cjs", "electron/python.cjs"]) {
+      const text = readFileSync(join(root, file), "utf8");
+      expect(text, file).toContain(".environmentPlaces({");
+      expect(text, file).not.toContain("FRIDAY_INSTALL_DIR");
+    }
     expect(source).toContain("friday-root.cjs");
     expect(source).toContain("targetVenvPython");
   });

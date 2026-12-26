@@ -142,6 +142,8 @@ A workflow:
 
 Both end up under `skills/custom/shout/` and `workflows/saved/weekly-note/` in the FRIDAY folder, off until the check passes; the workflow then waits for your switch.
 
+A picture, a font or a sound you import goes to `library/imported/images`, `library/imported/fonts` or `library/imported/sounds` in the FRIDAY folder. What an older FRIDAY put into `resources/` stays there and is still yours.
+
 ## 9. A tool in full
 
 **The quickest start** is **Tools**, **Add & create**, **Save a sample tool** in JavaScript or Python: a working folder with two actions, one setting and a short guide. Change it, then drop the folder back on the same page. New custom tool offers templates too (blank, text, file reader, web request, several actions).

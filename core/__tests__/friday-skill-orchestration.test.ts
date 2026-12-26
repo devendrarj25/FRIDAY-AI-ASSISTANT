@@ -16,6 +16,8 @@ function manifests() {
   const out: Out[] = [];
   for (const segment of ["core", "custom"]) {
     const dir = path.join(ROOT, "skills", segment);
+    // skills/custom is the owner's: a fresh clone does not have it.
+    if (!fs.existsSync(dir)) continue;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name, "skill.json");
       if (!entry.isDirectory() || !fs.existsSync(file)) continue;

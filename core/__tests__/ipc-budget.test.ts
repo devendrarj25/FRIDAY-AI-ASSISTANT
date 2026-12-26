@@ -243,7 +243,7 @@ describe("the self channels", () => {
       expect(ipc.timeoutMs(channel)).toBe(ipc.QUICK_MS);
     }
     // A scan, an apply (a backup, a sandbox check, maybe a build) and a verify run for minutes.
-    for (const channel of ["self:scan", "self:apply", "self:verify"]) {
+    for (const channel of ["self:scan", "self:apply", "self:verify", "self:folder"]) {
       expect(table.CHANNEL_CLASS[channel]).toBe("long-job");
       expect(ipc.budgetFor(channel).class).toBe("long-job");
       expect(ipc.timeoutMs(channel)).toBe(0);

@@ -39,7 +39,11 @@ describe("every shipped skill", () => {
     const listed = skills.list(roots);
     expect(Date.now() - started).toBeLessThan(2000);
     const own = listed.skills.filter((s: Any) => !s.builtin && !s.id.includes("."));
-    const folders = ["core", "custom"].flatMap((segment) =>
+    // skills/custom is the owner's: it exists only where FRIDAY was set up in the checkout.
+    const segments = ["core", "custom"].filter((one) =>
+      fs.existsSync(path.join(ROOT, "skills", one)),
+    );
+    const folders = segments.flatMap((segment) =>
       fs
         .readdirSync(path.join(ROOT, "skills", segment), { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && !entry.name.includes("."))

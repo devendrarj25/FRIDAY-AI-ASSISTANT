@@ -11,7 +11,6 @@ const { TREES } = require("./friday-contract.cjs");
 const { lazyModule } = require("./lazy-module.cjs");
 const packShape = require("./pack-shape.cjs");
 const toolPack = require("./tool-pack.cjs");
-const workflowModel = require("./workflow-model.cjs");
 
 const skillStandard = lazyModule(() => require("./skill-standard.cjs"));
 
@@ -333,7 +332,7 @@ function buildManifest(tree, pack, facts) {
   } else if (tree === "workflows") {
     delete manifest.nodes;
     delete manifest.trigger;
-    const said = workflowModel.packSchedule(base);
+    const said = require("./workflow-model.cjs").packSchedule(base);
     if (said || !Array.isArray(base.triggers)) manifest.schedule = said || "on demand";
     else delete manifest.schedule;
     manifest.steps = steps;

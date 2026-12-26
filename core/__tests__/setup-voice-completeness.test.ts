@@ -26,8 +26,8 @@ describe("the installer's runtime repair installs the voice core", () => {
     expect(healthy.indexOf("Install-VoiceCore")).toBeLessThan(healthy.indexOf("Finish 'ready' 0"));
   });
 
-  it("says so when the voice core is still missing, on a healthy runtime and on a fresh one", () => {
-    expect(repair.match(/Finish 'voice-packages-failed' 10/g)?.length).toBe(2);
+  it("says so when the voice core is still missing, on a healthy runtime, a filled one and a fresh one", () => {
+    expect(repair.match(/Finish 'voice-packages-failed' 10/g)?.length).toBe(3);
     expect(repair.trimEnd().endsWith("Finish 'ready' 0")).toBe(true);
   });
 

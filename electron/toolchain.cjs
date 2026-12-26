@@ -448,6 +448,16 @@ function standaloneHands(base) {
   };
 }
 
+/**
+ * The Python pip may write into: FRIDAY's own environment (electron/python.cjs `managed`), made when there is none
+ * (`create`). A Python of the PC answers questions but never gets a package of FRIDAY's. Null when there is none.
+ */
+async function pythonForPip({ create = true } = {}) {
+  const python = await resolvePython(path.join(__dirname, ".."));
+  if (python && python.managed !== false) return python;
+  return create ? ensureManagedPython() : null;
+}
+
 let standaloneChecked = null;
 
 async function ensureManagedPython(series = managedPythonSeries(), onLine = () => {}) {
@@ -723,6 +733,19 @@ async function readLlamaWheelIndex(backend) {
   }
 }
 
+/** The tag of the newest Windows wheel an index page lists (`py3-none-win_amd64`, `cp313-cp313-win_amd64`), or "". */
+function newestWheelTag(page) {
+  let best = null;
+  for (const m of String(page).matchAll(
+    /llama_cpp_python-(\d+(?:\.\d+)*)[^"<>\s-]*-([a-z0-9]+-[a-z0-9]+-win_amd64)\.whl/g,
+  )) {
+    const version = m[1];
+    const order = best ? engineInstall.comparePep440(version, best.version) : 1;
+    if (order > 0 || (order === 0 && m[2].startsWith("py3-"))) best = { version, tag: m[2] };
+  }
+  return best?.tag || "";
+}
+
 /**
  * Whether the llama-cpp-python wheel indexes carry a Windows wheel for the Python in hand, and when they do not, the
  * newest series FRIDAY may take (python-fit, `pythonPrefer`) that every index needed has. Only the newest allowed
@@ -741,8 +764,12 @@ async function llamaWheelPlan(version, backends, readIndex = readLlamaWheelIndex
   const pages = await Promise.all(backends.map((backend) => readIndex(backend)));
   if (pages.some((page) => !page)) return { series: "" };
   const has = (series) => {
+    // The project's newer wheels carry one build for every Python 3 (`py3-none-win_amd64`); the older ones name a series.
     const tag = `cp${series.replace(".", "")}`;
-    return pages.every((page) => page.includes(`${tag}-${tag}-win_amd64`));
+    return pages.every(
+      (page) =>
+        page.includes(`${tag}-${tag}-win_amd64`) || newestWheelTag(page) === "py3-none-win_amd64",
+    );
   };
   if (has(own)) return { series: "" };
   const pick = policy.pythonPrefer.find((series) => series !== own && has(series));
@@ -752,8 +779,9 @@ async function llamaWheelPlan(version, backends, readIndex = readLlamaWheelIndex
 /** llama-cpp-python's own wheel indexes: only the tags the project publishes, so the list read at run time decides. */
 const LLAMA_WHEEL_INDEX = {
   base: "https://abetlen.github.io/llama-cpp-python/whl",
-  // The answer when the index listing cannot be read: the two builds that index has always carried.
-  fallbackTags: ["cu124", "cu121"],
+  // The project publishes no listing of its own any more (its base address answers 404): these are the pages that hold a
+  // Windows wheel, newest first (each read on 2026-12-26; cu126 and cu128 hold none).
+  fallbackTags: ["cu132", "cu130", "cu125", "cu124", "cu121"],
   minTag: 121,
   maxProbes: 1,
 };
@@ -761,7 +789,7 @@ const LLAMA_WHEEL_INDEX = {
 /**
  * The llama-cpp-python wheel index tag for a driver whose CUDA is `level` (12.4): the newest `cuNNN` the project's index
  * lists that the driver covers (the same tag rule as the PyTorch row and the training kit, electron/cuda-tags.cjs), and
- * the two tags that index has always carried when the listing cannot be read. `deps.wheelTags` is injected by tests.
+ * the pages known to hold a Windows wheel when no listing can be read. `deps.wheelTags` is injected by tests.
  */
 async function llamaWheelTag(level, deps = {}) {
   const cuda = Number(level) > 0 ? Number(level).toFixed(1) : "";
@@ -1061,6 +1089,22 @@ async function detectCudaLibs() {
   const freeze = await loadPipFreeze(false);
   const cublas = freeze.get("nvidia-cublas-cu12") || null;
   const cudnn = freeze.get("nvidia-cudnn-cu12") || null;
+  // pip lists the pair also after the CUDA 13 cuDNN wrote over its files: then it is installed again, not called ready.
+  const python = cublas && cudnn ? await resolvePython(path.join(__dirname, "..")) : null;
+  const fault = python
+    ? engineInstall.cudaPairFault(require("./kernel-deps.cjs").sitePackagesOf(python))
+    : "";
+  if (fault)
+    return {
+      installed: false,
+      version: cudnn,
+      path: null,
+      status: "Missing",
+      note:
+        fault === "two-families"
+          ? "the CUDA 13 cuDNN wrote over its files; Install puts the right ones back"
+          : "some of its files are damaged or gone; Install puts them back",
+    };
   const both = Boolean(cublas && cudnn);
   return {
     installed: both,
@@ -1347,16 +1391,26 @@ function hfRunnerMinors() {
   return pack.versionPolicy(undefined, { root: pack.defaultRoot() }).pythonPrefer.map(String);
 }
 
-/** Chromium that Playwright downloaded into the user's cache, or null. */
 /**
  * The command that builds the Hugging Face runner's environment: an interpreter of an allowed series (newest first,
  * `hfRunnerMinors`) when one exists, otherwise the interpreter FRIDAY already resolved. An NVIDIA
- * GPU selects the CUDA build of PyTorch.
+ * GPU selects the CUDA build of PyTorch that its driver runs (`pytorchCudaStrategy`).
  */
 async function hfRunnerInstallCommand(root) {
   if (!root) return null;
   let base = null;
-  if (WIN) {
+  // FRIDAY's own Python of an allowed series first: it moves with her folder and no uninstall on the PC takes it away.
+  for (const own of require("./python-places.cjs").ownBases(path.join(root, "runtime"))) {
+    const said = String(
+      (await run(own.exe, ["-c", "import sys;print('%d.%d' % sys.version_info[:2])"], 15_000)) ||
+        "",
+    );
+    if (hfRunnerMinors().includes(said.trim())) {
+      base = { exe: own.exe, prefix: [] };
+      break;
+    }
+  }
+  if (!base && WIN) {
     for (const minor of hfRunnerMinors()) {
       const ok = await run("py", [`-${minor}`, "-c", "print(1)"], 8000);
       if (ok && String(ok).trim() === "1") {
@@ -1372,7 +1426,9 @@ async function hfRunnerInstallCommand(root) {
   if (!base) return null;
   const known = recordedNvidia();
   const gpu = known ? !known.none : await run("nvidia-smi", ["-L"], 6000);
-  return [base.exe, [...base.prefix, ...hfRunner.installArgs(root, Boolean(gpu))]];
+  // The same choice as the PyTorch row and the training kits: the newest index this driver and this card can use.
+  const chosen = gpu ? await pytorchCudaStrategy().catch(() => null) : null;
+  return [base.exe, [...base.prefix, ...hfRunner.installArgs(root, chosen?.pipIndex || "")]];
 }
 
 /** The Chromium revision a Playwright package expects (its driver's browsers.json), or "" when it cannot be read. */
@@ -1399,8 +1455,10 @@ async function detectPlaywrightBrowsers(deps = {}) {
   const win = deps.platform ? deps.platform === "win32" : WIN;
   const home = deps.home || os.homedir();
   const readdir = deps.readdir || ((dir) => fs.readdirSync(dir));
+  const root = deps.root ?? (deps.env ? "" : fridayPaths.hasRoot() ? fridayPaths.root() : "");
   const bases = [
     env.PLAYWRIGHT_BROWSERS_PATH,
+    root ? path.join(root, "runtime", "browsers") : "",
     win
       ? path.join(env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "ms-playwright")
       : path.join(home, ".cache", "ms-playwright"),
@@ -1912,6 +1970,7 @@ const TOOLS = [
     source: "nvidia.com",
     manual:
       "update it with the NVIDIA app or the driver package from nvidia.com/Download (GeForce Experience is retired)",
+    requirements: { gpu: "nvidia" },
   }),
   // AMD and Intel display drivers, and the Intel NPU driver OpenVINO's NPU device needs: notify-only rows that read the
   // installed driver and point at the vendor page (config/gpu-driver-floors.json). winget carries no display driver, so
@@ -1955,6 +2014,7 @@ const TOOLS = [
     elevate: true,
     url: "https://developer.nvidia.com/cuda-downloads",
     source: "developer.nvidia.com",
+    requirements: { gpu: "nvidia" },
   }),
   T("PyTorch (CUDA)", "GPU Support", {
     // Real CUDA wheels come from the official PyTorch index, not plain PyPI.
@@ -1966,6 +2026,7 @@ const TOOLS = [
     url: "https://pytorch.org/get-started/locally/",
     source: "download.pytorch.org",
     latest: { kind: "pypi", ref: "torch" },
+    requirements: { gpu: "nvidia" },
   }),
 
   // --- python libraries -----------------------------------------------------
@@ -2486,7 +2547,8 @@ const TOOLS = [
     latest: { kind: "pypi", ref: "nvidia-cudnn-cu12" },
     requirements: { gpu: "nvidia", cudaMin: "12", computeCapMin: 7.5, diskBytes: 696300805 },
   }),
-  // The CUDA 13 stack (driver 580 or newer): the libraries ONNX Runtime 1.32.0 loads. The speech pair above stays CUDA 12.
+  // The CUDA 13 stack (driver 580 or newer), for the day the ear runs on CUDA 13. Until then it is not offered: its cuDNN
+  // writes the same files as the speech pair above (engine-install.cjs SPEECH_CUDA_FAMILY).
   T("CUDA 13 runtime libraries", "GPU Support", {
     pipDist: "nvidia-cudnn-cu13",
     pip: "nvidia-cudnn-cu13",
@@ -2506,9 +2568,10 @@ const TOOLS = [
       cudaMin: "13",
       computeCapMin: 7.5,
       diskBytes: bundleDiskBytes("cuda13-libs"),
+      cudaFamily: 13,
     },
   }),
-  // The CUDA 12.9 stack (driver 576 to 579): the extras the CUDA 12 ONNX Runtime needs next to the speech pair.
+  // The CUDA 12.9 stack (driver 576 or newer): the extras the CUDA 12 ONNX Runtime needs next to the speech pair.
   T("CUDA 12 runtime libraries for ONNX Runtime", "GPU Support", {
     pipDist: "nvidia-cufft-cu12",
     pip: "nvidia-cufft-cu12",
@@ -2545,6 +2608,7 @@ const TOOLS = [
       cudaLibs: true,
       computeCapMin: 7.5,
       diskBytes: bundleDiskBytes("ort-gpu"),
+      cudaFamily: 13,
       alternative: "ONNX Runtime (DirectML)",
     },
   }),
@@ -2559,7 +2623,7 @@ const TOOLS = [
     latest: { kind: "wheel-feed", ref: "onnxruntime-gpu-cu12" },
     sources: engineInstall.wheelSources("onnxruntime-gpu-cu12"),
     manual:
-      "The newest final CUDA 12 build of ONNX Runtime from its official feed, for the CUDA 12.9 libraries (driver 576 to 579); never installed together with another ONNX Runtime.",
+      "The newest final CUDA 12 build of ONNX Runtime from its official feed, for the CUDA 12.9 libraries (driver 576 or newer); never installed together with another ONNX Runtime.",
     requirements: {
       gpu: "nvidia",
       cudaMin: "12",
@@ -2700,21 +2764,25 @@ const TOOLS = [
       "Windows only. Installing onnxruntime-directml replaces the CPU onnxruntime wheel, so FRIDAY does not install it from requirements. CPUExecutionProvider stays the fallback.",
   }),
   T("Playwright browsers", "Web Automation", {
-    // Where it lives (the install index reads this): Playwright keeps the browsers in the user's cache folder.
+    // Where it lives (the install index reads this): the FRIDAY folder, or Playwright's own folder on a PC that had it.
     home: "machine",
     url: "https://playwright.dev/python/",
     source: "pypi.org",
     latest: { kind: "pypi", ref: "playwright" },
-    // The browsers are a download Playwright makes into the user's cache, so the
-    // folder is the proof, not a command on PATH.
+    // The browsers are a download, so the folder is the proof, not a command on PATH.
     detect: async () => detectPlaywrightBrowsers(),
     // One interpreter installs the package and then fetches Chromium, so a
     // fresh machine needs no second click and no terminal.
     customCommand: async () => {
-      const python = await resolvePython(path.join(__dirname, ".."));
+      const python = await pythonForPip({ create: false });
       if (!python) return null;
+      // What is fetched from now on goes into the FRIDAY folder; a revision this PC already has is never asked for again.
+      const target =
+        process.env.PLAYWRIGHT_BROWSERS_PATH ||
+        (fridayPaths.hasRoot() ? path.join(fridayPaths.root(), "runtime", "browsers") : "");
       const code =
-        "import subprocess,sys;" +
+        "import os,subprocess,sys;" +
+        (target ? `os.environ['PLAYWRIGHT_BROWSERS_PATH']=${JSON.stringify(target)};` : "") +
         "subprocess.check_call([sys.executable,'-m','pip','install','--upgrade','playwright']);" +
         "subprocess.check_call([sys.executable,'-m','playwright','install','chromium'])";
       return [python.exe, [...python.prefix, "-c", code]];
@@ -3121,6 +3189,7 @@ const TOOLS = [
     url: "https://learn.microsoft.com/windows/ai/directml/dml",
     source: "pypi.org",
     latest: { kind: "pypi", ref: "torch-directml" },
+    requirements: { gpu: "any" },
     notice: DIRECTML_NOTICE,
   }),
   // Windows ML: ONNX Runtime with the execution providers Windows itself ships and updates (NPU and GPU vendor providers
@@ -3245,6 +3314,7 @@ const TOOLS = [
     url: "https://developer.nvidia.com/tensorrt",
     source: "pypi.org",
     latest: { kind: "pypi", ref: "tensorrt" },
+    requirements: { gpu: "nvidia" },
   }),
   T("Segment Anything", "Computer Vision", {
     pipDist: "segment-anything-py",
@@ -4623,8 +4693,7 @@ async function commandFor(tool, action, opts = {}) {
     ];
   if (tool.pip) {
     if (voiceInstall.blockedPip(tool.manual)) return null;
-    let python = opts.python || (await resolvePython(path.join(__dirname, "..")));
-    if (!python) python = await ensureManagedPython();
+    const python = opts.python || (await pythonForPip());
     if (!python) return null;
     const args = [...python.prefix, "-m", "pip", "install", "--prefer-binary"];
     if (action === "update") args.push("--upgrade");
@@ -4758,7 +4827,11 @@ const DOTNET_QUIET = Object.freeze({
 });
 
 function childEnv(cmd, base = process.env) {
-  return /^dotnet(\.exe)?$/i.test(path.basename(String(cmd))) ? { ...base, ...DOTNET_QUIET } : base;
+  const name = path.basename(String(cmd));
+  if (/^dotnet(\.exe)?$/i.test(name)) return { ...base, ...DOTNET_QUIET };
+  return /^python(3(\.\d+)?)?(\.exe)?$/i.test(name)
+    ? require("./python-places.cjs").isolatedPythonEnv(base)
+    : base;
 }
 
 function spawnCommand(cmd, args) {
@@ -6526,8 +6599,7 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
         return { ok: true, skipped: kept.skipped, version: kept.version };
       }
     }
-    let python = await resolvePython(path.join(__dirname, ".."));
-    if (!python && action !== "uninstall") python = await ensureManagedPython();
+    const python = await pythonForPip({ create: action !== "uninstall" });
     if (!python) return fail("no Python runtime is available; run Setup first");
     const exec = (exe, args, o) => execCapture(exe, args, o);
     if (action === "uninstall") {
@@ -6915,7 +6987,7 @@ async function rollbackCommand(tool, version, opts = {}) {
   }
   if (tool.npm) return [WIN ? "npm.cmd" : "npm", ["install", "-g", `${tool.npm}@${v}`]];
   if (tool.pip && !/[<>=!~\s;@]/.test(String(tool.pip))) {
-    const python = opts.python || (await resolvePython(path.join(__dirname, "..")));
+    const python = opts.python || (await pythonForPip({ create: false }));
     if (!python) return null;
     return pipInstallCommand(python, [
       ...python.prefix,

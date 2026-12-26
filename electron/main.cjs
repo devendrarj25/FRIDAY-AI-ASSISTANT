@@ -916,6 +916,7 @@ const stagedAssets = loadNamed("staged-assets", () => require("./staged-assets.c
 const installInventory = loadNamed("install-inventory", () => require("./install-inventory.cjs"));
 const localSources = loadNamed("local-sources", () => require("./local-sources.cjs"));
 const voicePins = loadNamed("voice-pins", () => require("./voice-pins.cjs"));
+const rootMove = loadNamed("root-move", () => require("./root-move.cjs"));
 const dataMigrations = loadNamed("data-migrations", () => require("./data-migrations.cjs"));
 const builtinsSync = loadNamed("builtins-sync", () => require("./builtins-sync.cjs"));
 // Production EXE vs portable branch test EXE. Resolved and applied to the path
@@ -1559,8 +1560,27 @@ const bootstrapSettingsFile = () => {
   }
 };
 
+/** The settings of this profile: FRIDAY Test keeps its own in profiles/test and never writes the installed FRIDAY's. */
 const workspaceSettingsFile = (root) =>
-  root ? path.join(root, "config", "friday-settings.json") : null;
+  root ? path.join(paths.layoutBase(root, "config"), "config", "friday-settings.json") : null;
+
+/** The first start of FRIDAY Test in a folder begins with the settings the installed FRIDAY has there. */
+const seededRoots = new Set();
+function seededSettingsFile(root) {
+  const own = workspaceSettingsFile(root);
+  if (!own || seededRoots.has(root)) return own;
+  seededRoots.add(root);
+  const shared = path.join(root, "config", "friday-settings.json");
+  if (own === shared || fs.existsSync(own) || !fs.existsSync(shared)) return own;
+  try {
+    fs.mkdirSync(path.dirname(own), { recursive: true });
+    fs.copyFileSync(shared, own, fs.constants.COPYFILE_EXCL);
+    settingsCache.invalidate(own);
+  } catch (error) {
+    log(`the settings of FRIDAY Test start empty: ${error?.message || error}`);
+  }
+  return own;
+}
 
 /**
  * Read a FRIDAY config file. A file that is present but unreadable (truncated
@@ -1612,7 +1632,7 @@ const persistQueue = require("./write-queue.cjs").createWriteQueue();
 const settingsStore = require("./settings-store.cjs").createSettingsStore({
   readJson: (file) => readJsonFile(file),
   bootstrapFile: () => bootstrapSettingsFile(),
-  workspaceFile: (root) => workspaceSettingsFile(root),
+  workspaceFile: (root) => seededSettingsFile(root),
   queue: persistQueue,
   safeWrite,
   log: (line) => log(line),
@@ -1631,15 +1651,14 @@ function readSettings() {
 function ensureCanonicalConfig(root) {
   if (!root) return { root: null, repaired: [] };
   const repaired = [];
-  const dir = path.join(root, "config");
+  const file = seededSettingsFile(root);
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
   } catch (error) {
     log(`config folder could not be created in ${root}: ${error?.message || error}`);
     return { root, repaired };
   }
   const bootstrap = readJsonFile(bootstrapSettingsFile(), { repair: true });
-  const file = path.join(dir, "friday-settings.json");
   if (fs.existsSync(file)) {
     const before = fs.existsSync(file);
     const value = readJsonFile(file, { repair: true });
@@ -1696,6 +1715,16 @@ const settingsFile = () =>
  * known). Every other save is writeSettingsAsync.
  */
 function writeSettings(next) {
+  const root = next.workspaceRoot;
+  // A folder the pointer did not name until now (installed again, another PC, another folder) brings its own settings:
+  // they stay as they are. What was read before that belongs to the folder before, or is empty.
+  if (root && !paths.sameFolder(readJsonFile(bootstrapSettingsFile()).workspaceRoot, root)) {
+    const kept = readJsonFile(seededSettingsFile(root));
+    if (Object.keys(kept).length) {
+      settingsStore.writeSync({ ...kept, workspaceRoot: root });
+      return;
+    }
+  }
   settingsStore.writeSync(next);
 }
 
@@ -1857,7 +1886,11 @@ async function resolveWorkspaceRoot() {
   // from its own folder. A pointer that names another folder (an older install, a stale record) is rewritten to the app's
   // folder, and the other folder's data is left exactly where it is. The rewrite waits for the registry read, which now
   // runs behind the window (the pointer is only repaired, never needed to find the folder).
-  const own = PORTABLE_RUN ? "" : usable(paths.ownRoot({ execPath: process.execPath }));
+  // He may have chosen another folder in Settings for the app that lies here (electron/root-move.cjs): then that one is
+  // the root. When it cannot be reached now, FRIDAY asks and never opens the older data in silence.
+  const beside = PORTABLE_RUN ? "" : usable(paths.ownRoot({ execPath: process.execPath }));
+  const own = beside ? usable(rootMove.follow(beside)) : "";
+  if (beside && !own) return publish(null);
   if (own) {
     const recorded = readSettings().workspaceRoot;
     // The same folder is recorded in both files on every normal start: nothing is written then (the pointer repair
@@ -2610,13 +2643,21 @@ function healStaleBootState(root) {
 /** First start of the portable EXE: install the kernel's packages into its own Python, with progress. Never throws. */
 const PORTABLE_PYTHON_BUDGET_MS = 10 * 60_000;
 async function preparePortablePython(root, python, resourcePaths) {
-  const label = "Preparing the portable Python environment";
+  const label = PORTABLE_RUN
+    ? "Preparing the portable Python environment"
+    : "Completing FRIDAY's Python environment";
   try {
     const kernelDeps = require("./kernel-deps.cjs");
     const file = resourcePaths.resolveResourceFile("kernel/requirements.txt");
     if (!file) return;
     if (await kernelDeps.canImportCore(python)) return;
-    boot(label, "ok", "first start: installing FRIDAY's Python packages (needs the internet)");
+    boot(
+      label,
+      "ok",
+      PORTABLE_RUN
+        ? "first start: installing FRIDAY's Python packages (needs the internet)"
+        : "an earlier install was cut: adding the missing Python packages (needs the internet)",
+    );
     // Bounded, and ended by a quit (the pip child is tracked): the window and the boot list never wait on it for ever.
     const out = await Promise.race([
       kernelDeps.ensureCoreImportable({ root, file, python, log }),
@@ -2645,8 +2686,11 @@ async function preparePortablePython(root, python, resourcePaths) {
 function kernelRootEnv() {
   const root = paths.root();
   if (!root) return {};
+  // The browser, the models of Ollama and of Hugging Face: one place each, for the kernel and everything started from here.
+  require("./tool-places.cjs").applyToolPlaces({ root });
   return {
-    FRIDAY_ROOT: root,
+    // With the profile: FRIDAY Test keeps its database, memory and settings in <root>/profiles/test, in the kernel too.
+    ...paths.rootEnv(),
     CHROMA_CACHE_DIR: process.env.CHROMA_CACHE_DIR || path.join(root, "cache", "chroma"),
   };
 }
@@ -2710,7 +2754,7 @@ async function startKernelNow(root) {
     }
   }
   const checkout = paths.checkoutGuard(root);
-  if (checkout.checkout) log(checkout.message);
+  if (checkout.checkout) log(`the FRIDAY folder is the source folder too: ${root}`);
 
   // A packaged app must resolve its interpreter from the installed runtime and
   // the selected FRIDAY folder — never from a source checkout that only exists
@@ -2724,7 +2768,14 @@ async function startKernelNow(root) {
   const entry = resourcePaths.resolveResourceFile("kernel/main.py") || "";
   // The portable EXE starts with an empty folder of its own, so its Python has no packages yet: they are installed now,
   // before the kernel starts and with a line on the boot screen, not minutes later in the background.
-  if (PORTABLE_RUN && resolvedPython && app.isPackaged && !app.__fridayQuitting) {
+  // The same for an environment whose install was cut: it starts but lacks the kernel's packages (`ready` false).
+  if (
+    (PORTABLE_RUN || resolvedPython?.ready === false) &&
+    resolvedPython?.managed !== false &&
+    resolvedPython &&
+    app.isPackaged &&
+    !app.__fridayQuitting
+  ) {
     await preparePortablePython(root, resolvedPython, resourcePaths);
   }
   // A quit that arrived during the waits above: no kernel is started inside a closing app.
@@ -2777,7 +2828,7 @@ async function startKernelNow(root) {
     kernel = spawn(python, [...pythonPrefix, entry], {
       ...kernelCwd,
       env: {
-        ...process.env,
+        ...require("./python-places.cjs").isolatedPythonEnv(process.env),
         FRIDAY_BRIDGE_TOKEN: BRIDGE_TOKEN,
         FRIDAY_INSTANCE_ID: kernelInstanceId,
         // The kernel ends itself when this process is gone (kernel/parent_watch.py): its stdin is a pipe that
@@ -9088,9 +9139,8 @@ ipcMain.handle("companion:publish-features", (_e, payload) => {
 /**
  * FIRST-RUN BOOTSTRAP STATE.
  *
- * Backed by <root>/config/first-run.json, exactly the contract in
- * installer/first-run/index.ts, so the flag survives restarts and upgrades and
- * the real setup pass never runs twice.
+ * Backed by <root>/config/first-run.json, so the flag survives restarts and
+ * upgrades and the real setup pass never runs twice.
  */
 function firstRunFile() {
   // Never create <userData>/config/first-run.json before the Setup-written
@@ -9543,23 +9593,28 @@ function stateFile(namespace) {
 // Identity of the store the renderer may cache. Answered synchronously so the
 // renderer can compare it before any engine reads its browser copy; a mismatch
 // means that copy belongs to a different (or deleted) FRIDAY folder.
-ipcMain.on("state:identity", (event) => {
-  try {
-    const record = paths.storageIdentity({ create: true });
-    event.returnValue = { id: record.id, root: record.root || null };
-  } catch {
-    event.returnValue = null;
-  }
-});
+/** Counts the changes of the FRIDAY folder, and which count each page was loaded under. */
+let folderEpoch = 0;
+const pageEpochs = new Map();
+/** A page loaded for the folder before still holds that folder's chats: what it saves must not reach the new one. */
+const isPageOfOldFolder = (sender) => (pageEpochs.get(sender?.id) ?? folderEpoch) !== folderEpoch;
 
-ipcMain.handle("state:identity", () => {
+/** The id of the store in the FRIDAY folder, or null while there is no folder: then the page keeps what it has. */
+function storeIdentity() {
   try {
-    const record = paths.storageIdentity({ create: true });
-    return { id: record.id, root: record.root || null };
+    const record = paths.hasRoot() ? paths.storageIdentity({ create: true }) : null;
+    return record ? { id: record.id, root: record.root || null } : null;
   } catch {
     return null;
   }
+}
+
+ipcMain.on("state:identity", (event) => {
+  if (event.sender?.id !== undefined) pageEpochs.set(event.sender.id, folderEpoch);
+  event.returnValue = storeIdentity();
 });
+
+ipcMain.handle("state:identity", () => storeIdentity());
 
 async function readStateNamespace(namespace) {
   try {
@@ -9573,6 +9628,28 @@ async function readStateNamespace(namespace) {
 }
 
 ipcMain.handle("state:get", (_e, namespace) => readStateNamespace(namespace));
+
+/**
+ * Every stored body of the folder at once: `{ [namespace]: body }`. The page asks for it while it loads, and only when its
+ * browser copy belongs to another folder or could not hold everything (src/lib/friday/persist.ts alignWithRoot).
+ */
+function readAllStates() {
+  const out = {};
+  try {
+    const dir = path.dirname(paths.stateFile("x"));
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith("friday.") || !name.endsWith(".json")) continue;
+      const body = stateStore.readState(path.join(dir, name));
+      if (body !== null) out[name.slice(0, -".json".length)] = body;
+    }
+  } catch {
+    /* no folder yet: there is nothing to take */
+  }
+  return out;
+}
+ipcMain.on("state:all", (event) => {
+  event.returnValue = paths.hasRoot() && !isPageOfOldFolder(event.sender) ? readAllStates() : {};
+});
 
 /**
  * Several namespaces in one round trip: the page used to ask for each one on its own at start-up, one IPC call (and one
@@ -9591,7 +9668,8 @@ ipcMain.handle("state:getMany", async (_e, namespaces) => {
   return out;
 });
 
-ipcMain.handle("state:set", async (_e, namespace, value) => {
+ipcMain.handle("state:set", async (event, namespace, value) => {
+  if (isPageOfOldFolder(event.sender)) return false;
   const file = stateFile(namespace);
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
   const result = await persistQueue.submit(file, value, {
@@ -9678,12 +9756,6 @@ ipcMain.handle("workspace:pick", async () => {
   return result.filePaths[0];
 });
 
-// Folders whose contents belong to the user and must follow the workspace when
-// the folder is changed. The old folder is never deleted — it stays as a
-// recovery copy and the user is told where it is.
-// Derived from OWNERSHIP (electron/friday-contract.cjs): a data folder added there is carried over automatically.
-const MIGRATED_FOLDERS = require("./friday-contract.cjs").migrationFolders();
-
 /**
  * Whether two paths name one folder: both go through realpath, and on Windows the case is folded, so `c:\friday` and
  * `C:\FRIDAY` are the same folder and picking it again is not a move onto itself. A path that cannot be read
@@ -9706,37 +9778,122 @@ function sameWorkspaceFolder(
   return platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
-/** Real copy (not a reference) of the previous folder's data into the new one. */
+/**
+ * Real copy (not a reference) of his data into the new folder, compared file by file (electron/root-move.cjs). The
+ * old folder is only read. The AI service holds the open database there, so it stops first; when the copy did not work it
+ * starts again on the old folder, which is still the one in use.
+ */
 async function migrateWorkspaceData(from, to) {
-  const report = { from, to, copied: [], skipped: [], failed: [] };
-  for (const relative of MIGRATED_FOLDERS) {
-    const source = path.join(from, relative);
-    const target = path.join(to, relative);
-    if (!fs.existsSync(source)) {
-      report.skipped.push(relative);
-      continue;
-    }
-    send("workspace:migrate", { phase: "copy", folder: relative, from, to });
-    try {
-      const copied = await paths.copyVerified(source, target);
-      if (!copied.ok) {
-        report.failed.push({
-          folder: relative,
-          error: copied.missing
-            ? `${copied.missing} files did not arrive, for example ${copied.firstMissing}`
-            : `copied ${copied.targetCount} of ${copied.sourceCount} files`,
-        });
-      } else {
-        report.copied.push(relative);
-      }
-    } catch (error) {
-      const message = error?.message || String(error);
-      report.failed.push({ folder: relative, error: message });
-      log(`workspace migration failed for ${relative}: ${message}`);
-    }
+  paths.ensureStructure(to);
+  send("workspace:migrate", { phase: "start", from, to });
+  const stopped = await stopKernel();
+  const report = stopped
+    ? await rootMove.copyOwn(from, to, {
+        idle: () => persistQueue.drain(),
+        onProgress: (step) =>
+          send("workspace:migrate", { phase: "copy", folder: step.folder, from, to }),
+      })
+    : { ok: false, from, to, copied: [], failed: [{ folder: "*", error: KERNEL_NOT_STOPPED }] };
+  if (report.ok) {
+    const more = [
+      report.setAside ? `what lay there under the same names is in ${report.setAside}` : "",
+      report.unknown?.length
+        ? `not copied, FRIDAY does not know it: ${report.unknown.join(", ")}`
+        : "",
+      report.links?.length ? `links, not copied: ${report.links.join(", ")}` : "",
+      ...(report.notes || []),
+    ].filter(Boolean);
+    log(
+      `the FRIDAY data was copied to ${to} (${report.files} files, compared). The folder before, ${from}, was left in place` +
+        (more.length ? `; ${more.join("; ")}` : ""),
+    );
+    return report;
   }
-  send("workspace:migrate", { phase: report.failed.length ? "failed" : "done", ...report });
+  log(
+    `the FRIDAY folder was not changed: the data could not be fully copied to ${to} ` +
+      `(${report.failed.map((row) => `${row.folder}: ${row.error}`).join("; ")}). ${from} is intact and still in use.`,
+  );
+  send("workspace:migrate", { phase: "failed", ...report });
+  void restartKernel();
   return report;
+}
+
+/** The pages load again for another folder: their copies of chats and settings belong to the folder before. */
+function reloadPages(done) {
+  for (const page of BrowserWindow.getAllWindows()) {
+    const contents = page.webContents;
+    if (contents.isDestroyed() || !pageEpochs.has(contents.id)) continue;
+    // The page listens once its shell is up, which is after the document has loaded.
+    if (done && page === win)
+      contents.once("did-finish-load", () =>
+        setTimeout(() => send("workspace:migrate", done), 2500),
+      );
+    contents.reload();
+  }
+}
+
+let changingFolder = false;
+
+/**
+ * Makes `resolvedRoot` the FRIDAY folder. With "copy" his data goes there first and everything else happens only after
+ * it arrived whole; otherwise the folder stays as it was. Answers the folder in use.
+ */
+async function changeFridayFolder(resolvedRoot, { previousRoot = null, decision = "fresh" } = {}) {
+  if (changingFolder) throw new Error("The FRIDAY folder is being changed already.");
+  changingFolder = true;
+  try {
+    const moving = decision !== "fresh";
+    let copied = null;
+    if (decision === "copy") {
+      copied = await migrateWorkspaceData(previousRoot, resolvedRoot);
+      if (!copied.ok) return previousRoot;
+    }
+    if (moving) folderEpoch += 1;
+    setWorkspaceRoot(resolvedRoot);
+    // The app lies in a folder of its own: it is told where his data is now, or that it is back.
+    const beside = PORTABLE_RUN ? "" : paths.ownRoot({ execPath: process.execPath });
+    for (const old of [previousRoot, beside, resolvedRoot])
+      if (old) rootMove.settle(old, resolvedRoot, { copied: Boolean(copied) });
+    await primeSecretStores(resolvedRoot);
+    screenVision.setRoot(resolvedRoot);
+    camera.setRoot(resolvedRoot);
+    // Answer the first-run screen straight away. Creating the layout, starting
+    // the watcher and restarting the kernel all touch the disk, so they run
+    // after the reply instead of blocking the UI thread while the user waits.
+    setImmediate(async () => {
+      try {
+        // One canonical layout, created through the path service.
+        paths.ensureStructure(resolvedRoot);
+        ensureCanonicalConfig(resolvedRoot);
+        ensureRootFiles(resolvedRoot, { version: productVersion() });
+        // The new root gets the same data steps as a first boot, before the kernel restarts. They never throw.
+        await runDataBootSteps(resolvedRoot);
+        modelCheckState.last = null;
+        modelCheckState.settled = false;
+        await adoptStagedDownloads(resolvedRoot);
+        // A different root means different models, keys and endpoints: never
+        // serve the previous folder's cached catalogue.
+        routableCache = { at: 0, models: [] };
+        providerHealth.clear();
+        void rebuildRootIndexes(resolvedRoot);
+        startWatching(resolvedRoot);
+        initSelfMaintenance(resolvedRoot);
+        restartKernel();
+        if (moving) reloadPages(copied && { phase: "done", ...copied });
+      } catch (error) {
+        log(`workspace setup failed: ${error?.stack || error}`);
+        send("workspace:migrate", {
+          phase: "failed",
+          from: previousRoot,
+          to: resolvedRoot,
+          failed: [{ folder: "*", error: error?.message || String(error) }],
+        });
+      }
+    });
+    return resolvedRoot;
+  } finally {
+    changingFolder = false;
+  }
 }
 
 ipcMain.handle("workspace:set", async (_e, root) => {
@@ -9752,92 +9909,52 @@ ipcMain.handle("workspace:set", async (_e, root) => {
   const moving = Boolean(previousRoot) && !sameWorkspaceFolder(previousRoot, resolvedRoot);
   // Copying is never silent: the user decides between copying the previous
   // folder's data, using the new folder as it is, or staying where they are.
-  let decision = "fresh";
-  if (moving) {
-    const hasOldData = paths.describeExisting(previousRoot).length > 0;
-    if (hasOldData) {
-      const { response } = await dialog.showMessageBox(liveWin(), {
-        type: "question",
-        buttons: ["Copy my data", "Use the new folder as-is", "Cancel"],
-        defaultId: 0,
-        cancelId: 2,
-        title: "Change FRIDAY folder",
-        message: `Copy your existing FRIDAY data to ${resolvedRoot}?`,
-        detail:
-          `${previousRoot} contains: ${paths.describeExisting(previousRoot).join(", ")}.\n` +
-          "Nothing is deleted from the old folder either way.",
-      });
-      if (response === 2) return previousRoot;
-      decision = response === 0 ? "copy" : "reuse";
-    }
+  let decision = moving ? "reuse" : "fresh";
+  const held = moving ? paths.describeExisting(previousRoot) : [];
+  if (held.length) {
+    const { response } = await dialog.showMessageBox(liveWin(), {
+      type: "question",
+      buttons: ["Copy my data", "Use the new folder as-is", "Cancel"],
+      defaultId: 0,
+      cancelId: 2,
+      title: "Change FRIDAY folder",
+      message: `Copy your existing FRIDAY data to ${resolvedRoot}?`,
+      detail:
+        `${previousRoot} contains: ${held.join(", ")}.\n` +
+        "Nothing is deleted from the old folder either way.",
+    });
+    if (response === 2) return previousRoot;
+    if (response === 0) decision = "copy";
   }
-  setWorkspaceRoot(resolvedRoot);
-  await primeSecretStores(resolvedRoot);
-  screenVision.setRoot(resolvedRoot);
-  camera.setRoot(resolvedRoot);
-  // Answer the first-run screen straight away. Creating the layout, starting
-  // the watcher and restarting the kernel all touch the disk, so they run
-  // after the reply instead of blocking the UI thread while the user waits.
-  setImmediate(async () => {
-    try {
-      // One canonical layout, created through the path service.
-      paths.ensureStructure(resolvedRoot);
-      // The old folder's data is copied FIRST: the copy never overwrites, so a config or ledger file the steps below
-      // seed in an empty folder would otherwise win over the owner's own.
-      if (moving && decision === "copy") {
-        send("workspace:migrate", { phase: "start", from: previousRoot, to: resolvedRoot });
-        // The AI service holds the open database (and its -wal file) in the old folder: it stops first, so the copy is
-        // a whole, quiet database and not a torn one. It starts again on the new folder at the end of this setup.
-        const stopped = await stopKernel();
-        const report = stopped
-          ? await migrateWorkspaceData(previousRoot, resolvedRoot)
-          : {
-              from: previousRoot,
-              to: resolvedRoot,
-              copied: [],
-              skipped: [],
-              failed: [{ folder: "*", error: KERNEL_NOT_STOPPED }],
-            };
-        if (!stopped) send("workspace:migrate", { phase: "failed", ...report });
-        if (report.failed.length) {
-          log(
-            `workspace data could not be fully copied from ${previousRoot}; ` +
-              `the old folder is intact and can be used to recover.`,
-          );
-        } else {
-          log(
-            `workspace data copied to ${resolvedRoot} (${report.copied.join(", ") || "nothing to copy"}). The previous folder ` +
-              `${previousRoot} was left in place — delete it once the new one is verified.`,
-          );
-        }
-      }
-      ensureCanonicalConfig(resolvedRoot);
-      ensureRootFiles(resolvedRoot, { version: productVersion() });
-      // The new root gets the same data steps as a first boot, before the kernel restarts. They never throw.
-      await runDataBootSteps(resolvedRoot);
-      modelCheckState.last = null;
-      modelCheckState.settled = false;
-      await adoptStagedDownloads(resolvedRoot);
-      // A different root means different models, keys and endpoints: never
-      // serve the previous folder's cached catalogue.
-      routableCache = { at: 0, models: [] };
-      providerHealth.clear();
-      void rebuildRootIndexes(resolvedRoot);
-      startWatching(resolvedRoot);
-      initSelfMaintenance(resolvedRoot);
-      restartKernel();
-    } catch (error) {
-      log(`workspace setup failed: ${error?.stack || error}`);
-      send("workspace:migrate", {
-        phase: "failed",
-        from: previousRoot,
-        to: resolvedRoot,
-        failed: [{ folder: "*", error: error?.message || String(error) }],
-      });
-    }
-  });
-  return resolvedRoot;
+  return changeFridayFolder(resolvedRoot, { previousRoot, decision });
 });
+
+/** A copy to another folder that was cut (a power cut, a full disk): the old folder is still in use, and he is asked once a start. */
+async function offerUnfinishedMove(root) {
+  const cut = rootMove.unfinished(root);
+  if (!cut || process.env.FRIDAY_READINESS || process.env.FRIDAY_BOOT_SELFTEST) return;
+  const { response } = await dialog.showMessageBox(liveWin(), {
+    type: "question",
+    buttons: ["Copy the rest", "Not now", "Stay in this folder"],
+    defaultId: 0,
+    cancelId: 1,
+    title: "Change FRIDAY folder",
+    message: `The copy of your FRIDAY data to ${cut.to} did not finish. Go on with it?`,
+    detail: `FRIDAY still uses ${root}, and nothing in it was changed. What already arrived is not copied again.`,
+  });
+  if (response === 2) rootMove.forget(root);
+  if (response !== 0) return;
+  if (!fs.existsSync(cut.to)) {
+    send("workspace:migrate", {
+      phase: "failed",
+      from: root,
+      to: cut.to,
+      failed: [{ folder: "*", error: "The new folder cannot be reached now." }],
+    });
+    return;
+  }
+  await changeFridayFolder(cut.to, { previousRoot: root, decision: "copy" });
+}
 
 ipcMain.handle("workspace:verify", (_e, root) => verifyWorkspace(root || getWorkspaceRoot()));
 ipcMain.handle("workspace:repair", (_e, root) =>
@@ -11914,6 +12031,7 @@ ipcMain.handle("self:atlas", async () => {
       databaseFile: root ? paths.databaseFile() : "",
       // The root index, written from the disk and setup's record when none exists for this folder yet.
       inventory: () => (root ? installInventory.readIndex(root).inventory : null),
+      folder: () => rootRegistry.lastFolderReport(root),
     });
     atlasCache = { at: Date.now(), value };
     return value;
@@ -11921,6 +12039,73 @@ ipcMain.handle("self:atlas", async () => {
     atlasJob = null;
   });
   return atlasJob;
+});
+// What lies in the FRIDAY folder, whose it is, and FRIDAY's own files (electron/folder-report.cjs). Looking runs in the scan
+// worker; a repair and a tidying are started by the owner's yes (src/lib/friday/folder-health.ts) and take turns.
+const folderRoots = () => ({
+  root: getWorkspaceRoot() || "",
+  appRoot: packagedCapabilityRoot(),
+  version: productVersion(),
+});
+let folderWork = Promise.resolve();
+/**
+ * Looks in the background after the start; the answer is kept in integrity.json for Doctor, the Atlas and the chat. What was
+ * not there at the last look is told once: nothing is moved or repaired before his yes.
+ */
+function lookAtFolder(root) {
+  rootRegistry
+    .folderReport({ ...folderRoots(), root })
+    .then((seen) => {
+      if (!seen?.counts) return;
+      const folder = require("./folder-report.cjs");
+      log(`own files: ${folder.doctorRow(seen).detail}`);
+      const notice = folder.noticeOf(seen.news);
+      if (notice) send("toolpacks:notice", { ...notice, caller: "folder", at: Date.now() });
+    })
+    .catch((error) => log(`own files: ${error?.message || error}`, "warn"));
+}
+/** The switches of an item of his follow it to its new place, as they are. */
+function carrySwitches(root, from, to) {
+  capabilityIndex.editState(root, (record) => {
+    let moved = false;
+    for (const key of Object.keys(record))
+      if ((key === from || key.startsWith(`${from}#`)) && typeof record[key] === "boolean") {
+        record[to + key.slice(from.length)] = record[key];
+        delete record[key];
+        moved = true;
+      }
+    return moved;
+  });
+}
+ipcMain.handle("self:folder", async (_e, op, value) => {
+  const roots = folderRoots();
+  if (!roots.root) return { ok: false, error: "No FRIDAY folder is selected." };
+  const folder = require("./folder-report.cjs");
+  if (op === "last") return rootRegistry.lastFolderReport(roots.root);
+  if (op === "map") return { ok: true, root: roots.root, rows: folder.mapOf(roots.root) };
+  if (op === "whose") return folder.whoseIs(roots, String(value || "").slice(0, 1000));
+  if (op === "look") return rootRegistry.folderReport({ ...roots, deep: value === true });
+  if (!["repair", "tidy", "undo"].includes(op)) return { ok: false, error: "unknown request" };
+  const work = folderWork.then(async () => {
+    const onItem = (from, to) => carrySwitches(roots.root, from, to);
+    const done =
+      op === "repair"
+        ? await require("./architecture-index.cjs").runScanJob({ ...roots, job: "folder", op })
+        : op === "tidy"
+          ? folder.tidy({
+              ...roots,
+              // Only what stood in the question he said yes to.
+              paths: Array.isArray(value) ? value.map(String) : [],
+              onItem,
+            })
+          : folder.undoTidy({ root: roots.root, id: String(value || ""), onItem });
+    capabilityIndex.invalidate();
+    send("capabilities:changed", { folder: op });
+    const report = await rootRegistry.folderReport(roots);
+    return { ...done, report };
+  });
+  folderWork = work.catch(() => undefined);
+  return work;
 });
 // PC reliability: crashes, WER reports, restart pending, startup, services, updates, processes.
 // Read-only PowerShell probes are slow, so one shared job is cached for two minutes.
@@ -12187,6 +12372,7 @@ function kernelStateNow() {
 
 const diagnosticsContext = () => ({
   root: getWorkspaceRoot(),
+  databaseFile: getWorkspaceRoot() ? paths.databaseFile() : null,
   userData: app.getPath("userData"),
   install: app.isPackaged ? process.resourcesPath : app.getAppPath(),
   // Real locations the project root can be resolved from (see project.cjs).
@@ -12258,8 +12444,27 @@ ipcMain.handle("doctor:run", async (_e, options) => {
         log(`doctor: graphics preference row skipped: ${error?.message || error}`, "warn");
       }
       try {
+        const service = kernelReady
+          ? await kernelRequest("kernel.status", {}, 8000).catch(() => null)
+          : null;
+        checks.push(
+          ...diagnostics.dataRows({ migration: bootMigration, database: service?.database }),
+        );
+      } catch (error) {
+        log(`doctor: data rows skipped: ${error?.message || error}`, "warn");
+      }
+      try {
         const modelRow = modelCheckDoctorRow();
         if (modelRow) checks.push(modelRow);
+        const ownFiles = require("./folder-report.cjs").doctorRow(
+          rootRegistry.lastFolderReport(getWorkspaceRoot()),
+        );
+        checks.push({
+          ...ownFiles,
+          group: "FRIDAY",
+          status: ownFiles.ok ? "Ready" : "Warning",
+          fixable: false,
+        });
         const builtinsRow = builtinsSync.doctorRow(builtinsBoot.last);
         checks.push({
           ...builtinsRow,
@@ -14843,6 +15048,7 @@ async function offerBootRecovery(root) {
 const UPDATE_HEALTH_RETRIES = 12;
 const UPDATE_HEALTH_RETRY_MS = 15_000;
 let bootMigrationError = null;
+let bootMigration = null;
 
 /**
  * Post-update health check. If a release was installed, this launch proves it
@@ -15648,6 +15854,7 @@ let selfIndexQueued = false;
 function startSelfIndex(root) {
   // Starts the build and returns at once; the finished index is pushed on the "self:index" event.
   selfMaintenance.requestIndex({ root });
+  lookAtFolder(root);
   // Offline edits surface as soon as the index is ready.
   selfMaintenance
     .ensureIndex({ root })
@@ -15990,7 +16197,13 @@ async function runDataBootSteps(root, state = builtinsBoot) {
   const migrationsAt = Date.now();
   try {
     const migrated = dataMigrations.run(root, productVersion());
+    bootMigration = migrated;
     if (migrated.applied.length) log(`data migrations applied: ${migrated.applied.join(", ")}`);
+    if (migrated.waiting)
+      log(
+        `data migrations wait for the next start (a file is in use or the disk is full): ${migrated.waiting.join(", ")}`,
+        "warn",
+      );
     if (migrated.error) log(`data migrations: ${migrated.error}`, "warn");
     bootMigrationError = migrated.error ? String(migrated.error) : null;
   } catch (error) {
@@ -16095,9 +16308,9 @@ async function rebuildRootIndexes(root, { ms = 0 } = {}) {
       { slicer },
     );
     const registry = await rootRegistry.rebuildRegistryAsync(root, scan, { version, slicer });
-    const layout = paths.describe();
-    const folders = paths.NAMES.map((name) => layout[name]).filter(Boolean);
-    const integrity = await rootRegistry.writeIntegrityAsync(root, folders, { version });
+    const integrity = await rootRegistry.writeIntegrityAsync(root, paths.madeFolders(), {
+      version,
+    });
     await rootRegistry.writeBootRecordAsync(root, {
       version,
       ms,
@@ -20277,6 +20490,9 @@ function startAfterKernel(root, bootStartedAt) {
           }
           initSelfMaintenance(root);
           boot("Watching for changes", "ok");
+          offerUnfinishedMove(root).catch((error) =>
+            log(`the cut copy of the folder was not offered: ${error?.message || error}`),
+          );
         }
       } else {
         boot("Scanning folders", "skipped", "no FRIDAY folder chosen yet");

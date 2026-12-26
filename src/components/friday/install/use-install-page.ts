@@ -114,8 +114,9 @@ export function useInstallPage(ask: (prompt: string) => void) {
   const entries = useMemo(() => {
     void state.extra;
     void state.aliasOf;
+    void state.verdicts;
     return pageEntries(installer.listedEntries());
-  }, [state.extra, state.aliasOf]);
+  }, [state.extra, state.aliasOf, state.verdicts]);
   const opened = link.item ? findEntry(entries, link.item) : null;
   const selectedPkg = opened?.pkg ?? null;
   const allCategories = useMemo(() => categoryChoices(entries), [entries]);

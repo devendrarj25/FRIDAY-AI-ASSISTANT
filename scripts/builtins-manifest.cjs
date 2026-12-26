@@ -8,7 +8,12 @@
  * made and report what an update changed without touching the owner's trees.
  *
  *   { schema: 1, release: "<four-part>",
- *     trees: { <tree>: [{ id, segment, path, version, sha256 }] } }
+ *     trees: { <tree>: [{ id, segment, path, version, sha256 }] },
+ *     files: { "<path inside resources>": "<bytes> <sha256>" } }
+ *
+ * `files` is every file beside app.asar, as its bytes are (scripts/pack-plan.cjs filesOf), so FRIDAY can say which of her own
+ * files is missing or changed; only the build writes it, and a manifest without it still works. What the plan leaves out of
+ * the EXE (a file of the owner's between hers) is in neither list.
  *
  * Deterministic on purpose: no timestamp, ids sorted, text hashed with LF line
  * ends. A local CMD build and every workflow run this one generator, so they
@@ -26,6 +31,7 @@ const crypto = require("node:crypto");
 const capabilities = require("../electron/capabilities.cjs");
 const builtinsSync = require("../electron/builtins-sync.cjs");
 const engine = require("./release-engine.cjs");
+const { filesOf, fileSha } = require("./pack-plan.cjs");
 
 const SCHEMA = 1;
 const ROOT = path.resolve(__dirname, "..");
@@ -129,20 +135,21 @@ function fileHash(file) {
   return sha256(Buffer.from(data.toString("latin1").replace(/\r\n/g, "\n"), "latin1"));
 }
 
-function collect(dir, rel, out) {
+function collect(dir, rel, out, isLeft) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     // The one ignore list of electron/builtins-sync.cjs: caches and OS droppings are not content.
     if (builtinsSync.isIgnored(entry.name)) continue;
     const full = path.join(dir, entry.name);
     const name = rel ? `${rel}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) collect(full, name, out);
+    if (isLeft(full)) continue;
+    if (entry.isDirectory()) collect(full, name, out, isLeft);
     else if (entry.isFile()) out.push([name, fileHash(full)]);
   }
 }
 
-function itemHash(target) {
+function itemHash(target, isLeft = () => false) {
   const files = [];
-  if (fs.statSync(target).isDirectory()) collect(target, "", files);
+  if (fs.statSync(target).isDirectory()) collect(target, "", files, isLeft);
   else files.push([path.basename(target), fileHash(target)]);
   files.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return sha256(files.map(([rel, hash]) => `${rel}\0${hash}\n`).join(""));
@@ -152,9 +159,18 @@ function defaultRelease() {
   return engine.readCanonicalIdentity({ root: ROOT })?.releaseVersion || "";
 }
 
-/** The manifest object for one program folder (resources root or checkout). */
-function generate(appRoot, { release = defaultRelease() } = {}) {
+/**
+ * The manifest object for one program folder (resources root or checkout). With the plan of a build (pack-plan.cjs planOf)
+ * it names what that build packs, `files` included.
+ */
+function generate(appRoot, { release = defaultRelease(), plan = null } = {}) {
   const root = path.resolve(appRoot);
+  const left = new Set((plan?.left || []).map((name) => name.replace(/\/$/, "")));
+  const isLeft = (full) => left.has(posix(path.relative(root, full)));
+  const isInLeft = (full) => {
+    for (let at = full; at.length > root.length; at = path.dirname(at)) if (isLeft(at)) return true;
+    return false;
+  };
   const trees = {};
   for (const tree of Object.keys(capabilities.TREES))
     if (!SKIPPED_TREES.has(tree)) trees[tree] = [];
@@ -164,6 +180,7 @@ function generate(appRoot, { release = defaultRelease() } = {}) {
     if (SKIPPED_TREES.has(item.tree)) continue;
     if (USER_STATE_SEGMENTS[item.tree]?.has(item.segment)) continue;
     if (isUserStateItem(item.tree, path.relative(root, item.path))) continue;
+    if (left.size && isInLeft(item.path)) continue;
     if (item.id !== item.id.toLowerCase())
       throw new Error(`built-in id must be lowercase: ${item.id}`);
     const key = item.id.toLowerCase();
@@ -177,12 +194,17 @@ function generate(appRoot, { release = defaultRelease() } = {}) {
       segment: item.segment,
       path: posix(path.relative(root, item.path)),
       version: item.version,
-      sha256: itemHash(item.path),
+      sha256: itemHash(item.path, isLeft),
     });
   }
   for (const list of Object.values(trees))
     list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { schema: SCHEMA, release: String(release), trees };
+  return {
+    schema: SCHEMA,
+    release: String(release),
+    trees,
+    ...(plan ? { files: filesOf(plan) } : {}),
+  };
 }
 
 /** Generate and write atomically; returns what was written. */
@@ -193,6 +215,40 @@ function write(appRoot, outFile, options) {
   fs.writeFileSync(temp, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   fs.renameSync(temp, outFile);
   return manifest;
+}
+
+/** What differs between `files` of a manifest and the folder it describes: missing, changed, or there without a line. */
+function filesDrift(appRoot, files) {
+  const problems = [];
+  for (const [name, said] of Object.entries(files)) {
+    const full = path.join(appRoot, name);
+    let size = -1;
+    try {
+      size = fs.statSync(full).size;
+    } catch {
+      problems.push(`missing file: ${name}`);
+      continue;
+    }
+    const [bytes, hash] = String(said).split(" ");
+    if (Number(bytes) !== size || hash !== fileSha(full)) problems.push(`file differs: ${name}`);
+  }
+  // The folders the manifest names hold nothing else (the program runs from them, so Python's caches are passed by).
+  const known = new Set(Object.keys(files).map((name) => name.toLowerCase()));
+  const walk = (rel) => {
+    for (const entry of fs.readdirSync(path.join(appRoot, rel), { withFileTypes: true })) {
+      if (builtinsSync.isIgnored(entry.name)) continue;
+      const name = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(name);
+      else if (!known.has(name.toLowerCase())) problems.push(`not in builtins.json: ${name}`);
+    }
+  };
+  const tops = new Set(
+    Object.keys(files)
+      .filter((name) => name.includes("/"))
+      .map((name) => name.split("/")[0]),
+  );
+  for (const top of tops) if (fs.existsSync(path.join(appRoot, top))) walk(top);
+  return problems;
 }
 
 /** Compare a written builtins.json with the tree it should describe. */
@@ -228,6 +284,8 @@ function verify(appRoot, file) {
       problems.push(`record differs: ${id}`);
   }
   for (const id of have.keys()) if (!want.has(id)) problems.push(`not in builtins.json: ${id}`);
+  if (recorded.files && typeof recorded.files === "object")
+    problems.push(...filesDrift(path.resolve(appRoot), recorded.files));
   return { ok: problems.length === 0, problems };
 }
 

@@ -10,6 +10,7 @@ import {
   type ModuleInvokeResult,
   type ModulePackManifest,
 } from "./module-forge";
+import { notToRun } from "./capability-words";
 import type { ModulePick } from "./module-choice";
 import { turnDone, turnMark } from "./turn-timing";
 
@@ -140,6 +141,8 @@ export async function routeModules(
     return [];
   }
   turnDone("module", "list", `${modules.length} module(s)`);
+  const banned = notToRun(prompt);
+  modules = modules.filter((item) => !banned(item));
   // Every module ships switched off: with none on, nothing is loaded or weighed.
   if (!modules.some((item) => item.enabled)) return [];
   const choice = await import("./module-choice");

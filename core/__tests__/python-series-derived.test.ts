@@ -188,6 +188,13 @@ describe("llama-cpp-python follows the wheel index, not a typed series", () => {
       series: "",
     });
     expect(await toolchain.llamaWheelPlan("3.14.2", ["cpu"], reader({}))).toEqual({ series: "" });
+    // One build for every Python 3, as the project publishes it now: no second Python is asked for.
+    const any = "<a>llama_cpp_python-0.3.37-py3-none-win_amd64.whl</a>";
+    const old = "<a>llama_cpp_python-0.3.4-cp312-cp312-win_amd64.whl</a>";
+    const mixed = { cpu: `${old}${any}`, cu124: any };
+    expect(await toolchain.llamaWheelPlan("3.14.2", ["cpu", "cu124"], reader(mixed))).toEqual({
+      series: "",
+    });
     expect(
       await toolchain.llamaWheelPlan("3.14.2", ["cpu"], reader({ cpu: index("cp310") })),
     ).toEqual({ series: "", none: true });

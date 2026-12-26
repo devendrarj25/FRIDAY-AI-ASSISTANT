@@ -90,8 +90,58 @@ function writeMarker(root, tool, info = {}) {
 }
 
 /**
+ * The rows of the Install Manager that the EXE also carries as a pack (electron/runtime-layout.cjs): the unpacked pack in
+ * `runtime/<dir>` is the same tool, so it counts as installed and is never fetched a second time.
+ */
+const PACKED = Object.freeze({
+  "FRIDAY Node": "node-win",
+  "FRIDAY Python embed": "python-embed",
+  "FRIDAY pip bootstrap": "get-pip",
+});
+
+/** The unpacked pack of a tool: `{ bin, version, marker: null }`, or null when the EXE carries none or it is not unpacked. */
+function packedBin(root, tool, exists) {
+  const id = PACKED[tool.id];
+  if (!id) return null;
+  const layout = require("./runtime-layout.cjs");
+  const bin = layout.entryFile(path.join(root, "runtime"), id);
+  if (!bin || !exists(bin)) return null;
+  let version = null;
+  try {
+    const stamp = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(bin), ".friday-pack.json"), "utf8"),
+    );
+    if (stamp?.id === id && stamp.version) version = String(stamp.version);
+  } catch {
+    /* no record beside it: the version is not guessed */
+  }
+  return { bin, version, marker: null };
+}
+
+/**
+ * Where a place FRIDAY recorded with its full path lies now: `place` itself while it is inside this FRIDAY folder, else the
+ * same part of it (`runtime/...`, `models/...`) inside this folder when that is there: the folder was moved, renamed or
+ * copied since. A place of the PC (no such part here) is returned as it is.
+ */
+const ROOT_PARTS = new Set(["runtime", "models", "cache", "training", "engines", "downloads"]);
+function placeNow(root, place, exists = fs.existsSync) {
+  const text = String(place || "");
+  if (!root || !text) return text;
+  const rel = path.relative(path.resolve(root), path.resolve(text));
+  if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) return text;
+  const parts = text.split(/[\\/]+/);
+  for (let i = 1; i < parts.length; i += 1) {
+    if (!ROOT_PARTS.has(parts[i].toLowerCase())) continue;
+    const here = path.join(root, ...parts.slice(i));
+    if (exists(here)) return here;
+  }
+  return text;
+}
+
+/**
  * The installed executable and its version, or null. The marker wins; a folder
- * from before markers existed is found by the tool's pinned path.
+ * from before markers existed is found by the tool's pinned path; the copy the
+ * EXE brought is the last answer (`packedBin`).
  */
 function installedBin(root, tool, exists = fs.existsSync) {
   if (!root || !tool) return null;
@@ -109,7 +159,7 @@ function installedBin(root, tool, exists = fs.existsSync) {
     const bin = path.join(base, ...String(tool.archiveBin).split("/"));
     if (exists(bin)) return { bin, version: tool.pinVersion || null, marker: null };
   }
-  return null;
+  return packedBin(root, tool, exists);
 }
 
 /**
@@ -137,6 +187,7 @@ module.exports = {
   readMarker,
   writeMarker,
   installedBin,
+  placeNow,
   hashFile,
   verifyBin,
 };

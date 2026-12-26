@@ -273,6 +273,9 @@ async function undoUpdate(options = {}, depsIn = {}) {
       "Only an update that ended well and was not undone yet can be taken back. Nothing was changed.",
     );
   }
+  // Loaded before the sources go back: the version before may not have this file.
+  const summary = require("./update-summary.cjs");
+  updateGit();
   const lock = updateRecord().acquireUpdateLock(root, options.by === "in-app" ? "in-app" : "cmd");
   if (!lock.ok) return done(engine().EXIT.REFUSED, `${lock.message} Nothing was changed.`);
   try {
@@ -385,6 +388,7 @@ async function undoUpdate(options = {}, depsIn = {}) {
     });
     try {
       manifest.undone = true;
+      summary.markUndone(root);
       fs.writeFileSync(
         path.join(root, "backup", row.name, "manifest.json"),
         `${JSON.stringify(manifest, null, 2)}\n`,
@@ -402,10 +406,28 @@ async function undoUpdate(options = {}, depsIn = {}) {
 }
 
 /**
+ * What an archive update brought new: { path: sha256 }. A snapshot of an older script holds only the number, but the
+ * baseline of today without the baseline of before gives the names; { known: false } when neither does (its first run).
+ */
+function addedBy({ manifest, baseline, before, replaced }) {
+  if (manifest.addedFiles && typeof manifest.addedFiles === "object")
+    return { known: true, files: manifest.addedFiles };
+  if (!manifest.added) return { known: true, files: {} };
+  if (!baseline || !before || !before.files) return { known: false, files: {} };
+  const was = new Set([...Object.keys(before.files), ...replaced]);
+  return {
+    known: true,
+    files: Object.fromEntries(Object.entries(baseline.files).filter(([rel]) => !was.has(rel))),
+  };
+}
+
+/**
  * Takes an archive update back (a folder with no .git, scripts/update-root-archive.cjs). Only files this update replaced
  * are put back, from backup/update-<UTC>/replaced/, and only when you have not edited them since; a file it moved to
- * removed/ goes back to its place when nothing is there. New files stay (nothing is ever deleted), and the baseline the
- * update replaced is restored.
+ * removed/ goes back to its place when nothing is there. A file it brought new is moved into added/ of the snapshot (never
+ * deleted), so that no build mixes two versions; one you edited since stays and is named. The baseline goes back too.
+ * Cut off in the middle (power, a killed console) it can be started again and goes on; an update instead lays down every
+ * file, because the baseline that no longer fits the folder is moved into the snapshot before the first file changes.
  */
 async function undoArchive({ root, row, options, deps, rows, done, emit }) {
   const E = engine();
@@ -420,7 +442,23 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
   try {
     const dir = path.join(root, "backup", row.name);
     const archive = require("./update-root-archive.cjs");
-    const baseline = archive.readBaseline(root);
+    // All that is needed is loaded now: the files on the disk become the older ones while this runs.
+    const { renameWithRetry } = E.electronModule("safe-write.cjs");
+    const contract = E.electronModule("friday-contract.cjs");
+    const summary = require("./update-summary.cjs");
+    const { setBaselineAside } = sourceUpdate();
+    const baselineFile = path.join(root, ...archive.BASELINE_FILE.split("/"));
+    const undoing = path.join(dir, "baseline-undoing.json");
+    const known = fs.existsSync(undoing) ? null : archive.readBaseline(root);
+    if (known) require("./atomic-json.cjs").atomicWriteJson(undoing, known);
+    const baseline = E.readJson(undoing);
+    const clear = setBaselineAside(root);
+    /** A copy that is whole or not there: a cut leaves the file of before. */
+    const layBack = (from, dest) => {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(from, `${dest}.partial`);
+      renameWithRetry(`${dest}.partial`, dest);
+    };
     const hashOf = (file) =>
       require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
     const listTree = (base) => {
@@ -444,16 +482,27 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
     emit({ type: "step", step: 1, steps: 2, text: "Putting back the files this update replaced" });
     let restored = 0;
     const edited = [];
-    for (const rel of listTree(path.join(dir, "replaced"))) {
+    const manifest = E.readJson(path.join(dir, "manifest.json")) || {};
+    const before = path.join(dir, "baseline-before.json");
+    const replaced = listTree(path.join(dir, "replaced"));
+    // Judged now: package.json and the scripts below are about to go back.
+    const added = addedBy({ manifest, baseline, before: E.readJson(before), replaced });
+    for (const rel of replaced) {
       const dest = path.join(root, ...rel.split("/"));
+      const old = path.join(dir, "replaced", ...rel.split("/"));
       try {
-        const expected = baseline?.files[rel];
-        if (expected && fs.existsSync(dest) && hashOf(dest) !== expected) {
+        const expected = baseline?.files?.[rel];
+        // A lockfile setup refreshed since is no edit of yours, and it has to fit the package.json that goes back.
+        if (
+          !archive.isMachineLock(rel) &&
+          expected &&
+          fs.existsSync(dest) &&
+          ![expected, hashOf(old)].includes(hashOf(dest))
+        ) {
           edited.push(rel);
           continue;
         }
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(path.join(dir, "replaced", ...rel.split("/")), dest);
+        layBack(old, dest);
         restored += 1;
       } catch {
         edited.push(rel);
@@ -464,18 +513,45 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
       const dest = path.join(root, ...rel.split("/"));
       if (fs.existsSync(dest)) continue;
       try {
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(path.join(dir, "removed", ...rel.split("/")), dest);
+        layBack(path.join(dir, "removed", ...rel.split("/")), dest);
         movedBack += 1;
       } catch {
         /* reported by the count */
       }
     }
+    const takeOut = [];
+    for (const [rel, hash] of Object.entries(added.files)) {
+      if (archive.isOwnerPath(rel) || sourceUpdate().isProtectedLocal(rel)) continue;
+      try {
+        const file = path.join(root, ...rel.split("/"));
+        if (!fs.existsSync(file)) continue;
+        if (hashOf(file) === hash || archive.isMachineLock(rel)) takeOut.push(rel);
+        else edited.push(rel);
+      } catch {
+        edited.push(rel);
+      }
+    }
+    const takenOut = archive.moveIntoSnapshot({
+      root,
+      snapshot: dir,
+      group: "added",
+      names: takeOut,
+      contract,
+    }).length;
     rows.push({
       state: "UPDATED",
       what: "sources",
-      detail: `${restored} file(s) put back${movedBack ? `, ${movedBack} returned from removed/` : ""}`,
+      detail: `${restored} file(s) put back${movedBack ? `, ${movedBack} returned from removed/` : ""}${takenOut ? `, ${takenOut} new one(s) taken out (kept in backup/${row.name}/added)` : ""}`,
     });
+    if (takenOut < takeOut.length || !added.known) {
+      rows.push({
+        state: "NOTICE",
+        what: "new files",
+        detail: added.known
+          ? `${takeOut.length - takenOut} new file(s) are held by another program and stay; close FRIDAY and any editor, then delete them or update again`
+          : `${manifest.added} file(s) this update brought new stay: it was the first one here, so it kept no list of them`,
+      });
+    }
     if (edited.length) {
       rows.push({
         state: "NOTICE",
@@ -484,48 +560,56 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
       });
     }
     emit({ type: "step", step: 2, steps: 2, text: "Restoring the record" });
-    const manifest = E.readJson(path.join(dir, "manifest.json")) || {};
     // The baseline goes back to what it said before this update. A first run had none (manifest.firstRun, no
     // baseline-before.json): the baseline this update wrote describes files that were just put back, so it is set aside
     // (system/update-archive.json -> .stale, never deleted) and the next run takes the safe no-baseline path, which saves
     // every file it replaces first, instead of reading the restored files as your edits.
-    const before = path.join(dir, "baseline-before.json");
     let baselineBack = false;
     if (manifest.firstRun !== true && fs.existsSync(before)) {
       try {
-        fs.copyFileSync(before, path.join(root, ...archive.BASELINE_FILE.split("/")));
+        layBack(before, baselineFile);
         baselineBack = true;
+        for (const end of ["", ".bak"])
+          if (fs.existsSync(`${baselineFile}${end}.stale`))
+            renameWithRetry(
+              `${baselineFile}${end}.stale`,
+              path.join(dir, `baseline-after.json${end}`),
+            );
       } catch {
         /* set aside below: the next update starts without one */
       }
     }
-    if (!baselineBack && !sourceUpdate().setBaselineAside(root)) {
+    if (!baselineBack && !clear) {
       rows.push({
         state: "NOTICE",
         what: "record",
         detail: `${archive.BASELINE_FILE} could not be set aside; rename it to update-archive.json.stale before the next update`,
       });
     }
-    const packages = listTree(path.join(dir, "replaced")).some((n) =>
-      /^package(-lock)?\.json$/.test(n),
-    );
+    const packages = replaced.some((n) => /^package(-lock)?\.json$/.test(n));
+    const python = replaced.some((n) => /(^|\/)requirements[^/]*\.txt$/.test(n));
+    const pendingSetup = [
+      ...(packages ? ["npm ci"] : []),
+      ...(python ? ["npm run setup:python"] : []),
+    ];
     updateRecord().recordUpdate(root, {
       updatedBy: options.by === "in-app" ? "in-app" : "cmd",
       // The commit this folder was at before the update; "" when it was not known (a first run), so the record no longer
       // names the commit that was just taken back.
       sourceCommit: typeof manifest.from === "string" ? manifest.from : "",
       version: E.publicVersion(root),
-      pendingSetup: packages ? ["npm ci"] : [],
+      pendingSetup,
     });
     try {
       manifest.undone = true;
+      summary.markUndone(root);
       fs.writeFileSync(path.join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
     } catch {
       /* the folder is already back */
     }
     return done(
       E.EXIT.OK,
-      `The update was taken back: ${restored} file(s) restored. New files it added stay (nothing is deleted)${packages ? "; run npm ci, then build again" : "; build again to get a matching EXE"}.`,
+      `The update was taken back: ${restored} file(s) restored${takenOut ? `, ${takenOut} new one(s) taken out (kept in the snapshot, nothing is deleted)` : ""}${pendingSetup.length ? `; run ${pendingSetup.join(" and ")}, then build again` : "; build again to get a matching EXE"}.`,
     );
   } finally {
     lock.release();
@@ -541,5 +625,6 @@ module.exports = {
   listSnapshots,
   removeSnapshot,
   pruneSnapshots,
+  addedBy,
   undoUpdate,
 };

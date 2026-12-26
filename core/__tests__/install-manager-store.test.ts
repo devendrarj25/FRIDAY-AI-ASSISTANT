@@ -518,6 +518,22 @@ describe("one update truth for both lists", () => {
     expect(installer.statusOf(entry)).toBe("Update available");
   });
 
+  it("on a PC without a graphics card no NVIDIA part is required, missing or installed with the required ones", async () => {
+    const { NO_GPU_PC, NVIDIA_16GB_PC, realCatalog } =
+      await import("./helpers/installer-catalog-fixtures");
+    const required = () =>
+      installer
+        .listedEntries()
+        .filter((e) => e.requirement === "required")
+        .map((e) => e.pkg);
+    const nvidia = ["PyTorch (CUDA)", "NVIDIA Driver", "CUDA Toolkit"];
+    installer.applyCatalog(realCatalog(NVIDIA_16GB_PC).rows);
+    expect(required()).toEqual(expect.arrayContaining(nvidia));
+    installer.applyCatalog(realCatalog(NO_GPU_PC).rows);
+    expect(required().filter((pkg) => nvidia.includes(pkg))).toEqual([]);
+    expect(required()).toContain("Python");
+  });
+
   it("a catalogue row named by its real tool answers for the catalog name that shows it", () => {
     store.state.bridge = "desktop";
     store.state.aliasOf = { Transformers: "transformers" };

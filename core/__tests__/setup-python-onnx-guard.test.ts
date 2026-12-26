@@ -321,8 +321,9 @@ describe("putBackGpuOnnxRuntime restores the build of this PC's tier, pinned and
       "path",
       `${fn("function restoreTier(")}\n${fn("function putBackGpuOnnxRuntime(")}; return putBackGpuOnnxRuntime;`,
     )(runtime, path) as (gpu: unknown, deps: unknown) => { ok: boolean; reason?: string };
-    const out = (gpu: { name: string; version: string }) =>
+    const out = (gpu: { name: string; version: string }, family = 0) =>
       call(gpu, {
+        ortGpuFamily: () => family,
         log: (line: string) => said.push(line),
         run: (_exe: string, args: string[]) => {
           pips.push(args);
@@ -415,12 +416,13 @@ describe("putBackGpuOnnxRuntime restores the build of this PC's tier, pinned and
       wheel: { name: "w.whl" },
     };
     const t = make("581.15", { pin: pin13 });
-    expect(t.out({ name: "onnxruntime-gpu", version: "1.32.0" }).ok).toBe(true);
+    // The installed build says its family itself; the driver's own stack is the CUDA 12 one.
+    expect(t.out({ name: "onnxruntime-gpu", version: "1.32.0" }, 13).ok).toBe(true);
     expect(t.tiers).toEqual(["cuda13"]);
     expect(t.pips[0]).toEqual(expect.arrayContaining(["--require-hashes", "-r"]));
     expect(t.pips[0]).not.toContain("--index-url");
     const none = make("581.15", { pin: null });
-    expect(none.out({ name: "onnxruntime-gpu", version: "1.32.0" }).ok).toBe(true);
+    expect(none.out({ name: "onnxruntime-gpu", version: "1.32.0" }, 13).ok).toBe(true);
     expect(none.methods).toEqual([["--force-reinstall", "--no-deps", "onnxruntime-gpu==1.32.0"]]);
     expect(none.said.join("\n")).toContain("without a hash check");
   });
@@ -460,9 +462,9 @@ describe("a kept GPU ONNX Runtime still gets the library bundle of its stack", (
 
   it("reads the stack's bundle from the driver and its presence from the installed distributions", () => {
     const all = Object.fromEntries(parts13.map((d) => [d, "13.0"]));
-    const read = (driver: string, installed: Record<string, string>) =>
+    const read = (driver: string, installed: Record<string, string>, family = 13) =>
       now({
-        gpuStackFor: engine.gpuStackFor,
+        gpuStackFor: (d: string) => engine.gpuStackFor(d, null, { family }),
         driver: () => driver,
         PIP_BUNDLES: bundles,
         installedVersions: () => installed,
@@ -470,6 +472,7 @@ describe("a kept GPU ONNX Runtime still gets the library bundle of its stack", (
     expect(read("581.15", all)).toMatchObject({ name: "cuda13-libs", present: true });
     expect(read("581.15", all).versions).toContain("nvidia-cuda-runtime==13.0");
     expect(read("581.15", { "nvidia-cuda-runtime": "13.0" })).toMatchObject({ present: false });
+    expect(read("581.15", all, 12)).toMatchObject({ name: "cuda12-ort-libs", present: false });
     expect(read("577.1", {})).toMatchObject({ name: "cuda12-ort-libs", present: false });
     expect(read("550.0", all)).toEqual({ name: "" });
   });
@@ -640,6 +643,7 @@ describe("installGpuOnnxRuntime proves a kept build and checks its libraries", (
     const capture = (_exe: string, args: string[]) => {
       if (args[0] === "-c" && /import sys; print/.test(args[1]!))
         return { status: 0, stdout: "cp312" };
+      if (args[1] === "cuda12probe") return { status: 0 };
       probes.push(args[1]!);
       // the first session is the kept build's; a session after a reinstall reads probeAfter
       return { status: installed ? (opts.probeAfter ?? 0) : (opts.probe ?? 0) };
@@ -671,7 +675,6 @@ describe("installGpuOnnxRuntime proves a kept build and checks its libraries", (
       "installedPlainOrtVersion",
       "nvidiaDriverVersion",
       "gpuStackFor",
-      "CUDA13_DRIVER_FLOOR",
       "CUDA12_DRIVER_FLOOR",
       "installTierLibraries",
       "CUDA_LIBS_PROBE",
@@ -717,7 +720,6 @@ describe("installGpuOnnxRuntime proves a kept build and checks its libraries", (
       () => "",
       () => "581.15",
       engine.gpuStackFor,
-      engine.CUDA13_DRIVER_FLOOR,
       engine.CUDA12_DRIVER_FLOOR,
       (stack: { tier: string }, o?: unknown) => {
         tierCalls.push({ tier: stack.tier, opts: o });
@@ -768,7 +770,7 @@ describe("installGpuOnnxRuntime proves a kept build and checks its libraries", (
 
   it("the same failure again (the notice was open): libraries forced, the pinned wheel reinstalled, notice cleared when healthy", () => {
     const t = kept({ probe: 3, openBefore: true, probeAfter: 0 });
-    expect(t.tierCalls).toEqual([{ tier: "cuda13", opts: { force: true } }]);
+    expect(t.tierCalls).toEqual([{ tier: "cuda12", opts: { force: true } }]);
     const put = t.pips.filter((line) => /^install --no-index --find-links \S*wheels /.test(line));
     expect(put).toHaveLength(1);
     expect(put[0]).toContain("--force-reinstall");
@@ -825,7 +827,7 @@ describe("installGpuOnnxRuntime proves a kept build and checks its libraries", (
         probeAfter: 0,
       }),
     ]) {
-      expect(t.tierCalls).toEqual([{ tier: "cuda13", opts: { force: true } }]);
+      expect(t.tierCalls).toEqual([{ tier: "cuda12", opts: { force: true } }]);
       expect(t.said.join("\n")).toContain("ONNX Runtime GPU build installed and healthy");
       expect(t.cleared).toContain("package:onnxruntime-gpu");
     }

@@ -84,6 +84,13 @@ implementation per feature (`config/project-structure.json`). Do not remove
 a working feature or invent a parallel path. Publisher stays **Devendra Singh
 Meena (devendrarj25)**.
 
+Where a file goes is decided by one table, `PATHS` in `electron/friday-contract.cjs`.
+Put it into a folder of FRIDAY's, never into one of the owner's; a new name in
+`config/` or `resources/` and a new top folder need a row first, then
+`npm run arrange`. The map of every folder is section 2 of
+[docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md), and
+`npm run arrange:check` names a file that is misplaced, double, dead or misnamed.
+
 Two things are locked. The look of FRIDAY (text, font, UI, design, graphics, color,
 logo, theme, animation) changes only when the owner asks for that change. `AGENTS.md`
 changes only when the owner asks for that exact change. The areas the owner verified on

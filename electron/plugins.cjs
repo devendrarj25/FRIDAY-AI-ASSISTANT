@@ -27,6 +27,7 @@ const permissions = require("./plugin-permissions.cjs");
 const events = require("./plugin-events.cjs");
 
 const capabilities = lazyModule(() => require("./capabilities.cjs"));
+const dataMigrations = lazyModule(() => require("./data-migrations.cjs"));
 const legacyItems = lazyModule(() => require("./legacy-items.cjs"));
 const toolLifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
 const toolPack = lazyModule(() => require("./tool-pack.cjs"));
@@ -120,8 +121,13 @@ function idsMatch(item, wanted) {
   return Boolean(slug) && (pluginSlug(item.id) === slug || path.basename(item.path || "") === slug);
 }
 
+/** Plugins whose saved data still lies under the bare name, because it could not be copied yet (adoptData). */
+const waitingData = new Map();
+
 /** A plugin's files live in the workspace whether it is shipped or added, so the app folder is never written. */
 function dataDirFor(pluginDir, pluginId, workspaceRoot) {
+  if (workspaceRoot && waitingData.has(`${workspaceRoot}|${pluginId}`))
+    return waitingData.get(`${workspaceRoot}|${pluginId}`);
   const own = require("./capability-kinds.cjs").dataPath(pluginId);
   if (workspaceRoot && own) {
     // A plugin of the owner's own that has the name of a shipped one had its folder first; the shipped one takes another
@@ -2349,20 +2355,40 @@ function adoptLoose(workspaceRoot) {
   return moved;
 }
 
-/** What a plugin outside plugins/installed saved while its folder went by its bare name goes with it to its own folder. */
+/**
+ * What a plugin outside plugins/installed and plugins/core saved while its folder went by its bare name is copied to its own
+ * folder, once. The bare folder stays: FRIDAY 1.3.5.7 reads it after a rollback. Until the copy is whole the plugin goes on
+ * with the bare folder, so a full disk or a file in use never shows it empty.
+ */
 function adoptData(roots) {
   const items = catalogItems(roots);
   for (const item of items) {
+    waitingData.delete(`${roots.workspaceRoot}|${item.id}`);
     const own = dataDirFor(item.path, item.id, roots.workspaceRoot);
     const slug = pluginSlug(item.id);
     if (path.basename(own) === slug || items.some((one) => one !== item && idsMatch(one, slug)))
       continue;
     const old = path.join(roots.workspaceRoot, "plugins", "data", slug);
-    if (fs.existsSync(own) || !fs.existsSync(old)) continue;
+    const root = roots.workspaceRoot;
+    const step = `0003-plugin-data/${item.id}`;
+    if (fs.existsSync(own) || !fs.existsSync(old) || dataMigrations.isApplied(root, step)) continue;
+    const partial = `${own}.partial`;
     try {
-      fs.renameSync(old, own);
+      fs.rmSync(partial, { recursive: true, force: true });
+      for (const entry of fs.readdirSync(old, { recursive: true, withFileTypes: true })) {
+        const from = path.join(entry.parentPath, entry.name);
+        const to = path.join(partial, path.relative(old, from));
+        if (entry.isDirectory()) fs.mkdirSync(to, { recursive: true });
+        else if (entry.isFile() && !dataMigrations.copyChecked(from, to))
+          throw new Error(`${from} could not be copied`);
+      }
+      fs.mkdirSync(partial, { recursive: true });
+      const moved = require("./archive-safe.cjs").renameWithRetry(partial, own);
+      if (!moved.ok) throw moved.error;
+      dataMigrations.record(root, step);
     } catch {
-      /* in use: it is looked at again the next time FRIDAY starts */
+      fs.rmSync(partial, { recursive: true, force: true });
+      waitingData.set(`${root}|${item.id}`, old);
     }
   }
 }

@@ -28,6 +28,7 @@ import folder_access
 import folder_watch
 import glossary_learn
 import parent_watch
+import paths
 import privacy
 import router as router_module
 import run_trace
@@ -75,7 +76,7 @@ if _data_dir_env:
 elif WORKSPACE_ROOT:
     # A folder was picked but the launcher forgot to pass FRIDAY_DATA_DIR —
     # keep the data inside the chosen folder rather than the home directory.
-    DATA_DIR = Path(WORKSPACE_ROOT) / "data"
+    DATA_DIR = paths.place("data", base=WORKSPACE_ROOT)
     print(f"[data] FRIDAY_DATA_DIR was not set; falling back to the chosen workspace folder: {DATA_DIR}")
 else:
     # Single-root rule: without a selected FRIDAY folder the kernel would have
@@ -89,12 +90,22 @@ else:
     sys.exit(2)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+
 # The chosen FRIDAY folder has canonical database/ and memory/ subfolders; the
 # real SQLite file and vector store live there so everything the user owns is
-# inside the folder they picked.
+# inside the folder they picked. FRIDAY Test has its own below profiles/test (kernel/paths.py), never the production's.
+def kernel_base() -> Path:
+    return paths.profile_root(WORKSPACE_ROOT) if WORKSPACE_ROOT else DATA_DIR
+
+
+def config_dir() -> Path:
+    """The profile's own settings: companion.json, companion-features.json, models.yaml and kernel.yaml."""
+    return kernel_base() / "config" if WORKSPACE_ROOT else DATA_DIR
+
+
 if WORKSPACE_ROOT:
-    DB_PATH = Path(WORKSPACE_ROOT) / "database" / "friday.sqlite3"
-    VECTOR_PATH = Path(WORKSPACE_ROOT) / "memory" / "vectors"
+    DB_PATH = kernel_base() / "database" / "friday.sqlite3"
+    VECTOR_PATH = kernel_base() / "memory" / "vectors"
 else:
     DB_PATH = DATA_DIR / "friday.sqlite3"
     VECTOR_PATH = DATA_DIR / "vectors"
@@ -105,7 +116,7 @@ print(f"[data] vectors:  {VECTOR_PATH}")
 
 app = FastAPI(title="FRIDAY kernel", version="0.1.0")
 
-storage = Storage(DB_PATH)
+storage = Storage(DB_PATH, kernel_base() / "backup" / "database")
 # Create/upgrade the schema before anything reads from it.
 storage.migrate()
 memory = VectorMemory(VECTOR_PATH)
@@ -118,8 +129,7 @@ _MEMSTORE: MemoryStore | None = None
 def memory_store() -> MemoryStore:
     global _MEMSTORE
     if _MEMSTORE is None:
-        base = Path(WORKSPACE_ROOT) if WORKSPACE_ROOT else DATA_DIR
-        _MEMSTORE = MemoryStore(base / "memory" / "memory.sqlite3", base / "backup" / "memory")
+        _MEMSTORE = MemoryStore(kernel_base() / "memory" / "memory.sqlite3", kernel_base() / "backup" / "memory")
     return _MEMSTORE
 
 
@@ -198,8 +208,7 @@ _MIRROR: MemoryMirror | None = None
 def memory_mirror() -> MemoryMirror:
     global _MIRROR
     if _MIRROR is None:
-        base = Path(WORKSPACE_ROOT) if WORKSPACE_ROOT else DATA_DIR
-        _MIRROR = MemoryMirror(base / "memory")
+        _MIRROR = MemoryMirror(kernel_base() / "memory")
     return _MIRROR
 
 
@@ -272,7 +281,7 @@ def _config_file(name: str) -> Path | None:
     """
     roots = [os.environ.get("FRIDAY_CONFIG_DIR", "")]
     if WORKSPACE_ROOT:
-        roots.append(str(Path(WORKSPACE_ROOT) / "config"))
+        roots.append(str(config_dir()))
     for base in roots:
         if not base:
             continue
@@ -281,7 +290,7 @@ def _config_file(name: str) -> Path | None:
             return candidate
     if os.environ.get("FRIDAY_PACKAGED"):
         return None
-    source = Path(__file__).resolve().parent.parent / "config" / name
+    source = paths.code_config(name)
     return source if source.exists() else None
 
 
@@ -363,7 +372,7 @@ if WORKSPACE_ROOT:
 # --------------------------------------------------------------- companion
 # Phone companion: off unless the desktop app explicitly enabled LAN access.
 COMPANION_ENABLED = os.environ.get("FRIDAY_LAN", "") in ("1", "true", "yes")
-COMPANION_STORE = CompanionStore((Path(WORKSPACE_ROOT) / "config" if WORKSPACE_ROOT else DATA_DIR) / "companion.json")
+COMPANION_STORE = CompanionStore(config_dir() / "companion.json")
 
 
 # ------------------------------------------------------- one shared session
@@ -839,17 +848,15 @@ async def companion_task(goal: str, send) -> None:
 
 def companion_payload() -> dict:
     """Read the ONE registry the desktop published (nav sections + capabilities)."""
-    base = Path(WORKSPACE_ROOT) / "config" if WORKSPACE_ROOT else DATA_DIR
     try:
-        data = json.loads((base / "companion-features.json").read_text(encoding="utf-8"))
+        data = json.loads(companion_features_path().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
 def companion_features_path() -> Path:
-    base = Path(WORKSPACE_ROOT) / "config" if WORKSPACE_ROOT else DATA_DIR
-    return base / "companion-features.json"
+    return config_dir() / "companion-features.json"
 
 
 def companion_capability_list() -> list[dict]:
@@ -1345,6 +1352,9 @@ async def dispatch(method: str, params: dict, send) -> dict:
         session_id = str(params.get("sessionId") or ACTIVE_SESSION or "main")
         messages = params.get("messages") if isinstance(params.get("messages"), list) else []
         count = await asyncio.to_thread(storage.replace_chat, session_id, messages)
+        if not count:
+            # The owner emptied or deleted the conversation: it leaves the daily copies too, after the reply.
+            _spawn_boot_task(asyncio.to_thread(storage.forget_chat_in_copies, session_id), "forget-chat-copies")
         history = await asyncio.to_thread(storage.chat_history, session_id, 50)
         await phone_broadcast({"type": "history", "messages": history})
         return {"ok": True, "sessionId": session_id, "count": count}
@@ -1791,6 +1801,24 @@ async def _sweep_idle_capabilities() -> None:
             print(f"[kernel] idle sweep: {exc}")
 
 
+# The first copy waits until the start is over; after that one look an hour finds a new day.
+DAILY_COPY_FIRST_SECONDS = 90.0
+DAILY_COPY_EVERY_SECONDS = 3600.0
+
+
+async def _daily_database_copy() -> None:
+    """One checked copy of friday.sqlite3 a day, in backup/database (Storage.daily_copy decides whether it is due)."""
+    await asyncio.sleep(DAILY_COPY_FIRST_SECONDS)
+    while True:
+        try:
+            made = await asyncio.to_thread(storage.daily_copy)
+            if made:
+                print(f"[data] daily copy of the database: {made}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - a failed copy must not end the next day's
+            print(f"[data] daily copy of the database failed: {exc}", flush=True)
+        await asyncio.sleep(DAILY_COPY_EVERY_SECONDS)
+
+
 @asynccontextmanager
 async def _kernel_lifespan(_app: FastAPI):
     """One startup and shutdown path. Replaces the deprecated on_event hooks."""
@@ -1799,11 +1827,13 @@ async def _kernel_lifespan(_app: FastAPI):
     await on_startup()
     boot_hang_dump.disarm()
     sweeper = asyncio.create_task(_sweep_idle_capabilities())
+    copier = asyncio.create_task(_daily_database_copy())
     try:
         yield
     finally:
         sweeper.cancel()
-        await asyncio.gather(sweeper, return_exceptions=True)
+        copier.cancel()
+        await asyncio.gather(sweeper, copier, return_exceptions=True)
         # A normal stop leaves the clean mark that lets the next boot skip the full scan of a large database.
         await asyncio.to_thread(storage.mark_clean)
         if _MEMSTORE is not None:

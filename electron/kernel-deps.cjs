@@ -23,6 +23,7 @@ const { stopChild, trackOwned, isQuitting } = require("./app-lifecycle.cjs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
+const { isolatedPythonEnv } = require("./python-places.cjs");
 
 const STAMP = path.join("updates", "kernel-deps.json");
 const RETRY_AFTER_FAILURE_MS = 24 * 3600_000;
@@ -56,15 +57,61 @@ function writeStamp(root, value) {
   }
 }
 
+/** The mark inside the environment that the stamp speaks of: an environment that took its place does not carry it. */
+const ENV_MARK = ".friday-kernel-deps";
+const envDirOf = (python) => {
+  const dir = path.dirname(path.dirname(String(python?.executable || python?.exe || "")));
+  return fs.existsSync(path.join(dir, "pyvenv.cfg")) ? dir : "";
+};
+
+/**
+ * Records that `python` holds the packages of this requirements hash: in the stamp, and as a mark in its environment. The
+ * environment's place is written relative to the FRIDAY folder, so the record stays true when the folder moves.
+ */
+function recordCurrent(root, hash, python, now) {
+  const dir = envDirOf(python);
+  const rel = dir ? path.relative(root, dir) : "";
+  const inside = rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  let env = "";
+  if (inside) {
+    try {
+      fs.writeFileSync(path.join(dir, ENV_MARK), `${hash}\n`);
+      env = rel.split(path.sep).join("/");
+    } catch {
+      /* a read-only environment: the stamp alone speaks, as before */
+    }
+  }
+  writeStamp(root, {
+    hash,
+    at: now,
+    ...(env ? { env } : { python: python.executable || python.exe }),
+  });
+}
+
+/** False only when the stamp names an environment that is there and does not carry its mark: another one took its place. */
+function markStands(root, stamp) {
+  if (typeof stamp.env !== "string" || !stamp.env || /(^|\/)\.\.(\/|$)/.test(stamp.env))
+    return true;
+  const dir = path.join(root, ...stamp.env.split("/"));
+  if (!fs.existsSync(path.join(dir, "pyvenv.cfg"))) return true;
+  try {
+    return fs.readFileSync(path.join(dir, ENV_MARK), "utf8").trim() === stamp.hash;
+  } catch {
+    return false;
+  }
+}
+
 /** What would happen on the next sync, without doing it. */
 function status({ root, file, now = Date.now() }) {
   if (!root || !file || !fs.existsSync(file)) return { needed: false, reason: "no requirements" };
   const hash = hashRequirements(file);
   const stamp = readStamp(root);
-  if (stamp.hash === hash) return { needed: false, hash, reason: "current" };
+  if (stamp.hash === hash && markStands(root, stamp))
+    return { needed: false, hash, reason: "current" };
   if (stamp.failed?.hash === hash && now - Number(stamp.failed.at || 0) < RETRY_AFTER_FAILURE_MS) {
     return { needed: false, hash, reason: "failed recently", error: stamp.failed.error || "" };
   }
+  if (stamp.hash === hash) return { needed: true, hash, reason: "the environment is a new one" };
   return { needed: true, hash, reason: stamp.hash ? "requirements changed" : "not recorded yet" };
 }
 
@@ -111,7 +158,11 @@ function runPip(exe, args, { timeoutMs = PIP_TIMEOUT_MS } = {}) {
         windowsHide: true,
         // Never the program folder or a Portable extraction: a helper that stands there blocks deleting it.
         cwd: require("node:os").tmpdir(),
-        env: { ...process.env, PIP_DISABLE_PIP_VERSION_CHECK: "1", PYTHONIOENCODING: "utf-8" },
+        env: {
+          ...isolatedPythonEnv(process.env),
+          PIP_DISABLE_PIP_VERSION_CHECK: "1",
+          PYTHONIOENCODING: "utf-8",
+        },
       });
     } catch (error) {
       out = String(error?.message || error);
@@ -928,8 +979,11 @@ async function syncKernelDeps({
   if (!state.needed)
     return { ok: true, skipped: true, current: state.reason === "current", reason: state.reason };
   if (!python?.exe) return { ok: true, skipped: true, reason: "no managed Python found" };
+  // A Python of the PC (electron/python.cjs `managed` false) is never written to.
+  if (python.managed === false)
+    return { ok: true, skipped: true, reason: "that Python belongs to this PC, not to FRIDAY" };
   if (!readStamp(root).hash && (await canImportCore(python, run))) {
-    writeStamp(root, { hash: state.hash, at: now, python: python.executable || python.exe });
+    recordCurrent(root, state.hash, python, now);
     log("kernel packages: already importable, recorded without installing");
     return { ok: true, installed: false, recorded: true, packages: [] };
   }
@@ -937,7 +991,7 @@ async function syncKernelDeps({
   const result = await installRequirements({ root, file, python, run, capture, log });
   const stamp = readStamp(root);
   if (result.code === 0) {
-    writeStamp(root, { hash: state.hash, at: now, python: python.executable || python.exe });
+    recordCurrent(root, state.hash, python, now);
     const packages = installedPackages(result.out);
     log(
       packages.length
@@ -979,6 +1033,8 @@ async function ensureCoreImportable({
   log = () => {},
 }) {
   if (!python?.exe) return { ok: false, ready: false, error: "no managed Python found" };
+  if (python.managed === false && !(await canImportCore(python, run)))
+    return { ok: false, ready: false, error: "that Python belongs to this PC, not to FRIDAY" };
   if (!file || !fs.existsSync(file)) return { ok: false, ready: false, error: "no requirements" };
   if (await canImportCore(python, run)) return { ok: true, ready: true, installed: false };
   log("kernel packages: the core packages do not import, running pip install -r");
@@ -992,11 +1048,7 @@ async function ensureCoreImportable({
   }
   const ready = await canImportCore(python, run);
   if (ready && root) {
-    writeStamp(root, {
-      hash: hashRequirements(file),
-      at: Date.now(),
-      python: python.executable || python.exe,
-    });
+    recordCurrent(root, hashRequirements(file), python, Date.now());
   }
   log(ready ? "kernel packages: installed" : "kernel packages: installed but still not importable");
   return {

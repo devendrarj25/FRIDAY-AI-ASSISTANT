@@ -15,6 +15,7 @@ import {
   newSessionId,
   trimSessions,
   upsertSession,
+  withStored,
   wouldDrop,
   type Session,
 } from "./chat-history";
@@ -108,6 +109,12 @@ export function createChatHistory(deps: ChatHistoryDeps) {
     getView: () => view,
     /** Autosave, called when the open thread changes and no reply is running. */
     autosave: save,
+    /** What the FRIDAY folder holds, once it has been read (nothing is written for it). */
+    takeStored(stored: Session[] | null) {
+      if (!Array.isArray(stored)) return;
+      const sessions = withStored(view.sessions, stored);
+      if (JSON.stringify(sessions) !== JSON.stringify(view.sessions)) set({ sessions });
+    },
     saveNow() {
       if (save()) set({ notice: deps.brain.getMessages().length ? "Chat saved." : null });
     },

@@ -504,12 +504,18 @@ describe("a new tool is one JSON entry", () => {
     expect(kit.pending).toEqual([]);
     expect(readFileSync(path.join(root, "kernel/runner.py"), "utf8")).toContain('"g++"');
     expect(readFileSync(path.join(root, "kernel/stt.py"), "utf8")).toContain('"espeak-ng"');
-    expect(readFileSync(path.join(root, ".gitignore"), "utf8")).toContain(
-      "/config/install-extensions.user.json",
-    );
-    expect(readFileSync(path.join(root, "electron-builder.yml"), "utf8")).toContain(
-      '"!install-extensions.user.json"',
-    );
+    const { isHers, packList, ignoreList } = createRequire(import.meta.url)(
+      path.join(root, "electron/friday-contract.cjs"),
+    ) as {
+      isHers: (rel: string) => boolean;
+      packList: (top: string) => string[];
+      ignoreList: () => string[];
+    };
+    expect(isHers("config/install-extensions.user.json")).toBe(false);
+    expect(packList("config")).not.toContain("install-extensions.user.json");
+    expect(packList("config")).toContain("install-extensions.json");
+    expect(ignoreList()).toContain("/config/*");
+    expect(ignoreList()).not.toContain("!/config/install-extensions.user.json");
   });
 });
 

@@ -684,7 +684,7 @@ function Get-DiskLevel([double]$FreeGb) {
 # the installer refuses at 120 (installer.nsh), and any name (spaces included) is a valid FRIDAY folder.
 function Get-RootPathProblem([string]$Path) {
   if ($Path.Length -gt 80) { return "The folder $Path is $($Path.Length) characters long: paths over 80 characters break the build and the installer tools. Move FRIDAY to a shorter folder such as C:\FRIDAY-AI-ASSISTANT or D:\FRIDAY." }
-  if ($Path -match '[^\x00-\x7F]') { return "The folder $Path has letters outside plain ASCII: some build tools may not read such a path (unverified on Windows). Move FRIDAY to a folder with an ASCII name such as C:\FRIDAY-AI-ASSISTANT or D:\FRIDAY." }
+  if ($Path -match '[^\x00-\x7F]') { return "The folder $Path has letters outside plain ASCII. FRIDAY works in a folder of any name; only a build tool of another maker could stop on such a path, and no build in one was tried on Windows yet. Nothing has to be moved: if a later step names this path as its error, rename the folder and run npm run setup again (nothing is lost)." }
   return ''
 }
 

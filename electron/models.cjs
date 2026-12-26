@@ -2467,7 +2467,7 @@ const ENGINE_CONTROL = {
     get start() {
       const root = paths.root();
       const found = root ? hfRunner.detect(root) : null;
-      return found?.installed ? [hfRunner.serveBin(root), hfRunner.serveArgs()] : null;
+      return found?.installed ? hfRunner.serveCommand(root) : null;
     },
     startEnv: () => hfRunner.serveEnv(paths.root()),
     startTimeoutMs: 90000,

@@ -26,9 +26,9 @@ One topic per file. If you need another topic, open its document. Do not paste i
 | Document | Answers | For |
 | --- | --- | --- |
 | [ARCHITECTURE.md](../ARCHITECTURE.md) | Process layers, the allowlisted IPC surface, and how renderer, main, and kernel meet | developers, contributors |
-| [docs/FRIDAY_ARCHITECTURE_BASELINE.md](FRIDAY_ARCHITECTURE_BASELINE.md) | The folder and subsystem baseline the architecture audit enforces | developers, contributors |
+| [docs/FRIDAY_ARCHITECTURE_BASELINE.md](FRIDAY_ARCHITECTURE_BASELINE.md) | Where the code lies (generated source map) and the folder and subsystem baseline the architecture audit enforces | developers, contributors |
 | [docs/FRIDAY_MASTER_FLOW.md](FRIDAY_MASTER_FLOW.md) | The owner operating loop and which live module owns each stage | developers, contributors |
-| [docs/FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md) | The single FRIDAY root, what Setup may replace, and what uninstall may delete | developers, contributors |
+| [docs/FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md) | Where every folder and file lies, whose it is and which file uses it (generated map), and what install, update, rollback and uninstall do with each | developers, contributors |
 | [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md) | Local model engines, cloud providers, encrypted keys, billing firewall, and privacy egress | owner, developers |
 | [docs/research/FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md](research/FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md) | What the best documented AI systems do that FRIDAY's Brain does not yet do, with sources, how each was read, and what is and is not adopted | owner, developers |
 | [docs/research/FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md](research/FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md) | How the existing Brain maps onto the target cognitive lifecycle, which module owns each capability, and where the evolution attaches | owner, developers |

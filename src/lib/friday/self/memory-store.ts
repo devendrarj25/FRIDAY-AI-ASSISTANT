@@ -354,7 +354,11 @@ export class MemoryStoreClient {
       rows: items.length,
       degraded: Boolean(status.degraded),
       reason:
-        status.health?.state === "recreated" ? "the stored file was set aside and rebuilt" : null,
+        status.health?.state === "recreated"
+          ? "the stored file was set aside and rebuilt"
+          : status.health?.state === "restored"
+            ? "the stored file was damaged and its newest daily copy was put back"
+            : null,
     });
     // Whatever the engine wrote while the compare ran is picked up against the snapshot just taken.
     this.noteRows(this.deps.rows());

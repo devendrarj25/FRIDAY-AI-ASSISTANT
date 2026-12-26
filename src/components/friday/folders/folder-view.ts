@@ -7,6 +7,8 @@ export type FolderRow = DetectedFolder & {
   name: string;
   /** One line: what it is for. */
   about: string;
+  /** Whose it is, in one word of the table of the folder ("Your data", "Comes with FRIDAY"). */
+  whose?: string;
   /** The page that shows what is in it. */
   page?: { to: NavPath; label: string };
 };
@@ -24,7 +26,7 @@ export const kindLabel = (kind: DetectedFolder["kind"]): string => KIND[kind];
 const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string } }> = {
   ai: { about: "Settings of the model services", page: { to: "/models", label: "Models" } },
   app: { about: "The installed program; an update replaces it" },
-  assets: { about: "Icons, themes and sounds" },
+  assets: { about: "Pictures and recordings made for you" },
   backend: { about: "Room for a server part of your own" },
   browser: {
     about: "Settings of FRIDAY Browser",
@@ -35,12 +37,12 @@ const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string
   experimental: { about: "Things being tried" },
   frontend: { about: "Room for a page of your own" },
   installer: {
-    about: "Downloaded installers",
+    about: "Setup files, and the EXE you built",
     page: { to: "/install-manager", label: "Install Manager" },
   },
   preferences: { about: "Your choices", page: { to: "/settings", label: "Settings" } },
   providers: { about: "Settings of model providers", page: { to: "/models", label: "Models" } },
-  state: { about: "Where each page was left" },
+  state: { about: "Your chats and where each page was left" },
   tasks: { about: "Your tasks and what ran", page: { to: "/tasks", label: "Tasks" } },
   testing: { about: "Room for tests" },
   updates: { about: "Updates that were downloaded" },
@@ -51,7 +53,7 @@ const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string
   "brain-data": { about: "What FRIDAY learned from runs", page: { to: "/brain", label: "Brain" } },
   cache: { about: "Kept for speed; it is made again when needed" },
   config: { about: "Settings files", page: { to: "/settings", label: "Settings" } },
-  conversations: { about: "Your chats" },
+  conversations: { about: "Old place of chats" },
   data: { about: "Data of modules and tools" },
   database: { about: "FRIDAY's databases" },
   debug: { about: "Reports for finding a fault" },
@@ -85,7 +87,10 @@ const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string
   workflows: { about: "Fixed steps", page: { to: "/workflows", label: "Workflows" } },
 };
 
-export function folderRows(scan: WorkspaceScan): FolderRow[] {
+export function folderRows(
+  scan: WorkspaceScan,
+  whose: Readonly<Record<string, string>> = {},
+): FolderRow[] {
   const root = scan.root.replace(/\\/g, "/").replace(/\/+$/, "");
   return scan.detected.map((folder) => {
     const full = folder.path.replace(/\\/g, "/");
@@ -97,6 +102,7 @@ export function folderRows(scan: WorkspaceScan): FolderRow[] {
       ...folder,
       name,
       about: known?.about ?? "Your own folder",
+      ...(whose[name.toLowerCase()] ? { whose: whose[name.toLowerCase()]! } : {}),
       ...(known?.page ? { page: known.page } : {}),
     };
   });
@@ -128,7 +134,9 @@ export function shownFolders(
         has(row) &&
         (kind === "all" || row.kind === kind) &&
         words.every((word) =>
-          `${row.name} ${row.about} ${kindLabel(row.kind)}`.toLowerCase().includes(word),
+          `${row.name} ${row.about} ${row.whose ?? ""} ${kindLabel(row.kind)}`
+            .toLowerCase()
+            .includes(word),
         ),
     )
     .sort((a, b) => (sort === "files" ? b.files - a.files : 0) || a.name.localeCompare(b.name));

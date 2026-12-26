@@ -57,6 +57,9 @@ function decorated(roots) {
 }
 
 const isAdded = (item) => item.origin === "workspace" && Boolean(item.manifestFile);
+/** For the lists only: one that comes with the next build is FRIDAY's own. A run reads the item itself. */
+const shown = (item) =>
+  item.status === "unbuilt" ? { ...item, origin: "app", editable: false, runnable: false } : item;
 const liveItems = new WeakMap();
 
 /**
@@ -109,7 +112,10 @@ function asOnDisk(item, workspaceRoot) {
 
 function list(rootOrRoots) {
   const tools = decorated(normalizeRoots(rootOrRoots));
-  return { ok: true, tools };
+  return {
+    ok: true,
+    tools: tools.some((item) => item.status === "unbuilt") ? tools.map(shown) : tools,
+  };
 }
 
 /** A toolkit by id, `id#action`, legacy alias, or `…/name` suffix. */

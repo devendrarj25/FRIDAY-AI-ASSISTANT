@@ -376,6 +376,9 @@ if (win) {
   const okVersion = found && supported(found.version, versions.pythonMinimum);
 
   // The isolated FRIDAY environment itself: folder + interpreter binary must exist.
+  const places = require("./electron-module.cjs").load("python-places.cjs");
+  // An environment whose base Python is gone keeps its files: python.exe is there and only answers with an error.
+  const stands = places.environmentStands(venvDir);
   const venvFile =
     fs.existsSync(venvPython) &&
     (() => {
@@ -390,9 +393,11 @@ if (win) {
     blocker: true,
     required: true,
     group: "python-runtime",
-    ok: !!venvFile,
+    ok: !!venvFile && stands,
     found: venvFile
-      ? venvPython
+      ? stands
+        ? venvPython
+        : `${venvPython} points to a Python that is not there: ${places.environmentFacts(venvDir)?.home}`
       : fs.existsSync(venvDir)
         ? "present but interpreter binary missing/empty"
         : "not created",
@@ -435,6 +440,26 @@ if (win) {
   } catch {
     /* the inventory is information only */
   }
+
+  // What the browser, Ollama and Hugging Face fetched before lies outside the FRIDAY folder on this PC: it is used there, never
+  // moved and never removed with FRIDAY, so it is named here (electron/tool-places.cjs).
+  const outside = require("./electron-module.cjs")
+    .load("tool-places.cjs")
+    .toolPlaces({ root: process.env.FRIDAY_ROOT || runtime.baseDirOf() })
+    .filter((row) => row.where === "pc");
+  if (outside.length)
+    add({
+      name: "Stores outside the FRIDAY folder",
+      required: false,
+      group: "python-runtime",
+      intentional: true,
+      info: true,
+      ok: true,
+      found: outside.map((row) => `${row.name}: ${row.dir}`).join("; "),
+      want: "used where they are; they stay on this PC when FRIDAY is removed",
+      fix: "npm run setup",
+      url: "https://docs.ollama.com/faq",
+    });
 
   // pip must actually run inside the isolated environment, not merely exist.
   const pipVersion = found

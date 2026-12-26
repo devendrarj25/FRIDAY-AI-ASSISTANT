@@ -92,6 +92,9 @@ const ON_DEMAND = [
   "lib/friday/self/workflow-triggers.ts",
   // The tabs of every page, the word table of every language, the stores of the sections and what searches them: a
   // question about a page, a section's own line or its page loads them.
+  // Her picture of herself, and the answers about her folder: the first question about them loads them.
+  "lib/friday/brain/self-model.ts",
+  "lib/friday/folder-health.ts",
   "lib/friday/page-addresses.ts",
   "lib/friday/brain/tool-phrases.ts",
   "lib/friday/brain/task-manager.ts",

@@ -24,6 +24,7 @@
  *      Wake word, billing, hands-free and similar still wait for yes.
  */
 
+import { keepOnDisk, mirroredStorage } from "../persist";
 import { preferences } from "../preferences";
 import { confirmationVerdict } from "../voice-session";
 import type { PromptOrigin } from "../self/turn-provenance";
@@ -52,7 +53,12 @@ import { memoryVaultReady, primeMemoryVault } from "../self/memory-vault";
 import { identity, type ReplyLanguage, type ReplyTone, type ResponseStyle } from "./identity";
 import { looksLikeCorrection } from "./intent-engine";
 import { looksLikeLibraryTeach } from "../library-logic";
-import { createVoicePreferenceStore, sanitizePreference } from "./voice-preferences";
+import {
+  createVoicePreferenceStore,
+  joinPreferences,
+  sanitizePreference,
+  VOICE_PREFS_KEY,
+} from "./voice-preferences";
 
 export type StagedChange = {
   /** Stable key of the setting being changed. */
@@ -388,12 +394,10 @@ export function useVoicePreferenceStorage(storage: Pick<Storage, "getItem" | "se
   voicePrefStorage = storage;
 }
 
+keepOnDisk<string[]>(VOICE_PREFS_KEY, joinPreferences);
+
 function voicePrefStore() {
-  const chosen =
-    voicePrefStorage ??
-    (typeof localStorage === "undefined"
-      ? null
-      : (localStorage as Pick<Storage, "getItem" | "setItem">));
+  const chosen = voicePrefStorage ?? mirroredStorage();
   return createVoicePreferenceStore(
     chosen ?? {
       getItem: (k) => voicePrefFallback.get(k) ?? null,

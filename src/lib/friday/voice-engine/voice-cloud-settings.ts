@@ -6,6 +6,7 @@
  * never "unlimited". Usage counts live in the browser store of this PC; a provider key is never stored here
  * (only whether one is saved is read, from the main process).
  */
+import { keepOnDisk, mirroredStorage } from "../persist";
 import type { HardwareFacts } from "./hardware-profile";
 import { sanitizeEngineMode, type EngineMode } from "./voice-mode";
 import {
@@ -156,6 +157,31 @@ const LEDGER_KEY = "friday.voice.cloudUsage.v1";
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
+/** Two counts of one month as one: the higher, so a quota is never reset by joining them; else the later month. */
+export function joinUsage(
+  browser: Record<string, Usage>,
+  folder: Record<string, Usage>,
+): Record<string, Usage> {
+  const out: Record<string, Usage> = { ...folder };
+  for (const [id, mine] of Object.entries(browser ?? {})) {
+    const other = out[id];
+    if (!other || mine.monthKey > other.monthKey) out[id] = mine;
+    else if (mine.monthKey === other.monthKey) {
+      const later = mine.dayKey >= other.dayKey ? mine : other;
+      out[id] = {
+        ...later,
+        day: mine.dayKey === other.dayKey ? Math.max(mine.day, other.day) : later.day,
+        month: Math.max(mine.month, other.month),
+        audioMinutes: Math.max(mine.audioMinutes, other.audioMinutes),
+      };
+    }
+  }
+  return out;
+}
+
+// The count is also kept in the FRIDAY folder, so a new folder or a cleared browser profile does not start it at zero.
+keepOnDisk<Record<string, Usage>>(LEDGER_KEY, joinUsage);
+
 /** Usage persists across restarts so a quota cannot be reset by closing the app. Storage can be missing. */
 export function loadLedger(storage: StorageLike | null, now: () => number = Date.now): UsageLedger {
   const ledger = new UsageLedger(now);
@@ -183,7 +209,8 @@ export function loadLedger(storage: StorageLike | null, now: () => number = Date
 
 export function saveLedger(storage: StorageLike | null, ledger: UsageLedger): void {
   try {
-    storage?.setItem(LEDGER_KEY, JSON.stringify(ledger.snapshot()));
+    const own = typeof localStorage !== "undefined" && storage === localStorage;
+    (own ? mirroredStorage() : storage)?.setItem(LEDGER_KEY, JSON.stringify(ledger.snapshot()));
   } catch {
     /* a full or blocked store loses the count, never the request that was already refused or allowed */
   }

@@ -253,7 +253,22 @@ describe("the semantic-memory model lives in the FRIDAY folder", () => {
     const helperAt = main.indexOf("function kernelRootEnv()");
     expect(helperAt).toBeGreaterThan(-1);
     const helper = main.slice(helperAt, main.indexOf("\n}\n", helperAt));
-    expect(helper).toMatch(/FRIDAY_ROOT: root/);
+    // The folder and the profile come from the path service, the same for the speech workers.
+    expect(helper).toContain("...paths.rootEnv(),");
+    const paths = require_("../../electron/friday-paths.cjs");
+    paths.setRoot("/tmp/मेरा FRIDAY");
+    paths.setProfile("test");
+    try {
+      expect(paths.rootEnv()).toEqual({
+        FRIDAY_ROOT: path.resolve("/tmp/मेरा FRIDAY"),
+        FRIDAY_PROFILE: "test",
+      });
+    } finally {
+      paths.setRoot(null);
+      paths.setProfile("production");
+    }
+    for (const worker of ["stt", "neural-voice", "voice-verify", "wake-engine"])
+      expect(read(`electron/${worker}.cjs`), worker).toContain("paths.rootEnv()");
     expect(helper).toMatch(
       /CHROMA_CACHE_DIR: process\.env\.CHROMA_CACHE_DIR \|\| path\.join\(root, "cache", "chroma"\)/,
     );

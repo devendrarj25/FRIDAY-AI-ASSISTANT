@@ -64,7 +64,7 @@ import {
   WIN_PATH_RE,
   winPath,
 } from "./tool-phrases";
-import { treeOf } from "./capability-words";
+import { ENDS_ITSELF, notToRun, treeOf } from "./capability-words";
 import { turnDone, turnMark } from "./turn-timing";
 
 export type ToolRun = {
@@ -1588,7 +1588,11 @@ export function rankActions(prompt: string, tools: ToolPackManifest[]): ActionPi
   // One turn asks twice (is it an order, which safe action): the same words on the same catalogue are ranked once.
   if (lastRank?.prompt === prompt && lastRank.tools === tools && cachedIndex?.tools === tools)
     return lastRank.picks;
-  const picks = rankAll(prompt, tools);
+  // "Turn off Weather" starts nothing of Weather; "stop the radio" is the radio's own order.
+  const banned = notToRun(prompt, { exactly: true });
+  const picks = rankAll(prompt, tools).filter(
+    (pick) => !banned(pick.tool) || ENDS_ITSELF.test(pick.action?.name ?? ""),
+  );
   lastRank = { prompt, tools, picks };
   return picks;
 }

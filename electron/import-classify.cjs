@@ -507,15 +507,15 @@ function classify(relative, ctx = {}) {
     };
   if (EXT.image.includes(ext))
     return {
-      ...flat(/icon|logo/i.test(name) ? "resources/icons" : "resources/assets", "image asset"),
+      ...flat("library/imported/images", "image asset"),
       area: "resources",
     };
   if (EXT.font.includes(ext))
-    return { ...flat("resources/fonts", "font asset"), area: "resources" };
+    return { ...flat("library/imported/fonts", "font asset"), area: "resources" };
   if (EXT.sound.includes(ext) && isVoiceFile(normalized, ext))
     return { ...flat("voices", "voice sample"), area: "voices" };
   if (EXT.sound.includes(ext))
-    return { ...flat("resources/sounds", "sound asset"), area: "resources" };
+    return { ...flat("library/imported/sounds", "sound asset"), area: "resources" };
   if (EXT.db.includes(ext))
     return { ...flat("database/backups", "database file"), area: "database" };
   if (EXT.data.includes(ext))

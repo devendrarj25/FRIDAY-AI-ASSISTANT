@@ -224,21 +224,11 @@ function addressClass(ip) {
 /* ----------------------------------------------------------------- runtime */
 
 function defaultPythonExe() {
-  const named = process.env.FRIDAY_PYTHON;
-  if (named && fs.existsSync(named)) return named;
   try {
-    const { resolveManagedPython } = require("./python.cjs");
-    const paths = require("./friday-paths.cjs");
-    if (paths.hasRoot()) {
-      const picked = resolveManagedPython(paths.root());
-      if (picked.exe) return picked.exe;
-    }
-    const app = resolveManagedPython(path.join(__dirname, ".."));
-    if (app.exe) return app.exe;
+    return require("./python.cjs").helperPython() || null;
   } catch {
-    /* no managed Python in this build */
+    return null; // no managed Python in this build
   }
-  return null;
 }
 
 function defaultPowerShellExe() {

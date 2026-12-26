@@ -1,4 +1,207 @@
-# Logs
+# Git holds only what is FRIDAY's own. The block below is written from the one table of folders
+# (PATHS in electron/friday-contract.cjs): what is the owner's, what is downloaded or installed, and what can be made again
+# is never source. A new shipped file in config/ or resources/ needs its row there first, then `npm run arrange`.
+# >>> generated from PATHS (electron/friday-contract.cjs): npm run arrange
+/.cache/
+/.env*
+/.friday-boot-probe
+/.friday-boot-probe.*
+/.friday-dev/
+/.friday-trash/
+/.output/
+/.ruff_cache/
+/.tanstack/
+/.venv/
+/agents/*
+!/agents/core/
+!/agents/index.ts
+!/agents/system/
+/ai/
+/App/
+/assets/
+/backend/
+/backup/
+/backups/
+/boot.json
+/boot.json.*
+/brain-data/
+/browser/
+/cache/
+/Character/
+/config/*
+!/config/advisory-allow.json
+!/config/agent-toolkit.json
+!/config/agents-lock.json
+!/config/app-profiles.json
+!/config/brain-wiring-ledger.json
+!/config/capability-ttl.json
+!/config/chat-tiers.json
+!/config/cmd-chain-lock.json
+!/config/cognitive-baseline.json
+!/config/download-hosts.json
+!/config/format-atlas.json
+!/config/friday-core.json
+!/config/friday-runtime-llm.json
+!/config/friday-runtime.json
+!/config/friday-version.json
+!/config/gpu-driver-floors.json
+!/config/hinglish-lexicon.json
+!/config/install-extensions.json
+!/config/kernel.yaml
+!/config/local-runners.json
+!/config/mcp-surface.json
+!/config/memory-consolidation.json
+!/config/memory-cues.json
+!/config/models.yaml
+!/config/net-line-tiers.json
+!/config/production-capability-map.json
+!/config/project-structure.json
+!/config/quarantine-rules.json
+!/config/runner-matrix.json
+!/config/sensitive-markers.json
+!/config/setup-requirements.json
+!/config/setup-thresholds.json
+!/config/test-literals-allow.json
+!/config/tool-sources/
+!/config/toolchain-manifest.json
+!/config/toolchain-versions.json
+!/config/training-envs.json
+!/config/training-envs/
+!/config/update-flow-lock.json
+!/config/version-caps.json
+!/config/voice-audio-tuning.json
+!/config/voice-hardware-validation.json
+!/config/voice/
+!/config/wheelhouse.lock.json
+!/config/workflow-lock.json
+/conversations/
+/core/config/
+/core/event_bus/
+/core/orchestrator/
+/core/security/
+/core/services/
+/data/
+/database/
+/debug/
+/dist-desktop/
+/dist/
+/downloads/
+/engines/
+/experimental/
+/FRIDAY-FOLDERS.txt
+/FRIDAY-FOLDERS.txt.*
+/friday.json
+/friday.json.*
+/frontend/
+/glossary/
+/installer/installers/
+/installer/logs/
+/installer/manifests/
+/installer/packs/
+/integrity.json
+/integrity.json.*
+/inventory.json
+/inventory.json.*
+/knowledge/
+/library/
+/logs/
+/manifest.json
+/manifest.json.*
+/memory/
+/models/
+/modules/*
+!/modules/automation/
+!/modules/communication/
+!/modules/developer/
+!/modules/index.ts
+!/modules/repo-import/
+!/modules/system/
+/modules/system/usage-analytics/
+/node_modules/
+/permissions.json
+/permissions.json.*
+/plugins/*
+!/plugins/core/
+!/plugins/index.ts
+/preferences/
+/profiles/
+/projects/
+/providers/
+/registry.json
+/registry.json.*
+/release-notes.md
+/release-notes.md.*
+/release/
+/releases/*
+!/releases/notes/
+/reports/
+/resources/*
+!/resources/icons/
+/resources/icons/*
+!/resources/icons/friday.ico
+!/resources/samples/
+!/resources/speech/
+!/resources/toolchain/
+!/resources/wake/
+/Restored/
+/root.json
+/root.json.*
+/runtime/
+/samples/
+/sandbox/
+/security/
+/skills/*
+!/skills/core/
+!/skills/index.ts
+!/skills/system/
+/state/
+/storage.json
+/storage.json.*
+/system/
+/tasks/
+/temporary/
+/TestApp/
+/testing/memory-bench/owner*
+/tools/*
+!/tools/applications/
+!/tools/automation/
+!/tools/browser/
+!/tools/data/
+!/tools/developer/
+/tools/developer/log-tailer/
+!/tools/devices/
+!/tools/documents/
+!/tools/filesystem/
+/tools/filesystem/fs-archive/
+/tools/filesystem/fs-search/
+!/tools/index.ts
+!/tools/knowledge/
+!/tools/math/
+!/tools/media/
+!/tools/network/
+/tools/network/http-client/
+!/tools/productivity/
+!/tools/system/
+/tools/system/clipboard/
+!/tools/text/
+!/tools/time/
+/training/
+/transfers.json
+/transfers.json.*
+/updates/
+/version.json
+/version.json.*
+/voice-eval/
+/voices/
+/workflows/*
+!/workflows/core/
+!/workflows/index.ts
+/workspace.json
+/workspace.json.*
+/workspace/
+# <<< generated from PATHS (electron/friday-contract.cjs): npm run arrange
+
+# Files that lie between the sources and are no source either.
 logs
 *.log
 npm-debug.log*
@@ -6,19 +209,29 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
-
 node_modules
 dist
 dist-ssr
-.output
+.venv/
 .vinxi
-.tanstack/**
 .nitro
+.cache
 *.local
+*.part
+tsconfig.tsbuildinfo
+__pycache__/
+*.pyc
+/.friday-readiness-root/
+bun.lock
 
 # Wrangler / Cloudflare
 .wrangler/
 .dev.vars
+
+# Pack-time toolchain and speech archives, and the record of what the build staged. The notices file stays tracked.
+resources/toolchain/**/pack.bin
+resources/speech/**/pack.bin
+resources/toolchain/toolchain-packs.json
 
 # Editor directories and files
 .vscode/*
@@ -30,298 +243,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-dist-desktop/
-release/
-
-# FRIDAY desktop build
-dist-desktop
-release
-.cache
-
-# Transient What's New staged by the release workflow (copied into
-# releases/notes/, attached to the GitHub Release); never committed.
-release-notes.md
-
-# Development-only FRIDAY folder (no folder selected yet)
-.friday-dev/
-
-# Runtime data when the selected FRIDAY folder is this checkout.
-# Source trees (config, docs, skills, the models/*.ts indexes) stay tracked.
-/cache/
-/data/
-/voices/
-/downloads/
-# Stored memories are runtime data; only the .gitkeep that keeps each canonical
-# folder in a fresh clone is tracked (config/project-structure.json).
-/memory/**
-!/memory/*/
-!/memory/*/.gitkeep
-# His chats and what FRIDAY learned about him, the same way.
-/conversations/**
-!/conversations/*/
-!/conversations/*/.gitkeep
-/brain-data/**
-!/brain-data/*/
-!/brain-data/*/.gitkeep
-/state/
-/knowledge/
-/library/
-/samples/
-/sandbox/
-/preferences/
-/runtime/
-/training/
-/database/*.sqlite3
-/database/*.db
-/database/*.db-*
-/models/*.bin
-/models/*.onnx
-/models/*.gguf
-/models/**/*.bin
-/models/**/*.onnx
-/models/**/*.gguf
-/models/**/*.safetensors
-bun.lock
-.friday-readiness-root/
-
-# The owner's own settings, keys and state when the FRIDAY folder is this checkout. Never committed, never packed
-# into the installer (electron-builder.yml filters the same names).
-/config/build-root.json
-/config/capabilities.json
-/config/capability-packs.json
-/config/connectors.json
-/config/dev-changesets.json
-/config/first-run.json
-/config/friday-camera.json
-/config/friday-preferences.json
-/config/friday-screen-vision.json
-/config/friday-settings.json
-/config/friday-storage.json
-/config/github.json
-/config/install-extensions.user.json
-/config/mcp-servers.json
-/config/provider-access.json
-/config/provider-endpoints.json
-/config/provider-keys.json
-/config/voice-ear-usage.json
-/config/user/*
-!/config/user/.gitkeep
-/config/security/*
-!/config/security/.gitkeep
-
-# FRIDAY installed into its own checkout (the folder setup runs in is the FRIDAY folder): the installed program,
-# the app's root index files and its profiles are not source.
-/App/
-/inventory.json
-/integrity.json
-/profiles/
-
-# The owner's own capability folders (electron/friday-contract.cjs OWNER_SEGMENTS): what he installs or writes there, and
-# what an update left behind there, is never source. Only the barrel of each is. core/__tests__/owner-folders.test.ts
-# keeps the two lists equal.
-/agents/custom/*
-!/agents/custom/index.ts
-/agents/installed/*
-!/agents/installed/index.ts
-/skills/custom/*
-!/skills/custom/index.ts
-/skills/installed/*
-!/skills/installed/index.ts
-/tools/custom/*
-!/tools/custom/index.ts
-/modules/custom/*
-!/modules/custom/index.ts
-/modules/ai/*
-!/modules/ai/index.ts
-/plugins/installed/*
-!/plugins/installed/index.ts
-/plugins/disabled/*
-!/plugins/disabled/index.ts
-/workflows/saved/*
-!/workflows/saved/index.ts
-# His running workflows and their history (scripts/builtins-manifest.cjs USER_STATE_SEGMENTS).
-/workflows/active/*
-!/workflows/active/index.ts
-/workflows/history/*
-!/workflows/history/index.ts
-/workflows/schedules/*
-!/workflows/schedules/index.ts
-
-# What FRIDAY writes into this checkout when it is also the FRIDAY folder (the folder setup runs in): the starter kit
-# the app installs on its first launch, plus its runtime files. core/__tests__/checkout-runtime-files.test.ts keeps the
-# starter-kit list equal to src/lib/friday/capability-seed.ts, so adding a starter pack fails it until this block is updated.
-/agents/installed/data-agent/
-/agents/installed/learning-agent/
-/agents/installed/monitor-agent/
-/agents/installed/planner-agent/
-/agents/installed/research-agent/
-/agents/installed/writer-agent/
-/modules/ai/prompt-library/
-/modules/ai/rag-index/
-/modules/ai/speech-notes/
-/modules/system/usage-analytics/
-/plugins/installed/env-doctor/
-/plugins/installed/hash-kit/
-/plugins/installed/json-tools/
-/plugins/installed/math-kit/
-/plugins/installed/password-kit/
-/plugins/installed/text-tools/
-/plugins/installed/time-tools/
-/plugins/installed/uuid-kit/
-/skills/custom/code.review/
-/skills/custom/csv.parse/
-/skills/custom/data.stats/
-/skills/custom/docs.markdown-outline/
-/skills/custom/files.find-duplicates/
-/skills/custom/files.tree/
-/skills/custom/git.repo-status/
-/skills/custom/json.transform/
-/skills/custom/memory.digest/
-/skills/custom/net.latency/
-/skills/custom/system.disk-usage/
-/skills/custom/system.process-report/
-/skills/custom/text.keywords/
-/skills/custom/text.summarise/
-/skills/custom/time.schedule-plan/
-/skills/custom/web.extract-links/
-/skills/custom/web.readable/
-/skills/custom/web.rss/
-/tools/developer/log-tailer/
-/tools/filesystem/fs-archive/
-/tools/filesystem/fs-search/
-/tools/network/http-client/
-/tools/system/clipboard/
-/workflows/schedules/disk-guard/
-/workflows/schedules/model-warmup/
-/workflows/templates/inbox-triage/
-/workflows/templates/morning-briefing/
-/workflows/templates/research-brief/
-/workflows/templates/workspace-cleanup/
-/plugins/data/
-/projects/
-/brain-data/personality/identity.txt
-/boot.json
-/friday.json
-/manifest.json
-/permissions.json
-/registry.json
-/root.json
-/storage.json
-/version.json
-/workspace.json
-/workspace.json.bak
-/boot.json.bak
-/registry.json.bak
-/integrity.json.bak
-/config/.seed-state.json
-/config/companion-features.json
-/config/companion.json
-/config/builtins-last.json
-/config/services.json
-/config/friday.json
-/config/models.json
-/config/paths.json
-/config/permissions.json
-/config/providers.json
-/config/*.bak
-/database/self-maintenance.json
-/database/migrations.json
-/database/*.sqlite3-*
-/database/*.bak
-/database/*.bak.tmp
-/database/*.corrupt-*
-/database/backups/
-/models/moonshine-en/
-# The other model folders FRIDAY downloads into <root>/models (config/friday-core.json diskDir, the catalog ids of
-# electron/voice-weights.cjs and electron/voice-pins.cjs), the note of which source served each, the kept previous
-# revision of a folder, and a download that was cut short. The models/*/index.ts sources stay tracked.
-/models/friday-core/
-/models/denoise-dpdfnet/
-/models/denoise-gtcrn/
-/models/hindi-ear/
-/models/hindi-fallback-ear/
-/models/hindi-light-tts/
-/models/hindi-punct/
-/models/hindi-vaani-ear/
-/models/hinglish-ear/
-/models/hinglish-ear-pro/
-/models/hinglish-ear-trelis/
-/models/moonshine-ear/
-/models/parakeet-ear/
-/models/shruti-ear/
-/models/silero-vad/
-/models/smart-turn/
-/models/speaker-wespeaker/
-/models/stream-ear-nemotron/
-/models/supertonic-3/
-/models/wake/
-/models/*.source.json
-# The record of which weights serve the brain, the memory and the voice on this PC (scripts/assemble-weights.cjs).
-/models/friday-weights.json
-/models/*.prev/
-/models/*.swap/
-*.part
-# The owner's credentials store and the updater's backups when the FRIDAY folder is this checkout.
-/security/
-/backups/
-
-# What a CMD build places in the FRIDAY folder when that folder is this checkout (scripts/place-build.cjs): the installer
-# copies, the local-build pointer and the opt-in weight packs. The installer's own sources stay tracked.
-/installer/installers/
-/installer/manifests/
-/installer/packs/
-
-# Isolated Python environments created by setup. Not part of the installer.
-.venv/
-runtime/.venv/
-
-# TypeScript incremental build cache
-tsconfig.tsbuildinfo
-
-# Python bytecode caches (kernel runs with -B; strays are still ignored)
-__pycache__/
-*.pyc
-
-# Portable TEST build marker — generated by .github/workflows/test-build.yml,
-# never committed (a committed marker would make a production EXE run as test).
-resources/build-channel.json
-resources/builtins.json
-# What a build was made from (scripts/build-pipeline.cjs) and the shared update record and lock (electron/update-record.cjs):
-# state of this PC, never source.
-resources/build-info.json
-/system/update-record.json*
-/system/update-archive.json*
-/system/update.lock*
-
-# FRIDAY runtime artifacts (produced by in-app builds, updates and diagnostics).
-# The folders themselves stay in the repository through their .gitkeep files.
-releases/installers/*
-!releases/installers/.gitkeep
-releases/current/*
-!releases/current/.gitkeep
-releases/previous/*
-!releases/previous/.gitkeep
-/updates/
-temporary/**
-!temporary/**/
-!temporary/**/.gitkeep
-debug/**
-!debug/**/
-!debug/**/.gitkeep
-backup/**
-!backup/**/
-!backup/**/.gitkeep
-
-# Pack-time toolchain and speech archives. The notices file stays tracked.
-resources/toolchain/**/pack.bin
-resources/speech/**/pack.bin
-# The record of what the build resolved and staged (scripts/stage-toolchain.cjs); a file beside the packs, generated.
-resources/toolchain/toolchain-packs.json
-
-# Generated runtime indexes (desktop connectivity scan / architecture index).
-# Rebuilt by the installed app and by tests; never a second source of truth.
-database/connectivity-graph.json
-database/architecture-index.json
 
 # Editor and assistant config folders. Never commit these.
 # AGENTS.md and CLAUDE.md stay tracked.
@@ -338,6 +259,3 @@ database/architecture-index.json
 .github/copilot-instructions.md
 GEMINI.md
 .lovable/
-
-# The owner's approved recall bench stays on this PC
-testing/memory-bench/owner*

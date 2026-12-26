@@ -45,11 +45,15 @@ const { isUnsafeSegment } = require("./archive-safe.cjs");
 const { lazyModule } = require("./lazy-module.cjs");
 const fridayPaths = lazyModule(() => require("./friday-paths.cjs"));
 const trust = require("./capability-trust.cjs");
-const legacy = require("./legacy-items.cjs");
+// Loaded when used: `npm run update:root` loads this file through the importer, also in a folder where a cut update left the
+// files of two versions side by side, and it must reach the step that puts the old ones back.
+const legacy = lazyModule(() => require("./legacy-items.cjs"));
+const migrations = lazyModule(() => require("./data-migrations.cjs"));
 
 // The table of kinds and the life cycle read this file too, so they are loaded at the first use.
-const workflowModel = require("./workflow-model.cjs");
-const { packSteps, packSchedule } = workflowModel;
+const workflowModel = lazyModule(() => require("./workflow-model.cjs"));
+const packSteps = (...args) => workflowModel.packSteps(...args);
+const packSchedule = (...args) => workflowModel.packSchedule(...args);
 const workflows = lazyModule(() => require("./workflows.cjs"));
 const kinds = lazyModule(() => require("./capability-kinds.cjs"));
 const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
@@ -1154,6 +1158,11 @@ const isCopyOfShipped = (entry, forks, rows) =>
   entry.provenance === "release-content" ||
   legacy.shippedBefore(entry.id);
 
+/** Is a workspace item one FRIDAY brings herself, in a folder of hers (folder-report.cjs has the list of every release)? */
+const isUnbuilt = (workspaceRoot, entry) =>
+  !isOwnerSegment(entry.tree, entry.segment) &&
+  require("./folder-report.cjs").isReleased(workspaceRoot, entry.id);
+
 /** His copy in his own folder answers to the id and the old names of the shipped one it stands for, too. */
 const namesOfBoth = (entry, builtIn) =>
   !builtIn || builtIn.id === entry.id || !Array.isArray(entry.aliases)
@@ -1239,6 +1248,31 @@ function* mergeScans({ appRoot, workspaceRoot, appItems, workspaceItems, overrid
         status: behind ? "forked-stale" : "overridden",
         fork,
       });
+      continue;
+    }
+    // `update:root` lays FRIDAY's newer items into the source folder; the app has them after the next build. They are hers:
+    // never "added by you", never a copy of his that is behind, and nothing runs from there before that.
+    if (!own(rows, entry.id) && !entry.added && isUnbuilt(workspaceRoot, entry)) {
+      merged.set(
+        entry.id,
+        builtIn
+          ? {
+              ...builtIn,
+              shadows: null,
+              status: "builtin",
+              ...(versionGreater(entry.version, builtIn.version)
+                ? { nextBuild: entry.version }
+                : {}),
+            }
+          : {
+              ...entry,
+              provenance: null,
+              enabled: false,
+              shadows: null,
+              status: "unbuilt",
+              ...(shippedItem ? { gone: true } : {}),
+            },
+      );
       continue;
     }
     // A folder that came past FRIDAY (or an old private copy) never takes the place of what ships with her: it would
@@ -1514,7 +1548,7 @@ function adoptTrust(workspaceRoot, workspaceItems, appItems, overrides) {
   const shipped = new Set(appItems.map((item) => item.id));
   trust.edit(workspaceRoot, (rows) => {
     for (const item of workspaceItems) {
-      if (!kinds.kindOf(item.tree)) continue;
+      if (!kinds.kindOf(item.tree) || isUnbuilt(workspaceRoot, item)) continue;
       const fork = isPlain(overrides.forks) && own(overrides.forks, item.id);
       const known = Object.keys(overrides).some(
         (key) => (key === item.id || key.startsWith(`${item.id}#`)) && overrides[key] === true,
@@ -1612,7 +1646,10 @@ function liveTool(item, state) {
 }
 
 const needsLive = (item) =>
-  item.origin === "workspace" && Boolean(item.manifestFile) && Boolean(kinds.kindOf(item.tree));
+  item.origin === "workspace" &&
+  item.status !== "unbuilt" &&
+  Boolean(item.manifestFile) &&
+  Boolean(kinds.kindOf(item.tree));
 
 /**
  * The listing with every added item as it is now. The same arrays and memos stay while nothing changed. A step per item,
@@ -1766,7 +1803,12 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
   entry.shadowHashes = shadowHashes;
   const present = new Set(merged.map((item) => item.id));
   const items = merged.map((item) => {
-    if (item.tree === "tools" && Array.isArray(item.actions)) return decorateTool(item, overrides);
+    if (item.tree === "tools" && Array.isArray(item.actions))
+      return item.status === "unbuilt"
+        ? decorateTool({ ...item, enabled: false }, { ...overrides, [item.id]: false })
+        : decorateTool(item, overrides);
+    // Not in the app yet: a switch from before does not start it.
+    if (item.status === "unbuilt") return item;
     // With no word under its id of today, inheritSwitch reads the older ones, that of 1.3.5.7 first.
     const said = overrides[item.id] === undefined ? undefined : switchOf(item, overrides, present);
     return said === undefined
@@ -1810,6 +1852,8 @@ function withRuns(result, workspaceRoot) {
       const broken = item.changedOnDisk || !item.healthy;
       return {
         ...item,
+        // On a page it is FRIDAY's own; for a run it stays an item outside the app, which nothing starts.
+        ...(item.status === "unbuilt" ? { origin: "app", editable: false, runnable: false } : {}),
         ...known,
         health: broken ? "error" : item.needs?.length ? "warn" : known.health,
       };
@@ -2198,6 +2242,9 @@ function findExactIn(listing, id) {
 
 /** Why an added item cannot be switched on: it has no code, or its files are not the ones that were checked. */
 function blockedItem(item) {
+  if (item?.gone) return 'its file is missing from the installed app; say "repair your files"';
+  if (item?.status === "unbuilt")
+    return "it came with the last update of the FRIDAY folder and is in the app after the next build";
   if (!item || item.origin !== "workspace" || !kinds.kindOf(item.tree) || !item.manifestFile)
     return null;
   const state = lifecycle.diskState(item.path, workspaceOf(item));
@@ -3377,6 +3424,9 @@ function uninstallPack({ workspaceRoot, appRoot, keyRoot }, id, { data } = {}) {
       });
   if (hasData && removeData) {
     removeTree(saved);
+    // The folder an older FRIDAY kept it in, which adoptData (plugins.cjs) copied and left there.
+    if (tree === "plugins" && migrations.isApplied(workspaceRoot, `0003-plugin-data/${id}`))
+      removeTree(path.join(path.dirname(saved), String(id).split("/").pop()));
     // The copy a safe write keeps beside the file holds the same records.
     if (tree === "modules") removeTree(`${saved}.bak`);
   }

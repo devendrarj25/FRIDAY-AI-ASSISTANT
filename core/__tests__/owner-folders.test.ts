@@ -42,27 +42,7 @@ const { isOwnerPath } = load("scripts/update-root-archive.cjs");
 const hasGit = fs.existsSync(path.join(ROOT, ".git"));
 
 describe("nothing that ships lies in a folder of the owner's", () => {
-  /** The barrels of the folders: they list what is on the disk and carry nothing an update would have to bring. */
-  const BARRELS = [
-    "agents/custom/index.ts",
-    "agents/installed/index.ts",
-    "models/cloud/index.ts",
-    "models/configs/index.ts",
-    "models/downloaded/index.ts",
-    "models/index.ts",
-    "models/local/index.ts",
-    "models/manifests/index.ts",
-    "modules/ai/index.ts",
-    "modules/custom/index.ts",
-    "plugins/disabled/index.ts",
-    "plugins/installed/index.ts",
-    "skills/custom/index.ts",
-    "skills/installed/index.ts",
-    "tools/custom/index.ts",
-    "workflows/saved/index.ts",
-  ];
-
-  it.skipIf(!hasGit)("no tracked file but a README, a .gitkeep and the short list above", () => {
+  it.skipIf(!hasGit)("no tracked file at all", () => {
     const tracked = execFileSync(
       "git",
       ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -76,9 +56,7 @@ describe("nothing that ships lies in a folder of the owner's", () => {
       .filter((file) => file && fs.existsSync(path.join(ROOT, file)));
     expect(tracked.length).toBeGreaterThan(1000);
     const held = tracked.filter((file) => isOwnerPath(file) || contract.isNeverPlaced(file));
-    const kept = held.filter((file) => !/(?:^|\/)(?:README\.md|\.gitkeep)$/.test(file));
-    expect(kept.filter((file) => !BARRELS.includes(file))).toEqual([]);
-    expect(BARRELS.filter((file) => !kept.includes(file))).toEqual([]);
+    expect(held).toEqual([]);
   });
 
   it("the folders the app calls the owner's are the ones the update protects", () => {
@@ -91,7 +69,7 @@ describe("nothing that ships lies in a folder of the owner's", () => {
       for (const segment of segments.segments)
         if (tree !== "models")
           expect(isOwnerPath(`${tree}/${segment}/x/y.json`), `${tree}/${segment}`).toBe(
-            contract.isOwnerSegment(tree, segment),
+            !contract.isHers(`${tree}/${segment}/x/y.json`),
           );
   });
 
@@ -108,10 +86,9 @@ describe("nothing that ships lies in a folder of the owner's", () => {
         `${dir}/mine.json`,
       ]);
       const shipped = Object.keys(contract.FORMER_HOMES).map((tree) => `${tree}/core/new/x.json`);
-      const barrels = own.map((dir) => `${dir}/index.ts`);
       const said = execFileSync("git", ["check-ignore", "--no-index", "--stdin"], {
         cwd: ROOT,
-        input: [...asked, ...shipped, ...barrels].join("\n"),
+        input: [...asked, ...shipped].join("\n"),
       });
       expect(said.toString("utf8").trim().split(/\r?\n/)).toEqual(asked);
     },

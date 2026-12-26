@@ -64,6 +64,7 @@ const UPDATE_FLOW_FILES = [
   "scripts/update-root.cjs",
   "scripts/update-root-archive.cjs",
   "scripts/update-root-snapshots.cjs",
+  "scripts/update-summary.cjs",
   "scripts/update-backups.cjs",
   "scripts/update-app.cjs",
   "scripts/update-git.cjs",

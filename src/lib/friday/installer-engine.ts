@@ -81,6 +81,8 @@ export type CatalogVerdict = {
   stale: boolean;
   source: string | null;
   error: string | null;
+  /** This PC lacks what it needs (an NVIDIA card, an NPU): it is no missing part here. */
+  unfit?: boolean;
 };
 
 /** The row shape `applyCatalog` reads (a subset of the catalogue row in ./desktop). */
@@ -94,6 +96,7 @@ export type CatalogVerdictRow = {
   stale?: boolean | null;
   source?: string | null;
   error?: string | null;
+  fit?: { state?: string | null } | null;
 };
 
 /** The buttons an Install Manager row may show, decided from what is known about it. */
@@ -744,6 +747,7 @@ class InstallerStore {
         stale: row.stale === true,
         source: row.source ?? null,
         error: row.error ?? null,
+        ...(row.fit?.state === "unsupported" ? { unfit: true } : {}),
       };
     }
     this.state.verdicts = verdicts;
@@ -878,7 +882,14 @@ class InstallerStore {
    * through this store and the assistant's "install ollama" finds them here. The Install Manager lists `listedEntries`.
    */
   entries(): CatalogEntry[] {
-    return this.state.extra.length ? [...catalog, ...this.state.extra] : catalog;
+    const all = this.state.extra.length ? [...catalog, ...this.state.extra] : catalog;
+    if (!Object.values(this.state.verdicts).some((verdict) => verdict.unfit)) return all;
+    // Required is only what this PC can use: without an NVIDIA card no CUDA part is missing, and none is installed.
+    return all.map((entry) =>
+      entry.requirement !== "optional" && this.verdictOf(entry.pkg)?.unfit
+        ? { ...entry, requirement: "optional" as const }
+        : entry,
+    );
   }
 
   /**

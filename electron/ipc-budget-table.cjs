@@ -519,6 +519,8 @@ const CHANNEL_CLASS = Object.freeze({
   "security:encryption": "quick",
   "self:apply": "long-job",
   "self:atlas": "quick",
+  // A look that reads every file, a repair and a tidying take as long as the disk does.
+  "self:folder": "long-job",
   "self:health": "quick",
   "self:index": "quick",
   "self:list-source": "quick",

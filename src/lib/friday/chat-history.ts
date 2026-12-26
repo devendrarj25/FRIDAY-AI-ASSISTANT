@@ -51,6 +51,23 @@ export function upsertSession(
   return [next, ...list.filter((s) => s.id !== id)];
 }
 
+/**
+ * The saved chats as the FRIDAY folder holds them, plus what this window saved after that. The browser copy reaches the
+ * disk seconds later than the folder's, so after a power cut it is the older one of the two and must not count.
+ */
+export function withStored(list: Session[], stored: Session[]): Session[] {
+  const newest = Math.max(0, ...stored.map((s) => s.at));
+  const mine = new Map(list.map((s) => [s.id, s]));
+  const known = new Set(stored.map((s) => s.id));
+  return [
+    ...list.filter((s) => !known.has(s.id) && s.at > newest),
+    ...stored.map((s) => {
+      const own = mine.get(s.id);
+      return own && own.at > s.at ? own : s;
+    }),
+  ];
+}
+
 /** How many chats a save of `id` would push out of the list. */
 export function wouldDrop(list: Session[], id: string): number {
   const has = list.some((s) => s.id === id);

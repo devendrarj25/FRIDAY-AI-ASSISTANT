@@ -1,7 +1,7 @@
 /**
  * ISSUE 3 — first run set nothing up.
  *
- * `installer/first-run/index.ts` only ever flipped a flag. These tests drive
+ * An older FRIDAY only ever flipped a flag. These tests drive
  * the real bootstrap module with the Install Manager and the model downloader
  * replaced by recording doubles, and prove it:
  *   • calls models.connectProvider() for a pasted key (never invents one),

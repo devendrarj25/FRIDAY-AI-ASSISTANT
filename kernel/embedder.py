@@ -22,7 +22,6 @@ import asyncio
 import contextlib
 import json
 import math
-import os
 import re
 import sqlite3
 import time
@@ -30,6 +29,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
+import paths
 
 BASE = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "bge-m3"
@@ -83,15 +83,9 @@ def sweep_loaded(now: float | None = None) -> list[str]:
     return gone
 
 
-def _roots() -> list[Path]:
-    roots = [os.environ.get(name, "").strip() for name in ("FRIDAY_ROOT", "FRIDAY_WORKSPACE_ROOT")]
-    return [Path(root) for root in roots if root]
-
-
 def tuned_enabled() -> bool:
     """The owner's stored ``brain.learn.embedder``. Off unless it is stored as true; a read that fails counts as off."""
-    for root in _roots():
-        path = root / "database" / "friday.sqlite3"
+    for path in paths.settings_databases():
         if not path.is_file():
             continue
         try:
@@ -118,7 +112,7 @@ def _same_model(recorded: str, wanted: str) -> bool:
 
 def find_tuned(wanted: str, root: Path | str | None = None) -> tuple[str, Path] | None:
     """The newest accepted tuned embedder whose recorded base is ``wanted``: (id, folder), or None."""
-    bases = [Path(root)] if root else _roots()
+    bases = [Path(root)] if root else [found for found in (paths.known_root(),) if found]
     found: list[tuple[float, str, Path]] = []
     for base in bases:
         folder = base / "models" / "embedders"

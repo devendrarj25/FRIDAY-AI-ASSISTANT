@@ -22,7 +22,6 @@ acoustic scores, and with no words, or none that made it into the line, the read
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -31,6 +30,7 @@ from typing import Any
 
 import hindi_punct
 import hinglish_lexicon
+import paths
 
 MODEL_DIR = "hindi-ear"
 MODEL_FILE = "model.int8.onnx"
@@ -74,8 +74,7 @@ class EarSkipped(RuntimeError):
 
 def model_dir() -> Path | None:
     """The folder with the three files on disk, or None. This does not download or open the model."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    folder = (Path(root) if root else Path.home() / ".friday") / "models" / MODEL_DIR
+    folder = paths.place("models", MODEL_DIR)
     try:
         for name in REQUIRED:
             if not (folder / name).is_file():

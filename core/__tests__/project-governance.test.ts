@@ -220,6 +220,8 @@ describe("dependency policy", () => {
     // Every cap is classified: it either holds back a package Dependabot would propose (listed under `dependabot`),
     // or it is one of these, each with the reason Dependabot never proposes the held version.
     const notProposed: Record<string, string> = {
+      "cuda-12-family":
+        "a wheel feed and a constant of electron/engine-install.cjs, not a manifest",
       "python-3-15": "an interpreter series, not a package",
       "aec-audio-processing-python-3-14": "an environment marker; no newer release exists",
       "nitro-prerelease-only": "package.json already follows the newest prerelease",
@@ -326,9 +328,16 @@ describe("dependency policy", () => {
     expect(scripts["caps:check"]).toBe("node scripts/cap-watch.cjs");
     // The renderer's packages are bundled by Vite into dist-desktop, so they are build-time (dev) dependencies;
     // only what the main process requires at run time is a production dependency (see packaged-dependencies.test.ts).
+    // A package no page uses is not declared at all.
     const declared = { ...pkg.devDependencies, ...pkg.dependencies };
-    expect(declared["react-day-picker"]).toMatch(/^\^10\./);
-    expect(declared["recharts"]).toMatch(/^\^3\./);
+    for (const unused of [
+      "react-day-picker",
+      "recharts",
+      "vaul",
+      "embla-carousel-react",
+      "date-fns",
+    ])
+      expect(declared, unused).not.toHaveProperty(unused);
   });
 
   it("keeps no minimatch inside the range of the open advisory (the lockfile is what Dependabot and npm ci read)", () => {

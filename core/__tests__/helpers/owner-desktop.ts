@@ -32,6 +32,8 @@ const PARTS: [from: string, to: string][] = [
   ["function stateFile(namespace) {", "/**\n * The memory vault:"],
   ["const autonomyReader = ", "// ---- install and update gate (main-side)"],
   ["function ownerAutonomyState() {", "// The governor starts running;"],
+  // Whose a file is, what is missing or misplaced, tidying and repair.
+  ["const folderRoots = () => ({", "// PC reliability: crashes, WER"],
   [
     "// Sliced (electron/capabilities.cjs listAsync)",
     'ipcMain.handle("capabilities:install-skill-zip"',
@@ -323,6 +325,9 @@ export function openDesktop(workspace: string): OwnerDesktop {
     getWorkspaceRoot: () => workspace,
     keyStoreRoot: () => workspace,
     capabilityRoots: () => ({ appRoot: REPO, workspaceRoot: workspace }),
+    packagedCapabilityRoot: () => REPO,
+    productVersion: () => "1.3.5.7",
+    rootRegistry: require_("./root-registry.cjs"),
     readSettings,
     writeSettingsAsync,
     preferencesFile: () => path.join(workspace, "config", "preferences.json"),

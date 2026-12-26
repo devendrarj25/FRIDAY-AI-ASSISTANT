@@ -441,7 +441,6 @@ const SANDBOX_ENV_KEYS = new Set(
     "DOCKER_HOST",
     "DOCKER_CONFIG",
     "CONTAINER_HOST",
-    "FRIDAY_RUNTIME",
     "FRIDAY_ROOT",
   ].map((key) => key.toUpperCase()),
 );

@@ -23,7 +23,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { isNeverPlaced } = require("./friday-contract.cjs");
+const { isNeverPlaced, mayPlace } = require("./friday-contract.cjs");
 
 const JOURNAL_VERSION = 1;
 const STEPS = Object.freeze(["download", "verify", "extract", "scan", "backup", "swap", "record"]);
@@ -193,6 +193,18 @@ function setBaselineAside(root) {
 const isProtectedLocal = (dest) =>
   PROTECTED_LOCAL.some((pattern) => pattern.test(String(dest).replace(/\\/g, "/"))) ||
   isNeverPlaced(dest);
+
+/**
+ * May the archive unpacked at `contentRoot` lay a file at this path? One rule for every route (friday-contract.cjs mayPlace):
+ * its own table (config/project-structure.json, read as data) says that it brings the file, so a place this version does not
+ * know yet still arrives, and no table of an archive opens a named place of the owner. An archive of before that table is
+ * judged by the table of this version. Returns `(rel) => { ok, kind, reason }`.
+ */
+function placementOf(contentRoot) {
+  const table = readJson(path.join(contentRoot, "config", "project-structure.json"));
+  const incoming = Number(table?.version) >= 3 ? table : null;
+  return (rel) => mayPlace(rel, incoming);
+}
 
 const sha256File = (file) =>
   new Promise((resolve, reject) => {
@@ -482,18 +494,16 @@ async function runStaged({
   // A swap that failed and could not be undone: the journal stays "running" with the swap failed and the backup named, so
   // recoverSourceApply puts the old files back at the next app start or update run (never "failed", which nothing retries).
   const leaveForRecovery = (backup, error, undone) => {
-    journal = markStep(
-      root,
-      journal,
-      "swap",
-      "failed",
-      {
-        backup,
-        error: String((error && error.message) || error || ""),
-        ...(undone && undone.error ? { rollbackError: String(undone.error) } : {}),
-      },
-      now,
-    );
+    const details = {
+      backup,
+      error: String((error && error.message) || error || ""),
+      ...(undone && undone.error ? { rollbackError: String(undone.error) } : {}),
+    };
+    try {
+      journal = markStep(root, journal, "swap", "failed", details, now);
+    } catch {
+      /* no room for a line more: the journal on the disk already names the backup, and that is enough to go back */
+    }
     const why = String((error && error.message) || error || "The update could not be applied.");
     return {
       ok: false,
@@ -555,6 +565,7 @@ async function runStaged({
     typeof importer.gitignoreMatcher === "function" && scan.contentRoot
       ? importer.gitignoreMatcher(scan.contentRoot)
       : () => false;
+  const place = scan.contentRoot ? placementOf(scan.contentRoot) : () => ({ ok: true });
   let applied;
   try {
     applied = await importer.applyImport({
@@ -562,6 +573,7 @@ async function runStaged({
       scan: { ...scan, githubRef: tag, layout: "repo" },
       keep: (dest) =>
         isProtectedLocal(dest) ||
+        !place(dest).ok ||
         ignoredByArchive(dest) ||
         (typeof keep === "function" && keep(dest)),
       onBackup: (backup) => {
@@ -814,6 +826,7 @@ module.exports = {
   detectDependencyChanges,
   npmInstallState,
   isProtectedLocal,
+  placementOf,
   setBaselineAside,
   pruneUpdates,
   sha256File,

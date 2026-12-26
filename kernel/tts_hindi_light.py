@@ -16,13 +16,13 @@ digit is refused (``speakable``) so a word is never skipped silently, and Supert
 from __future__ import annotations
 
 import json
-import os
 import re
 import unicodedata
 from pathlib import Path
 from typing import Any
 
 import friday_runtime
+import paths
 
 MODEL_DIR = "hindi-light-tts"
 GRAPHS = ("text_encoder", "flow_decoder", "vocoder")
@@ -53,8 +53,7 @@ _failed_dir = ""
 
 def model_dir() -> Path | None:
     """The folder with every pinned file on disk, or None. This does not download or open the model."""
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    folder = (Path(root) if root else Path.home() / ".friday") / "models" / MODEL_DIR
+    folder = paths.place("models", MODEL_DIR)
     try:
         for name in REQUIRED:
             file = folder / name

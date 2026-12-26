@@ -61,10 +61,15 @@ import {
   CAPABILITY_WORDS,
   capabilityRoute,
   DAY_ASK,
+  ENDS_ITSELF,
   escaped,
   helpSubject,
+  isNamedBy,
+  listedIn,
   NAMED_ORDER,
   OFF_ASK,
+  offOrder,
+  oneSpelling,
   OPENS_PAGE,
   reword,
   treeOf,
@@ -358,14 +363,26 @@ export function resolveTool(target: string, tools: ManagedTool[], strict = false
   const number = tools.filter((t) => names(t).includes(other));
   if (number.length === 1) return { tool: number[0]! };
   // A legacy id ("base64-encode", "tools/text/base64-encode") resolves to its toolkit and action.
-  const legacy = tools.flatMap((t) =>
+  const older = tools.flatMap((t) =>
     Object.entries(t.aliases)
       .filter(([id]) => norm(id) === want || norm(tailOf(id)) === want)
-      .map(([, action]) => ({ tool: t, action })),
+      .map(([id, action]) => ({ tool: t, action, whole: norm(id) === want })),
+  );
+  // A whole old id says which one; its last word alone may be the last word of two.
+  const legacy = (older.some((row) => row.whole) ? older.filter((row) => row.whole) : older).map(
+    // An item of another kind has one switch: its old id names the item, not a part of it.
+    ({ tool, action }): { tool: ManagedTool; action?: string } =>
+      tool.tree ? { tool } : { tool, action },
   );
   if (legacy.length === 1) return legacy[0]!;
   if (legacy.length > 1 && legacy.every((row) => row.tool.tree))
     return { candidates: [...new Set(legacy.map((row) => row.tool))].slice(0, 6) };
+  // An id with a folder it never lay in ("agents/core/money-keeper") still says which item by its last word.
+  if (/^\w+\/.*\//.test(target.trim())) {
+    const last = norm(tailOf(target.trim()));
+    const named = tools.filter((t) => norm(tailOf(t.id)) === last);
+    if (named.length === 1) return { tool: named[0]! };
+  }
   // A partial match reads the folder name and the display name only: every id holds its category
   // ("tools/system/…"), so a category word would otherwise match every toolkit in it.
   const partial = tools.filter((t) =>
@@ -4029,6 +4046,85 @@ const NAMED_KINDS = new Set<ToolCommand["kind"]>([
 const OPENS_ONE =
   /^\s*(?:(?:please|friday)[\s,]+)*open\s+(?:the\s+|my\s+|mera\s+)?\S+[\s.!]*$|^\s*(?:mera\s+)?\S+\s+(?:kholo|khol\s+do|खोलो)[\s.!।]*$/iu;
 
+/**
+ * An order to switch off, stop or remove one of her parts by its bare id, name or folder name, old ones too, without
+ * the word of its kind: "disable meal-week-plan", "Focus Block band karo". Exactly what is named is switched; nothing
+ * runs. Null when the line is another one, or names something that is no part of hers ("turn off the wifi").
+ */
+export async function orderedOff(
+  line: string,
+  options: ManageOptions = {},
+  list: () => Promise<{ items: CapabilityItem[] } | null> = listCapabilities,
+  hostOf: HostOf = capabilityHost,
+): Promise<ToolManagementResult | null> {
+  const order = offOrder(line);
+  if (!order) return null;
+  const items = ((await list())?.items ?? []).filter((item) =>
+    CAPABILITY_TREES.includes(treeOf(item.id)),
+  );
+  // What is called exactly so stands before a near name ("Text tools", "Text Toolkit"), and before what was once.
+  const hitsOf = (object: string) => {
+    const said = oneSpelling(object);
+    const exact = items.filter((item) =>
+      [item.name, item.id].some((name) => oneSpelling(name) === said),
+    );
+    if (exact.length) return exact;
+    const now = items.filter((item) => isNamedBy(object, { id: item.id, name: item.name }));
+    return now.length ? now : items.filter((item) => isNamedBy(object, item));
+  };
+  const parts = hitsOf(order.object).length ? [order.object] : listedIn(order.object).slice(1);
+  const found = parts.map((object) => ({ object, hits: hitsOf(object) }));
+  if (!found.length || found.some(({ hits }) => !hits.length)) return null;
+  const word = { disable: "turn off", stop: "stop", remove: "remove" }[order.does];
+  const ask = (text: string, hits: readonly CapabilityItem[]): ToolManagementResult => ({
+    handled: true,
+    kind: order.does,
+    ok: false,
+    text,
+    chips: hits.slice(0, 4).map((item) => ({
+      label: `${item.name} (${CAPABILITY_WORDS[treeOf(item.id)].one})`,
+      prompt: `${word} ${item.id}`,
+    })),
+  });
+  const answers: ToolManagementResult[] = [];
+  for (const { object, hits } of found) {
+    if (hits.length > 1)
+      return ask(
+        `More than one part of mine is called "${object}": ${hits.map((item) => `${item.name} (${CAPABILITY_WORDS[treeOf(item.id)].one})`).join(", ")}. Which one? Nothing was changed or started.`,
+        hits,
+      );
+    const item = hits[0]!;
+    if (treeOf(item.id) !== "tools" || object.includes("/")) continue;
+    // A toolkit that ends something itself is told to by its name; and one word ("files", "devices") is an everyday
+    // word, so what it means here is asked.
+    const ends = Object.values((item as { actions?: { name?: string }[] }).actions ?? {}).some(
+      (action) => ENDS_ITSELF.test(action.name ?? ""),
+    );
+    if (order.does === "stop" && ends) return null;
+    if (/^\S+$/.test(object)) {
+      if (ends || order.does === "remove") return null;
+      return ask(
+        `Do you mean my ${item.name} tool? Say "${word} the ${item.name} tool". Nothing was changed or started.`,
+        hits,
+      );
+    }
+  }
+  for (const { hits } of found) {
+    const out = await manageCapabilities(`${word} ${hits[0]!.id}`, options, hostOf);
+    if (out) answers.push(out);
+  }
+  if (answers.length < 2) return answers[0] ?? null;
+  return {
+    ...answers[0]!,
+    ok: answers.every((answer) => answer.ok),
+    text: answers.map((answer) => answer.text).join("\n"),
+    named: found.map(({ hits }) => ({
+      one: CAPABILITY_WORDS[treeOf(hits[0]!.id)].one,
+      name: hits[0]!.name,
+    })),
+  };
+}
+
 const RUNS_NAMED =
   /^\s*(?:(?:please|friday)[\s,]+)*(?:run|start)\s+(?:the\s+|my\s+)?(\S+(?:\s+\S+){1,4}?)[\s.!]*$|^\s*(\S+(?:\s+\S+){1,4}?)\s+(?:chalao|chala\s+do|चलाओ|चला\s+दो)[\s.!।]*$/iu;
 const ASKS_WHAT =
@@ -4405,7 +4501,7 @@ export async function manageCapabilitiesFromPrompt(
     if (ABLE_ASK.test(prompt)) return await whatIsHere();
     const subject = helpSubject(prompt);
     if (subject) return await whatHelps(subject);
-    return await manageCapabilities(prompt, options);
+    return (await manageCapabilities(prompt, options)) ?? (await orderedOff(prompt, options));
   } catch (error) {
     return {
       handled: true,

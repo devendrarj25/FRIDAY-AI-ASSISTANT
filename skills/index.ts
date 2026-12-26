@@ -1,7 +1,4 @@
-// FRIDAY · skills barrel
-export * from "./core";
-export * from "./system";
-export * from "./custom";
-export * from "./installed";
-export * from "./experimental";
-export * from "./manifests";
+// FRIDAY · skills: the modules of its folders come from the one table (core/capability-folders.ts).
+import { treeModules } from "../core/capability-folders";
+
+export const skillModules = treeModules("skills");

@@ -142,7 +142,31 @@ function fromPackagedProgram(project = projectRoot) {
   const mapped = programPointerRoot(project);
   if (!mapped || !mapped.root || isThrowawayRoot(mapped.root)) return null;
   const marks = ["root.json", "database", "config", "memory", "models"];
-  return marks.some((name) => fs.existsSync(path.join(mapped.root, name))) ? mapped.root : null;
+  if (!marks.some((name) => fs.existsSync(path.join(mapped.root, name)))) return null;
+  const home = movedHome(mapped.root);
+  return fs.existsSync(home) ? home : null;
+}
+
+/**
+ * The folder the owner chose in Settings for the app that is installed in `root` (<root>/system/root-move.json, phase
+ * `moved`), also in several steps, or `root` itself. electron/root-move.cjs `follow` is the same rule for the app;
+ * core/__tests__/friday-root-checkout.test.ts pins the match.
+ */
+function movedHome(root) {
+  const seen = [];
+  let current = root;
+  while (current && !seen.some((one) => sameFolder(one, current))) {
+    seen.push(current);
+    let journal = null;
+    try {
+      journal = JSON.parse(fs.readFileSync(path.join(current, "system", "root-move.json"), "utf8"));
+    } catch {
+      /* he never chose another one here */
+    }
+    if (journal?.schema !== 1 || journal.phase !== "moved" || !journal.to) return current;
+    current = journal.to;
+  }
+  return root;
 }
 
 const REGISTRY_KEY = "HKCU\\Software\\FRIDAY";
@@ -225,82 +249,6 @@ function readRegistryWorkspace(run = runRegistryAttempt, env = process.env, cloc
     garbled = garbled || value;
   }
   return garbled;
-}
-
-/** Any other string value of a HKCU key, read the same Unicode-safe way (UTF-8 console, then Base64 through PowerShell). Never throws. */
-function readRegistryValue(key, name, run = runRegistryAttempt, env = process.env) {
-  const hive = `HKCU\\${key}`;
-  const attempts = [
-    {
-      file: env.ComSpec || "cmd.exe",
-      args: ["/d", "/s", "/c", `chcp 65001>nul & reg query "${hive}" /v ${name}`],
-      decode: "reg",
-    },
-    {
-      file: "powershell.exe",
-      args: [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]((Get-ItemProperty -LiteralPath 'HKCU:\\${key}' -Name ${name} -ErrorAction Stop).${name})))`,
-      ],
-      decode: "base64",
-    },
-  ];
-  const deadline = Date.now() + 5000;
-  for (const attempt of attempts) {
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    try {
-      const out = run(attempt, left);
-      const text = out
-        ? Buffer.from(out)
-            .toString("utf8")
-            .replace(/^\uFEFF/, "")
-        : "";
-      let value = null;
-      if (attempt.decode === "base64") {
-        const encoded = text.trim();
-        if (/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))
-          value = Buffer.from(encoded, "base64").toString("utf8").trim();
-      } else {
-        const match = new RegExp(`${name}\\s+REG_SZ\\s+(.+)`, "i").exec(text);
-        value = match ? match[1].trim() : null;
-      }
-      if (value && !isGarbledPath(value)) return value;
-    } catch {
-      /* try the next way */
-    }
-  }
-  return null;
-}
-
-/** Registry value reader a test can replace (`deps.readRegistryValue(key, name)`). */
-let injectedValueRead = null;
-
-const APP_GUID = "f934f804-69bf-5e7e-9941-2ea1d0cabea6";
-
-/**
- * A pointer the installer made and owns is never stale, even while it is still empty: the wizard writes
- * WorkspacePath and OwnedRoot (or AdoptedRoot) before the first launch, and the program folder <root>\App is
- * remembered under the app's own key. Best effort; one extra read only when the pointer looks empty.
- */
-function installerOwnsFolder(folder, platform = process.platform) {
-  const read = injectedValueRead || (platform === "win32" ? readRegistryValue : () => null);
-  try {
-    for (const name of ["OwnedRoot", "AdoptedRoot"]) {
-      const value = read("Software\\FRIDAY", name);
-      if (value && sameFolder(value, folder, platform)) return true;
-    }
-    // electron-builder keeps the per-user install location under Software\<APP_GUID>, the v5 UUID of appId
-    // dev.friday.desk (a test recomputes it from electron-builder's own formula).
-    const location = read(`Software\\${APP_GUID}`, "InstallLocation");
-    return Boolean(
-      location && sameFolder(path.dirname(location.replace(/[\\/]+$/, "")), folder, platform),
-    );
-  } catch {
-    return false;
-  }
 }
 
 function runRegistryAttempt(attempt, timeoutMs = 5000) {
@@ -419,26 +367,6 @@ function isUsableHome(project = projectRoot) {
   }
 }
 
-/** Folders whose content proves a folder is a real FRIDAY home (the same names electron/friday-paths.cjs keeps). */
-const DATA_FOLDERS = ["database", "config", "models", "memory", "runtime"];
-
-/** True when the folder exists, is writable and holds FRIDAY data (one of DATA_FOLDERS with content). */
-function holdsFridayData(dir) {
-  try {
-    if (!fs.statSync(dir).isDirectory()) return false;
-    fs.accessSync(dir, fs.constants.W_OK);
-    return DATA_FOLDERS.some((name) => {
-      try {
-        return fs.readdirSync(path.join(dir, name)).length > 0;
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
-  }
-}
-
 let recordedCheckout = false;
 
 /**
@@ -465,14 +393,13 @@ function recordWorkspaceRoot(root) {
  * a home, a clearly named development folder inside the checkout, never the user home.
  */
 function workspaceRootOrDev(options = {}) {
-  const previous = [injectedRegistryRead, injectedValueRead, injectedProject];
+  const previous = [injectedRegistryRead, injectedProject];
   injectedRegistryRead = (options.deps && options.deps.readRegistry) || null;
-  injectedValueRead = (options.deps && options.deps.readRegistryValue) || null;
   injectedProject = options.project || null;
   try {
     return pickWorkspaceRoot(options);
   } finally {
-    [injectedRegistryRead, injectedValueRead, injectedProject] = previous;
+    [injectedRegistryRead, injectedProject] = previous;
   }
 }
 
@@ -565,12 +492,9 @@ function pickWorkspaceRoot({
   const cmdHome = platform === "win32" && found?.source !== "env" && isUsableHome(project);
   if (cmdHome && found && (found.source === "registry" || found.source === "settings")) {
     if (!sameFolder(found.root, project, platform)) {
-      // The CMD folder is the FRIDAY root whatever its name, and it beats any other saved pointer. Opt-outs: an env
-      // folder (handled above), FRIDAY_USE_CMD_FOLDER=0, and an empty folder the installer made and still owns.
-      const optOut = process.env.FRIDAY_USE_CMD_FOLDER === "0";
-      const keepInstallerFolder =
-        !holdsFridayData(found.root) && installerOwnsFolder(found.root, platform);
-      if (!optOut && !keepInstallerFolder) {
+      // The CMD folder is the FRIDAY root whatever its name, and it beats any other saved pointer, a folder Setup made
+      // too. Opt-outs: an env folder (handled above) and FRIDAY_USE_CMD_FOLDER=0.
+      if (process.env.FRIDAY_USE_CMD_FOLDER !== "0") {
         if (record) clearDevFolderNotice(project);
         const repaired = repairSavedPointer(project, found.root, platform, deps.recordRoot);
         const old = printable(found.root);
@@ -746,7 +670,7 @@ module.exports = {
   isPackagedResources,
   programPointerRoot,
   fromPackagedProgram,
-  holdsFridayData,
+  movedHome,
   recordWorkspaceRoot,
   layout,
   RUNTIME_FOLDERS,
@@ -755,7 +679,6 @@ module.exports = {
   workspaceRegistryAttempts,
   workspaceFromOutput,
   readRegistryWorkspace,
-  readRegistryValue,
   isGarbledPath,
   printable,
   sameFolder,

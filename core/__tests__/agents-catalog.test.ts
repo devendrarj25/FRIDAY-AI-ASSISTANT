@@ -75,7 +75,9 @@ describe("the shipped file agents", () => {
   });
 
   it("keeps agents/custom free for the owner", () => {
-    const custom = fs.readdirSync(path.join(ROOT, "agents", "custom"), { withFileTypes: true });
+    // Git keeps nothing there, so in a fresh clone the folder is not even there.
+    const at = path.join(ROOT, "agents", "custom");
+    const custom = fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : [];
     expect(custom.filter((entry) => entry.isDirectory())).toEqual([]);
   });
 

@@ -691,7 +691,7 @@ describe("wired into the chat and voice turn", () => {
     expect(manager).toBeGreaterThan(-1);
     expect(route).toBeGreaterThan(manager);
     expect(brain).toContain(
-      "!content && (TOOL_MANAGER_WORDS.test(prompt) || sectionNamed(prompt))",
+      "(TOOL_MANAGER_WORDS.test(prompt) || sectionNamed(prompt) || offOrder(prompt) !== null)",
     );
     expect(brain).not.toContain("managePacks");
     // A turn the manager answered asks no router of any kind; the live-fact lane's runs are reused, never run twice.
@@ -733,7 +733,7 @@ describe("the chat turn loads the tool manager only for words that name a tool",
     );
     // Text FRIDAY composed from a page or a file ("content") manages nothing.
     expect(brain).toMatch(
-      /\(!content && \(TOOL_MANAGER_WORDS\.test\(prompt\) \|\| sectionNamed\(prompt\)\)\s*\?\s*await \(\s*await import\("\.\/tool-manager"\)/,
+      /\(!content &&\s*\(TOOL_MANAGER_WORDS\.test\(prompt\) \|\| sectionNamed\(prompt\) \|\| offOrder\(prompt\) !== null\)\s*\?\s*await \(\s*await import\("\.\/tool-manager"\)/,
     );
     expect(brain).not.toMatch(/^import (?!type )[^;]* from "\.\/tool-manager";$/m);
   });

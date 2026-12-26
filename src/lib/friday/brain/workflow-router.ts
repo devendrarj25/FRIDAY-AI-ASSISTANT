@@ -11,7 +11,7 @@
  */
 
 import { foldScript, opensWithQuestion, routable } from "./lexicon";
-import { saysNotTo } from "./capability-words";
+import { notToRun, saysNotTo } from "./capability-words";
 import { considerCollaboration } from "./multi-model";
 import {
   listWorkflowPacks,
@@ -429,6 +429,8 @@ export async function routeWorkflows(
   try {
     workflows = listHost ? await listHost() : await listWorkflowPacks();
     if (readOnly) workflows = workflows.filter(readsOnly);
+    const banned = notToRun(prompt);
+    workflows = workflows.filter((item) => !banned(item));
   } catch {
     turnDone("workflow", "list", "failed");
     return [];

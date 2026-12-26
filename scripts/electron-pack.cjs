@@ -6,8 +6,13 @@
  * Windows FILEVERSION (via buildVersion / shortVersion) and the portable/setup filenames must
  * use the public four-part FRIDAY version from config/friday-version.json.
  *
+ * It is started with the configuration of scripts/pack-plan.cjs: electron-builder.yml, and one exclusion for each file in a
+ * packed folder that FRIDAY does not bring, so a file of the owner's is never in the EXE.
+ *
  *   node scripts/electron-pack.cjs --win nsis portable
  */
+const fs = require("node:fs");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const engine = require("./release-engine.cjs");
@@ -277,6 +282,15 @@ function spawnBuilder(args, env, root = ROOT) {
   });
 }
 
+/** Writes the configuration of this pack to a folder of its own: { file, remove }. */
+function writePackConfig(root = ROOT) {
+  const { planOf, configOf } = require("./pack-plan.cjs");
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pack-"));
+  const file = path.join(folder, "electron-builder.json");
+  fs.writeFileSync(file, `${JSON.stringify(configOf(planOf({ root })), null, 2)}\n`);
+  return { file, remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
+}
+
 function main() {
   const identity = engine.readCanonicalIdentity({ root: ROOT });
   if (!identity) {
@@ -298,10 +312,11 @@ function main() {
   }
 
   const extra = packPublishArgs(process.argv.slice(2));
+  const config = writePackConfig();
   const args = [
     path.join(ROOT, "node_modules", "electron-builder", "cli.js"),
     "--config",
-    path.join(ROOT, "electron-builder.yml"),
+    config.file,
     ...engine.electronBuilderArgs(identity),
     ...extra,
   ];
@@ -314,6 +329,7 @@ function main() {
   // The folder setup fetched and verified NSIS into (packCacheEnv): a standalone pack reads it instead of downloading again.
   packWithRetry({ run: (runEnv) => spawnBuilder(args, runEnv), env }).then(
     (status) => {
+      config.remove();
       if (status === 0) {
         // electron-builder's latest.yml uses the npm encoding. Rewrite it to the
         // public four-part identity before verify-build / checksums run.
@@ -322,6 +338,7 @@ function main() {
       leave(status);
     },
     (error) => {
+      config.remove();
       console.error(`ERROR: packaging stopped: ${error && error.message ? error.message : error}`);
       leave(1);
     },
@@ -330,6 +347,7 @@ function main() {
 
 module.exports = {
   packPublishArgs,
+  writePackConfig,
   condenseBuilderLine,
   lineForwarder,
   parseBuilderDownload,

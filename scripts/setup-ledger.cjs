@@ -383,8 +383,18 @@ function recordInventory(
  * its time as before: at worst it reads `changed` once, the step runs and records it again.
  */
 function inventoryStatus(id, { root, pc } = {}) {
-  const entry = readInventory({ root, pc }).entries[clean(id, 160)];
-  if (!entry || !entry.path) return "unknown";
+  const kept = readInventory({ root, pc }).entries[clean(id, 160)];
+  if (!kept || !kept.path) return "unknown";
+  // Recorded with its full path: after a move of the FRIDAY folder the same item is looked for inside it as it is now.
+  const base = kept.home in HOME_FOLDERS ? rootOf(root) : "";
+  const entry = base
+    ? {
+        ...kept,
+        path: require("./electron-module.cjs")
+          .load("managed-install.cjs")
+          .placeNow(base, kept.path),
+      }
+    : kept;
   const now = mtimeOf(entry.path);
   if (now === null) return "missing";
   if (!inRightHome(entry.home, entry.path, root)) return "wrong-place";

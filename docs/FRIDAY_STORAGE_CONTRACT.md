@@ -4,7 +4,9 @@
 
 **The guarantees in one place** (each is detailed and tested below):
 
-- `<root>\App` is the only program folder. An update or reinstall replaces it wholesale; everything else in the root is data or shared content that an update never replaces (sections 2 and 4a).
+- **One table decides.** `PATHS` in `electron/friday-contract.cjs` gives every place in the root exactly one class: whose it is, what it is for, what each phase does with it. Setup, update, packing, uninstall, Git, the service and FRIDAY's own answers read it (the map in section 2, the rules in section 4a).
+- The root is the folder the owner chose or in which he runs the CMD commands. Its name and place can be anything. All its folders exist after the first step of setup, and `FRIDAY-FOLDERS.txt` in it says in plain words what lies where.
+- `<root>\App` is the only program folder. An update or reinstall replaces it wholesale. In a root that is also the source folder an update also replaces FRIDAY's own files, and only those.
 - User data under `<FRIDAY_ROOT>` is never destroyed by install, update, rollback or an app-only uninstall (sections 1 and 3).
 - A rollback deletes nothing: each current folder is moved to `<root>/backup/rolled-back/<stamp>/` before the backup copy is swapped in (section 3).
 - Keep data is the default of every uninstall. A silent `/S` uninstall always keeps data. Deleting data needs a ticked box, and the whole folder goes only for a root FRIDAY made or proved, after its own confirmation (section 4).
@@ -17,7 +19,8 @@
 - [2. What lives under the root](#2-what-lives-under-the-root)
 - [3. Update backup / rollback](#3-update-backup--rollback)
 - [4. Uninstall](#4-uninstall)
-- [4a. Who owns each folder (`OWNERSHIP` in `electron/friday-contract.cjs`)](#4a-who-owns-each-folder-ownership-in-electronfriday-contractcjs)
+- [4a. Who owns each folder (`PATHS` in `electron/friday-contract.cjs`)](#4a-who-owns-each-folder-paths-in-electronfriday-contractcjs)
+- [4b. What each phase does with each place](#4b-what-each-phase-does-with-each-place)
 - [5. Layout boundary](#5-layout-boundary)
 - [5a. Durable stored state](#5a-durable-stored-state)
 - [6. Logical records](#6-logical-records)
@@ -26,9 +29,9 @@
 
 ### Finding the root
 
-Resolved only by `electron/friday-paths.cjs` (`ensureStructure()`) using `electron/friday-contract.cjs` (`FOLDERS`, `NAMES`, `TREES`). Order: session selection (`workspace:set`, `--workspace`, env) → persisted pointer → `HKCU\Software\FRIDAY\WorkspacePath` → none (first run asks). Setup, Doctor and the build (`scripts/friday-root.cjs`) add one last step on Windows: with none of those chosen, the folder the setup CMD runs in is the root and is written to `WorkspacePath`. Persistent data is not stored in AppData, IndexedDB, or `process.cwd()`.
+The app finds it in this order (`resolveWorkspaceRoot` in `electron/main.cjs`, applied by `electron/friday-paths.cjs`): `FRIDAY_WORKSPACE_ROOT`; the folder the program itself lives in (`<root>\App\FRIDAY.exe`), or the one the owner moved its data to from there (`system/root-move.json`); `HKCU\Software\FRIDAY\WorkspacePath`; the pointer in FRIDAY's settings; none, and the first run asks. No folder is ever invented. Setup, Doctor and the build (`scripts/friday-root.cjs`) take the folder CMD was opened in before any saved pointer and write it down. The service gets the root as `FRIDAY_ROOT` and the profile as `FRIDAY_PROFILE`, and `kernel/paths.py` is its one place that finds folders. Persistent data is not stored in AppData, IndexedDB, or `process.cwd()`.
 
-When that root is also the Git clone, `kernel/` (FastAPI `main.py` + `requirements.txt`) and `src/` (renderer `routes/` + `lib/friday`) stay as source trees. They are not data aliases of `backend` / `frontend`. `ensureStructure` restores them if they were already renamed, then creates sibling data folders. `scripts/setup-python.cjs` uses `resolveKernelSource` so `npm run build:win` still finds `requirements.txt` if a rename cannot run. Pack from a clone that is not the installed FRIDAY data root when you can. Walkthrough: [INSTALL.md](../INSTALL.md).
+When that root is also the source folder, `kernel/` (FastAPI `main.py` + `requirements.txt`) and `src/` (renderer `routes/` + `lib/friday`) stay as source trees. They are not data aliases of `backend` / `frontend`. `ensureStructure` restores them if they were already renamed, then makes every folder with "made" in the map of section 2 beside them, through no link and without renaming anything new. `scripts/setup-python.cjs` uses `resolveKernelSource` so `npm run build:win` still finds `requirements.txt` if a rename cannot run. Pack from a clone that is not the installed FRIDAY data root when you can. Walkthrough: [INSTALL.md](../INSTALL.md).
 
 Setup `$INSTDIR` is `<chosen root>\App`. Normal upgrade replaces `App` wholesale. User folders beside it stay.
 
@@ -36,7 +39,7 @@ Setup `$INSTDIR` is `<chosen root>\App`. Normal upgrade replaces `App` wholesale
 
 _Status and evidence: `installer/build/installer.nsh`; Linux tests only, UNVERIFIED on Windows._
 
-In order: a real `/D=`, then the build folder found by walking up from the folder Setup runs in (`<X>\installer\installers\<version>\` or `<X>\release\`; `X` is the folder holding `scripts\build-windows.cmd` or `installer\manifests\local-build.json`; the registry key is not needed), then `HKCU\Software\FRIDAY\WorkspacePath`, then the default `%USERPROFILE%\FRIDAY-AI-ASSISTANT`. A drive-root `EXEDIR` never becomes the build folder. A remembered folder that is missing while its drive is present is skipped in a silent run (the next source decides) and noted in the wizard; a FRIDAY folder that holds the program but carries no ownership mark asks `Keep using it?`. A fresh PC (Setup downloaded alone, no checkout and no CMD folder) gets the default `<profile>\FRIDAY-AI-ASSISTANT`, the one default name (`FRIDAY_DEFAULT_ROOT_NAME` in `installer.nsh`); an existing install keeps its recorded `WorkspacePath` and is never renamed or moved. The default: it is validated, created at install, the program goes to `<root>\App` and `WorkspacePath` is written. A built folder is adopted as it is (nothing is deleted or re-created). An update keeps the registered root; the portable EXE keeps its own data folder and never writes the registry. The first launch creates the full folder skeleton (the 40 contract folders of `FOLDERS`) and only adds what is missing. The bundled runtime packs unpack lazily under `<root>\runtime` and are replaced on update; an unpack lock expires when its process is gone or after 10 minutes, and leftover `.partial-*` folders are removed. The app reads `WorkspacePath` three ways (a UTF-8 console `reg query`, PowerShell Base64, the plain query) under one wait of about 5 seconds, so a Hindi or accented Windows user name survives (UNVERIFIED with a real Hindi user name). The storage janitor (`cleanTemporary`) never deletes the tracked placeholders (`.gitkeep`, `.gitignore`) in a source checkout.
+In order: a real `/D=`, then the build folder found by walking up from the folder Setup runs in (`<X>\installer\installers\<version>\` or `<X>\release\`; `X` is the folder holding `scripts\build-windows.cmd` or `installer\manifests\local-build.json`; the registry key is not needed), then `HKCU\Software\FRIDAY\WorkspacePath`, then the default `%USERPROFILE%\FRIDAY-AI-ASSISTANT`. A drive-root `EXEDIR` never becomes the build folder. A remembered folder that is missing while its drive is present is skipped in a silent run (the next source decides) and noted in the wizard; a FRIDAY folder that holds the program but carries no ownership mark asks `Keep using it?`. A fresh PC (Setup downloaded alone, no checkout and no CMD folder) gets the default `<profile>\FRIDAY-AI-ASSISTANT`, the one default name (`FRIDAY_DEFAULT_ROOT_NAME` in `installer.nsh`); an existing install keeps its recorded `WorkspacePath` and is never renamed or moved. The default: it is validated, created at install, the program goes to `<root>\App` and `WorkspacePath` is written. A built folder is adopted as it is (nothing is deleted or re-created). An update keeps the registered root; the portable EXE keeps its own data folder and never writes the registry. The first step of setup and every start of the app make the folders marked "made" in section 2, also the empty ones, and only add what is missing; Setup itself makes the top ones. The bundled runtime packs unpack lazily under `<root>\runtime` and are replaced on update; an unpack lock expires when its process is gone or after 10 minutes, and leftover `.partial-*` folders are removed. The app reads `WorkspacePath` three ways (a UTF-8 console `reg query`, PowerShell Base64, the plain query) under one wait of about 5 seconds, so a Hindi or accented Windows user name survives (UNVERIFIED with a real Hindi user name). The storage janitor (`cleanTemporary`) empties the scratch folders and never removes a folder of the map.
 
 ### One rule for the folder name
 
@@ -50,19 +53,410 @@ One validation (`FridayValidateRoot`) serves the wizard page and a silent `/S /D
 
 ## 2. What lives under the root
 
-### The folders
+### The map of the folders
 
-Forty canonical top-level names including `app`, `runtime`, `models`, `memory`, `library`, `security`, `config`, `skills`, `tools`, `agents`, `plugins`, `modules`, `workflows`. Capability trees also have `TREES` segments (`skills/core`, `plugins/installed`, …).
+Every place FRIDAY knows, whose it is, and the file that makes or uses it. The longest path that fits a file decides about it, so `skills/custom/` is the owner's inside `skills/`. A name that stands nowhere here is his. The same map goes to the owner as `FRIDAY-FOLDERS.txt` in the root, to the service and the updater as `config/project-structure.json` (`npm run arrange` writes it), and to the Folders page, where FRIDAY also answers "whose is this file".
+
+**A new file of FRIDAY's** goes only into a place that is hers. A new name in `config/` or `resources/`, a new top folder or a new place for a download needs its row in `PATHS` first, then `npm run arrange`; without the row Git ignores the file and it is not packed. `npm run arrange:check` fails on a tracked file without a class or in a place of the owner's, a double, a dead or stray file, a bad name, a row whose file is gone, and a generated part that is not up to date. In the owner's own folder the build runs the same check, but there only what would break the build stops it; the rest is a notice.
+
+<!-- docs-engine: generated folder map. Edit scripts/docs-engine.cjs, not this. -->
+
+Made from `PATHS` in `electron/friday-contract.cjs`. A name ending with `*` stands for every name that begins so. **Made** = setup and the first start make the folder, also when it is empty. **File** = the code that makes or uses it.
+
+**FRIDAY's own: every update replaces it, never edit here**
+
+| Place | What | Whose | Made | File |
+| --- | --- | --- | --- | --- |
+| `.editorconfig` | document or setting of the project | FRIDAY's own |  |  |
+| `.gitattributes` | document or setting of the project | FRIDAY's own |  |  |
+| `.github/` | workflows, actions and templates of the repository | FRIDAY's own |  |  |
+| `.gitignore` | document or setting of the project | FRIDAY's own |  |  |
+| `.gitleaksignore` | document or setting of the project | FRIDAY's own |  |  |
+| `.npmrc` | document or setting of the project | FRIDAY's own |  |  |
+| `.prettierignore` | document or setting of the project | FRIDAY's own |  |  |
+| `.prettierrc` | document or setting of the project | FRIDAY's own |  |  |
+| `AGENTS.md` | document or setting of the project | FRIDAY's own |  |  |
+| `agents/core/` | built-in agents | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `agents/index.ts` | list of the folder for the tests | FRIDAY's own |  |  |
+| `agents/system/` | built-in agents | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `App/` | the installed FRIDAY; Setup replaces it whole | The installed program |  |  |
+| `ARCHITECTURE.md` | document or setting of the project | FRIDAY's own |  |  |
+| `AUDIT.md` | document or setting of the project | FRIDAY's own |  |  |
+| `builder/` | build commands | FRIDAY's own |  |  |
+| `CHANGELOG.md` | document or setting of the project | FRIDAY's own |  |  |
+| `CLAUDE.md` | document or setting of the project | FRIDAY's own |  |  |
+| `components.json` | document or setting of the project | FRIDAY's own |  |  |
+| `config/advisory-allow.json` | known advisories and why they do not apply | Comes with FRIDAY |  |  |
+| `config/agent-toolkit.json` | programs setup installs for the work of an agent | Comes with FRIDAY |  |  |
+| `config/agents-lock.json` | lock of the rulebook | Comes with FRIDAY |  |  |
+| `config/app-profiles.json` | how to drive well-known Windows programs | Comes with FRIDAY |  |  |
+| `config/brain-wiring-ledger.json` | parts of the brain that nothing uses yet | Comes with FRIDAY |  |  |
+| `config/capability-ttl.json` | how long an idle item keeps running | Comes with FRIDAY |  |  |
+| `config/chat-tiers.json` | which model answers which question | Comes with FRIDAY |  |  |
+| `config/cmd-chain-lock.json` | lock of setup, Doctor and build | Comes with FRIDAY |  |  |
+| `config/cognitive-baseline.json` | expected results of the brain test | Comes with FRIDAY |  |  |
+| `config/download-hosts.json` | hosts FRIDAY may download from | Comes with FRIDAY |  |  |
+| `config/format-atlas.json` | file formats and what opens them | Comes with FRIDAY |  |  |
+| `config/friday-core.json` | FRIDAY's own language model | Comes with FRIDAY |  |  |
+| `config/friday-runtime-llm.json` | engines that run a language model here | Comes with FRIDAY |  |  |
+| `config/friday-runtime.json` | engines that run speech here | Comes with FRIDAY |  |  |
+| `config/friday-version.json` | the version and What's New | Comes with FRIDAY |  |  |
+| `config/gpu-driver-floors.json` | graphics drivers that are new enough | Comes with FRIDAY |  |  |
+| `config/hinglish-lexicon.json` | Hinglish words | Comes with FRIDAY |  |  |
+| `config/install-extensions.json` | what the Install Manager offers | Comes with FRIDAY |  |  |
+| `config/kernel.yaml` | defaults of the service | Comes with FRIDAY |  |  |
+| `config/local-runners.json` | programs that run models on this PC | Comes with FRIDAY |  |  |
+| `config/mcp-surface.json` | tools other programs may ask FRIDAY for | Comes with FRIDAY |  |  |
+| `config/memory-consolidation.json` | when memory is tidied | Comes with FRIDAY |  |  |
+| `config/memory-cues.json` | words that point to a memory | Comes with FRIDAY |  |  |
+| `config/models.yaml` | defaults of the model choice | Comes with FRIDAY |  |  |
+| `config/net-line-tiers.json` | how fast a line is | Comes with FRIDAY |  |  |
+| `config/production-capability-map.json` | what the installed app must be able to do | Comes with FRIDAY |  |  |
+| `config/project-structure.json` | this table as data (generated) | Comes with FRIDAY |  |  |
+| `config/quarantine-rules.json` | orders in a foreign text that are taken out | Comes with FRIDAY |  |  |
+| `config/runner-matrix.json` | which model runs in which program | Comes with FRIDAY |  |  |
+| `config/sensitive-markers.json` | words that keep a text on this PC | Comes with FRIDAY |  |  |
+| `config/setup-requirements.json` | what setup installs | Comes with FRIDAY |  |  |
+| `config/setup-thresholds.json` | limits of the PC check | Comes with FRIDAY |  |  |
+| `config/test-literals-allow.json` | values a test may write out | Comes with FRIDAY |  |  |
+| `config/tool-sources/` | where the tools are published | Comes with FRIDAY |  |  |
+| `config/toolchain-manifest.json` | programs packed into the EXE | Comes with FRIDAY |  |  |
+| `config/toolchain-versions.json` | which versions of Node, Python and Git fit | Comes with FRIDAY |  |  |
+| `config/training-envs.json` | the training kits | Comes with FRIDAY |  |  |
+| `config/training-envs/` | packages of each training kit | Comes with FRIDAY |  |  |
+| `config/update-flow-lock.json` | lock of the update | Comes with FRIDAY |  |  |
+| `config/version-caps.json` | versions held back, and until when | Comes with FRIDAY |  |  |
+| `config/voice-audio-tuning.json` | tuning of the microphone | Comes with FRIDAY |  |  |
+| `config/voice-hardware-validation.json` | voice measurements | Comes with FRIDAY |  |  |
+| `config/voice/` | pronunciation and voice test tables | Comes with FRIDAY |  |  |
+| `config/wheelhouse.lock.json` | Python packages packed into the EXE | Comes with FRIDAY |  |  |
+| `config/workflow-lock.json` | lock of the GitHub workflows | Comes with FRIDAY |  |  |
+| `CONTRIBUTING.md` | document or setting of the project | FRIDAY's own |  |  |
+| `core/` | contracts and tests of the whole project | FRIDAY's own |  |  |
+| `docs/` | documents | FRIDAY's own |  |  |
+| `electron-builder.yml` | document or setting of the project | FRIDAY's own |  |  |
+| `electron/` | the Windows program: windows, files, updates, keys | FRIDAY's own |  |  |
+| `eslint.config.js` | document or setting of the project | FRIDAY's own |  |  |
+| `FRIDAY_STATE.md` | document or setting of the project | FRIDAY's own |  |  |
+| `INSTALL.md` | document or setting of the project | FRIDAY's own |  |  |
+| `installer/` | sources of Setup | FRIDAY's own |  |  |
+| `installer/build/` | Setup itself and its helpers | FRIDAY's own |  |  |
+| `kernel/` | the service in Python: tools, memory, database, voice | FRIDAY's own |  |  |
+| `LICENSE` | document or setting of the project | FRIDAY's own |  |  |
+| `modules/automation/` | built-in modules | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `modules/communication/` | built-in modules | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `modules/developer/` | built-in modules | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `modules/index.ts` | list of the folder for the tests | FRIDAY's own |  |  |
+| `modules/repo-import/` | built-in module | Comes with FRIDAY |  |  |
+| `modules/system/` | built-in modules | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `package-lock.json` | document or setting of the project | FRIDAY's own |  |  |
+| `package.json` | document or setting of the project | FRIDAY's own |  |  |
+| `plugins/core/` | built-in plugins | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `plugins/index.ts` | list of the folder for the tests | FRIDAY's own |  |  |
+| `public/` | static files of the window | FRIDAY's own |  |  |
+| `pyrightconfig.json` | document or setting of the project | FRIDAY's own |  |  |
+| `README.md` | document or setting of the project | FRIDAY's own |  |  |
+| `RELEASE.md` | document or setting of the project | FRIDAY's own |  |  |
+| `releases/notes/` | published release notes | FRIDAY's own |  |  |
+| `requirements.txt` | document or setting of the project | FRIDAY's own |  |  |
+| `resources/icons/friday.ico` | icon of FRIDAY, in all sizes | Comes with FRIDAY |  |  |
+| `resources/samples/` | files for the Try buttons | Comes with FRIDAY |  |  |
+| `resources/speech/` | speech parts packed into the EXE | Comes with FRIDAY |  |  |
+| `resources/toolchain/` | programs packed into the EXE | Comes with FRIDAY |  |  |
+| `resources/wake/` | the wake word of FRIDAY | Comes with FRIDAY |  |  |
+| `ruff.toml` | document or setting of the project | FRIDAY's own |  |  |
+| `scripts/` | setup, build, update, Doctor and documents | FRIDAY's own |  |  |
+| `SECURITY.md` | document or setting of the project | FRIDAY's own |  |  |
+| `skills/core/` | built-in skills | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `skills/index.ts` | list of the folder for the tests | FRIDAY's own |  |  |
+| `skills/system/` | built-in skills | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `src/` | the window: pages, components and the part of the brain in it | FRIDAY's own |  |  |
+| `TestApp/` | the installed FRIDAY Test; it has an uninstaller of its own | The installed program |  |  |
+| `testing/` | material the tests and measurements read | FRIDAY's own |  |  |
+| `tools/applications/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/automation/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/browser/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/data/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/developer/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/devices/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/documents/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/filesystem/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/index.ts` | list of the folder for the tests | FRIDAY's own |  |  |
+| `tools/knowledge/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/math/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/media/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/network/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/productivity/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/system/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/text/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tools/time/` | built-in toolkits | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `tsconfig.json` | document or setting of the project | FRIDAY's own |  |  |
+| `updater/` | update commands | FRIDAY's own |  |  |
+| `VERSIONING.md` | document or setting of the project | FRIDAY's own |  |  |
+| `vite.config.ts` | document or setting of the project | FRIDAY's own |  |  |
+| `vite.electron.config.ts` | document or setting of the project | FRIDAY's own |  |  |
+| `vitest.config.ts` | document or setting of the project | FRIDAY's own |  |  |
+| `workflows/core/` | built-in workflows | Comes with FRIDAY | made | `electron/capabilities.cjs` |
+| `workflows/index.ts` | list of the folder for the tests | FRIDAY's own |  |  |
+
+**Your settings, memory, chats and data: no update writes here**
+
+| Place | What | Whose | Made | File |
+| --- | --- | --- | --- | --- |
+| `.env*` | keys for the command window | Your settings |  |  |
+| `.friday-trash/` | files FRIDAY put aside, for Undo | Your data | made | `electron/agent-files.cjs` |
+| `brain-data/` | who FRIDAY is for you | Your data | made | `electron/main.cjs` |
+| `brain-data/personality/` | her character, as you wrote it | Your data | made | `kernel/router.py` |
+| `browser/` | profile of FRIDAY's browser | Your data | made | `electron/browser-live.cjs` |
+| `config/` | your settings; the files FRIDAY brings lie beside them | Your settings | made | `electron/friday-paths.cjs` |
+| `config/build-root.json` | where this PC builds | Your settings |  |  |
+| `config/capabilities.json` | what you switched on and off | Your settings |  |  |
+| `config/capability-packs.json` | packs you installed | Your settings |  |  |
+| `config/companion-features.json` | what the phone may do | Your settings |  |  |
+| `config/companion.json` | your phone | Your settings |  |  |
+| `config/connectors.json` | your connections | Your settings |  |  |
+| `config/dev-changesets.json` | changes FRIDAY proposed | Your settings |  |  |
+| `config/feeds.json` | your news feeds | Your settings |  |  |
+| `config/first-run.json` | that the first start is done | Your settings |  |  |
+| `config/friday-camera.json` | your camera choice | Your settings |  |  |
+| `config/friday-preferences.json` | how FRIDAY speaks and looks | Your settings |  |  |
+| `config/friday-screen-vision.json` | whether FRIDAY may see the screen | Your settings |  |  |
+| `config/friday-settings.json` | your settings | Your settings |  |  |
+| `config/friday-storage.json` | where the browser part keeps things | Your settings |  |  |
+| `config/friday.json` | your choices from an older FRIDAY | Your settings |  |  |
+| `config/github.json` | your GitHub connection | Your settings |  |  |
+| `config/http-collections.json` | your saved requests | Your settings |  |  |
+| `config/install-extensions.user.json` | programs you added to the Install Manager | Your settings |  |  |
+| `config/mcp-servers.json` | other tools you connected | Your settings |  |  |
+| `config/models.json` | your model choices | Your settings |  |  |
+| `config/paths.json` | folders you chose | Your settings |  |  |
+| `config/permissions.json` | what you allowed | Your settings |  |  |
+| `config/provider-access.json` | paid access, on or off | Your settings |  |  |
+| `config/provider-endpoints.json` | addresses of your providers | Your settings |  |  |
+| `config/provider-keys.json` | your API keys, encrypted | Your settings |  |  |
+| `config/providers.json` | your providers | Your settings |  |  |
+| `config/radio-favourites.json` | your radio stations | Your settings |  |  |
+| `config/reading-list.json` | your reading list | Your settings |  |  |
+| `config/security/` | what you allowed and trust | Your settings | made | `electron/safe-write.cjs` |
+| `config/services.json` | services you run | Your settings |  |  |
+| `config/user/` | your own rules for the build desk | Your settings | made | `electron/dev-workflow.cjs` |
+| `config/voice-ear-usage.json` | how much cloud listening was used | Your settings |  |  |
+| `config/window-layouts.json` | your window layouts | Your settings |  |  |
+| `config/work-setups.json` | your work setups | Your settings |  |  |
+| `data/` | what modules and tools keep | Your data | made | `electron/module-data.cjs` |
+| `data/modules/` | what each module keeps | Your data | made | `electron/module-data.cjs` |
+| `database/` | friday.sqlite3: chats, tasks and settings of the service | Your data | made | `electron/friday-paths.cjs` |
+| `database/backups/` | database files you imported | Your data | made | `electron/import-classify.cjs` |
+| `debug/reports/` | reports and kept voice clips | Your data | made | `electron/voice-privacy.cjs` |
+| `glossary/` | words you corrected | Your data | made | `kernel/glossary_learn.py` |
+| `logs/agent-undo/` | files an agent changed, for Undo | Your data | made | `electron/agent-files.cjs` |
+| `memory/` | what FRIDAY remembers | Your data | made | `kernel/main.py` |
+| `memory/consolidations/` | memory, tidied | Your data | made | `electron/memory-consolidation-files.cjs` |
+| `memory/daily/` | memory day by day | Your data | made | `kernel/memory_mirror.py` |
+| `memory/imports/` | chats you imported | Your data | made | `electron/import-classify.cjs` |
+| `memory/permanent/` | memory files you imported | Your data | made | `electron/import-classify.cjs` |
+| `memory/runbooks/` | how a task was done | Your data | made | `src/lib/friday/self/runbooks.ts` |
+| `memory/semantic/` | tables you imported | Your data | made | `electron/import-classify.cjs` |
+| `memory/summaries/` | short summaries | Your data | made | `electron/memory-consolidation-files.cjs` |
+| `memory/vectors/` | search index of the memory | Your data |  | `kernel/main.py` |
+| `models/adapters/` | trained on your data | Your data |  | `electron/finetune.cjs` |
+| `models/candidates/` | trained on your data | Your data |  | `electron/finetune.cjs` |
+| `models/embedders/` | trained on your data | Your data |  | `electron/finetune.cjs` |
+| `plugins/data/` | what each plugin keeps | Your data | made | `electron/plugins.cjs` |
+| `preferences/` | your voice samples and voice privacy | Your settings | made | `electron/voice-enroll.cjs` |
+| `profiles/` | data of FRIDAY Test | Your data | made | `electron/friday-paths.cjs` |
+| `Restored/` | files you brought back | Your data | made | `tools/filesystem/recycle-bin/index.cjs` |
+| `security/` | encrypted keys, trust and your voiceprint | Your settings | made | `electron/credentials.cjs` |
+| `security/credentials/` | your keys, encrypted | Your settings | made | `electron/credentials.cjs` |
+| `state/` | your chats, and where each page was left | Your data | made | `electron/state-store.cjs` |
+| `voice-eval/` | your labelled recordings for a voice test | Your data |  | `kernel/ears_eval.py` |
+
+**Your own things: put your files here**
+
+| Place | What | Whose | Made | File |
+| --- | --- | --- | --- | --- |
+| `agents/` | agents | Yours |  |  |
+| `agents/custom/` | agents you made or imported | Yours | made | `electron/capabilities.cjs` |
+| `agents/installed/` | agents you added | Yours | made | `electron/capabilities.cjs` |
+| `assets/` | pictures and recordings FRIDAY made for you | Yours | made | `electron/image-generation.cjs` |
+| `brain-data/knowledge/` | documents you gave her | Yours | made | `electron/import-classify.cjs` |
+| `config/connector-imports/` | connection files you imported | Yours |  | `electron/import-classify.cjs` |
+| `library/` | files you uploaded and files FRIDAY made for you | Yours | made | `electron/library.cjs` |
+| `library/imported/` | what you imported | Yours |  | `electron/import-classify.cjs` |
+| `library/imported/fonts/` | fonts you imported | Yours | made | `electron/import-classify.cjs` |
+| `library/imported/images/` | images you imported | Yours | made | `electron/import-classify.cjs` |
+| `library/imported/sounds/` | sounds you imported | Yours | made | `electron/import-classify.cjs` |
+| `library/items/` | the files themselves | Yours | made | `electron/library.cjs` |
+| `modules/` | modules | Yours |  |  |
+| `modules/ai/` | modules FRIDAY set up for you at the first start | Yours | made | `electron/capabilities.cjs` |
+| `modules/custom/` | modules you made or imported | Yours | made | `electron/capabilities.cjs` |
+| `modules/system/usage-analytics/` | starter item FRIDAY placed for you | Yours |  |  |
+| `plugins/` | plugins | Yours |  |  |
+| `plugins/disabled/` | plugins you put aside | Yours | made | `electron/capabilities.cjs` |
+| `plugins/installed/` | plugins you added | Yours | made | `electron/capabilities.cjs` |
+| `projects/` | your projects | Yours | made | `electron/project-workspaces.cjs` |
+| `resources/` | pictures, fonts and sounds an older FRIDAY imported here | Yours |  |  |
+| `resources/assets/` | pictures you imported (old place) | Yours |  |  |
+| `resources/fonts/` | fonts you imported (old place) | Yours |  |  |
+| `resources/icons/` | icons you imported; FRIDAY's own lie beside them | Yours |  |  |
+| `resources/sounds/` | sounds you imported (old place) | Yours |  |  |
+| `resources/voices/` | recorded voices (old place) | Yours |  |  |
+| `sandbox/` | experiments | Yours | made | `electron/sandbox-lab.cjs` |
+| `skills/` | skills | Yours |  |  |
+| `skills/custom/` | skills you made or imported | Yours | made | `electron/capabilities.cjs` |
+| `skills/installed/` | skills you added | Yours | made | `electron/capabilities.cjs` |
+| `testing/memory-bench/owner*` | your own memory test | Yours |  |  |
+| `tools/` | toolkits | Yours |  |  |
+| `tools/custom/` | toolkits you made or imported | Yours | made | `electron/capabilities.cjs` |
+| `tools/developer/log-tailer/` | starter item FRIDAY placed for you | Yours |  |  |
+| `tools/filesystem/fs-archive/` | starter item FRIDAY placed for you | Yours |  |  |
+| `tools/filesystem/fs-search/` | starter item FRIDAY placed for you | Yours |  |  |
+| `tools/network/http-client/` | starter item FRIDAY placed for you | Yours |  |  |
+| `tools/system/clipboard/` | starter item FRIDAY placed for you | Yours |  |  |
+| `voices/` | voices and voice files | Yours | made | `electron/import-classify.cjs` |
+| `workflows/` | workflows | Yours |  |  |
+| `workflows/saved/` | workflows you saved | Yours | made | `electron/capabilities.cjs` |
+| `workspace/` | FRIDAY's work for you | Yours | made | `kernel/main.py` |
+
+**Downloads and installations**
+
+| Place | What | Whose | Made | File |
+| --- | --- | --- | --- | --- |
+| `cache/stt/` | models that hear | Downloaded | made | `electron/hardware.cjs` |
+| `cache/wheels/` | Python packages, kept to repair without the net | Downloaded |  | `scripts/setup-training.cjs` |
+| `downloads/` | files you downloaded | Downloaded | made | `electron/friday-paths.cjs` |
+| `installer/installers/` | the Setup and portable EXE you built | Installed on this PC | made | `scripts/place-build.cjs` |
+| `installer/manifests/` | which build is the newest | Installed on this PC | made | `scripts/place-build.cjs` |
+| `installer/packs/` | weights packed for another PC | Installed on this PC | made | `scripts/place-build.cjs` |
+| `models/` | models: language, speech, hearing, wake word | Downloaded | made | `electron/friday-paths.cjs` |
+| `models/friday-core/` | FRIDAY's own language model | Downloaded |  | `electron/friday-core.cjs` |
+| `models/huggingface/` | models from Hugging Face | Downloaded |  | `electron/hf-runner.cjs` |
+| `models/local/` | models you imported | Downloaded | made | `electron/import-classify.cjs` |
+| `models/manifests/` | facts of the models you imported | Downloaded | made | `electron/import-classify.cjs` |
+| `models/ollama/` | models of Ollama that FRIDAY downloads | Downloaded |  |  |
+| `runtime/` | Python, engines and tools of FRIDAY | Installed on this PC | made | `electron/friday-paths.cjs` |
+| `runtime/.venv.*` | an environment while it is changed for a new one | Installed on this PC |  |  |
+| `runtime/.venv/` | the Python environment of the service | Installed on this PC |  | `scripts/setup-python.cjs` |
+| `runtime/browsers/` | the browser for web tasks | Installed on this PC |  |  |
+| `runtime/engines/` | engines: llama.cpp, pictures, FFmpeg | Installed on this PC | made | `electron/engine-install.cjs` |
+| `runtime/FRIDAY_Python/` | the Python all environments are built on | Installed on this PC |  | `electron/toolchain.cjs` |
+| `runtime/Hugging_Face_runner/` | runner for models of Hugging Face | Installed on this PC |  | `electron/hf-runner.cjs` |
+| `runtime/installers/` | installers and packages that were fetched | Installed on this PC |  | `electron/engine-install.cjs` |
+| `runtime/logs/` | logs of setup | Installed on this PC |  | `scripts/friday-root.cjs` |
+| `runtime/node/` | the Node.js packed into the EXE | Installed on this PC |  | `electron/runtime-layout.cjs` |
+| `runtime/python-uv/` | a Python uv fetched | Installed on this PC |  | `scripts/python-runtime.cjs` |
+| `runtime/python/` | the Python packed into the EXE | Installed on this PC |  | `electron/runtime-layout.cjs` |
+| `training/` | training kits | Installed on this PC | made | `scripts/setup-training.cjs` |
+| `updates/` | fetched versions and records of updates | Downloaded | made | `electron/update-safety.cjs` |
+| `updates/pending/` | a version that waits for you | Downloaded | made | `electron/storage-manager.cjs` |
+
+**Can be made again, and safety copies**
+
+| Place | What | Whose | Made | File |
+| --- | --- | --- | --- | --- |
+| `.cache/` | cache of the build | Can be made again |  |  |
+| `.friday-boot-probe` | that the folder can be written | Can be made again |  |  |
+| `.friday-dev/` | FRIDAY folder of a developer without one | Can be made again |  |  |
+| `.git/` | history of the repository | Safety copies |  |  |
+| `.output/` | build output | Can be made again |  |  |
+| `.ruff_cache/` | check cache | Can be made again |  |  |
+| `.tanstack/` | build cache | Can be made again |  |  |
+| `.venv/` | Python environment of a checkout | Can be made again |  |  |
+| `backup/` | copies made before an update or a change | Safety copies | made | `electron/update-safety.cjs` |
+| `backup/memory/` | copies of the memory | Safety copies | made | `kernel/memory_store.py` |
+| `backup/releases/` | settings and memory before each update | Safety copies | made | `electron/update-safety.cjs` |
+| `backups/` | copies made before an import or a repair | Safety copies | made | `electron/import-transaction.cjs` |
+| `boot.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `cache/` | cache | Can be made again | made | `electron/friday-paths.cjs` |
+| `cache/downloads/` | downloads that are not finished | Can be made again |  | `electron/storage-manager.cjs` |
+| `Character/` | the figure of FRIDAY | Can be made again |  | `electron/character/runtime.cjs` |
+| `config/.seed-state.json` | which starter items were placed | Can be made again |  |  |
+| `config/builtins-last.json` | which built-in items the last start saw | Can be made again |  |  |
+| `debug/` | diagnosis | Can be made again | made | `scripts/env-registry.cjs` |
+| `debug/diagnostics/` | results of Doctor | Can be made again | made | `scripts/env-registry.cjs` |
+| `dist-desktop/` | the window, built | Can be made again |  |  |
+| `dist/` | build output | Can be made again |  |  |
+| `FRIDAY-FOLDERS.txt` | this map in plain words | Can be made again |  |  |
+| `friday.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `installer/logs/` | logs of Setup | Can be made again | made | `electron/storage-manager.cjs` |
+| `integrity.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `inventory.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `logs/` | logs | Can be made again | made | `electron/friday-paths.cjs` |
+| `manifest.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `node_modules/` | packages of Node.js | Can be made again |  |  |
+| `permissions.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `registry.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `release-notes.md` | notes of the release being made | Can be made again |  |  |
+| `release/` | the EXE, built | Can be made again |  |  |
+| `releases/` | build output of older commands | Can be made again |  |  |
+| `reports/` | results of voice measurements | Can be made again |  | `scripts/voice-bench.cjs` |
+| `resources/build-channel.json` | facts of this build | Can be made again |  |  |
+| `resources/build-info.json` | facts of this build | Can be made again |  |  |
+| `resources/builtins.json` | facts of this build | Can be made again |  |  |
+| `root.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `samples/` | copies of the Try files | Can be made again |  | `electron/tool-samples.cjs` |
+| `storage.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `system/` | records of updates | Can be made again | made | `electron/update-record.cjs` |
+| `system/update-archive.json` | what the last update laid down | Can be made again |  |  |
+| `system/update-archive.json*` | what the last update laid down | Can be made again |  |  |
+| `system/update-record.json` | record of the last update | Can be made again |  |  |
+| `system/update.lock*` | that an update runs | Can be made again |  |  |
+| `temporary/` | scratch | Can be made again | made | `electron/friday-paths.cjs` |
+| `temporary/downloads/` | scratch of downloads | Can be made again | made | `electron/toolchain.cjs` |
+| `temporary/processing/` | scratch of imports | Can be made again | made | `electron/capabilities.cjs` |
+| `transfers.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `version.json` | record FRIDAY rebuilds | Can be made again |  |  |
+| `workspace.json` | record FRIDAY rebuilds | Can be made again |  |  |
+
+**Old places.** Not made any more, still known and protected; what lies there stays.
+
+| Place | What | Whose |
+| --- | --- | --- |
+| `agents/manifests/` | agents of yours from an older FRIDAY | Yours |
+| `ai/` | empty folder of an older FRIDAY | Your data |
+| `backend/` | empty folder of an older FRIDAY | Your data |
+| `conversations/` | old place of chats; they are in state and database | Your data |
+| `core/config/` | empty folder of an older FRIDAY | Your data |
+| `core/event_bus/` | empty folder of an older FRIDAY | Your data |
+| `core/orchestrator/` | empty folder of an older FRIDAY | Your data |
+| `core/security/` | empty folder of an older FRIDAY | Your data |
+| `core/services/` | empty folder of an older FRIDAY | Your data |
+| `engines/` | old place of engines; they are in runtime/engines | Installed on this PC |
+| `experimental/` | empty folder of an older FRIDAY | Your data |
+| `frontend/` | empty folder of an older FRIDAY | Your data |
+| `knowledge/` | old place of documents; they are in brain-data/knowledge | Your data |
+| `modules/manifests/` | modules of yours from an older FRIDAY | Yours |
+| `modules/ui/` | modules of yours from an older FRIDAY | Yours |
+| `plugins/manifests/` | plugins of yours from an older FRIDAY | Yours |
+| `plugins/marketplace/` | plugins of yours from an older FRIDAY | Yours |
+| `plugins/sandbox/` | plugins of yours from an older FRIDAY | Yours |
+| `plugins/updates/` | plugins of yours from an older FRIDAY | Yours |
+| `providers/` | empty folder of an older FRIDAY | Your data |
+| `runtime/FRIDAY_Node/` | Node.js of the Install Manager (old place of runtime/node) | Installed on this PC |
+| `runtime/FRIDAY_Python_embed/` | Python of the Install Manager (old place of runtime/python) | Installed on this PC |
+| `skills/experimental/` | skills of yours from an older FRIDAY | Yours |
+| `skills/manifests/` | skills of yours from an older FRIDAY | Yours |
+| `tasks/` | old place of tasks; they are in database | Your data |
+| `tools/manifests/` | toolkits of yours from an older FRIDAY | Yours |
+| `workflows/active/` | workflows of yours from an older FRIDAY | Yours |
+| `workflows/history/` | workflows of yours from an older FRIDAY | Yours |
+| `workflows/manifests/` | workflows of yours from an older FRIDAY | Yours |
+| `workflows/schedules/` | workflows of yours from an older FRIDAY | Yours |
+| `workflows/templates/` | workflows of yours from an older FRIDAY | Yours |
+
+<!-- docs-engine: end generated folder map -->
 
 ### Whose a capability folder is
 
-`OWNER_SEGMENTS` in `electron/friday-contract.cjs` names the segments that belong to the owner alone: `agents/custom`, `agents/installed`, `skills/custom`, `skills/installed`, `tools/custom`, `modules/custom`, `modules/ai`, `plugins/installed`, `plugins/disabled` and `workflows/saved`. It equals the `capabilities` area of `PROTECTED_AREAS` (`scripts/update-root.cjs`): `npm run update:root` never places a file there, so nothing that ships may lie there either. A build ships none of them, and `builtins.json` lists none. Only the folder barrels (`index.ts`) are tracked in them; `.gitignore` names the rest, like his running workflows (`workflows/active`, `history`, `schedules`), chats and learned notes, so a commit made in the checkout takes none of it along. `core/__tests__/owner-folders.test.ts` holds all of this.
+`OWNER_SEGMENTS` in `electron/friday-contract.cjs` names the segments that belong to the owner alone: `agents/custom`, `agents/installed`, `skills/custom`, `skills/installed`, `tools/custom`, `modules/custom`, `modules/ai`, `plugins/installed`, `plugins/disabled` and `workflows/saved`. No update places a file there, so nothing that ships may lie there either. A build ships none of them, `builtins.json` lists none, and Git ignores them, like his running workflows, chats and learned notes, so a commit made in the checkout takes none of it along. `core/__tests__/owner-folders.test.ts` and `core/__tests__/path-classes.test.ts` hold all of this.
+
+An item of his that lies in a folder of hers (`skills/core/<his>`) is still his: no list of a release knows it. An update leaves it, a build leaves it out and says so, and the tidying offers it its right home (`skills/custom`). An item FRIDAY ships that this program does not know yet is called "in the app after the next build", never "added by you".
 
 Up to 1.3.5.7 FRIDAY's own plugins, skills and workflows lay in `plugins/installed`, `skills/custom` and `workflows/saved`, so an update of a folder without `.git` could not bring a new or changed one. They ship in `plugins/core`, `skills/core` and `workflows/core`:
 
 - **Old ids work for good.** One rule (`FORMER_HOMES`, and `src/lib/friday/moved-ids.ts` for what the window keeps) makes `plugins/installed/<name>` an alias of `plugins/core/<name>`. His switch, his yes to a plugin, tool rules, favourites, trigger switches, times, run history and the plugin's data folder (`plugins/data/<name>`) follow. His stored files are read by both ids and are not rewritten.
-- **What an update left behind is no item.** The old files stay in those folders, because an update never deletes there. `electron/legacy-items.json` holds the fingerprint of everything 1.3.5.7 shipped; an untouched one is passed by in the list, is never on and is never packed. So are the three modules it shipped in `modules/ai`, whose work a module of today does. FRIDAY does not delete or move it when the FRIDAY folder is the source folder too. He may delete them.
-- **What is his stays his.** A copy he changed by hand waits beside the shipped one until he tests it. His recorded copy (a fork) stands in the place of the shipped one under both ids. His own item with the name of a shipped one is listed beside it, and its plugin data stays its own (the shipped one then uses `plugins/data/core__<name>`).
+- **What an update left behind is no item.** The old files stay in those folders, because an update never deletes there. `electron/legacy-items.json` holds the fingerprint of every version of every item FRIDAY ever shipped (`npm run arrange` adds those of today, `scripts/item-prints.cjs`); an untouched one is passed by in the list, is never on and is never packed. So are the three modules it shipped in `modules/ai`, whose work a module of today does. No update deletes or moves it. The tidying on the Folders page moves it to `backup/tidy-<time>/` after his yes, with Undo.
+- **What is his stays his.** A copy he changed by hand waits beside the shipped one until he tests it. His recorded copy (a fork) stands in the place of the shipped one under both ids. His own item with the name of a shipped one is listed beside it, and its plugin data stays its own (the shipped one then uses `plugins/data/core__<name>`; what a plugin of another segment kept under its bare name is copied to its own folder, step `0003-plugin-data`, and read in the old place until the copy is whole).
 - **Going back to 1.3.5.7 loses nothing.** A switch or a tool rule of an item that release knows is also kept under its old id, so what is off stays off there. When the two differ, the old id wins: only the older version could have changed it. Of two marks of a workflow's last start the later one counts, so no day runs twice.
 - **His copy keeps what he said.** A fork takes the switch, pin, stopped triggers and plugin times of the shipped one along, and a no in the tool rules, but never an Allow. A bare name ("goal-planner") means his own item before a shipped one of that name.
 - **What he adds goes to his folder.** An install or a copy that names `core` of these three trees lands in his segment.
@@ -113,11 +507,11 @@ FRIDAY Core's weights live in `<root>\models\friday-core\` (manifest `config/fri
 | Learned adapters (adapter.gguf, eval.json, manifest.json, active.json and the optional stack.json that lists up to 4 adapters for FRIDAY Core)                                                                                                                                                                                                                                                                                              | `models\adapters\<id>`                                                               | yes                                          | yes                                             |
 | Skills, agents, plugins, modules, workflows (the owner's own: `OWNER_SEGMENTS`)                                                                                                                                                                                                                                                                                                                                                             | their own folders                                                                    | yes                                          | yes                                             |
 | Owner uploads and generated files                                                                                                                                                                                                                                                                                                                                                                                                           | `library`                                                                            | yes                                          | yes                                             |
-| The owner's own voice (recordings of the owner, the encrypted voiceprint and wake template)                                                                                                                                                                                                                                                                                                                                                 | `preferences\voice-enrollment`                                                       | yes                                          | yes (and "Forget my voice" in Settings → Voice) |
-| Memory, conversations, database, settings, keys                                                                                                                                                                                                                                                                                                                                                                                             | `memory`, `conversations`, `database`, `config`, `security`                          | yes                                          | yes                                             |
+| The owner's own voice (recordings of the owner, the encrypted voiceprint and wake template)                                                                                                                                                                                                                                                                                                                                                 | `preferences\voice-enrollment`; the voiceprint `security\voiceprint.json`            | yes                                          | yes (and "Forget my voice" in Settings → Voice) |
+| Chats, memory, database, settings, keys                                                                                                                                                                                                                                                                                                                                                                                                     | `state` and `database` (chats), `memory`, `config`, `preferences`, `security`        | yes                                          | yes                                             |
 | winget and vendor installs (Git, Go, Rust, Docker, CUDA, FFmpeg, ...)                                                                                                                                                                                                                                                                                                                                                                       | Windows' own folders and PATH                                                        | yes                                          | no (they belong to the PC)                      |
 | npm global packages                                                                                                                                                                                                                                                                                                                                                                                                                         | the user's npm prefix                                                                | yes                                          | no                                              |
-| Ollama's own models                                                                                                                                                                                                                                                                                                                                                                                                                         | `%USERPROFILE%\.ollama`                                                              | yes                                          | no                                              |
+| Models of Ollama that were there before FRIDAY (what she fetches from now on: `models\ollama`, in the root)                                                                                                                                                                                                                                                                                                                                 | `%USERPROFILE%\.ollama`                                                              | yes                                          | no                                              |
 
 ### What the toolkits keep
 
@@ -147,7 +541,7 @@ Tasks and books have no second store: Tasks & Day Planner and Money Desk use the
 
 ### What the other capabilities and sections keep
 
-_2026-12-26, Linux tests only, UNVERIFIED on Windows._ The same rules as above: inside the FRIDAY folder, in no package, left by an update and a normal uninstall. The copy made before an update holds `config`, `memory` and `plugins` with the other folders of `OWNERSHIP.backedUp`; `library`, `data`, `logs` and `backup` stay in place and are not copied (section 3).
+_2026-12-26, Linux tests only, UNVERIFIED on Windows._ The same rules as above: inside the FRIDAY folder, in no package, left by an update and a normal uninstall. What the copy made before an update holds is decided file by file (section 3): settings, chats, memory, databases and his items are copied; `library`, `projects`, `logs` and `backup` stay in place and are not.
 
 | What                                                       | Where                                                                                    | Note                                                                                               |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -201,7 +595,9 @@ _Status and evidence: R12; Linux unit tests only, unverified on Windows._
 
 Every row of the setup plan (`platform`, `toolkit`, `required`) carries `destination: { home, where, rel }` from `electron/plan-platform.cjs` (`destinationOf`): `home` is `system` for a PC thing (driver, VC++, WebView2, Node, Python, Git, the Electron cache, winget tools, Ollama's store) or `friday-root` for a FRIDAY thing, `rel` being its folder under `<FRIDAY_ROOT>` as the table above names it. Doctor's `Install destinations` row checks that each FRIDAY item exists at that folder; a PC item keeps its own probe.
 
-Ollama keeps its own model store (`%USERPROFILE%\.ollama`) and shares it with the owner's other tools (decided; FRIDAY lists it in the inventory, `OLLAMA_MODELS` is not redirected).
+**Models and browsers that other programs fetch for FRIDAY** (Ollama, Playwright, Hugging Face; `electron/tool-places.cjs`, 2026-12-26; UNVERIFIED on Windows) follow one rule, in this order: a variable the owner set wins (`OLLAMA_MODELS`, `PLAYWRIGHT_BROWSERS_PATH`, `HF_HOME`); what already lies in the FRIDAY folder is used there; what already lies in the program's own place on the PC is used there, never moved, never fetched twice and never removed with FRIDAY, because other programs may use it; with nothing anywhere FRIDAY fetches it into `models\ollama`, `runtime\browsers` or `models\huggingface`, so it moves and goes with her folder. The variables live in FRIDAY's own process and the programs she starts; nothing is written into Windows. Doctor names what lies outside (`Stores outside the FRIDAY folder`).
+
+**Python** (`electron/python-places.cjs`, the one list of places for the app and the scripts): an environment (`runtime\.venv` and the others in the root) is where packages go, and `pip` never writes into a Python of the PC; a base is only what an environment is built on, FRIDAY's own ones in the root first. An environment writes the absolute folder of its base into `pyvenv.cfg`, so after a move, a rename or a copy of the root that one path is put right when the same base lies in the new place; `pyvenv.cfg.before-move` exists only while that runs, and is put back when the environment does not start. The mark `.friday-kernel-deps` inside the environment says which packages it holds. UNVERIFIED on Windows.
 
 `<root>\inventory.json` (`electron/install-inventory.cjs`, schema 2, 2026-12-20; Linux unit tests only, UNVERIFIED on Windows) is the one root index of what is installed, read by the app through `inventory:read`. It has one row per Install Manager tool, model folder, speech size, FRIDAY llama.cpp engine, training kit, the Python environment, Ollama model (read offline from the manifests of Ollama's store) and OCR language data, each with its home (`friday-python-env`, `friday-runtime`, `friday-training`, `friday-models`, `friday-speech` inside the root; `machine`, `ollama-store`, `npm-global` outside it), path, version and update flag, and totals per home. Rules:
 
@@ -217,17 +613,19 @@ Research record (2026-12-20): the Ollama FAQ (https://docs.ollama.com/faq) says 
 
 ### Deleting voice data
 
-Deleting voice data (Settings, Voice) clears the voiceprint, the voice caches and the temp clips, and also the local reply clips in the spoken-reply cache. It removes only files named the way FRIDAY names them (a 16-hex clip, or a 40-hex `.mp3` or `.wav` reply), never follows a link out of its root, removes no folder, and reports the counts it removed. Linux unit tests only; Windows unverified.
+The voiceprint lies in `<root>\security\voiceprint.json`. One an older FRIDAY kept in `%APPDATA%\FRIDAY` is copied there once (step `0002-voiceprint-home`, compared byte by byte) and read in the old place until then; the old file stays for a way back to that version.
+
+Deleting voice data (Settings, Voice) clears the voiceprint in every place it was ever kept in, the voice caches and the temp clips, and also the local reply clips in the spoken-reply cache. It removes only files named the way FRIDAY names them (a 16-hex clip, or a 40-hex `.mp3` or `.wav` reply), never follows a link out of its root, removes no folder, and reports the counts it removed. Linux unit tests only; Windows unverified.
 
 ### Research record: program and data apart (2026-10-25)
 
-Program and data apart: [electron-builder NSIS](https://www.electron.build/docs/nsis) keeps `deleteAppDataOnUninstall` off by default and identifies the install by its GUID, so ADOPT (already the contract). Forcing winget installs into the root: [winget install](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) `--location` only works when the package manifest exposes a location to the installer, and Docker, Visual Studio and CUDA need system folders, services and PATH, so REJECT; they stay on the PC and are recorded. Ollama keeps models in `%USERPROFILE%\.ollama` (`OLLAMA_MODELS` changes it) and its uninstaller leaves a custom folder alone ([Ollama on Windows](https://docs.ollama.com/windows)); moving it would change the owner's own Ollama, so REJECT, and the inventory lists Ollama and the models page reads its tags. The official pages could not be fetched from the build machine; the claims above come from search snippets of those pages and are unverified against the pages themselves.
+Program and data apart: [electron-builder NSIS](https://www.electron.build/docs/nsis) keeps `deleteAppDataOnUninstall` off by default and identifies the install by its GUID, so ADOPT (already the contract). Forcing winget installs into the root: [winget install](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) `--location` only works when the package manifest exposes a location to the installer, and Docker, Visual Studio and CUDA need system folders, services and PATH, so REJECT; they stay on the PC and are recorded. Ollama keeps models in `%USERPROFILE%\.ollama` (`OLLAMA_MODELS` changes it) and its uninstaller leaves a custom folder alone ([Ollama on Windows](https://docs.ollama.com/windows)); moving it would change the owner's own Ollama, so REJECT, and the inventory lists Ollama and the models page reads its tags. The electron-builder and the Ollama page were read on 2026-12-26 and say this; the winget page was known from a search snippet only. Since then FRIDAY sends what she fetches herself into the root (Recorded destinations, above).
 
 ### Source checkout used as the FRIDAY root
 
-In a source checkout the `memory/*` folders (13 today) are tracked only as `.gitkeep` files; `.gitignore` keeps everything stored inside them out of git, so a fresh clone has the layout `npm run arrange:check` expects and a checkout used as the FRIDAY root does not show memories as changes.
+The root holds FRIDAY's source and the owner's things side by side then; the map above says which is which, and nothing of his is a change to Git. `.gitignore` carries a block written from the same table (`npm run arrange`): it names his places, the downloads and what can be made again. An empty folder has no placeholder file in Git, because setup makes the folders. `scripts/run-state.cjs begin`, the first step of setup and of the build, calls `ensureStructure`, before Python or anything else is there. Unit tests and real runs in folders with odd names (Hindi, spaces, `&`, brackets) on Linux; nothing run on Windows.
 
-When the checkout is the FRIDAY root, `.gitignore` also covers the runtime-only data: the downloaded model folders under `models/` (not the tracked `models/*/index.ts` sources), `models/*.source.json`, `models/*.prev/`, `models/*.swap/`, `*.part`, `/security/` and `/backups/`. Unit tests only; nothing run on Windows.
+The owner's items, chats and downloads in such a root are never packed into the EXE (`scripts/pack-plan.cjs`, [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md)).
 
 ### Downloads staged before a folder exists
 
@@ -235,13 +633,19 @@ Setup and the build write models to `.friday-dev` in the checkout when no folder
 
 ### Root resolution for a repo build and for the installed app
 
-Root resolution order for a repo build on Windows: `FRIDAY_WORKSPACE_ROOT`, then the folder CMD was opened in (`cmd-override`, whatever its name; `FRIDAY_USE_CMD_FOLDER=0` opts out), then the registry or settings pointer, then the development folder. FRIDAY adopts a folder and never moves it: a differing older folder and everything in it stay where they are, and no install, update, rollback or app-only uninstall destroys user data under the root. The folder a repo build uses is printed as `FRIDAY folder: <path> (<source>)` (`env`, `registry`, `settings`, `own-checkout`, `cmd-override`, `cmd-folder`, `dev`). On Windows, from a checkout, the folder CMD was opened in is the FRIDAY root whatever its name and beats any other saved pointer, also one that holds real data (`database`, `config`, `models`, `memory` or `runtime` not empty). The saved pointers (`HKCU` and the settings `workspaceRoot`) are rewritten to it once per run and a plain note names the old folder; the old folder and its data are never deleted or moved, and `FRIDAY_WORKSPACE_ROOT="<old>"` keeps using it. An empty folder the installer owns and `FRIDAY_USE_CMD_FOLDER=0` keep the pointer; a saved pointer to a folder that no longer exists is checked against its drive. When the drive (or network share) is present and the folder is really absent (not found), the folder was deleted, so Setup, Doctor and the build re-point `HKCU` `WorkspacePath` and the settings `workspaceRoot` to the CMD folder once (one line, nothing deleted or moved; not with `FRIDAY_USE_CMD_FOLDER=0` or on CI). When the drive itself is missing (unplugged, locked or disconnected), or the folder is there but cannot be read now (access refused or busy), the CMD folder is used for that run only and the pointer is kept (`scripts/friday-root.cjs` `folderGone`; Linux unit tests only, unverified on Windows). `FRIDAY_WORKSPACE_ROOT` still wins over everything. Unit tests only, unverified on Windows. At build time that folder also gets `library`, `knowledge\documents`, `knowledge\embeddings`, `knowledge\indexes`, `sandbox`, `installer\installers`, `installer\manifests` and `installer\logs`, and the root descriptors `root.json` and `permissions.json` are written. The package ships only `installer\build`, never the other `installer` folders, so a rebuild never packs the previous EXE. Unit tests only; nothing run on Windows.
+Root resolution order for a repo build on Windows: `FRIDAY_WORKSPACE_ROOT`, then the folder CMD was opened in (`cmd-override`, whatever its name; `FRIDAY_USE_CMD_FOLDER=0` opts out), then the registry or settings pointer, then the development folder. FRIDAY adopts a folder and never moves it: a differing older folder and everything in it stay where they are, and no install, update, rollback or app-only uninstall destroys user data under the root. The folder a repo build uses is printed as `FRIDAY folder: <path> (<source>)` (`env`, `registry`, `settings`, `own-checkout`, `cmd-override`, `cmd-folder`, `dev`). On Windows, from a checkout, the folder CMD was opened in is the FRIDAY root whatever its name and beats any other saved pointer, also one that holds real data (`database`, `config`, `models`, `memory` or `runtime` not empty). The saved pointers (`HKCU` and the settings `workspaceRoot`) are rewritten to it once per run and a plain note names the old folder; the old folder and its data are never deleted or moved, and `FRIDAY_WORKSPACE_ROOT="<old>"` keeps using it. Only `FRIDAY_USE_CMD_FOLDER=0` keeps the pointer; a folder Setup made for itself gives way too. A saved pointer to a folder that no longer exists is checked against its drive. When the drive (or network share) is present and the folder is really absent (not found), the folder was deleted, so Setup, Doctor and the build re-point `HKCU` `WorkspacePath` and the settings `workspaceRoot` to the CMD folder once (one line, nothing deleted or moved; not with `FRIDAY_USE_CMD_FOLDER=0` or on CI). When the drive itself is missing (unplugged, locked or disconnected), or the folder is there but cannot be read now (access refused or busy), the CMD folder is used for that run only and the pointer is kept (`scripts/friday-root.cjs` `folderGone`; Linux unit tests only, unverified on Windows). `FRIDAY_WORKSPACE_ROOT` still wins over everything. Unit tests only, unverified on Windows. The root descriptors `root.json` and `permissions.json` are written at build time. The package ships only `installer\build`, never the other `installer` folders, so a rebuild never packs the previous EXE. Unit tests only; nothing run on Windows.
 
 The installed app recognises its own root the same way: when `App\FRIDAY.exe` (`TestApp` for FRIDAY Test) sits beside the folder's own data (`root.json`, `database`, `config`, `memory` or `models`), that parent folder is the root and beats a different `HKCU` or settings pointer (`friday-paths.ownRoot`, used by `resolveWorkspaceRoot`). The pointers are rewritten to it, the log says the other folder is left as it is, and its data is never moved or deleted. The portable EXE, a development run and a program folder with no data beside it keep using the recorded pointer. Setup adopts the folder a CMD build left it in before any recorded `WorkspacePath`, writes `WorkspacePath` and the `OwnedRoot` or `AdoptedRoot` mark to it, and keeps the uninstall guards. Unit tests only, unverified on Windows.
 
 ### Local builds
 
-A CMD build places its outputs under `<root>\installer\installers\<version>\`, `<root>\installer\manifests\local-build.json` and, when asked, `<root>\installer\packs\<tag>\` ([FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md), "CMD placement"). All three are data folders that an update, a rollback and an app-only uninstall never delete. The app finds and adopts such builds by the rules written there (in place, copy and never move, never overwrite, never delete the source, config pins win). The first start after a CMD build runs in this order: `ensureStructure`, adopt staged downloads and local builds, discover local builds, `localSource` marks on `inventory.json` (rows may carry the additive `localSource {origin, dir}`; adoption by hash compares size, then SHA-256). `ensureStructure` is the one implementation of the layout: aliases are matched case-insensitively with exact spellings first, nothing is created through a link, `verifyRoot` lists links that leave the root or dangle under `outside`, and a root that is a FRIDAY source checkout (package name `friday`, read with a UTF-8 byte-order mark tolerated) gets only the data folders (config, database, memory, models, voices, logs, cache, runtime, downloads, state, backups, updates, security) and never `backend/` or `frontend/` or the capability-tree layout; the skipped names come back in `skipped`. Not adopted from a build root: `runtime\installers` and `runtime\engines` (no bundle entry or catalog SHA-256), and `config/friday-core.json` pins are not consulted.
+A CMD build places its outputs under `<root>\installer\installers\<version>\`, `<root>\installer\manifests\local-build.json` and, when asked, `<root>\installer\packs\<tag>\` ([FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md), "CMD placement"). All three are data folders that an update, a rollback and an app-only uninstall never delete. The app finds and adopts such builds by the rules written there (in place, copy and never move, never overwrite, never delete the source, config pins win). The first start after a CMD build runs in this order: `ensureStructure`, adopt staged downloads and local builds, discover local builds, `localSource` marks on `inventory.json` (rows may carry the additive `localSource {origin, dir}`; adoption by hash compares size, then SHA-256). `ensureStructure` is the one implementation of the layout: aliases are matched case-insensitively with exact spellings first, nothing is created through a link, `verifyRoot` lists links that leave the root or dangle under `outside`, and a root that is also the source folder (package name `friday`, read with a UTF-8 byte-order mark tolerated) gets the same folders, but there an older name is renamed only for the closed list of names it was renamed for before, so a `tests` or `tmp` of the owner's stays what it is; `backend/` and `frontend/` are not made any more. Not adopted from a build root: `runtime\installers` and `runtime\engines` (no bundle entry or catalog SHA-256), and `config/friday-core.json` pins are not consulted.
+
+### Changing the FRIDAY folder
+
+_Status and evidence: `electron/root-move.cjs`, `core/__tests__/root-move.test.ts` and real runs on Linux, a cut in every phase included; UNVERIFIED on Windows._
+
+"Change FRIDAY folder > Copy my data" copies, it never moves. The service stops; the free space is checked; each file of a class that is his (`move` in `KINDS`) is written beside its new name as `.partial` and compared with the old one by size and SHA-256 (weights and installations by size); a database is asked whether it is whole; a file of another content with that name in the new folder goes to `backup/before-copy-<time>/`. Only then the folder in use changes. A cut, a full disk or a locked file leaves the old folder in use and untouched, and a second try goes on from where it stopped (`system/root-move.json` in the old folder). The old folder is always kept. A name nobody listed at the top of the root is his: it is named and not copied. The installed app, which otherwise belongs to the folder it lies in, follows the owner's choice through the same record.
 
 ### The portable EXE has its own root
 
@@ -253,23 +657,43 @@ The portable EXE is not an installation, so it never uses the installed FRIDAY's
 
 ## 3. Update backup / rollback
 
+What happens to each place when the program or the folder is updated stands in section 4b, table "Update".
+
+### Backup and rollback follow the class of each file
+
+_Status and evidence: `filesToCopy` and `rollbackSteps` in `electron/update-safety.cjs`, `core/__tests__/safe-update.test.ts`; proven on Linux with folders of 1.3.5.7; UNVERIFIED on Windows._
+
+A folder that is also the source folder holds FRIDAY's files beside his in `config`, `skills` or `plugins`. So neither the copy before an update nor the rollback goes by top folders: each file is asked for its class.
+
+| Class | Copied before an update | Put back by a rollback |
+| --- | --- | --- |
+| Settings, memory, brain data, databases, plugin data | yes | as they were at the backup; what was made since lies in `backup/rolled-back/<stamp>/` |
+| Chats and page state (`state`), voice choices (`preferences`), corrected words (`glossary`), module data (`data`) | yes | a file only when it is gone or damaged, so newer chats are never replaced by older ones |
+| His agents, skills, plugins, modules, workflows, tools | yes | each item the backup holds; one he made since stays |
+| Library, projects, workspace, voices, pictures, weights, downloads, installations | no: too big; an update never touches them | no |
+| FRIDAY's own files, caches, safety copies | no | no |
+
+A backup an older FRIDAY made holds whole folders, her files among them; it is read through the same filter, so an older version file never comes back beside a newer rest.
+
 ### Backup, rollback and the in-app update
 
-FRIDAY and FRIDAY Test update separately: the downloaded installers and their records (`updates/`) and the backups (`backup/releases`) are per product, official unchanged and Test under `<root>/profiles/test/{updates,backup/releases}`; every record and backup carries a product id, and one without a product field is never offered as a rollback (it is cleared once and logged). `electron/update-safety.cjs`: verify → `backupState` into `<root>/backup/releases/<stamp>` → install → health → `rollback` if needed. Protected copies exclude bulky `models` / `voices` from the backup set but must not be deleted by an update. Only the in-app update backs up first (`<root>\backup\releases\<version>-<stamp>`); a Setup downloaded and run by hand over an existing install keeps the data, replaces only `<root>\App` and has no backup of its own. The step order and the Setup command line are in [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md) (Update source and install). `updates/last-update-result.json` (written once a new version proved healthy, read by `github:update-state` as `justUpdated`, marked seen after the "Update complete" notice) is the only record of a finished update. A rollback replaces nothing by deletion: each current folder is moved to `<root>/backup/rolled-back/<stamp>/` before the backup copy is swapped in (rename, retried on an antivirus lock, undone if the swap fails), so what the owner made after the update stays on disk. "Change FRIDAY folder > Copy my data" stops the AI service first and copies every folder of `OWNERSHIP` (data, backed-up and shared) except update, installer and scratch folders (`migrationFolders()` in `electron/friday-contract.cjs`, a test fails when a data folder is neither copied nor listed as skipped); every source file must exist in the new folder or the folder is reported as failed. `config/github.json` is written through `safe-write` and read back from its `.bak`. If the recorded FRIDAY folder is not reachable at start (disk not connected), the folder page says so with a Retry that reopens that same folder, and the stored pointer is not changed until another folder is chosen. Setup's `PythonSetupPending` mark is read at start, logged, and cleared once the AI service answers. UNVERIFIED on Windows.
+FRIDAY and FRIDAY Test update separately: the downloaded installers and their records (`updates/`) and the backups (`backup/releases`) are per product, official unchanged and Test under `<root>/profiles/test/{updates,backup/releases}`; every record and backup carries a product id, and one without a product field is never offered as a rollback (it is cleared once and logged). `electron/update-safety.cjs`: verify → `backupState` into `<root>/backup/releases/<stamp>` → install → health → `rollback` if needed. Protected copies exclude bulky `models` / `voices` from the backup set but must not be deleted by an update. Only the in-app update backs up first (`<root>\backup\releases\<version>-<stamp>`); a Setup downloaded and run by hand over an existing install keeps the data, replaces only `<root>\App` and has no backup of its own. The step order and the Setup command line are in [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md) (Update source and install). `updates/last-update-result.json` (written once a new version proved healthy, read by `github:update-state` as `justUpdated`, marked seen after the "Update complete" notice) is the only record of a finished update. A rollback replaces nothing by deletion: each current folder is moved to `<root>/backup/rolled-back/<stamp>/` before the backup copy is swapped in (rename, retried on an antivirus lock, undone if the swap fails), so what the owner made after the update stays on disk. How the FRIDAY folder is changed: section 2, Changing the FRIDAY folder. `config/github.json` is written through `safe-write` and read back from its `.bak`. If the recorded FRIDAY folder is not reachable at start (disk not connected), the folder page says so with a Retry that reopens that same folder, and the stored pointer is not changed until another folder is chosen. Setup's `PythonSetupPending` mark is read at start, logged, and cleared once the AI service answers. UNVERIFIED on Windows.
 
 ### Updating the checkout from GitHub (`scripts/update-root.cjs`)
 
-`scripts\update-root.cmd` (or `npm run update:root`) fast-forwards the Git checkout that is also the FRIDAY folder, with no release and no app. It never deletes, overwrites, cleans, resets or stashes your data. What it protects is one list, `PROTECTED_AREAS` in `scripts/update-root.cjs`, which is the same set as `OWNERSHIP.data` plus `OWNERSHIP.backedUp` plus the named `UPDATE_EXTRAS` of `electron/friday-contract.cjs` (`core/__tests__/ownership-contract.test.ts` fails when a folder is missing from either side), built from the folders above, with `security` (the credential store, copied into the snapshot like the release backup does), `browser`, and the recorded voices (`voices`, `resources/voices`): `conversations`, `brain-data`, `memory`, `database`, `projects` (`workspace`, `sandbox`), preferences and state (`preferences`, `state`, `tasks`, `knowledge`, `library`, `data`), settings (untracked files under `config`, `.env*`), installed capabilities (`agents`, `plugins`, `skills`, `modules`, `workflows`, `tools` custom and installed folders), downloads (`downloads`, `temporary/downloads`, `updates`), installations (`installer/installers`, `App`, `runtime`, `profiles`), `models`, caches and logs, plus every file Git reports as untracked. A file counts as yours when Git does not track it. Before anything changes the small ones are copied to `backup/update-<UTC time>/files` with `manifest.json`; afterwards every one is compared again by size and SHA-256 and restored from the snapshot on a mismatch. An update that would write over one of them stops (exit 4). UNVERIFIED on Windows.
+`scripts\update-root.cmd` (or `npm run update:root`) fast-forwards the Git checkout that is also the FRIDAY folder, with no release and no app. It never deletes, overwrites, cleans, resets or stashes your data. Whether a file of a new version may be laid at a place is asked of `mayPlace()` (section 4a). What is measured before and after is `PROTECTED_AREAS` in `scripts/update-root.cjs`, held equal to `PATHS` of `electron/friday-contract.cjs` (`core/__tests__/ownership-contract.test.ts` fails when a folder is missing from either side), with `security` (the credential store, copied into the snapshot like the release backup does), `browser`, and the recorded voices (`voices`, `resources/voices`): `conversations`, `brain-data`, `memory`, `database`, `projects` (`workspace`, `sandbox`), preferences and state (`preferences`, `state`, `tasks`, `knowledge`, `library`, `data`), settings (untracked files under `config`, `.env*`), installed capabilities (`agents`, `plugins`, `skills`, `modules`, `workflows`, `tools` custom and installed folders), downloads (`downloads`, `temporary/downloads`, `updates`), installations (`installer/installers`, `App`, `runtime`, `profiles`), `models`, caches and logs, plus every file Git reports as untracked. A file counts as yours when Git does not track it. Before anything changes the small ones are copied to `backup/update-<UTC time>/files` with `manifest.json`; afterwards every one is compared again by size and SHA-256 and restored from the snapshot on a mismatch. An update that would write over one of them stops (exit 4). UNVERIFIED on Windows.
 
 Snapshots of the whole-folder update live in `backup/update-<UTC>/` (`files/` the small data copies, `manifest.json` with `from`, `to`, `phase`, `finished`, `exitCode`, `undone`, `local-changes.patch` and `local-files/` for your edits, `dependencies.log`). The newest three finished ones are kept after a successful run; **Undo** and the panel's remove action (`scripts/update-root-snapshots.cjs`) work only inside `backup/update-<UTC>/`, and a remove refuses the newest successful one and one that may still be running. A snapshot is never created for a refused run that held none of your edits. Beside a downloaded installer (`updates/installers/<file>.exe`) the engine keeps `<file>.exe.sha256` (the digest recorded by the verified download, so the file is reused only when proven) and, for a download in progress, `<part>.etag` (the strong ETag the `If-Range` resume checks; removed when the file is committed). A backup folder under `backup/releases` without its `backup.json` is a copy that was cut short: it is not counted and is removed once ten minutes old.
 
-**A folder with no `.git`** is updated from a source archive (`npm run update:root`, the archive route in `scripts/update-root-archive.cjs`; the source and token rules are in `docs/FRIDAY_BUILD_AND_RELEASE.md`). The same `PROTECTED_AREAS` list guards every write: a file inside your own folders that the last archive did not lay down is kept, the rest of the folder contract (`downloads`, `installer/installers`, `models`, `runtime`, `cache`, `backup`, `node_modules`, `.env*`) is never replaced or deleted. `system/update-archive.json` (with its `.bak`) is a state file like the record: the baseline `{ commit, branch, at, files: { path: sha256 } }` of what the last archive laid down. `.gitignore` lists it, the data guard skips it, and an update never replaces it except by writing the new baseline. A snapshot of this route has `route: "archive"` in its manifest and the folders `replaced/`, `local-files/`, `incoming/`, `removed/` and `baseline-before.json`; Undo works from them and never deletes a file.
+**A folder with no `.git`** is updated from a source archive (`npm run update:root`, the archive route in `scripts/update-root-archive.cjs`; the source and token rules are in `docs/FRIDAY_BUILD_AND_RELEASE.md`). A new file, a new category and a new top folder of FRIDAY's arrive because the archive brings its own table; nothing lands in a place of yours. A file of yours that has the name of a new one of hers is copied first and named under NEEDS YOU. `system/update-archive.json` (with its `.bak`) is a state file like the record: the baseline `{ commit, branch, at, files: { path: sha256 } }` of what the last archive laid down. `.gitignore` lists it, the data guard skips it, and an update never replaces it except by writing the new baseline. A snapshot of this route has `route: "archive"` in its manifest and the folders `replaced/`, `local-files/`, `incoming/`, `removed/` and `baseline-before.json`; Undo works from them and never deletes a file: a file the update brought new goes to `added/`, unless you edited it since; then it stays and is named. Undo and an update that were cut (power, a closed window) can be started again and go on.
+
+At the end the update says in plain words what it brought (items, defaults, packages, steps of the data) and what of yours stayed, and keeps it as `system/update-summary.json`; FRIDAY answers "what did the last update change" from it. The first update from 1.3.5.7 still runs the old script, so the table begins with the one after it.
 
 ### What the whole-folder update touches and keeps
 
 _Status and evidence: 2026-12-14; Linux unit tests only, UNVERIFIED on Windows._
 
-Data under the root is never changed: the data guard compares every protected file before and after, and a changed one is put back from the snapshot. Four things were added around it. (1) **First-run stale files** (a file of the folder under a place the archive carries, which the archive no longer lists, with no earlier baseline) are moved into `backup/update-<UTC>/removed/`, noted as `firstRun` in the manifest and returned by Undo; `--keep-extra` leaves them, and `PROTECTED_AREAS`, `isOwnerPath`, `node_modules`, `release`, `dist`, `.venv`, caches, dot folders and the engine's own files are never moved. (2) **Machine locks** (`package-lock.json`, `config/wheelhouse.lock.json`) that the archive moved are taken from it, the old copy goes to `replaced/`; a folder with no `.git` also brings `package-lock.json` to the newest stable versions inside the ranges before the install, keeping the committed copy as `package-lock.committed.json` in the snapshot. (3) **An interrupted apply** leaves the journal of `electron/source-update.cjs`; the next run puts the half-applied files back from the per-file backups once it holds the lock, and the build refuses while a `running` journal has no live lock. (4) **Held files**: a file another program holds is waited for with a bounded back-off before that file is rolled back, and the pre-flights (free space before the snapshot, programs running from the folder before the packages are replaced) refuse before anything is changed. The archive entries are checked before the first write (Windows-safe names, CRC-32, duplicates, case twins) and `.ps1`, `.cmd` and `.nsh` keep CRLF. The decisions and sources are in [docs/FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md#update-flow-audit-and-the-setup-disk-rule-2026-12-14-linux-unit-tests-only-unverified-on-windows).
+Data under the root is never changed: the data guard compares every protected file before and after, and a changed one is put back from the snapshot. Around it: (1) **Files that left FRIDAY.** With the record of the last update (`system/update-archive.json`) an unedited file the new version does not bring any more goes to `backup/update-<UTC>/removed/`. A folder unzipped and never updated has no such record: there only a file whose name and content FRIDAY once shipped goes (`scripts/retired-files.json`, written by `npm run arrange` in a clone), and every other file stays and is named, because it may be yours. Undo brings all of it back; `--keep-extra` leaves everything. (2) **Machine locks** (`package-lock.json`, `config/wheelhouse.lock.json`) that the archive moved are taken from it, the old copy goes to `replaced/`; a folder with no `.git` also brings `package-lock.json` to the newest stable versions inside the ranges before the install, keeping the committed copy as `package-lock.committed.json` in the snapshot. (3) **An interrupted apply** leaves the journal of `electron/source-update.cjs`; the next run puts the half-applied files back from the per-file backups once it holds the lock, and the build refuses while a `running` journal has no live lock. (4) **Held files**: a file another program holds is waited for with a bounded back-off before that file is rolled back, and the pre-flights (free space before the snapshot, programs running from the folder before the packages are replaced) refuse before anything is changed. The archive entries are checked before the first write (Windows-safe names, CRC-32, duplicates, case twins) and `.ps1`, `.cmd` and `.nsh` keep CRLF. The decisions and sources are in [docs/FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md#update-flow-audit-and-the-setup-disk-rule-2026-12-14-linux-unit-tests-only-unverified-on-windows).
 
 ### The update record and lock (`electron/update-record.cjs`)
 
@@ -318,9 +742,29 @@ _Status and evidence: `electron/update-safety.cjs`, unit tests._
 
 **Verified on Windows (owner, 2026-12-15):** installing, uninstalling with keep data, and uninstalling with erase all data. The notes below marked unverified are the guards and edge cases around them (a refused root, adopted and linked folders, an interrupted Setup, files an antivirus holds, FRIDAY Test beside FRIDAY).
 
+### What each choice does
+
+_Status and evidence: 2026-12-26; the real Setup and uninstaller built with electron-builder and run under Wine on Linux (install, keep, erase, reinstall, the page and its questions by clicks); `core/__tests__/uninstall-contract.test.ts`, `core/__tests__/uninstall-erase-switch.test.ts`. The PowerShell helpers ran in PowerShell 7 on Linux only. UNVERIFIED on Windows._
+
+The page says all of this before he chooses; the box is not ticked, so keeping the data is what happens by itself.
+
+| Step | Keep my data | Erase everything |
+| --- | --- | --- |
+| Stopped first | FRIDAY, her service and everything that runs from `App`; scheduled tasks, services, sign-in entries and start-up links that point into `App` | the same for the whole FRIDAY folder |
+| Removed | `App`, and what is in the caches and scratch folders (`uninstall-steps.ps1 -Step clear`) | everything FRIDAY knows as hers or as his data with her, then the folder itself |
+| Stays | everything else, also downloaded speech models and Python packages; FRIDAY installed into this folder again finds and uses it | the source code, when he keeps it; FRIDAY Test while it is installed there; programs elsewhere on the PC |
+| Not FRIDAY's | stays | named, and gone only after a yes of its own; without it these files and the folder they lie in stay |
+| Still held by a program | asked again, exit code 2 | named, tried again for some minutes and once more at the next sign-in |
+
+Silent forms: `/S` keeps; `/S /DELETEDATA` erases; `/DELETEROOT` is the yes to a folder FRIDAY proves but did not make; `/DELETESOURCE` takes the source code too; `/DELETEOTHERS` takes the names no class knows. Without the last two the code stays, and his files and the folder they lie in stay. Settings, Updates, Repair and remove asks the same questions in the app (`electron/app-uninstall.cjs`) and passes the same switches.
+
+Refused before anything is touched, besides the folders named under Uninstall root guards: the root of a network share, a folder inside Windows, and a folder that holds the Documents, Downloads, Pictures, Music, Videos, Desktop, OneDrive, ProgramData, Public or an application data folder.
+
+A folder FRIDAY can neither prove nor made loses only the eight data folders named under Ownership marks. Pictures imported long ago into `resources/icons` stay when the data goes and the source code is kept, because they lie beside FRIDAY's own icon.
+
 ### Uninstall modes and the program folder
 
-Typed in `installer/uninstall/index.ts` (`KEEP_DATA_PLAN` / `DELETE_EVERYTHING_PLAN`). NSIS welcome: default keep-data removes `<root>\App` only. Tick “Delete all FRIDAY data and resources” (`StrCpy $FridayUnMode "delete"`) to remove the whole root when FRIDAY made it (see "Delete all removes the whole folder FRIDAY made" below). A normal (keep) uninstall also starts the detached retrying sweeper for `<root>\App` only (never the root), so a file Defender still holds no longer leaves a half-removed program folder; the sweeper stands down when `HKCU\Software\FRIDAY\InstallPath` exists again (a new Setup has run), and the old uninstaller of an update neither sweeps nor deletes `InstallPath`, `PythonSetupPending` or `LastInstallMode`. Setup checks free space (about 6 GB on a first install, 3 GB when `<root>\runtime\.venv` exists) and that a probe file can be created before it removes anything, and appends one line per install, with the Python repair's exit code and reason, to `<root>\logs\setup.log` (Linux unit tests and Wine only, UNVERIFIED on Windows). The credential store (`security/credentials`) is written through `safe-write` (fsync, rename retry, rolling `.bak`) and read back from the `.bak` when the main file is torn. A silent uninstall (`/S`) always keeps the data and, unless it is an update's, closes a running FRIDAY first (exit code 2, nothing removed, when it cannot); `Uninstall FRIDAY.exe /S /DELETEDATA` is the scripted form of the ticked box (FRIDAY Test never erases). `electron-builder.yml` `nsis.deleteAppDataOnUninstall: false`. The program folder's removal is checked (`customRemoveFiles`, the stock removal kept as it is): when `FRIDAY.exe` is still there after a real uninstall, Windows is asked to delete the folder at the next restart, a line goes to `<root>\logs\setup.log`, the owner sees what held it, and the uninstall ends with exit code 2 instead of 0 (the detached sweeper keeps retrying on its own). An empty `<root>\backup` is dropped after a successful Setup and after a keep-uninstall, and Delete all in a folder FRIDAY did not make also removes `logs\setup.log` and the folders emptied by it (plain `RMDir`, never `/r`). Wine only, UNVERIFIED on Windows.
+One line for each folder: `phaseTable` in `electron/friday-contract.cjs` (`uninstall-keep`, `uninstall-erase`), held to the uninstaller by `core/__tests__/uninstall-contract.test.ts`. NSIS welcome: default keep-data removes `<root>\App` and empties the caches and scratch folders. Tick “Delete all FRIDAY data and resources” (`StrCpy $FridayUnMode "delete"`) to remove the whole root when FRIDAY made it (see "Delete all removes the whole folder FRIDAY made" below). A normal (keep) uninstall also starts the detached retrying sweeper for `<root>\App` only (never the root), so a file Defender still holds no longer leaves a half-removed program folder; the sweeper stands down when `HKCU\Software\FRIDAY\InstallPath` exists again (a new Setup has run), and the old uninstaller of an update neither sweeps nor deletes `InstallPath`, `PythonSetupPending` or `LastInstallMode`. Setup checks free space (about 6 GB on a first install, 3 GB when `<root>\runtime\.venv` exists) and that a probe file can be created before it removes anything, and appends one line per install, with the Python repair's exit code and reason, to `<root>\logs\setup.log` (Linux unit tests and Wine only, UNVERIFIED on Windows). The credential store (`security/credentials`) is written through `safe-write` (fsync, rename retry, rolling `.bak`) and read back from the `.bak` when the main file is torn. A silent uninstall (`/S`) always keeps the data and, unless it is an update's, closes a running FRIDAY first (exit code 2, nothing removed, when it cannot); `Uninstall FRIDAY.exe /S /DELETEDATA` is the scripted form of the ticked box (FRIDAY Test never erases). `electron-builder.yml` `nsis.deleteAppDataOnUninstall: false`. The program folder's removal is checked (`customRemoveFiles`, the stock removal kept as it is): when `FRIDAY.exe` is still there after a real uninstall, Windows is asked to delete the folder at the next restart, a line goes to `<root>\logs\setup.log`, the owner sees what held it, and the uninstall ends with exit code 2 instead of 0 (the detached sweeper keeps retrying on its own). An empty `<root>\backup` is dropped after a successful Setup and after a keep-uninstall, and Delete all in a folder FRIDAY did not make also removes `logs\setup.log` and the folders emptied by it (plain `RMDir`, never `/r`). Wine only, UNVERIFIED on Windows.
 
 TEST installs use `dev.friday.desk.test` so they cannot overwrite Official data. Isolation: [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md).
 
@@ -340,13 +784,13 @@ Setup writes one of two marks for the root. `OwnedRoot` means FRIDAY owns the fo
 
 _Status and evidence: NSIS; Linux unit tests and a Wine run; the plain run of uninstalling with erase all data was verified by the owner on Windows on 2026-12-15, the proof and edge cases below were not exercised there._
 
-For an `OwnedRoot` (a folder Setup made, equal to `WorkspacePath`, the parent of `App`, stamp matching, not a link) the one confirmation on the uninstall page ("This permanently deletes the WHOLE folder: ... Everything in it goes ... including any of yours ... Delete the whole folder?") covers the entire folder: after `close-friday.ps1 -ReleaseRoot` stops everything that runs from it, the uninstaller runs `RMDir /r /REBOOTOK` on the root (what an antivirus or the indexer still holds is deleted by Windows at the next restart), then the detached sweeper removes the program folder and the root recursively (`FRIDAY_SWEEP_ROOT`, about 90 seconds of retries), and the pointer and the key go with the complete removal. A file still held after the uninstaller is named "(still in use)" and the pointer stays. This REPLACES the earlier names-only rule (`un.FridayEraseOwnData` removed only `FridayUnNames`, kept the owner's files and removed the root only when empty): the sweeper's empty-only path (`FRIDAY_SWEEP_EMPTY`) and the named erase now serve only an owned root that FRIDAY Test shares (`TestApp\FRIDAY.exe` present, or `profiles\.test-keep-*` set aside by an update), where Test's files and every file of the owner's stay and are listed "(yours, not FRIDAY's)". Rules that stay: a folder FRIDAY cannot prove (no Setup record for it, the pointer names another folder, a link) loses only its named data folders that were not there before and keeps the folder, the owner's files and the pointer (a proven install folder is the next paragraph); a source checkout keeps its code unless the owner ticks the second box and confirms twice (`$FridayUnWipeSource`); a link, a drive, a shell folder and a root inside `App` are refused. The scripted form `Uninstall FRIDAY.exe /S /DELETEDATA` is that confirmation itself: whole folder for an owned root, only the named data folders for an adopted root or a checkout, and nothing for FRIDAY Test. The page checkbox reads "Delete all FRIDAY data too - the whole folder <folder> with everything in it (cannot be undone)" (with FRIDAY Test in the folder: "...FRIDAY's own program and data folders in <folder>; FRIDAY Test and your other files stay (cannot be undone)"). A parity test keeps the named list equal to the contract and the legacy list.
+For an `OwnedRoot` (a folder Setup made, equal to `WorkspacePath`, the parent of `App`, stamp matching, not a link) the one confirmation on the uninstall page ("This permanently deletes the WHOLE folder: ... Everything in it goes ... including any of yours ... Delete the whole folder?") covers the entire folder: after `close-friday.ps1 -ReleaseRoot` stops everything that runs from it, the uninstaller runs `RMDir /r /REBOOTOK` on the root (what an antivirus or the indexer still holds is deleted by Windows at the next restart), then the detached sweeper removes the program folder and the root recursively (`FRIDAY_SWEEP_ROOT`, about 90 seconds of retries), and the pointer and the key go with the complete removal. A file still held after the uninstaller is named "(still in use)" and the pointer stays. This REPLACES the earlier names-only rule (`un.FridayEraseOwnData` removed only `FridayUnNames`, kept the owner's files and removed the root only when empty): the sweeper's empty-only path (`FRIDAY_SWEEP_EMPTY`) and the named erase now serve only an owned root that FRIDAY Test shares (`TestApp\FRIDAY.exe` present, or `profiles\.test-keep-*` set aside by an update), where Test's files and every file of the owner's stay and are listed "(yours, not FRIDAY's)". Rules that stay: a folder FRIDAY cannot prove (no Setup record for it, the pointer names another folder, a link) loses only its named data folders that were not there before and keeps the folder, the owner's files and the pointer (a proven install folder is the next paragraph); a source checkout keeps its code unless the owner ticks the second box and confirms twice (`$FridayUnWipeSource`); a link, a drive, a shell folder and a root inside `App` are refused. The scripted form `Uninstall FRIDAY.exe /S /DELETEDATA` is that confirmation itself: whole folder for an owned root, only the named data folders for an adopted root or a checkout, and nothing for FRIDAY Test. Files no class knows need the separate yes described under What each choice does. The page checkbox reads "Delete all FRIDAY data too - the whole folder <folder> (cannot be undone)" (with FRIDAY Test in the folder: "...FRIDAY's own program and data folders in <folder>; FRIDAY Test and your other files stay (cannot be undone)"). A parity test keeps the named list equal to the contract and the legacy list.
 
 ### Erase all data removes the complete FRIDAY root, by proof
 
 _Status and evidence: 2026-12-12; Linux source-contract and simulated-NSIS tests; the owner verified uninstalling with erase all data on his Windows PC on 2026-12-15, the PowerShell and Explorer edge cases such as a held file stay unverified._
 
-Setup and the build put runtime, models, logs, installers and often a source checkout into the root before the first install, so the root is never empty and is adopted (`AdoptedRoot`), never marked `OwnedRoot`. Erase all then removed only `<root>\App`, which is the owner's report. Ownership is now decided by proof, not by emptiness (`un.FridayProveRoot`, output `$FridayUnProven`, beside the mark's `$FridayUnOwned`, so the answer is a tri-state: marked `1`, proven, or neither). A root is proven when FRIDAY (never FRIDAY Test) is the program, the root, `HKCU\Software\FRIDAY\WorkspacePath` and the parent of this program folder are one folder, `App\FRIDAY.exe` or the uninstaller is in that program folder, Setup's own record (`AdoptedRoot` or `OwnedRoot`) names the folder, and neither the folder as written, the pointer nor the program folder's parent is a junction or symbolic link. A drive, a profile or shell folder, a Windows or Program Files folder and a folder above App are refused first, exactly as before. Proven is the right to ASK, not to delete: the uninstall page then shows the whole-folder box and, before it deletes, a question that names the top-level files and folders FRIDAY did not make (`un.FridayListForeign`, at most ten names); only its YES (default No) sets `$FridayUnConfirmRoot`, which lifts the proven root to owned for that uninstall and runs the existing whole-folder path. The silent switch for the in-app route is `/DELETEROOT` (a whole word, only with `/S`, never for FRIDAY Test): Settings, Updates, Repair and remove asks the same question natively (`electron/app-uninstall.cjs`, which says "The WHOLE folder ... goes" and, for a source checkout, that the code stays) and then runs `/S /DELETEDATA /DELETEROOT`; the uninstaller proves the root from the registry again and a root that is not proven keeps the named-folders rule. A checkout (`scripts\build-windows.cmd`) keeps its second box "keep my source code" on the page, and a silent run never removes the code. Keep data never reads any of this: it removes only `<root>\App`. Before the delete, `close-friday.ps1 -ReleaseRoot <root>` always runs for a whole delete and now stops every program whose executable, command line or current directory is under the root (python, node, a model server such as llama, whisper or ollama started with a file under the root, a portable FRIDAY whose command line names the root), never the owner's shells and editors; it prints `Still running: <name> (process <id>)` and exits 1 when a holder remains, and the uninstaller prints a warning instead of hiding it (also when the script file is missing). The uninstaller stands in `%TEMP%` (`SetOutPath`) before `RMDir /r /REBOOTOK` so it does not hold `App`. A whole delete that leaves a held file no longer blanks the sweeper: the detached sweeper (`FRIDAY_SWEEP_ROOT`) retries for about five minutes, writes `%TEMP%\friday-uninstall-result.txt` ("FRIDAY was removed completely." or what it could not remove), and with `FRIDAY_SWEEP_FORGET=1` removes `HKCU\Software\FRIDAY` only after the root is gone and no new Setup has run. Delete-on-reboot (`/REBOOTOK`) stays the fallback. A portable FRIDAY unpacked into `%TEMP%` is stopped only when its command line names the root; one that cannot be tied to the root is left alone. Research record, 2026-12-12: NSIS cannot remove its current directory and Windows deletes a folder only when no process has a handle or current directory in it, taken from the existing in-repo evidence and not re-fetched this session (UNVERIFIED against the vendor pages); ADOPT stand-in-temp plus detached retry because it needs no dependency.
+Setup and the build put runtime, models, logs, installers and often a source checkout into the root before the first install, so the root is never empty and is adopted (`AdoptedRoot`), never marked `OwnedRoot`. Erase all then removed only `<root>\App`, which is the owner's report. Ownership is now decided by proof, not by emptiness (`un.FridayProveRoot`, output `$FridayUnProven`, beside the mark's `$FridayUnOwned`, so the answer is a tri-state: marked `1`, proven, or neither). A root is proven when FRIDAY (never FRIDAY Test) is the program, the root, `HKCU\Software\FRIDAY\WorkspacePath` and the parent of this program folder are one folder, `App\FRIDAY.exe` or the uninstaller is in that program folder, Setup's own record (`AdoptedRoot` or `OwnedRoot`) names the folder, and neither the folder as written, the pointer nor the program folder's parent is a junction or symbolic link. A drive, a profile or shell folder, a Windows or Program Files folder and a folder above App are refused first, exactly as before. Proven is the right to ASK, not to delete: the uninstall page then shows the whole-folder box and, before it deletes, a question that names the top-level files and folders FRIDAY did not make (`un.FridayListForeign`, at most ten names); only its YES (default No) sets `$FridayUnConfirmRoot`, which lifts the proven root to owned for that uninstall and runs the existing whole-folder path. The silent switch for the in-app route is `/DELETEROOT` (a whole word, only with `/S`, never for FRIDAY Test): Settings, Updates, Repair and remove asks the same question natively (`electron/app-uninstall.cjs`, which says "The WHOLE folder ... goes" and, for a source checkout, that the code stays) and then runs `/S /DELETEDATA /DELETEROOT`; the uninstaller proves the root from the registry again and a root that is not proven keeps the named-folders rule. A checkout (`scripts\build-windows.cmd`) keeps its second box "keep my source code" on the page, and a silent run removes the code only with `/DELETESOURCE`. Keep data never reads any of this. Before the delete, `close-friday.ps1 -ReleaseRoot <root>` always runs for a whole delete and now stops every program whose executable, command line or current directory is under the root (python, node, a model server such as llama, whisper or ollama started with a file under the root, a portable FRIDAY whose command line names the root), never the owner's shells and editors; it prints `Still running: <name> (process <id>)` and exits 1 when a holder remains, and the uninstaller prints a warning instead of hiding it (also when the script file is missing). The uninstaller stands in `%TEMP%` (`SetOutPath`) before `RMDir /r /REBOOTOK` so it does not hold `App`. A whole delete that leaves a held file no longer blanks the sweeper: the detached sweeper (`FRIDAY_SWEEP_ROOT`) retries for about five minutes, writes `%TEMP%\friday-uninstall-result.txt` ("FRIDAY was removed completely." or what it could not remove), and with `FRIDAY_SWEEP_FORGET=1` removes `HKCU\Software\FRIDAY` only after the root is gone and no new Setup has run. Delete-on-reboot (`/REBOOTOK`) stays the fallback. A portable FRIDAY unpacked into `%TEMP%` is stopped only when its command line names the root; one that cannot be tied to the root is left alone. Research record, 2026-12-12: NSIS cannot remove its current directory and Windows deletes a folder only when no process has a handle or current directory in it, taken from the existing in-repo evidence and not re-fetched this session (UNVERIFIED against the vendor pages); ADOPT stand-in-temp plus detached retry because it needs no dependency.
 
 ### An interrupted Setup
 
@@ -364,7 +808,7 @@ FRIDAY Test refuses a root other than the one an installed FRIDAY uses (a silent
 
 _Status and evidence: Linux tests only, UNVERIFIED on Windows._
 
-`DataVersion` (`DataVersionTest` for FRIDAY Test) records the newest version that wrote the data; it survives a keep-uninstall and a Delete all that keeps anything, and goes only with a complete removal; the downgrade guard uses the higher of the uninstall key's `DisplayVersion` and `DataVersion`. An owned Delete all checks what remained and keeps the pointer, the key and the app data if anything stays. A root that is, or lies inside, `App` is refused in delete mode; the delete box is shown but disabled for a refused root, and the stock `--delete-app-data` switch is guarded the same way. The sweeper never passes a path to `cmd.exe` (it uses `[IO.Directory]::Delete`). `customUnInstallCheck` (and the current-user variant) ends a silent update whose old uninstaller failed with exit code 2 and a `/SD IDOK` message. `install-python.ps1` writes the interpreter path file as UTF-8 without a BOM, so a Hindi user name survives. `installer/uninstall/index.ts` documents these rules.
+`DataVersion` (`DataVersionTest` for FRIDAY Test) records the newest version that wrote the data; it survives a keep-uninstall and a Delete all that keeps anything, and goes only with a complete removal; the downgrade guard uses the higher of the uninstall key's `DisplayVersion` and `DataVersion`. An owned Delete all checks what remained and keeps the pointer, the key and the app data if anything stays. A root that is, or lies inside, `App` is refused in delete mode; the delete box is shown but disabled for a refused root, and the stock `--delete-app-data` switch is guarded the same way. The sweeper never passes a path to `cmd.exe` (it uses `[IO.Directory]::Delete`). `customUnInstallCheck` (and the current-user variant) ends a silent update whose old uninstaller failed with exit code 2 and a `/SD IDOK` message. `install-python.ps1` writes the interpreter path file as UTF-8 without a BOM, so a Hindi user name survives. `core/__tests__/single-root-install.test.ts` holds these rules.
 
 ### Pointer repair, safe closing and link-safe deletes (2026-12-19; Linux tests and an electron-builder makensis `-WX` compile of both installer passes only, UNVERIFIED on Windows)
 
@@ -422,23 +866,118 @@ The in-app "Repair and remove" (`electron/app-uninstall.cjs`):
 - The hidden helper runs a `%TEMP%` copy of the uninstaller with `_?=<App>`, from `%TEMP%` as its working directory.
 - It waits for the exit code. On a non-zero code it adds a line to `<root>\logs\setup.log` and shows that the uninstall stopped before it finished.
 
-## 4a. Who owns each folder (`OWNERSHIP` in `electron/friday-contract.cjs`)
+## 4a. Who owns each folder (`PATHS` in `electron/friday-contract.cjs`)
 
-Updating by replacing the program from the new package, and never touching the owner's data, is already how every path works. `OWNERSHIP` is the one table that says which folder is which, and the importer (`USER_DATA_DIRS`), the update safety net (`PROTECTED`, `MUST_PRESERVE`) and the storage janitor (`PROTECTED_AREAS`) all read it instead of keeping their own lists (`core/__tests__/ownership-contract.test.ts` fails if a folder is in two classes, is in none, or a path disagrees).
+Section 2 shows the table; these are its rules. `classOf(path)` answers for any path, and Setup, the update, the importer, the backup, the packing, the uninstaller, Git, `kernel/paths.py`, Doctor, the Folders page and the chat read the same rows. The older names (`OWNERSHIP`, `OWNER_SEGMENTS`, `DATA_SUBPATHS`, `UPDATE_EXTRAS`, `isOwnerData`, `isNeverPlaced`) are views of it. `core/__tests__/path-classes.test.ts` and `core/__tests__/ownership-contract.test.ts` hold it.
 
-- **program** (`app`, `src`, `electron`, `kernel`, `scripts`, `core`, `docs`, ...): replaced from the package.
-- **shared** (`config`, `skills`, `agents`, `plugins`, `modules`, `workflows`, `tools`, `models`, ...): the package adds or replaces only the files it carries; nothing the owner added is removed. `models` is here because the source tree ships code in `models/` while the same folder holds downloaded weights.
-- **data** (`memory`, `conversations`, `database`, `library`, `knowledge`, `voices`, `runtime`, `cache`, `logs`, `security`, ...): a package never replaces a file that is already there and nothing is deleted. The one owner folder inside a shared one, `resources/voices` (`DATA_SUBPATHS`), is data too. One function, `isOwnerData()` of `electron/friday-contract.cjs`, answers for the importer (`isUserData`), the archive route's write guard (`isOwnerPath`) and the in-app source update; `UPDATE_EXTRAS` names, with a reason each, the places only the update paths protect (`App`, `profiles`, `engines`, `training`, `debug`, `.cache`, `inventory.json`, `integrity.json`, `installer/installers|logs|manifests`, the update record and the archive baseline). Backup places, not moved: `backup/update-<UTC>` (CMD and the app panel, newest three), `backup/releases/<version>-<stamp>` (Setup EXE, newest two), `backups/import-<time>` (in-app source zip, newest two).
+| Kind | Whose | An update | Copied before an update | Carried by "Copy my data" | Packed in the EXE |
+| --- | --- | --- | --- | --- | --- |
+| `source`, `shipped` | FRIDAY's | replaces it; an edited file is copied first and named | no | no | by the positive list only |
+| `program` (`App`, `TestApp`) | FRIDAY's | Setup replaces it whole | Setup keeps `App.previous` until the new one stands | no | it is the EXE |
+| `settings`, `data`, `custom` | the owner's | never writes there | yes, but large content only by name and size | yes | never |
+| `download`, `install` | the owner's | never writes there | by name and size | yes | never |
+| `generated` | nobody's: it can be made again | makes it again | no | no | never |
+| `backup` | the owner's | never writes there | no | no | never |
+| no row (`unknown`) | the owner's | never writes, moves or sweeps it | no | no, it is named | never |
+
+1. **A name nobody listed is his.** It is never written, moved, swept or packed. The uninstaller names it and asks for it alone.
+2. **What an update may lay down** (`mayPlace`): the archive's own `config/project-structure.json` calls the file FRIDAY's, and the place is none of the owner's in the table here. An archive without that table (an older FRIDAY) is judged by the table here alone. So a new file, a new category and a new top folder arrive, and a package can never write into his places, whatever it claims.
+3. **An item is judged by itself.** One in a shipped folder that no release list knows is his (section 2, Whose a capability folder is).
+4. **Packing is a positive list.** `electron-builder.yml` gets its lists from the table; the build names what it leaves out.
+5. **No false alarm.** In the source folder a changed file is his edit. Only the files in `App\resources` are held to their recorded hashes (`files` in `builtins.json`).
+
+Safety copies lie in four places, none of which is moved: `backup/update-<UTC>` (the folder update, newest three), `backup/releases/<version>-<stamp>` (before a Setup, newest two), `backups/import-<time>` (the source update in the app, newest two) and `backup/tidy-<time>` (the tidying). The database has seven daily copies in `backup/database/friday-<date>.sqlite3`, the memory seven in `backup/memory`; a conversation he deleted and a memory he forgot leave the copies too.
 
 Update content and the built-ins sync keep the owner's files: a release mark carries a content hash, a mark without one is the owner's, a repo file with no item is never overwritten (kept as "your own file"), and a flat manifest id counts only inside `<tree>/manifests/`. The owner record is read from its `.bak` when the main file is missing, and a reset returns a `backupId` from which the main process re-derives the paths.
 
-An update writes only files the package contains and deletes nothing outside `App`, so data that no package carries cannot be reset by it. A single "data folder" that moves all of this was weighed again on 2026-10-25 and not adopted: about 150 files read `models`, 130 read `config`, 84 read `memory` and 74 read `runtime` by their top-level name (installer, uninstall, rollback, kernel, scripts, tests), and the install, update and uninstall paths cannot be run on Windows from the build machine. The table above gives the same safety without moving a file.
+The owner's folders were not moved into parent folders of their own (weighed on 2026-10-25 and again on 2026-12-26): the installer, the service, the scripts and FRIDAY 1.3.5.7, to which he may go back, name them at the top of the root. The table gives the same separation without moving a file.
+
+### FRIDAY checks her own folder
+
+_Status and evidence: 2026-12-26; `electron/folder-report.cjs`, `core/__tests__/folder-report.test.ts`, `core/__tests__/folder-health.test.ts`; the page used in the real app from source on Linux; UNVERIFIED on Windows and in the packaged app._
+
+A look at the folder in the scan worker, never before the first window, holds the table against the disk: own files missing or changed in the program, left-overs of an older FRIDAY, items in the wrong place, files that are there twice, names nobody knows. The result stands in `integrity.json` (schema 2), on the Folders page, in a Doctor row and in her answers. **Repair** takes only a copy with the recorded SHA-256; without one she says to run Setup. **Tidy** moves what the owner said yes to into `backup/tidy-<time>/`, or an item to its right home, with a journal and one Undo. Nothing is deleted, and settings, chats, memory, projects, models and unknown files are never moved. Doubles inside `models/`, `runtime/` and `projects/` are not looked for.
+
+### Research record: program, data and one movable folder (2026-12-26)
+
+Every page below was opened on 2026-12-26 unless the line says otherwise. Runtimes, CUDA and Python: [FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md), "One CUDA family, one movable Python".
+
+| Practice | Decision | One reason |
+| --- | --- | --- |
+| Program in one place, user data never in it ([Microsoft](https://learn.microsoft.com/en-us/previous-versions/windows/win32/win_cert/certification-requirements-for-windows-desktop-apps)) | ADOPT | `App` holds the program only, so replacing it touches no data |
+| Per-user data under AppData (same page) | REJECT | the owner wants one visible folder he picks himself |
+| Built-in and user extensions in folders of their own ([VS Code](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace)) | ADAPT | separate folders yes; "the higher version wins" would switch off his edited copy |
+| The user's component before the built-in one ([Home Assistant](https://contributors.home-assistant.io/core/integrations/file-structure/)) | ADOPT | his copy wins, and he is told that a newer built-in one exists |
+| A changed default meets an edited file ([Debian policy](https://www.debian.org/doc/debian-policy/ap-pkg-conffiles.html)) | ADOPT | the content as last shipped decides, never the date |
+| A shipped file that goes away ([dpkg-maintscript-helper](https://manpages.debian.org/unstable/dpkg/dpkg-maintscript-helper.1.en.html)) | ADAPT | unedited it is set aside, edited it stays; nothing is deleted |
+| Model folders of other programs ([Ollama](https://docs.ollama.com/windows), [LM Studio](https://lmstudio.ai/docs/app/advanced/import-model)) | ADAPT | found and used where they are, never moved or removed |
+| Backup of a live database ([SQLite: how to corrupt](https://www.sqlite.org/howtocorrupt.html), [WAL](https://www.sqlite.org/wal.html)) | ADOPT | the online backup, checked, then renamed; a journal file never outlives its database |
+| Moving a folder ([MoveFileEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)) | ADAPT | copy, compare, then change, and keep the old one: a rename works only within one drive |
+| A mark for caches ([CACHEDIR.TAG](https://bford.info/cachedir/)) | REJECT | not built: no backup program reads this folder today |
+| The root in OneDrive ([limits](https://support.microsoft.com/en-us/office/restrictions-and-limitations-in-onedrive-and-sharepoint-64883a5d-228e-48f5-b3d2-eb39e07630fa)) | REJECT | FRIDAY warns: sync and a live database do not go together |
 
 ### No weights record
 
 _Status and evidence: 2026-12-05; owner's order; Linux unit tests only, UNVERIFIED on Windows._
 
 Nothing writes or reads `models\friday-weights.json` any more (the assembler and the `weights` phase were removed). A copy left on disk by an earlier version is an ordinary file of `models` that install, update, rollback and uninstall treat like any other, and `.gitignore` still lists it. The folder names under `models\` and `cache\` do not change (the loaders open fixed names; FRIDAY names are labels, see FRIDAY_STATE.md, Deliberate design decisions). Ollama keeps its own blob store and FRIDAY does not share blobs with it (deliberate: a Models-page fetch brings the GGUF on demand). A language model, an embedder and the speech models are different architectures and cannot be merged tensor-wise.
+
+## 4b. What each phase does with each place
+
+The table for a root that is also the source folder, so every place is in it; in a pure data root the source rows are simply absent, and what ships lies in `App\resources`. "Update" joins its three routes: `npm run update:root` replaces FRIDAY's own files in the folder, the build and Setup replace `App`. `core/__tests__/uninstall-contract.test.ts` holds the uninstaller to the two uninstall tables, `core/__tests__/update-brings-everything.test.ts` the update to its own.
+
+<!-- docs-engine: generated phase tables. Edit scripts/docs-engine.cjs, not this. -->
+
+Made from `phaseTable()` in `electron/friday-contract.cjs`. A place inside another is named only when something else happens to it than to the place around it.
+
+**Install into a folder**
+
+| What happens | Places |
+| --- | --- |
+| stays as it is | `.cache/`, the files of the project in the root (documents, `package.json`, tool settings), `.env*`, `.friday-boot-probe`, `.friday-dev/`, `.git/`, `.github/`, `.output/`, `.ruff_cache/`, `.tanstack/`, `.venv/`, `agents/`, `ai/`, `backend/`, the records in the root (`root.json`, `inventory.json` and the like), `builder/`, `cache/downloads/`, `cache/wheels/`, `Character/`, `config/.seed-state.json`, every file and folder in `config/` that comes with FRIDAY, your settings files in `config/`, `config/builtins-last.json`, `config/connector-imports/`, `conversations/`, `core/`, `dist-desktop/`, `dist/`, `docs/`, `electron/`, `engines/`, `experimental/`, `FRIDAY-FOLDERS.txt`, `frontend/`, `installer/`, `kernel/`, `knowledge/`, `library/imported/`, `memory/vectors/`, `models/adapters/`, `models/candidates/`, `models/embedders/`, `models/friday-core/`, `models/huggingface/`, `models/ollama/`, `modules/`, `modules/system/usage-analytics/`, `node_modules/`, `plugins/`, `providers/`, `public/`, `release-notes.md`, `release/`, `releases/`, `reports/`, `resources/`, `runtime/.venv.*`, `runtime/.venv/`, `runtime/browsers/`, `runtime/FRIDAY_Node/`, `runtime/FRIDAY_Python/`, `runtime/FRIDAY_Python_embed/`, `runtime/Hugging_Face_runner/`, `runtime/installers/`, `runtime/logs/`, `runtime/node/`, `runtime/python-uv/`, `runtime/python/`, `samples/`, `scripts/`, `skills/`, `src/`, `system/update-archive.json`, `system/update-archive.json*`, `system/update-record.json`, `system/update.lock*`, `tasks/`, `TestApp/`, `testing/`, `tools/`, `tools/developer/log-tailer/`, `tools/filesystem/fs-archive/`, `tools/filesystem/fs-search/`, `tools/network/http-client/`, `tools/system/clipboard/`, `updater/`, `voice-eval/`, `workflows/`, every name FRIDAY does not know |
+| is made | `.friday-trash/`, `agents/core/`, `agents/custom/`, `agents/installed/`, `agents/system/`, `assets/`, `backup/`, `backups/`, `brain-data/`, `browser/`, `cache/`, `config/`, `data/`, `database/`, `debug/`, `downloads/`, `glossary/`, `installer/installers/`, `installer/logs/`, `installer/manifests/`, `installer/packs/`, `library/`, `library/imported/fonts/`, `library/imported/images/`, `library/imported/sounds/`, `logs/`, `memory/`, `models/`, `modules/ai/`, `modules/automation/`, `modules/communication/`, `modules/custom/`, `modules/developer/`, `modules/system/`, `plugins/core/`, `plugins/data/`, `plugins/disabled/`, `plugins/installed/`, `preferences/`, `profiles/`, `projects/`, `Restored/`, `runtime/`, `sandbox/`, `security/`, `skills/core/`, `skills/custom/`, `skills/installed/`, `skills/system/`, `state/`, `system/`, `temporary/`, `tools/applications/`, `tools/automation/`, `tools/browser/`, `tools/custom/`, `tools/data/`, `tools/developer/`, `tools/devices/`, `tools/documents/`, `tools/filesystem/`, `tools/knowledge/`, `tools/math/`, `tools/media/`, `tools/network/`, `tools/productivity/`, `tools/system/`, `tools/text/`, `tools/time/`, `training/`, `updates/`, `voices/`, `workflows/core/`, `workflows/saved/`, `workspace/` |
+| is unpacked | `App/` |
+| outside the root: stays as it is | `%LOCALAPPDATA%\Programs\Python`, `%ProgramFiles%\nodejs`, `%LOCALAPPDATA%\Microsoft\WinGet`, `%LOCALAPPDATA%\ms-playwright`, `%USERPROFILE%\.ollama\models`, `%USERPROFILE%\.cache\huggingface`, `%LOCALAPPDATA%\Programs\Ollama`, `%ProgramFiles%\Tesseract-OCR`, `%LOCALAPPDATA%\FRIDAY\tools\tessdata`, `%ProgramFiles%\Git`, `%APPDATA%\npm` |
+
+**Update**
+
+| What happens | Places |
+| --- | --- |
+| is made again when needed | `.cache/`, `.friday-boot-probe`, `.friday-dev/`, `.output/`, `.ruff_cache/`, `.tanstack/`, `.venv/`, the records in the root (`root.json`, `inventory.json` and the like), `cache/`, `Character/`, `config/.seed-state.json`, `config/builtins-last.json`, `debug/`, `dist-desktop/`, `dist/`, `FRIDAY-FOLDERS.txt`, `installer/logs/`, `logs/`, `node_modules/`, `release-notes.md`, `release/`, `releases/`, `reports/`, `resources/build-channel.json`, `resources/build-info.json`, `resources/builtins.json`, `samples/`, `system/`, `temporary/` |
+| is replaced by the new version | the files of the project in the root (documents, `package.json`, tool settings), `.github/`, `agents/core/`, `agents/index.ts`, `agents/system/`, `App/`, `builder/`, every file and folder in `config/` that comes with FRIDAY, `core/`, `docs/`, `electron/`, `installer/`, `kernel/`, `modules/automation/`, `modules/communication/`, `modules/developer/`, `modules/index.ts`, `modules/repo-import/`, `modules/system/`, `plugins/core/`, `plugins/index.ts`, `public/`, `releases/notes/`, `resources/icons/friday.ico`, `resources/samples/`, `resources/speech/`, `resources/toolchain/`, `resources/wake/`, `scripts/`, `skills/core/`, `skills/index.ts`, `skills/system/`, `src/`, `testing/`, `tools/applications/`, `tools/automation/`, `tools/browser/`, `tools/data/`, `tools/developer/`, `tools/devices/`, `tools/documents/`, `tools/filesystem/`, `tools/index.ts`, `tools/knowledge/`, `tools/math/`, `tools/media/`, `tools/network/`, `tools/productivity/`, `tools/system/`, `tools/text/`, `tools/time/`, `updater/`, `workflows/core/`, `workflows/index.ts` |
+| stays as it is | `.env*`, `.friday-trash/`, `.git/`, `agents/`, `ai/`, `assets/`, `backend/`, `backup/`, `backups/`, `brain-data/`, `browser/`, `cache/stt/`, `cache/wheels/`, `config/`, `conversations/`, `core/config/`, `core/event_bus/`, `core/orchestrator/`, `core/security/`, `core/services/`, `data/`, `database/`, `debug/reports/`, `downloads/`, `engines/`, `experimental/`, `frontend/`, `glossary/`, `installer/installers/`, `installer/manifests/`, `installer/packs/`, `knowledge/`, `library/`, `logs/agent-undo/`, `memory/`, `models/`, `modules/`, `modules/system/usage-analytics/`, `plugins/`, `preferences/`, `profiles/`, `projects/`, `providers/`, `resources/`, `Restored/`, `runtime/`, `sandbox/`, `security/`, `skills/`, `state/`, `tasks/`, `TestApp/`, `testing/memory-bench/owner*`, `tools/`, `tools/developer/log-tailer/`, `tools/filesystem/fs-archive/`, `tools/filesystem/fs-search/`, `tools/network/http-client/`, `tools/system/clipboard/`, `training/`, `updates/`, `voice-eval/`, `voices/`, `workflows/`, `workspace/`, every name FRIDAY does not know |
+| outside the root: stays as it is | `%LOCALAPPDATA%\Programs\Python`, `%ProgramFiles%\nodejs`, `%LOCALAPPDATA%\Microsoft\WinGet`, `%LOCALAPPDATA%\ms-playwright`, `%USERPROFILE%\.ollama\models`, `%USERPROFILE%\.cache\huggingface`, `%LOCALAPPDATA%\Programs\Ollama`, `%ProgramFiles%\Tesseract-OCR`, `%LOCALAPPDATA%\FRIDAY\tools\tessdata`, `%ProgramFiles%\Git`, `%APPDATA%\npm` |
+
+**Uninstall, keep my data**
+
+| What happens | Places |
+| --- | --- |
+| is emptied | `.cache/`, `cache/`, `temporary/` |
+| stays as it is | the files of the project in the root (documents, `package.json`, tool settings), `.env*`, `.friday-boot-probe`, `.friday-dev/`, `.friday-trash/`, `.git/`, `.github/`, `.output/`, `.ruff_cache/`, `.tanstack/`, `.venv/`, `agents/`, `ai/`, `assets/`, `backend/`, `backup/`, `backups/`, the records in the root (`root.json`, `inventory.json` and the like), `brain-data/`, `browser/`, `builder/`, `cache/stt/`, `cache/wheels/`, `Character/`, `config/`, `conversations/`, `core/`, `data/`, `database/`, `debug/`, `dist-desktop/`, `dist/`, `docs/`, `downloads/`, `electron/`, `engines/`, `experimental/`, `FRIDAY-FOLDERS.txt`, `frontend/`, `glossary/`, `installer/`, `kernel/`, `knowledge/`, `library/`, `logs/`, `memory/`, `models/`, `modules/`, `node_modules/`, `plugins/`, `preferences/`, `profiles/`, `projects/`, `providers/`, `public/`, `release-notes.md`, `release/`, `releases/`, `reports/`, `resources/`, `Restored/`, `runtime/`, `samples/`, `sandbox/`, `scripts/`, `security/`, `skills/`, `src/`, `state/`, `system/`, `tasks/`, `TestApp/`, `testing/`, `tools/`, `training/`, `updater/`, `updates/`, `voice-eval/`, `voices/`, `workflows/`, `workspace/`, every name FRIDAY does not know |
+| is removed | `App/` |
+| outside the root: stays as it is | `%LOCALAPPDATA%\Programs\Python`, `%ProgramFiles%\nodejs`, `%LOCALAPPDATA%\Microsoft\WinGet`, `%LOCALAPPDATA%\ms-playwright`, `%USERPROFILE%\.ollama\models`, `%USERPROFILE%\.cache\huggingface`, `%LOCALAPPDATA%\Programs\Ollama`, `%ProgramFiles%\Tesseract-OCR`, `%LOCALAPPDATA%\FRIDAY\tools\tessdata`, `%ProgramFiles%\Git`, `%APPDATA%\npm` |
+
+**Uninstall, erase everything**
+
+| What happens | Places |
+| --- | --- |
+| is removed | `.cache/`, the files of the project in the root (documents, `package.json`, tool settings), `.env*`, `.friday-boot-probe`, `.friday-dev/`, `.friday-trash/`, `.git/`, `.github/`, `.output/`, `.ruff_cache/`, `.tanstack/`, `.venv/`, `agents/`, `ai/`, `App/`, `assets/`, `backend/`, `backup/`, `backups/`, the records in the root (`root.json`, `inventory.json` and the like), `brain-data/`, `browser/`, `builder/`, `cache/`, `Character/`, `config/`, `conversations/`, `core/`, `data/`, `database/`, `debug/`, `dist-desktop/`, `dist/`, `docs/`, `downloads/`, `electron/`, `engines/`, `experimental/`, `FRIDAY-FOLDERS.txt`, `frontend/`, `glossary/`, `installer/`, `kernel/`, `knowledge/`, `library/`, `logs/`, `memory/`, `models/`, `modules/`, `node_modules/`, `plugins/`, `preferences/`, `projects/`, `providers/`, `public/`, `release-notes.md`, `release/`, `releases/`, `reports/`, `resources/`, `Restored/`, `runtime/`, `samples/`, `sandbox/`, `scripts/`, `security/`, `skills/`, `src/`, `state/`, `system/`, `tasks/`, `temporary/`, `testing/`, `tools/`, `training/`, `updater/`, `updates/`, `voice-eval/`, `voices/`, `workflows/`, `workspace/` |
+| is removed, unless FRIDAY Test is still installed there | `profiles/`, `TestApp/` |
+| is named, and goes only after a yes of its own | every name FRIDAY does not know |
+| outside the root: stays as it is | `%LOCALAPPDATA%\Programs\Python`, `%ProgramFiles%\nodejs`, `%LOCALAPPDATA%\Microsoft\WinGet`, `%LOCALAPPDATA%\ms-playwright`, `%USERPROFILE%\.ollama\models`, `%USERPROFILE%\.cache\huggingface`, `%LOCALAPPDATA%\Programs\Ollama`, `%ProgramFiles%\Tesseract-OCR`, `%ProgramFiles%\Git`, `%APPDATA%\npm` |
+| outside the root: is removed | `%LOCALAPPDATA%\FRIDAY\tools\tessdata` |
+
+**Install again into the same folder**
+
+| What happens | Places |
+| --- | --- |
+| is made again when needed | `.cache/`, `.friday-boot-probe`, `.friday-dev/`, `.output/`, `.ruff_cache/`, `.tanstack/`, `.venv/`, the records in the root (`root.json`, `inventory.json` and the like), `cache/`, `Character/`, `config/.seed-state.json`, `config/builtins-last.json`, `debug/`, `dist-desktop/`, `dist/`, `FRIDAY-FOLDERS.txt`, `installer/logs/`, `logs/`, `node_modules/`, `release-notes.md`, `release/`, `releases/`, `reports/`, `resources/build-channel.json`, `resources/build-info.json`, `resources/builtins.json`, `samples/`, `system/`, `temporary/` |
+| stays as it is | the files of the project in the root (documents, `package.json`, tool settings), `.env*`, `.friday-trash/`, `.git/`, `.github/`, `agents/`, `ai/`, `assets/`, `backend/`, `backup/`, `backups/`, `brain-data/`, `browser/`, `builder/`, `cache/stt/`, `cache/wheels/`, `config/`, `conversations/`, `core/`, `data/`, `database/`, `debug/reports/`, `docs/`, `downloads/`, `electron/`, `experimental/`, `frontend/`, `glossary/`, `installer/`, `kernel/`, `knowledge/`, `library/`, `logs/agent-undo/`, `memory/`, `models/`, `modules/`, `plugins/`, `preferences/`, `profiles/`, `projects/`, `providers/`, `public/`, `releases/notes/`, `resources/`, `Restored/`, `sandbox/`, `scripts/`, `security/`, `skills/`, `src/`, `state/`, `tasks/`, `TestApp/`, `testing/`, `tools/`, `updater/`, `updates/`, `voice-eval/`, `voices/`, `workflows/`, `workspace/`, every name FRIDAY does not know |
+| is replaced by the new version | `App/` |
+| stays, is checked and repaired | `engines/`, `installer/installers/`, `installer/manifests/`, `installer/packs/`, `runtime/`, `training/` |
+| outside the root: stays as it is | `%LOCALAPPDATA%\Programs\Python`, `%ProgramFiles%\nodejs`, `%LOCALAPPDATA%\Microsoft\WinGet`, `%LOCALAPPDATA%\ms-playwright`, `%USERPROFILE%\.ollama\models`, `%USERPROFILE%\.cache\huggingface`, `%LOCALAPPDATA%\Programs\Ollama`, `%ProgramFiles%\Tesseract-OCR`, `%LOCALAPPDATA%\FRIDAY\tools\tessdata`, `%ProgramFiles%\Git`, `%APPDATA%\npm` |
+
+<!-- docs-engine: end generated phase tables -->
 
 ## 5. Layout boundary
 
@@ -447,10 +986,10 @@ The folders under `FRIDAY_ROOT` stay the storage layout. A second tree that move
 ## 5a. Durable stored state
 
 - **Desktop state files** (`electron/state-store.cjs` through `electron/safe-write.cjs`) are written to a temporary file, flushed with fsync, then renamed over the old file. The last good body is kept as a rolling `<file>.bak`, never copied from an empty or damaged file. A file that is empty or does not parse is set aside as `<file>.corrupt-<stamp>` (the newest few are kept) and the last good body comes back from the `.bak`. Test: `core/__tests__/state-store-durability.test.ts`.
-- **Kernel database** (`kernel/db.py`): WAL journal and a `busy_timeout`, then `PRAGMA quick_check`. Only a malformed or not-a-database error counts as corrupt; a locked or busy file is healthy and is never set aside. When the file cannot be opened or repaired the health state is `unavailable`: the kernel runs in memory and never overwrites the file. Tests: `kernel/tests/test_db_integrity.py`, `kernel/tests/test_db_locked_not_corrupt.py`.
+- **Kernel database** (`kernel/db.py`): WAL journal and a `busy_timeout`, then `PRAGMA quick_check`. Only a malformed or not-a-database error counts as corrupt; a locked or busy file is healthy and is never set aside. A damaged file is set aside as `.corrupt-<time>` together with its `-wal` and `-shm`, then the newest sound one of the seven daily copies in `backup/database/` comes back (made by SQLite's online backup, checked, then renamed); nothing is put back while a journal file of that name remains. FRIDAY Test has a database, a memory and settings of its own in `profiles/test` (`kernel/paths.py`). When the file cannot be opened or repaired the health state is `unavailable`: the kernel runs in memory and never overwrites the file. Tests: `kernel/tests/test_db_integrity.py`, `kernel/tests/test_db_locked_not_corrupt.py`.
 - **Memory index** (`kernel/memory.py`): the `records.jsonl.bak` is read only when the main file is missing or unreadable; `remove` rewrites it and a merge deletes it, so a forgotten id is not replayed. Test: `kernel/tests/test_memory_store_safety.py`.
 - **Forgetting a memory** (`purgeMemory` in `src/lib/friday/brain/memory-fabric.ts`, IPC `state:scrub`): the state file, its `.bak` (plain or `{ at, body }`) and every `.corrupt-*` copy of `friday.memory.v1`, both snapshots (`friday.memory.backup.v1` and `friday.memory.backup.prev.v1`) and the knowledge file are rewritten through the safe writer without the forgotten rows; a damaged copy that cannot be filtered row by row and mentions the id is removed. `friday.memory-fabric.v1` keeps the forgotten id and a one-way fingerprint of the sentence, never its text. A snapshot taken by the background upkeep is skipped when memory shrank by more than a quarter (the owner's own forgets excepted), and the previous snapshot stays as the second generation. Nothing else in a file is changed. Tests: `core/__tests__/state-scrub.test.ts`, `core/__tests__/memory-purge-funnel.test.ts`. UNVERIFIED on Windows (Linux tests only).
-- **Memory store** (`kernel/memory_store.py`, `src/lib/friday/self/memory-store.ts`): `<FRIDAY_ROOT>\memory\memory.sqlite3`, created on the first `memstore.*` call and never under the git checkout (`/memory/**` is ignored). Same open policy as the kernel database (WAL, `busy_timeout`, `quick_check`, a damaged file is renamed `.corrupt-<stamp>` and a fresh one starts, the desktop sees the empty store and rebuilds it from its rows). Mode `json` (default) writes nothing; `dual` writes both; `sqlite` also reads back at boot. A rolling `backup\memory\memory-<UTC date>.sqlite3` (online backup, newest 7) is made at most once a day; a forget deletes the row from the database, its FTS index and every backup file (then `VACUUM`) and keeps only the fingerprint tombstone. The state JSON, its `.bak` and the two snapshots are never touched by the migration. A `.corrupt-*` set-aside copy of this file is not rewritten by a forget (it is kept as evidence). `memstore.search` answers best match first (bm25, title weighted), lets a word of three letters or more match a longer word (`prefix`, on by default), can put rows that hold every word within ten words first (`near`), filters by tier, scope, kind, sensitivity and project, and stops at a hard limit (`timeoutMs`, reported as `timedOut`). The desktop reads it only through the governed recall (`src/lib/friday/brain/memory-recall.ts`), inside its time budget. Tests: `kernel/tests/test_memory_store.py`, `kernel/tests/test_memory_store_search.py`, `core/__tests__/memory-store-client.test.ts`. UNVERIFIED on Windows (Linux tests only).
+- **Memory store** (`kernel/memory_store.py`, `src/lib/friday/self/memory-store.ts`): `<FRIDAY_ROOT>\memory\memory.sqlite3`, created on the first `memstore.*` call and never under the git checkout (`/memory/**` is ignored). Same open policy as the kernel database (WAL, `busy_timeout`, `quick_check`, a damaged file is renamed `.corrupt-<stamp>` and the newest sound daily copy comes back; with none a fresh one starts and the desktop rebuilds it from its rows). Mode `json` (default) writes nothing; `dual` writes both; `sqlite` also reads back at boot. A rolling `backup\memory\memory-<UTC date>.sqlite3` (online backup, newest 7) is made at most once a day; a forget deletes the row from the database, its FTS index and every backup file (then `VACUUM`) and keeps only the fingerprint tombstone. The state JSON, its `.bak` and the two snapshots are never touched by the migration. A `.corrupt-*` set-aside copy of this file is not rewritten by a forget (it is kept as evidence). `memstore.search` answers best match first (bm25, title weighted), lets a word of three letters or more match a longer word (`prefix`, on by default), can put rows that hold every word within ten words first (`near`), filters by tier, scope, kind, sensitivity and project, and stops at a hard limit (`timeoutMs`, reported as `timedOut`). The desktop reads it only through the governed recall (`src/lib/friday/brain/memory-recall.ts`), inside its time budget. Tests: `kernel/tests/test_memory_store.py`, `kernel/tests/test_memory_store_search.py`, `core/__tests__/memory-store-client.test.ts`. UNVERIFIED on Windows (Linux tests only).
 - **Memory mirror** (`kernel/memory_mirror.py`, `src/lib/friday/self/memory-controls.ts`, kernel methods `memmirror.*`): `<FRIDAY_ROOT>\memory\OWNER.md` (the curated digest, hard cap 2000 characters, from permanent, pinned and preference rows and the profile notes), `MEMORY.md` (every other current fact grouped by subject, each line ending `<!--id:...-->` so an edit round-trips), `daily\YYYY-MM-DD.md` (episode digests), `runbooks\<app>.md` (one file per app that has a runbook, written by `memmirror.runbooks`; a demoted or forgotten runbook's file is removed) and `imports\` (files the owner drops there). The database stays the truth and the mirror is rebuilt from it (`memmirror.rebuild`, every 5 minutes by the `memory-mirror` background task and after a forget). Files are written to a temp file and swapped in with `os.replace` (retried), so a failed write leaves the old file. A private (SENSITIVE) row is a stub line, never its words. A hand edit of `OWNER.md` or `MEMORY.md` is found by hash, kept beside the file as `.edited` and offered as a proposed change on the Memory page; nothing is applied without approval. A file in `imports\` is read into a review queue, marked quoted data (tainted), never scanned for instructions and stored only after the owner approves it. `.mirror-state.json` holds the hashes, proposals and import decisions (no memory text beyond a proposed line). Forgetting rebuilds the mirror and `memmirror.verify_absent` reads it back. Tests: `kernel/tests/test_memory_mirror.py`, `kernel/tests/test_memory_mirror_dispatch.py`, `core/__tests__/memory-forget-verify.test.ts`.
 - **Memory vault** (`electron/memory-vault.cjs`, `src/lib/friday/self/memory-vault.ts`): `<FRIDAY_ROOT>\memory\sensitive.vault.json`, one `{ enc }` entry per private memory row id (health, religion, politics, sexuality, money, identity), sealed with the OS keystore through `electron/secret-box.cjs`; IPC `memory-vault:status|get|set|delete`. The row in the state file, the SQLite copy, the vector copy, the mirror and every export is a stub (`(sensitive)`, no text, its triple object a one-way key); with no keystore a private fact is not stored (never plain text). Forgetting the row deletes its entry. Never moved or rewritten by an update or an app-only uninstall. Tests: `core/__tests__/memory-sensitivity-vault.test.ts`. UNVERIFIED on Windows (fake keystore in tests).
 - **People, commitments and runbooks** (schema v2 of `memory.sqlite3`, `kernel/memory_store.py`; client `src/lib/friday/self/memory-tables.ts`): three tables added beside the v1 ones with `CREATE TABLE IF NOT EXISTS`, so a v1 file keeps every row it had and a repeat of the step changes nothing (`meta.v2_migrated_at`, `schema_version` 2). `people` (`id, name, aliases, relation, role, address_as, last_contact_at, sensitivity, source_ref`), `commitments` (`id, text, who, due_at, expires_at, status open|done|dropped|expired, source_ref, created_at, closed_at, surfaced_at`) and `runbooks` (`app_id, steps, trigger, last_verified_at, fail_count, source_ref`); each also has `updated_at`. Kernel methods `memstore.people|commitments|runbooks.upsert|list|remove`; a remove also deletes the row from every rolling backup file. The desktop keeps the copy it reads at once in its saved state (`friday.memory.people.v1`, `friday.memory.commitments.v1` with an archive key, `friday.memory.runbooks.v1`, `friday.memory.owner-facts.v1`); a write the kernel does not take waits as keys (never text) and is replayed, and `hydrate` adds rows the kernel holds that this PC lost, never one the owner forgot. Forgetting also runs `state:scrub` over the saved-state copies. Tests: `kernel/tests/test_memory_store_v2.py`, `core/__tests__/memory-commitments.test.ts`, `memory-people.test.ts`, `memory-runbooks.test.ts`, `memory-proactive.test.ts`.
@@ -458,10 +997,12 @@ The folders under `FRIDAY_ROOT` stay the storage layout. A second tree that move
 - **Recall benchmark** (`src/lib/friday/self/memory-bench.ts`): the synthetic corpus is the committed `testing/memory-bench/synthetic.json` (no owner data; sensitive decoys are built from parts in code). The owner's own approved file is kept only in local state under `friday.memory-bench.owner.v1` and, when he keeps it as a file, as `testing/memory-bench/owner*`, which is ignored by git. Nothing in a run leaves this PC and nothing is written into memory.
 
 - **Memory migration rules** (every memory store above): a new store is added by copy, never by move. The first run copies the stored rows into the new store and records the step (`meta.v2_migrated_at`, `schema_version`); `memory.store.mode` is `json` (default), `dual` (write both) or `sqlite` (also read back at boot), and the flip to `sqlite` is refused until the count, the id set and the body checksum equal the old copy. The old JSON state, its `.bak` and the two snapshots stay in place; only a forget rewrites them, and only to take the forgotten row out. A damaged database is set aside as `.corrupt-<stamp>` and rebuilt from the desktop rows. An update, a rollback and an app-only uninstall leave `memory\`, `backup\memory\` and the vault alone. Locked update files (`electron/update-safety.cjs`, `scripts/update-*.cjs`) are not changed by this: scrubbing a forgotten row out of an update snapshot is reported to the owner as needing his yes, so a row forgotten after a snapshot can still sit in that snapshot. UNVERIFIED on Windows: FTS5, WAL, atomic replace and file locks.
-- UNVERIFIED: NTFS fsync and rename behaviour on the owner's PC (Linux tests only). A Doctor row for database health (`kernel.status.database`) is not built.
+- **Voice notes, voice choices and the count of cloud voice use** (`friday.voice.notes.v1`, `friday.voice.preferences.v1`, `friday.voice.cloudUsage.v1`) are mirrored into `<root>/state` like the other stores, and chats are read back from there, so a move, a new Windows profile or a cleared browser store loses none of them. Test: `src/lib/friday/__tests__/persist-mirror.test.ts`.
+- Doctor shows data steps that wait and what happened to the database, and repairs it from the newest good daily copy.
+- UNVERIFIED: NTFS fsync and rename behaviour on the owner's PC (Linux tests only).
 
 ## 6. Logical records
 
 Request, task, run, capability, provider, action, observation, verification, and evidence records are checked in `src/lib/friday/self/run-receipt.ts` (`acceptRequest`, `backendInvariants`). The task graph calls them when a request is queued and when a run finishes. Secret rows are refused by `secretStaysOutOfMemory` before `memory.remember` writes. The kernel keeps one SQLite file. `kernel/db.py` `migrate()` copies that file before new columns, then stores `schema_version`. The same idempotency key does not open a second task. There is no second task database, model registry, approval store, memory system, or connector registry.
 
-No update archive (CMD archive route, in-app source update) writes a file under an owner-data folder, new or existing; `isNeverPlaced()` in `electron/friday-contract.cjs` is that one rule (it also keeps weights out of the shared `models/` folder). See `docs/FRIDAY_BUILD_AND_RELEASE.md`.
+No update archive (CMD archive route, in-app source update) writes a file under an owner-data folder, new or existing; `isNeverPlaced()` in `electron/friday-contract.cjs` is that one rule (all of `models/` is one of them). See `docs/FRIDAY_BUILD_AND_RELEASE.md`.

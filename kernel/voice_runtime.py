@@ -44,6 +44,7 @@ from typing import Any
 import echo_canceller
 import friday_runtime
 import language_segmenter
+import paths
 import tts_chain
 import tts_hindi_light
 import voice_budget
@@ -54,9 +55,7 @@ SILERO_BYTES = 2327524
 
 
 def voice_root() -> Path:
-    root = os.environ.get("FRIDAY_ROOT", "").strip()
-    base = Path(root) if root else Path.home() / ".friday"
-    return base / "models"
+    return paths.place("models")
 
 
 def find_named(name: str) -> Path | None:

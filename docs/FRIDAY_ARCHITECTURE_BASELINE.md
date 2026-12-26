@@ -20,15 +20,32 @@ Folder and subsystem pins the architecture audit enforces, plus the run-time con
 
 ## 1. Layout manifest
 
-`config/project-structure.json` is generated. Source: `electron/friday-contract.cjs` `SOURCE_LAYOUT`. Regenerate: `node scripts/arrange-project.cjs --fix`. Check: `npm run arrange:check`.
+What lies where is decided once, by `PATHS` in `electron/friday-contract.cjs`: each place has one class (FRIDAY's, the owner's settings, data and items, downloads and installations, what can be made again). From it `npm run arrange` writes `config/project-structure.json` (version 3, read by the service and the updater), the marked blocks of `.gitignore` and `electron-builder.yml`, and `npm run docs:sync` the maps in the documents. The map of every place in the FRIDAY folder, the rules and what each phase does: [FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md), sections 2, 4a and 4b.
 
-| Tree           | Folders in `SOURCE_LAYOUT` (2026-12-25)                                                                                      |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `code`         | 19 (`src/routes`, `src/lib/friday`, `core`, `electron`, `kernel`, `scripts`, `installer`, `updater`, `testing`, `system`, …) |
-| `capabilities` | 54 (every `TREES` segment plus `*/manifests`)                                                                                |
-| `data`         | 74 (`backup/*`, `brain-data/*`, `config/*`, …)                                                                               |
+`npm run arrange:check` judges the tracked files only, so nothing of the owner's is ever a fault. It fails on a file without a class or in a place of the owner's, two files with the same content, code that nothing names, a left-over or a copy, a name that differs from another only by capitals, a folder name that is not lower case with hyphens, a row whose file is gone, and a generated part that is not up to date. The exceptions stand with their reasons in `scripts/arrange-project.cjs` (`SAME_ON_PURPOSE`, `USED_BY_HAND`), and the check fails when one of them is no longer true. A new file: the owning folder below; a new name in `config/` or `resources/` needs its row in `PATHS` first.
 
-The three trees add up to the 147 layout folders that `npm run arrange:check` prints; run it for the live number instead of trusting this table. `FOLDERS` has 40 top-level keys. Program folder constant: `app` (`<root>\App`). Who owns each folder (program, shared or data) is in [FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md) section 4a.
+The source folders:
+
+<!-- docs-engine: generated source map. Edit scripts/docs-engine.cjs, not this. -->
+
+| Folder | What | Folders in it |
+| --- | --- | --- |
+| `.github/` | workflows, actions and templates of the repository | `ISSUE_TEMPLATE/`, `actions/`, `workflows/` |
+| `builder/` | build commands |  |
+| `core/` | contracts and tests of the whole project | `__tests__/`, `ai/`, `brain/`, `context/`, `event-bus/`, `fixtures/`, `lifecycle/`, `orchestration/`, `permissions/`, `synchronization/` |
+| `docs/` | documents | `research/` |
+| `electron/` | the Windows program: windows, files, updates, keys | `character/`, `collections-guide/`, `handlers/`, `module-kit/` |
+| `installer/` | sources of Setup | `build/` |
+| `installer/build/` | Setup itself and its helpers |  |
+| `kernel/` | the service in Python: tools, memory, database, voice | `tests/` |
+| `public/` | static files of the window | `character/` |
+| `releases/notes/` | published release notes |  |
+| `scripts/` | setup, build, update, Doctor and documents | `git-hooks/` |
+| `src/` | the window: pages, components and the part of the brain in it | `assets/`, `components/`, `components/friday/`, `components/friday/agents/`, `components/friday/automations/`, `components/friday/brain/`, `components/friday/browser/`, `components/friday/capability/`, `components/friday/character/`, `components/friday/connectors/`, `components/friday/devices/`, `components/friday/doctor/`, `components/friday/files/`, `components/friday/folders/`, `components/friday/hardware/`, `components/friday/hub/`, `components/friday/icons/`, `components/friday/imports/`, `components/friday/install/`, `components/friday/library/`, `components/friday/log-view/`, `components/friday/memory/`, `components/friday/models/`, `components/friday/modules/`, `components/friday/n8n/`, `components/friday/plugins/`, `components/friday/projects/`, `components/friday/sandbox/`, `components/friday/self/`, `components/friday/settings/`, `components/friday/skills/`, `components/friday/status/`, `components/friday/tasks/`, `components/friday/terminal/`, `components/friday/tools/`, `components/friday/workflows/`, `components/ui/`, `lib/`, `lib/friday/`, `lib/friday/__tests__/`, `lib/friday/brain/`, `lib/friday/character/`, `lib/friday/data/`, `lib/friday/fonts/`, `lib/friday/self/`, `lib/friday/voice-engine/`, `renderer/`, `routes/` |
+| `testing/` | material the tests and measurements read | `evals/`, `memory-bench/`, `replay/`, `voice-hardware/`, `wake-fixture/` |
+| `updater/` | update commands |  |
+
+<!-- docs-engine: end generated source map -->
 
 ## 2. Drift detectors
 
@@ -42,7 +59,7 @@ The three trees add up to the 147 layout folders that `npm run arrange:check` pr
 
 ## 3. `core/` is not the live runtime
 
-Vitest and typed contracts live under `core/`. Renderer, Electron, and kernel must not import it as a second brain. Independence tests: `core/__tests__/project-independence.test.ts`.
+Vitest and typed contracts live under `core/`; `core/capability-folders.ts` is the one list of the capability segments for them. Electron and the kernel do not import it, and it is no second brain; the one importer in the renderer is the drawing of the flow chart (`src/lib/friday/flow-chart.ts`). Independence tests: `core/__tests__/project-independence.test.ts`.
 
 ## 4. Authoritative files (do not fork)
 
@@ -52,6 +69,7 @@ Vitest and typed contracts live under `core/`. Renderer, Electron, and kernel mu
 | Update safety        | `electron/update-safety.cjs`       |
 | Identity             | `scripts/identity.cjs`             |
 | Version              | `config/friday-version.json`       |
+| Whose a place is, layout | `electron/friday-contract.cjs` `PATHS` |
 | Docs registry        | `scripts/docs-engine.cjs`          |
 | Kinds of capability  | `electron/capability-kinds.cjs`    |
 | Trust of added items | `electron/capability-trust.cjs`    |

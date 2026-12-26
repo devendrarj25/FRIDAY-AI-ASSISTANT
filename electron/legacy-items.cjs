@@ -3,8 +3,9 @@
  *
  * Up to 1.3.5.7 a shipped skill was copied into the workspace as soon as it ran or was switched, a shipped plugin when it
  * was switched on, and a skill she wrote for the owner had no switch in the record. legacy-items.json holds the
- * fingerprint of every skill, plugin and workflow that release shipped, and of its modules in modules/ai, so its own copies
- * (nobody's work) are told apart from what the owner wrote or changed, also when the item itself does not ship any more.
+ * fingerprints of every version of every item FRIDAY ever shipped, by the place it lay in, so her own copies (nobody's work)
+ * are told apart from what the owner wrote or changed, also when the item itself does not ship any more. `npm run arrange`
+ * adds those of the items of today (scripts/item-prints.cjs), so the next version knows them too.
  *
  * That release also shipped them in the owner's own folders (friday-contract.cjs FORMER_HOMES). An update never deletes
  * there, so in a FRIDAY folder that is the source folder too they stay behind on the disk: `isLeftBehind` knows them, and
@@ -16,11 +17,15 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-/** `{ skills: { "<folder>": "<fingerprint>" }, plugins: {...}, workflows: {...}, modules: {...}, off, onDemand }`; `off` shipped switched off, `onDemand` are the
- *  workflows that never started by themselves. */
-/** Each print stands behind a "~", so that a secret scan does not take one beside a word like "keys" for a key. */
+/**
+ * `{ skills: { "<folder>": "~<print> ~<print>" }, plugins: {...}, workflows: {...}, modules: {...}, shipped, off, onDemand }`:
+ * the first four are the folders of the owner it shipped in (FORMER_HOMES, modules/ai), one print for each version;
+ * `shipped` is every other place, `{ "tools/developer": { "<folder>": "~<print> ..." } }`; `off` shipped switched off, and
+ * `onDemand` are the workflows that never started by themselves. Each print stands behind a "~", so that a secret scan does
+ * not take one beside a word like "keys" for a key.
+ */
 const SHIPPED = require("./legacy-items.json");
-const { shippedIdOf, formerIdOf, isOwnerSegment } = require("./friday-contract.cjs");
+const { shippedIdOf, formerIdOf, isOwnerSegment, isHers } = require("./friday-contract.cjs");
 
 const SHIPPED_AUTHOR = "friday-core";
 /** Written by a run, a switch or an install, never by the author. */
@@ -67,7 +72,8 @@ function fingerprint(tree, pack) {
 
 /** Is this folder one of her own copies of something that release shipped, with nothing of the owner's in it? */
 const isShippedCopy = (tree, name, pack) =>
-  own(SHIPPED[tree], name) && SHIPPED[tree][name] === `~${fingerprint(tree, pack)}`;
+  own(SHIPPED[tree], name) &&
+  SHIPPED[tree][name].split(" ").includes(`~${fingerprint(tree, pack)}`);
 
 const isOnDemand = (id) => SHIPPED.onDemand.includes(id);
 const shippedOff = (tree, name) => SHIPPED.off.includes(`${tree}/${name}`);
@@ -103,8 +109,30 @@ function printOf(tree, dir) {
 
 /** Its modules in this folder of the owner's have no new home: the modules of today do their work (`aliases`). */
 const GONE_HOME = "modules/ai/";
-/** Does the id name a place in one of the owner's folders that release shipped something in? */
-const inFormerHome = (id) => Boolean(shippedIdOf(id)) || String(id || "").startsWith(GONE_HOME);
+
+/** The prints of every version FRIDAY shipped under exactly this id ("tools/developer/x", "plugins/installed/x"). */
+function printsAt(id) {
+  const [tree, segment, ...rest] = String(id || "").split("/");
+  const name = rest.join("/");
+  const former = shippedIdOf(id) || String(id).startsWith(GONE_HOME);
+  const list = former ? SHIPPED[tree] : SHIPPED.shipped[`${tree}/${segment}`];
+  return own(list, name) ? list[name].split(" ") : [];
+}
+
+/**
+ * Is the folder `dir` of this id an untouched copy of something FRIDAY shipped there, in any version up to this one? Then it
+ * is hers, also when it does not ship any more or ships in another version. `false` = he made or changed it, or it is newer.
+ */
+function wasShipped(id, dir) {
+  const known = printsAt(id);
+  return known.length > 0 && known.includes(`~${printOf(String(id).split("/")[0], dir)}`);
+}
+
+/** Does the id name a place that is the owner's today and that release shipped something in? */
+const inFormerHome = (id) =>
+  Boolean(shippedIdOf(id)) ||
+  String(id || "").startsWith(GONE_HOME) ||
+  (!isHers(`${id}/x`) && printsAt(id).length > 0);
 
 /**
  * Is this id in a folder of the owner's an item of his own, never one of that release? A build of the source folder he works
@@ -117,16 +145,13 @@ function isOnlyHis(id) {
 
 /**
  * Is the folder `dir` of the id "plugins/installed/x" only a file set that an update left behind, with nothing of the
- * owner's in it: what 1.3.5.7 shipped there, or the very thing that ships today (`shippedDir`)?
+ * owner's in it: what FRIDAY shipped there in any version, or the very thing that ships today (`shippedDir`)?
  */
 function isLeftBehind(id, dir, shippedDir = "") {
   if (!inFormerHome(id)) return false;
-  const [tree, , ...rest] = id.split("/");
-  const known = own(SHIPPED[tree], rest.join("/")) ? SHIPPED[tree][rest.join("/")] : "";
-  if (!known && !shippedDir) return false;
-  const print = printOf(tree, dir);
-  if (!print) return false;
-  return `~${print}` === known || Boolean(shippedDir && print === printOf(tree, shippedDir));
+  if (wasShipped(id, dir)) return true;
+  const print = shippedDir ? printOf(id.split("/")[0], dir) : "";
+  return Boolean(print && print === printOf(id.split("/")[0], shippedDir));
 }
 
 /**
@@ -185,6 +210,8 @@ function isWrittenSkill(name, dir, manifest) {
 module.exports = {
   fingerprint,
   isShippedCopy,
+  printOf,
+  wasShipped,
   inFormerHome,
   isLeftBehind,
   formerKey,

@@ -1,8 +1,4 @@
-// FRIDAY · modules barrel
-export * from "./ai";
-export * from "./system";
-export * from "./automation";
-export * from "./communication";
-export * from "./developer";
-export * from "./ui";
-export * from "./custom";
+// FRIDAY · modules: the modules of its folders come from the one table (core/capability-folders.ts).
+import { treeModules } from "../core/capability-folders";
+
+export const moduleModules = treeModules("modules");

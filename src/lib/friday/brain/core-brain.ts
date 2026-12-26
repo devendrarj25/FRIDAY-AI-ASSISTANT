@@ -71,7 +71,7 @@ import type { AgentWait, LaterLine } from "./capability-hosts";
 import { mayOffer } from "../self/suggestion-feedback";
 import { describeLiveSelf, looksLikeSelfStatusQuestion } from "./app-guide";
 import { answerSelf, SELF_MODEL_TOPICS, selfTopic } from "./self-questions";
-import { SELF_FACTS_HEADER } from "./self-model";
+import { SELF_FACTS_HEADER } from "./self-privacy";
 import { routeConnectors as routeConnectorsRaw } from "./connector-router";
 import type { CapabilityChoice } from "./capability-choice";
 import type { CapabilityRunFacts, CapabilityRunKind } from "./capability-results";
@@ -81,6 +81,7 @@ import { noteObserve } from "./observe";
 import {
   CAPABILITY_NAME_WORDS,
   CAPABILITY_WORDS,
+  offOrder,
   type CapabilityKindTree,
 } from "./capability-words";
 import { sectionNamed } from "./section-managers";
@@ -1573,7 +1574,8 @@ class CoreBrain {
       stage?.("agents.skills", "checking for a management request");
       const managedTool =
         options.managedTool ??
-        (!content && (TOOL_MANAGER_WORDS.test(prompt) || sectionNamed(prompt))
+        (!content &&
+        (TOOL_MANAGER_WORDS.test(prompt) || sectionNamed(prompt) || offOrder(prompt) !== null)
           ? await (
               await import("./tool-manager")
             ).manageCapabilitiesFromPrompt(prompt, {
@@ -1590,7 +1592,7 @@ class CoreBrain {
           // may be a request ("tell me a story") as much as a question about her tools.
           direct:
             !managedTool.toolOutput &&
-            ("about" in managedTool || TOOL_NAME_WORDS.test(prompt)) &&
+            ("about" in managedTool || TOOL_NAME_WORDS.test(prompt) || offOrder(prompt) !== null) &&
             !/^\s*(?:friday[,\s]+)?(?:can|could|will|would)\b/i.test(prompt),
         };
       }

@@ -225,7 +225,7 @@ flowchart LR
 
 - **The window never runs a shell.** It asks the main process over named channels; the main process and the kernel do the work and stream results back.
 - **The router sits after the firewalls.** The privacy firewall and the billing firewall run first, then the router chooses among what is left.
-- **One folder holds everything you own.** The program (`App`) is replaced on every update. Models, speech weights, Python libraries, memory, conversations, uploads and settings are beside it and are never replaced or deleted by an update, a reinstall or a normal uninstall. What goes where is in [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
+- **One folder holds everything you own.** The program (`App`) is replaced on every update. Models, speech weights, Python libraries, memory, chats, uploads and settings are beside it and are never replaced or deleted by an update, a reinstall or a normal uninstall. What goes where is in [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
 
 The layers, the IPC contract and the kernel routes are in [ARCHITECTURE.md](ARCHITECTURE.md); the operating loop is in [docs/FRIDAY_MASTER_FLOW.md](docs/FRIDAY_MASTER_FLOW.md).
 
@@ -263,7 +263,9 @@ FRIDAY never claims to be human or to truly feel.
 | `docs/` | The registered documentation set |
 | `releases/` | The published release notes |
 | `.github/` | The GitHub workflows and their shared actions |
-| `memory/` `database/` `brain-data/` `conversations/` `models/` | The layout of the local stores (placeholders in Git; real data lives in your FRIDAY folder) |
+| `resources/` `public/` `testing/` | Icons, samples and static files; what the tests read |
+
+Your own data (chats, memory, database, settings, models, downloads) is never in Git: setup makes its folders in your FRIDAY folder. Every folder, whose it is and what an update or an uninstall does with it: [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md).
 
 ## 📚 Documentation
 
@@ -291,7 +293,7 @@ Each topic has exactly one document. Open it for the detail and follow its links
 | Architecture layers and IPC | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Architecture baseline and drift detectors | [docs/FRIDAY_ARCHITECTURE_BASELINE.md](docs/FRIDAY_ARCHITECTURE_BASELINE.md) |
 | Master operating flow | [docs/FRIDAY_MASTER_FLOW.md](docs/FRIDAY_MASTER_FLOW.md) |
-| Storage root, install, update, uninstall | [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md) |
+| Map of every folder; storage root, install, update, uninstall | [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md) |
 | Providers, credentials, billing and privacy firewalls | [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md) |
 | Voice engine modules, mixed Hindi and English speech, provider routing, cloud realtime | [docs/FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md) |
 | Master roadmap, capability registry, hardware detection ladder, model catalogue, cloud lane, self-growth loop | [docs/FRIDAY_MASTER_ROADMAP.md](docs/FRIDAY_MASTER_ROADMAP.md) |

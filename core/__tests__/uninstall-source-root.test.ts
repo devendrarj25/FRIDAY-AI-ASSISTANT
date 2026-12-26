@@ -29,9 +29,11 @@ const nsh = read("installer/build/installer.nsh");
 const ps1 = read("installer/build/remove-source-root-data.ps1");
 const contract = require_("../../electron/friday-contract.cjs") as {
   OWNERSHIP: { data: string[]; program: string[] };
+  PATHS: { path: string; kind: string }[];
+  isHers: (rel: string) => boolean;
 };
 
-const WHOLE_FOLDER = ["RMDir", "/r", '"$FridayUnRoot"'].join(" ");
+const WHOLE_FOLDER = ["RMDir", "/r", "/REBOOTOK", '"$FridayUnRoot"'].join(" ");
 
 function listIn(name: string): string[] {
   const match = new RegExp(`\\$${name} = @\\(([^)]*)\\)`).exec(ps1);
@@ -52,14 +54,14 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
     expect(before).toContain("${Else}");
   });
 
-  it("only the confirmed page choice can wipe a checkout; a silent uninstall and an unset value never do", () => {
+  it("only the confirmed page choice, or the switch the app passes after its own question, can wipe a checkout", () => {
     const wipeSets = nsh.match(/StrCpy \$FridayUnWipeSource "1"/g) ?? [];
-    expect(wipeSets).toHaveLength(1);
+    expect(wipeSets).toHaveLength(2);
     const leave = nsh.slice(
       nsh.indexOf("Function un.FridayDataPageLeave"),
       nsh.indexOf("FunctionEnd", nsh.indexOf("Function un.FridayDataPageLeave")),
     );
-    // The only place that sets it sits behind the "Delete the whole folder?" question, after the Abort of a No.
+    // The only place that sets it sits behind the "Delete all of it?" question, after the Abort of a No.
     expect(leave.indexOf('StrCpy $FridayUnWipeSource "1"')).toBeGreaterThan(leave.indexOf("Abort"));
     expect(leave).toContain("IDYES friday_confirm_wipe");
     expect(leave).toContain("friday_confirm_wipe:");
@@ -69,9 +71,18 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
       nsh.indexOf("!macroend", nsh.indexOf("!macro customUnInit")),
     );
     expect(init).toContain('StrCpy $FridayUnWipeSource "0"');
+    // The silent one: only with /S, only in an erase, only for the whole word /DELETESOURCE.
+    const silent = init.indexOf('StrCpy $FridayUnWipeSource "1"');
+    expect(silent).toBeGreaterThan(init.indexOf('StrCpy $FridayUnPath "/DELETESOURCE"'));
+    expect(init.indexOf('StrCpy $FridayUnPath "/DELETESOURCE"')).toBeGreaterThan(
+      init.lastIndexOf('${If} $FridayUnMode == "delete"', silent),
+    );
+    expect(init.indexOf("${If} ${Silent}")).toBeLessThan(silent);
     expect(leave).toContain('StrCpy $FridayUnWipeSource "0"');
     // The checkbox that keeps the code is offered only for a checkout and starts unticked.
-    expect(nsh).toContain("...but keep my source code, Git history and build output in it");
+    expect(nsh).toContain(
+      "This is also FRIDAY's source folder (package.json): the source code and its Git history go too. Tick here to keep the code.",
+    );
     expect(nsh).toMatch(/\$\{NSD_SetState\} \$FridayUnKeepSource \$\{BST_UNCHECKED\}/);
   });
 
@@ -110,7 +121,7 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
       /\$self\.Attributes -band \[IO\.FileAttributes\]::ReparsePoint\)\) \{ exit 2 \}/,
     );
     expect(guard).toBeGreaterThan(-1);
-    expect(guard).toBeLessThan(ps1.indexOf("foreach ($name in $dataFolders)"));
+    expect(guard).toBeLessThan(ps1.indexOf("foreach ($name in ($dataFolders + $otherFolders))"));
     // No Get-ChildItem -Recurse is left: Windows PowerShell follows folder links with it.
     expect(ps1.replace(/^\s*#.*$/gm, "")).not.toMatch(/-Recurse/);
     expect(ps1).toMatch(/function Remove-Tree/);
@@ -121,9 +132,10 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
     // Keep the code: the data-only question.
     expect(nsh).toContain("Your source code and Git history in that folder are not touched.");
     // Complete removal: the question names the code, the history and the build output, and tells what to close.
-    expect(nsh).toContain("AND the source code, Git history and build output in that folder.");
+    expect(nsh).toContain("This permanently deletes FRIDAY, all her data AND her source code in:");
+    expect(nsh).toContain("and the source code, Git history and build output go too.");
     expect(nsh).toContain("Close any command window or editor that is open inside it first.");
-    expect(nsh).toContain("Delete the whole folder?");
+    expect(nsh).toContain("Delete all of it?");
   });
 
   it("runs the helper from the program's installer resources, and the helper refuses anything else", () => {
@@ -155,12 +167,43 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
     }
   });
 
-  it("removes the owner's config state files that git and the installer already treat as private", () => {
-    const state = listIn("configState");
-    const ignore = read(".gitignore");
-    for (const file of state) expect(ignore, file).toContain(`/config/${file}`);
-    const builder = read("electron-builder.yml");
-    for (const file of state) expect(builder, file).toContain(`"!${file}"`);
+  /** What stays with the code when he keeps it, each with its reason. */
+  const STAYS: [RegExp, string][] = [
+    [/^\.env\*$/, "his own file beside the code"],
+    [/^(?:App|TestApp|profiles)\/$/, "the program and FRIDAY Test have rules of their own"],
+    [
+      /^\.(?:git|output|ruff_cache|tanstack|venv)\/$/,
+      "Git history and what building the code made",
+    ],
+    [/^(?:dist|dist-desktop|node_modules|release|releases)\/$|^release-notes\.md$/, "build output"],
+    [/^installer\/(?:installers|manifests)\/$/, "the Setup he built"],
+    [/^resources\/[a-z-]+\.json$/, "facts of the build"],
+    [/^system\//, "which files of the code are FRIDAY's, for the next update of it"],
+    [/^core\/[a-z_]+\/$/, "empty folders of an older FRIDAY between the tests"],
+  ];
+
+  it("names every other place of his in the table, so keeping the code keeps no data, key or item", () => {
+    const folders = listIn("otherFolders").map((name) => `${name.replace(/\\/g, "/")}/`);
+    const data = listIn("dataFolders").map((name) => `${name}/`);
+    const files = [
+      ...listIn("configState").map((name) => `config/${name}`),
+      ...listIn("rootFiles"),
+      "testing/memory-bench/owner*",
+    ];
+    const his = contract.PATHS.filter((one) => !["source", "shipped"].includes(one.kind));
+    // A folder with files of hers in it is never taken whole: its other places stand one by one.
+    const mixed = (at: string) =>
+      contract.PATHS.some((one) => one.path.startsWith(at) && contract.isHers(one.path));
+    const under = (at: string) => [...folders, ...data].some((top) => at.startsWith(top));
+    const forgotten = his
+      .map((one) => one.path)
+      .filter((at) => !under(at) && !files.includes(at) && !(at.endsWith("/") && mixed(at)))
+      .filter((at) => !STAYS.some(([known]) => known.test(at)));
+    expect(forgotten).toEqual([]);
+    // And nothing of hers, nor a name the table does not know, is on a list.
+    const known = new Set(his.map((one) => one.path));
+    expect([...folders, ...files].filter((at) => !known.has(at))).toEqual([]);
+    expect(folders.filter((at) => mixed(at))).toEqual([]);
   });
 
   it("leaves the tracked .gitkeep files so the checkout keeps the layout it commits", () => {
@@ -334,6 +377,57 @@ describe("the source-checkout helper, run for real in PowerShell 7", () => {
         timeout: 60_000,
       },
     ).status;
+
+  it.runIf(pwsh !== null)(
+    "takes his items, keys with their copies, models and records, and leaves the code and what the build made",
+    () => {
+      const base = mkdtempSync(path.join(tmpdir(), "friday \u092e\u0947\u0930\u093e & (1) "));
+      try {
+        checkout(base);
+        const put = (file: string) => {
+          mkdirSync(path.dirname(path.join(base, file)), { recursive: true });
+          writeFileSync(path.join(base, file), "x");
+        };
+        const gone = [
+          "config/provider-keys.json",
+          "config/provider-keys.json.bak",
+          "config/mcp-servers.json",
+          "config/connector-imports/mine.json",
+          "skills/custom/mine/SKILL.md",
+          "plugins/data/core__radio/state.json",
+          "workflows/history/run.json",
+          "models/hindi-ear/config.json",
+          "Restored/letter.txt",
+          "profiles/test/database/friday.sqlite3",
+          "registry.json.bak",
+          "config/github.json.812.3.tmp",
+          "FRIDAY-FOLDERS.txt",
+          "testing/memory-bench/owner-bench.json",
+        ];
+        const kept = [
+          "config/friday-version.json",
+          "config/my-notes.txt",
+          "skills/core/gst/SKILL.md",
+          "testing/memory-bench/questions.json",
+          "installer/installers/1.3.5.7/FRIDAY-Setup.exe",
+          "system/update-archive.json",
+          "node_modules/a/index.js",
+          "package.json",
+        ];
+        for (const file of [...gone, ...kept]) put(file);
+        expect(helper(base)).toBe(0);
+        expect(gone.filter((file) => existsSync(path.join(base, file)))).toEqual([]);
+        expect(kept.filter((file) => !existsSync(path.join(base, file)))).toEqual([]);
+        // FRIDAY Test is installed here too: its data is not this uninstall's.
+        put("TestApp/FRIDAY.exe");
+        put("profiles/test/database/friday.sqlite3");
+        expect(helper(base)).toBe(0);
+        expect(existsSync(path.join(base, "profiles/test/database/friday.sqlite3"))).toBe(true);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.runIf(pwsh !== null && process.platform !== "win32")(
     "never cleans through a FRIDAY folder that is itself a junction or a symbolic link, and still cleans a real one",

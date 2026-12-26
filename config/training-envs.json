@@ -3202,19 +3202,14 @@
     "cudaPythonNote": "Every kit that takes a CUDA torch (brain, voice, memory, LLaMA-Factory) is on ONE Python minor, so the PC's CUDA torch wheel (one ABI, one CUDA tag, one version) is downloaded once into <root>/cache/wheels/_shared and installed into each kit from there. core/__tests__/training-envs.test.ts pins the shared minor."
   },
   "gpuTorch": {
-    "note": "The CPU torch of a hash lock is swapped for the CUDA build on a PC with an NVIDIA card (envs marked gpuTorch: runtime, and LLaMA-Factory before its own install): scripts/setup-training.cjs takes the newest PyTorch wheel index tag (cuNNN) that the driver's CUDA covers (the CUDA Version nvidia-smi prints, else driverCuda below) and that holds a torch wheel for the env's Python (uv pip compile), with the newest torch of that index. No version is pinned. friday-train-brain follows the same PC tag (its committed cu126 lock is the fallback), and the voice and memory overlays take the torch version the brain closure of this run holds for that tag when it resolves, so every kit installs the same CUDA torch wheel. cu128 or newer for Blackwell (capability 10+); a card below capability 7.5 stops at cu128.",
+    "note": "The CPU torch of a hash lock is swapped for the CUDA build on a PC with an NVIDIA card (envs marked gpuTorch: runtime, and LLaMA-Factory before its own install): scripts/setup-training.cjs takes the newest PyTorch wheel index tag (cuNNN) that the driver's CUDA covers (the CUDA version nvidia-smi prints, else the driver table of config/gpu-driver-floors.json) and that holds a torch wheel for the env's Python (uv pip compile), with the newest torch of that index. No version is pinned. friday-train-brain follows the same PC tag (its committed cu126 lock is the fallback), and the voice and memory overlays take the torch version the brain closure of this run holds for that tag when it resolves, so every kit installs the same CUDA torch wheel. cu128 or newer for Blackwell (capability 10+); a card below capability 7.5 stops at cu126.",
     "indexBase": "https://download.pytorch.org/whl",
     "defaultIndex": "https://pypi.org/simple",
     "fallbackTags": ["cu134", "cu132", "cu130", "cu129", "cu128", "cu126"],
     "minTag": 126,
     "blackwellMinTag": 128,
-    "preVoltaMaxTag": 128,
+    "preVoltaMaxTag": 126,
     "maxProbes": 4,
-    "packages": ["torch", "torchvision", "torchaudio"],
-    "driverCuda": [
-      ["580.65", "13.0"],
-      ["570.65", "12.8"],
-      ["560.76", "12.6"]
-    ]
+    "packages": ["torch", "torchvision", "torchaudio"]
   }
 }

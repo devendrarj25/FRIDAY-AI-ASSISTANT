@@ -19,8 +19,12 @@
  *     (`--fix` rewrites them, so adding a skill never leaves a stale number).
  *
  * It never rewrites a document body except generated blocks: the index, the
- * map, the kernel routes, the capability counts, and the MCP surface index
- * in docs/FRIDAY_MCP.md plus config/mcp-surface.json. Version
+ * map, the kernel routes, the capability counts, the MCP surface index
+ * in docs/FRIDAY_MCP.md plus config/mcp-surface.json, and the maps of the
+ * folders: from PATHS in electron/friday-contract.cjs the folder map and what
+ * each phase does to a folder (docs/FRIDAY_STORAGE_CONTRACT.md), the source
+ * map (docs/FRIDAY_ARCHITECTURE_BASELINE.md) and, from electron-builder.yml,
+ * what the EXE unpacks (docs/FRIDAY_BUILD_AND_RELEASE.md). Version
  * declarations stay owned by `scripts/release-engine.cjs` (`syncDocs`), which
  * calls this engine on every release so documentation is future-proof - a new
  * release, upgrade or new document keeps the whole set synchronised without
@@ -31,7 +35,7 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
-const { OWNER_SEGMENTS } = require("../electron/friday-contract.cjs");
+const contract = require("../electron/friday-contract.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -131,7 +135,8 @@ const DOCUMENTS = [
     title: "FRIDAY — Architecture Baseline",
     section: "architecture",
     audience: "developers, contributors",
-    answers: "The folder and subsystem baseline the architecture audit enforces",
+    answers:
+      "Where the code lies (generated source map) and the folder and subsystem baseline the architecture audit enforces",
     topic: "Architecture baseline and drift detectors",
   },
   {
@@ -147,8 +152,9 @@ const DOCUMENTS = [
     title: "FRIDAY — Storage, Installation, Update & Uninstall Contract",
     section: "architecture",
     audience: "developers, contributors",
-    answers: "The single FRIDAY root, what Setup may replace, and what uninstall may delete",
-    topic: "Storage root, install, update, uninstall",
+    answers:
+      "Where every folder and file lies, whose it is and which file uses it (generated map), and what install, update, rollback and uninstall do with each",
+    topic: "Map of every folder; storage root, install, update, uninstall",
   },
   {
     file: "docs/FRIDAY_PROVIDERS_AND_SECRETS.md",
@@ -380,10 +386,6 @@ const UNREGISTERED_OK = [
   /^dist/,
   /^\.pytest_cache\//,
   /^skills\/core\/[^/]+\/(?:SKILL|references\/[^/]+)\.md$/, // what a skill reads at work: part of its pack, listed in docs/FRIDAY_SKILLS.md
-  // The owner's own folders: what lies there is his (or was left behind by an update), never a document of the project.
-  ...Object.entries(OWNER_SEGMENTS).map(
-    ([tree, segments]) => new RegExp(`^${tree}/(?:${segments.join("|")})/[^/]+/`),
-  ),
   /^CLAUDE\.md$/, // one-line `@AGENTS.md` import, never a second copy of AGENTS.md
   /^recovery\/[^/]+\.md$/, // Main Safety Recovery preservation records, not product documentation
 ];
@@ -398,6 +400,8 @@ function markdownFiles(dir = ROOT, out = []) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(ROOT, full).split(path.sep).join("/");
     if (entry.isDirectory()) {
+      // The owner's folders: what lies there is his (or was left behind by an update), never a document of the project.
+      if (contract.classOf(`${rel}/`).floor) continue;
       if (
         [
           "node_modules",
@@ -458,6 +462,197 @@ const SKILLS_END = "<!-- docs-engine: end generated skill list -->";
 const PROVIDER_STATUS_START =
   "<!-- docs-engine: generated provider status. Edit scripts/docs-engine.cjs, not this. -->";
 const PROVIDER_STATUS_END = "<!-- docs-engine: end generated provider status -->";
+
+const generatedMarks = (name) => [
+  `<!-- docs-engine: generated ${name}. Edit scripts/docs-engine.cjs, not this. -->`,
+  `<!-- docs-engine: end generated ${name} -->`,
+];
+
+/* ------------------------------------------------- the maps of the folders --- */
+
+const code = (at) => `\`${at}\``;
+const table = (head, rows) => [
+  `| ${head.join(" | ")} |`,
+  `| ${head.map(() => "---").join(" | ")} |`,
+  ...rows.map((row) => `| ${row.join(" | ")} |`),
+];
+
+/** Every row of PATHS: the folder or file, what it is, whose it is, and the file that makes or uses it. */
+function folderMapBlock() {
+  const [start, end] = generatedMarks("folder map");
+  const rows = contract.folderMap("docs");
+  const lines = [
+    start,
+    "",
+    "Made from `PATHS` in `electron/friday-contract.cjs`. A name ending with `*` stands for every name that begins so. **Made** = setup and the first start make the folder, also when it is empty. **File** = the code that makes or uses it.",
+  ];
+  const cells = (row) => [
+    code(row.path),
+    row.about,
+    row.label,
+    row.make ? "made" : "",
+    row.by ? code(row.by) : "",
+  ];
+  const now = rows.filter((row) => !row.retired);
+  for (const group of ["hers", "data", "custom", "installed", "other"]) {
+    const own = now.filter((row) => row.group === group);
+    lines.push(
+      "",
+      `**${own[0].title}**`,
+      "",
+      ...table(["Place", "What", "Whose", "Made", "File"], own.map(cells)),
+    );
+  }
+  lines.push(
+    "",
+    "**Old places.** Not made any more, still known and protected; what lies there stays.",
+    "",
+    ...table(
+      ["Place", "What", "Whose"],
+      rows.filter((row) => row.retired).map((row) => cells(row).slice(0, 3)),
+    ),
+    "",
+    end,
+  );
+  return lines.join("\n");
+}
+
+/**
+ * What each phase does to each place, from phaseTable() for a root that is also the source folder: all rows are in it. A place
+ * inside another is named only when something else happens to it, and long rows of files of one sort by their sort.
+ */
+function phaseBlock() {
+  const [start, end] = generatedMarks("phase tables");
+  const lines = [
+    start,
+    "",
+    "Made from `phaseTable()` in `electron/friday-contract.cjs`. A place inside another is named only when something else happens to it than to the place around it.",
+  ];
+  const sorts = [
+    [
+      (row) => row.kind === "source" && !row.path.includes("/"),
+      "the files of the project in the root (documents, `package.json`, tool settings)",
+    ],
+    [
+      (row) => row.kind === "shipped" && row.path.startsWith("config/"),
+      "every file and folder in `config/` that comes with FRIDAY",
+    ],
+    [
+      (row) => row.kind === "settings" && /^config\/[^/]+$/.test(row.path),
+      "your settings files in `config/`",
+    ],
+    [
+      (row) => row.kind === "generated" && /^[^/]+\.json$/.test(row.path),
+      "the records in the root (`root.json`, `inventory.json` and the like)",
+    ],
+  ];
+  for (const [phase, title] of Object.entries(contract.PHASES)) {
+    const groups = new Map();
+    const said = new Map();
+    const lined = contract.phaseTable(phase, { source: true });
+    const outcomeOf = (row) => `${row.outside ? "outside the root: " : ""}${row.words}`;
+    // A sort is named as one only when the same happens to every place of it.
+    const whole = sorts.filter(([is]) => new Set(lined.filter(is).map(outcomeOf)).size === 1);
+    for (const row of lined) {
+      const outcome = outcomeOf(row);
+      said.set(row.path, outcome);
+      const parts = row.path.split("/").filter(Boolean);
+      let around = null;
+      for (let n = parts.length - 1; n > 0 && !around && !row.outside; n--)
+        around = said.get(`${parts.slice(0, n).join("/")}/`) ?? null;
+      if (around === outcome) continue;
+      const name =
+        row.path === "*"
+          ? "every name FRIDAY does not know"
+          : (whole.find(([is]) => is(row))?.[1] ?? code(row.path));
+      groups.set(outcome, (groups.get(outcome) ?? new Set()).add(name));
+    }
+    lines.push(
+      "",
+      `**${title}**`,
+      "",
+      ...table(
+        ["What happens", "Places"],
+        [...groups].map(([outcome, names]) => [outcome, [...names].join(", ")]),
+      ),
+    );
+  }
+  lines.push("", end);
+  return lines.join("\n");
+}
+
+/**
+ * Where the code lies: each source folder with the folders in it. No file counts on purpose: a pull request of the repository's
+ * own automation must never fail on a number.
+ */
+function sourceMapBlock() {
+  const [start, end] = generatedMarks("source map");
+  const inside = (rel, deep) => {
+    const dir = path.join(ROOT, rel);
+    if (!fs.existsSync(dir)) return [];
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !/^(?:__pycache__|node_modules|\.)/.test(e.name))
+      .map((e) => `${rel}${e.name}/`)
+      .filter((at) => contract.isHers(at) && holdsFile(path.join(ROOT, at)))
+      .sort()
+      .flatMap((at) => (deep.includes(at) ? [at, ...inside(at, deep)] : [at]));
+  };
+  const deep = ["src/lib/", "src/lib/friday/", "src/components/", "src/components/friday/"];
+  const rows = contract
+    .folderMap("docs")
+    .filter((row) => row.kind === "source" && row.path.endsWith("/"))
+    .map((row) => [
+      code(row.path),
+      row.about,
+      inside(row.path, deep)
+        .map((at) => code(at.slice(row.path.length)))
+        .join(", "),
+    ]);
+  return [start, "", ...table(["Folder", "What", "Folders in it"], rows), "", end].join("\n");
+}
+
+/** Whether a file lies in the folder or below: Git keeps no empty folder, so a map must not name one. */
+function holdsFile(dir) {
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .some((e) =>
+      e.isDirectory() ? e.name !== "__pycache__" && holdsFile(path.join(dir, e.name)) : e.isFile(),
+    );
+}
+
+/** The generated maps: the document, the marks around the block, and what stands between them. */
+const MAPS = [
+  {
+    file: "docs/FRIDAY_STORAGE_CONTRACT.md",
+    marks: generatedMarks("folder map"),
+    block: folderMapBlock,
+  },
+  {
+    file: "docs/FRIDAY_STORAGE_CONTRACT.md",
+    marks: generatedMarks("phase tables"),
+    block: phaseBlock,
+  },
+  {
+    file: "docs/FRIDAY_ARCHITECTURE_BASELINE.md",
+    marks: generatedMarks("source map"),
+    block: sourceMapBlock,
+  },
+  {
+    file: "docs/FRIDAY_BUILD_AND_RELEASE.md",
+    marks: ["<!-- pack-table:start -->", "<!-- pack-table:end -->"],
+    block: () => require("./pack-plan.cjs").tableMarkdown().trim(),
+  },
+];
+
+/** The documents whose generated map differs from the contract, or is gone. */
+const staleMaps = () => [
+  ...new Set(
+    MAPS.filter(({ file, block }) => !exists(file) || !read(file).includes(block())).map(
+      ({ file }) => file,
+    ),
+  ),
+];
 
 function providerStatusBlock() {
   const rows = require("../electron/provider-status.cjs").matrixRows();
@@ -885,6 +1080,7 @@ function inspect() {
     mcpSurfaceStale: mcpSurfaceStale(),
     providerStatusStale: providerStatusStale(),
     skillsCatalogStale: skillsCatalogStale(),
+    staleMaps: staleMaps(),
     countDrift: countDrift(),
     get ok() {
       return (
@@ -900,6 +1096,7 @@ function inspect() {
         !this.mcpSurfaceStale &&
         !this.providerStatusStale &&
         !this.skillsCatalogStale &&
+        !this.staleMaps.length &&
         !this.countDrift.length
       );
     },
@@ -934,6 +1131,9 @@ function sync({ root = ROOT } = {}) {
   )
     touched.push("ARCHITECTURE.md");
   for (const rel of syncCounts()) if (!touched.includes(rel)) touched.push(rel);
+  for (const { file, marks, block } of MAPS)
+    if (exists(file) && writeBlock(file, ...marks, block()) && !touched.includes(file))
+      touched.push(file);
   if (exists("docs/FRIDAY_PROVIDERS_AND_SECRETS.md")) {
     if (
       writeBlock(
@@ -990,10 +1190,12 @@ function main() {
   console.log(`mcp surface stale    : ${report.mcpSurfaceStale}`);
   console.log(`provider status stale: ${report.providerStatusStale}`);
   console.log(`skill list stale     : ${report.skillsCatalogStale}`);
+  console.log(`folder maps stale    : ${report.staleMaps.length}`);
   for (const rel of report.missing) console.log(`  missing        ${rel}`);
   for (const rel of report.unregistered)
     console.log(`  unregistered   ${rel} -> add it to scripts/docs-engine.cjs`);
   for (const rel of report.thin) console.log(`  thin           ${rel}`);
+  for (const rel of report.staleMaps) console.log(`  stale map      ${rel}`);
   for (const m of report.mistitled)
     console.log(`  wrong title    ${m.file}: "${m.found}" != "${m.expected}"`);
   for (const c of report.countDrift)
@@ -1021,6 +1223,9 @@ module.exports = {
   indexBlock,
   mapBlock,
   kernelRouteBlock,
+  folderMapBlock,
+  phaseBlock,
+  sourceMapBlock,
   duplicates,
   capabilityCounts,
   countDrift,

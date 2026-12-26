@@ -12,7 +12,10 @@ import { hasCommand } from "./helpers/environment";
 const ROOT = path.resolve(import.meta.dirname, "../..");
 
 function listScripts(): string[] {
-  const out = spawnSync("git", ["ls-files", "*.ps1", "*.psm1"], { cwd: ROOT, encoding: "utf8" });
+  const out = spawnSync("git", ["ls-files", "-co", "--exclude-standard", "*.ps1", "*.psm1"], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
   if (out.status !== 0) return [];
   return out.stdout.split(/\r?\n/).filter(Boolean);
 }
@@ -50,6 +53,7 @@ describe("PowerShell scripts parse", () => {
       "installer/build/repair-runtime.ps1",
       "installer/build/close-friday.ps1",
       "installer/build/remove-source-root-data.ps1",
+      "installer/build/uninstall-steps.ps1",
     ]) {
       expect(scripts, needed).toContain(needed);
     }

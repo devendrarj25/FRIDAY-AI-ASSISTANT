@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 const root = resolve(__dirname, "../..");
 const require_ = createRequire(import.meta.url);
 const paths = require_(resolve(root, "electron/friday-paths.cjs"));
+const contract = require_(resolve(root, "electron/friday-contract.cjs"));
 
 /**
  * Single-folder architecture: one selected folder is the canonical home of the
@@ -89,6 +90,12 @@ describe("canonical FRIDAY folder", () => {
     expect(first.created.length).toBeGreaterThan(0);
     const second = paths.ensureStructure(folder);
     expect(second.created).toEqual([]);
+    // integrity.json asks only for folders that are made: a name of an older layout is not missing.
+    paths.setRoot(folder);
+    expect(paths.madeFolders()).toContain(join(folder, "memory"));
+    expect(paths.madeFolders()).not.toContain(join(folder, "frontend"));
+    expect(paths.madeFolders().filter((at: string) => !existsSync(at))).toEqual([]);
+    paths.setRoot(null);
     rmSync(folder, { recursive: true, force: true });
   });
 
@@ -108,8 +115,9 @@ describe("canonical FRIDAY folder", () => {
     expect(existsSync(join(folder, "kernel", "requirements.txt"))).toBe(true);
     expect(existsSync(join(folder, "kernel", "main.py"))).toBe(true);
     expect(existsSync(join(folder, "src", "routes"))).toBe(true);
-    expect(existsSync(join(folder, "backend"))).toBe(true);
-    expect(existsSync(join(folder, "frontend"))).toBe(true);
+    // Two empty folders of the older layout: known where they exist, not made any more.
+    expect(existsSync(join(folder, "backend"))).toBe(false);
+    expect(existsSync(join(folder, "frontend"))).toBe(false);
     expect(existsSync(join(folder, "kernel", "api"))).toBe(false);
     expect(result.migrated.some((row: { from: string }) => row.from === "kernel")).toBe(false);
     expect(result.migrated.some((row: { from: string }) => row.from === "src")).toBe(false);
@@ -130,7 +138,7 @@ describe("canonical FRIDAY folder", () => {
     rmSync(folder, { recursive: true, force: true });
   });
 
-  it("ensureStructure restores a stolen kernel and creates a sibling backend data folder", () => {
+  it("ensureStructure restores a stolen kernel and makes no second folder for it", () => {
     const folder = mkdtempSync(join(tmpdir(), "friday-stolen-ensure-"));
     mkdirSync(join(folder, "backend"));
     writeFileSync(join(folder, "backend", "main.py"), "print('kernel')\n");
@@ -138,7 +146,7 @@ describe("canonical FRIDAY folder", () => {
     const result = paths.ensureStructure(folder);
     expect(result.restored).toEqual([{ from: "backend", to: "kernel" }]);
     expect(existsSync(join(folder, "kernel", "main.py"))).toBe(true);
-    expect(existsSync(join(folder, "backend", "api"))).toBe(true);
+    expect(existsSync(join(folder, "backend"))).toBe(false);
     expect(existsSync(join(folder, "kernel", "api"))).toBe(false);
     rmSync(folder, { recursive: true, force: true });
   });
@@ -399,77 +407,108 @@ describe("path service: one scan, alias order, links and checkout roots", () => 
     rmSync(outside, { recursive: true, force: true });
   });
 
-  it("on a checkout root it creates only the data folders the app writes, and says what it skipped", () => {
-    const folder = mkdtempSync(join(tmpdir(), "friday-checkout-data-"));
-    writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "friday" }));
-    mkdirSync(join(folder, "src"));
-    mkdirSync(join(folder, "kernel"));
-    mkdirSync(join(folder, "tools"));
-    mkdirSync(join(folder, "docs"));
-    const result = paths.ensureStructure(folder);
-    for (const need of [
-      "config",
-      "database",
-      "memory",
-      "models",
-      "voices",
-      "logs",
-      "cache",
-      "runtime",
-      "downloads",
-      "library/items",
-      "knowledge/documents",
-      "knowledge/embeddings",
-      "knowledge/indexes",
-      "sandbox",
+  /** A folder that holds FRIDAY's source code too, as the owner has it. */
+  const sourceFolder = (name: string, bom = "") => {
+    const folder = join(mkdtempSync(join(tmpdir(), "friday-source-")), name);
+    mkdirSync(folder);
+    writeFileSync(join(folder, "package.json"), `${bom}${JSON.stringify({ name: "friday" })}\n`);
+    for (const top of ["src", "kernel", "docs", "scripts"]) mkdirSync(join(folder, top));
+    return folder;
+  };
+
+  it("makes the whole tree in the CMD folder, whatever its name, and again nothing the second time", () => {
+    for (const name of [
+      "मेरा FRIDAY & App (1)",
+      "my friday (2)",
+      "App",
+      "x",
+      "FRIDAY".padEnd(80, "-long"),
     ]) {
-      expect(existsSync(join(folder, need))).toBe(true);
+      const folder = sourceFolder(name);
+      const result = paths.ensureStructure(folder);
+      expect(result.failed).toEqual([]);
+      for (const rel of contract.requiredFolders())
+        expect(lstatSync(join(folder, ...rel.split("/"))).isDirectory(), rel).toBe(true);
+      // No folder of an older layout, and nothing in the source folders that the table does not name.
+      for (const none of ["backend", "frontend", "providers", "docs/Docs", "src/lib"])
+        expect(existsSync(join(folder, none)), none).toBe(false);
+      const before = treeOf(folder);
+      const again = paths.ensureStructure(folder);
+      expect(again.created).toEqual([]);
+      expect(again.guide).toBe(false);
+      expect(treeOf(folder)).toEqual(before);
+      rmSync(join(folder, ".."), { recursive: true, force: true });
     }
-    for (const stay of [
-      "tools/developer",
-      "tools/system",
-      "assets",
-      "installer",
-      "skills",
-      "agents",
-      "plugins",
-      "docs/Docs",
-      "temporary",
-      "testing",
-      "projects",
-      "backend",
-      "frontend",
-    ]) {
-      expect(existsSync(join(folder, stay))).toBe(false);
-    }
-    expect(readdirSync(join(folder, "tools"))).toEqual([]);
-    expect(result.skipped).toEqual(
-      expect.arrayContaining(["assets", "installer", "skills", "tools", "backend", "frontend"]),
-    );
-    expect(result.skipped).not.toContain("models");
-    // a root that only looks like a checkout (another package name) still gets the full layout
-    const other = mkdtempSync(join(tmpdir(), "friday-not-checkout-"));
-    writeFileSync(join(other, "package.json"), JSON.stringify({ name: "someone-else" }));
-    mkdirSync(join(other, "src"));
-    mkdirSync(join(other, "kernel"));
-    paths.ensureStructure(other);
-    expect(existsSync(join(other, "assets", "icons"))).toBe(true);
-    expect(existsSync(join(other, "tools", "developer"))).toBe(true);
-    rmSync(folder, { recursive: true, force: true });
-    rmSync(other, { recursive: true, force: true });
   });
 
-  it("a package.json saved with a UTF-8 BOM still marks a checkout: no source folder is created in it", () => {
-    const folder = mkdtempSync(join(tmpdir(), "friday-checkout-bom-"));
-    writeFileSync(join(folder, "package.json"), `\uFEFF${JSON.stringify({ name: "friday" })}\n`);
-    mkdirSync(join(folder, "src"));
-    mkdirSync(join(folder, "kernel"));
-    const result = paths.ensureStructure(folder);
-    expect(existsSync(join(folder, "models"))).toBe(true);
-    for (const stay of ["assets", "installer", "skills", "agents", "plugins", "backend"]) {
-      expect(existsSync(join(folder, stay)), stay).toBe(false);
+  it("renames nothing of his in a source folder: a new place is made beside his folder or uses it as it is", () => {
+    const folder = sourceFolder("source", "\uFEFF");
+    const his = {
+      "tmp/note.txt": "t",
+      "tests/mine.py": "p",
+      "data/tasks/list.json": "[]",
+      "config/browser/profile.json": "{}",
+      "Projects/house/plan.txt": "h",
+    };
+    for (const [rel, body] of Object.entries(his)) {
+      mkdirSync(join(folder, rel, ".."), { recursive: true });
+      writeFileSync(join(folder, rel), body);
     }
-    expect(result.skipped).toEqual(expect.arrayContaining(["assets", "installer", "skills"]));
+    const result = paths.ensureStructure(folder);
+    expect(result.migrated).toEqual([]);
+    for (const [rel, body] of Object.entries(his))
+      expect(readFileSync(join(folder, rel), "utf8"), rel).toBe(body);
+    // An older name that lives is used in place, never doubled.
+    expect(existsSync(join(folder, "tmp", "downloads"))).toBe(true);
+    expect(existsSync(join(folder, "temporary"))).toBe(false);
+    expect(readdirSync(folder).filter((name) => name.toLowerCase() === "projects")).toHaveLength(1);
+    rmSync(join(folder, ".."), { recursive: true, force: true });
+  });
+
+  it("names a folder it could not make and goes on with the others", () => {
+    const folder = mkdtempSync(join(tmpdir(), "friday-failed-"));
+    writeFileSync(join(folder, "library"), "a file of his with that name");
+    const result = paths.ensureStructure(folder);
+    expect(result.failed.map((row: { path: string }) => row.path)).toContain("library/items");
+    expect(readFileSync(join(folder, "library"), "utf8")).toBe("a file of his with that name");
+    expect(existsSync(join(folder, "workspace"))).toBe(true);
+    rmSync(folder, { recursive: true, force: true });
+  });
+});
+
+describe("FRIDAY-FOLDERS.txt", () => {
+  const NAME = contract.FOLDERS_TEXT;
+  it("says where his things are, from the one table, without any path of this PC", () => {
+    const folder = mkdtempSync(join(tmpdir(), "friday-guide-"));
+    expect(paths.ensureStructure(folder).guide).toBe(true);
+    const text = readFileSync(join(folder, NAME), "utf8");
+    expect(text.startsWith("\uFEFF")).toBe(true);
+    expect(text.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
+    expect(text).not.toContain(folder);
+    expect(text).not.toMatch(/[A-Z]:\\/);
+    for (const row of contract.folderMap("owner").filter((one: { make?: boolean }) => one.make))
+      expect(text).toContain(`${row.path.replace(/\//g, "\\")} `);
+    for (const group of ["state", "config", "security", "models", "library", "projects"])
+      expect(text.split("WHAT HAPPENS TO THEM")[0]).toContain(`  ${group}\\`);
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  it("is made new when it is gone or changed, and left alone when it is a link or a folder", () => {
+    const folder = mkdtempSync(join(tmpdir(), "friday-guide-again-"));
+    paths.ensureStructure(folder);
+    const text = readFileSync(join(folder, NAME), "utf8");
+    writeFileSync(join(folder, NAME), "old");
+    paths.ensureStructure(folder);
+    expect(readFileSync(join(folder, NAME), "utf8")).toBe(text);
+    const outside = join(mkdtempSync(join(tmpdir(), "friday-guide-out-")), "x.txt");
+    writeFileSync(outside, "his");
+    rmSync(join(folder, NAME));
+    symlinkSync(outside, join(folder, NAME));
+    expect(paths.ensureStructure(folder).guide).toBe(false);
+    expect(readFileSync(outside, "utf8")).toBe("his");
+    rmSync(join(folder, NAME));
+    mkdirSync(join(folder, NAME));
+    expect(paths.ensureStructure(folder).guide).toBe(false);
     rmSync(folder, { recursive: true, force: true });
   });
 });

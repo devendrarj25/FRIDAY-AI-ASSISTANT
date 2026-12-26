@@ -1395,11 +1395,6 @@ type Build = {
   updateMetadataProblems: (releaseDir: string) => string[];
   nodeModulesCurrent: (root: string, env?: Record<string, string>) => boolean;
   writeLockStamp: (root: string) => string;
-  untrackedBuiltins: (input: {
-    root: string;
-    trees: Record<string, { id: string; path: string }[]>;
-    git: (args: string[]) => { status: number | null; stdout: string };
-  }) => string[];
   checkCustomItems: (input: Record<string, unknown>) => { items: string[]; action: string };
 };
 const build = pipeline as unknown as Build;
@@ -1984,174 +1979,104 @@ describe("node_modules is current only when it matches package-lock.json, not on
   });
 });
 
-describe("custom items of the owner inside the capability trees are detected at build time", () => {
-  const trees = {
-    skills: [
-      { id: "skill.tracked", path: "skills/custom/tracked" },
-      { id: "skill.mine", path: "skills/custom/mine" },
-    ],
-    tools: [{ id: "tool.mine", path: "tools/mine/one" }],
-    plugins: [],
-  };
-  const tracked = [
-    "skills/custom/tracked/manifest.json",
-    "skills/custom/tracked/run.py",
-    "tools/other/x.json",
-  ];
-  const gitWith =
-    (files: string[], status = 0) =>
-    (args: string[]) =>
-      args[0] === "ls-files"
-        ? { status, stdout: `${files.join("\0")}\0` }
-        : { status: 1, stdout: "" };
+describe("files of the owner between FRIDAY's own are named and left out at build time", () => {
+  const left = ["skills/core/mine/", "tools/developer/one/a.txt"];
 
-  function checkoutWithGit() {
-    const root = tmpDir("custom-items");
-    fs.mkdirSync(path.join(root, ".git"));
-    return root;
+  function noticesOf(folder: string): string[] {
+    const record = JSON.parse(
+      fs.readFileSync(path.join(folder, "runtime", "setup-notices.json"), "utf8"),
+    );
+    const list = Array.isArray(record) ? record : record.notices;
+    return list.map((n: { id: string }) => n.id);
   }
 
-  it("lists the items that git does not track", () => {
-    const root = checkoutWithGit();
-    try {
-      expect(build.untrackedBuiltins({ root, trees, git: gitWith(tracked) })).toEqual([
-        "skills/custom/mine",
-        "tools/mine/one",
-      ]);
-      // a prefix alone is not a tracked item: skills/custom/tracked-two is not skills/custom/tracked
-      expect(
-        build.untrackedBuiltins({
-          root,
-          trees: { skills: [{ id: "s", path: "skills/custom/tracked-two" }] },
-          git: gitWith(tracked),
-        }),
-      ).toEqual(["skills/custom/tracked-two"]);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("never fails when git is missing, errors, or the folder is not a repository", () => {
-    const root = checkoutWithGit();
-    const bare = tmpDir("custom-items-bare");
-    try {
-      expect(
-        build.untrackedBuiltins({ root, trees, git: () => ({ status: null, stdout: "" }) }),
-      ).toEqual([]);
-      expect(build.untrackedBuiltins({ root, trees, git: gitWith([], 128) })).toEqual([]);
-      expect(
-        build.untrackedBuiltins({
-          root,
-          trees,
-          git: () => {
-            throw new Error("spawn git ENOENT");
-          },
-        }),
-      ).toEqual([]);
-      expect(build.untrackedBuiltins({ root: bare, trees, git: gitWith(tracked) })).toEqual([]);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(bare, { recursive: true, force: true });
-    }
-  });
-
   it("a local build prints one notice line, records other:custom-items, and clears it when none are left", () => {
-    const root = checkoutWithGit();
     const notices = tmpDir("custom-notices");
     try {
       const lines: string[] = [];
-      const run = (files: string[], env: Record<string, string>) =>
+      const run = (items: string[]) =>
         build.checkCustomItems({
-          root,
-          trees,
-          env,
-          git: gitWith(files),
+          plan: { how: "git", left: items, edited: [] },
+          env: {},
           noticeRoot: notices,
           log: (line: string) => lines.push(line),
         });
-      const first = run(tracked, {});
-      expect(first.items).toEqual(["skills/custom/mine", "tools/mine/one"]);
+      const first = run(left);
+      expect(first.items).toEqual(left);
       expect(first.action).toBe("notice");
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain("these custom items of yours will ship inside the EXE");
-      expect(lines[0]).toContain("skills/custom/mine");
-      const record = JSON.parse(
-        fs.readFileSync(path.join(notices, "runtime", "setup-notices.json"), "utf8"),
-      );
-      const list = Array.isArray(record) ? record : record.notices;
-      expect(list.map((n: { id: string }) => n.id)).toContain("other:custom-items");
+      expect(lines[0]).toContain("left out of the EXE");
+      expect(lines[0]).toContain("skills/core/mine/");
+      expect(noticesOf(notices)).toContain("other:custom-items");
 
-      const cleared = run([...tracked, "skills/custom/mine/a", "tools/mine/one/a"], {});
-      expect(cleared.items).toEqual([]);
-      const after = JSON.parse(
-        fs.readFileSync(path.join(notices, "runtime", "setup-notices.json"), "utf8"),
-      );
-      const left = Array.isArray(after) ? after : after.notices;
-      expect(left.map((n: { id: string }) => n.id)).not.toContain("other:custom-items");
+      expect(run([]).items).toEqual([]);
+      expect(lines).toHaveLength(1);
+      expect(noticesOf(notices)).not.toContain("other:custom-items");
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(notices, { recursive: true, force: true });
     }
   });
 
   it("names at most ten items in the line", () => {
-    const root = checkoutWithGit();
     const notices = tmpDir("custom-notices-many");
     try {
-      const many = {
-        skills: Array.from({ length: 14 }, (_, i) => ({
-          id: `s${i}`,
-          path: `skills/custom/m${String(i).padStart(2, "0")}`,
-        })),
-      };
+      const many = Array.from(
+        { length: 14 },
+        (_, i) => `skills/core/m${String(i).padStart(2, "0")}/`,
+      );
       const lines: string[] = [];
       const out = build.checkCustomItems({
-        root,
-        trees: many,
+        plan: { how: "git", left: many, edited: [] },
         env: {},
-        git: gitWith([]),
         noticeRoot: notices,
         log: (line: string) => lines.push(line),
       });
       expect(out.items).toHaveLength(14);
-      expect(lines[0]).toContain("skills/custom/m09");
-      expect(lines[0]).not.toContain("skills/custom/m10");
-      expect(lines[0]).toMatch(/4 more/);
+      // Up to ten names, and never a line of more than about 200 letters of names.
+      expect(lines[0]).toContain("skills/core/m09/");
+      expect(lines[0]).not.toContain("skills/core/m10/");
+      expect(lines[0]).toMatch(/\+4 more/);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(notices, { recursive: true, force: true });
+    }
+  });
+
+  it("says which shipped files he changed, and when nothing can tell his files from hers", () => {
+    const notices = tmpDir("custom-notices-edited");
+    try {
+      const lines: string[] = [];
+      const out = build.checkCustomItems({
+        plan: { how: "none", left: [], edited: ["config/kernel.yaml"] },
+        env: {},
+        noticeRoot: notices,
+        log: (line: string) => lines.push(line),
+      });
+      expect(out.action).toBe("none");
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain("Changed by you: config/kernel.yaml");
+      expect(lines[1]).toContain("no list of FRIDAY's files yet");
+    } finally {
       fs.rmSync(notices, { recursive: true, force: true });
     }
   });
 
   it("a hosted or CI build fails with the list: a release comes from tracked files only", () => {
-    const root = checkoutWithGit();
     const notices = tmpDir("custom-notices-ci");
     try {
-      for (const env of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
-        expect(() =>
-          build.checkCustomItems({
-            root,
-            trees,
-            env,
-            git: gitWith(tracked),
-            noticeRoot: notices,
-            log: () => {},
-          }),
-        ).toThrow(/skills\/custom\/mine[\s\S]*tools\/mine\/one/);
-      }
-      // nothing untracked: a CI build passes
-      expect(
+      const run = (items: string[], env: Record<string, string>) =>
         build.checkCustomItems({
-          root,
-          trees: { skills: [{ id: "s", path: "skills/custom/tracked" }] },
-          env: { CI: "true" },
-          git: gitWith(tracked),
+          plan: { how: "git", left: items, edited: [] },
+          env,
           noticeRoot: notices,
           log: () => {},
-        }).items,
-      ).toEqual([]);
+        });
+      for (const env of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }])
+        expect(() => run(left, env)).toThrow(
+          /skills\/core\/mine\/[\s\S]*tools\/developer\/one\/a\.txt/,
+        );
+      // nothing of his in the packed folders: a CI build passes
+      expect(run([], { CI: "true" }).items).toEqual([]);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(notices, { recursive: true, force: true });
     }
   });

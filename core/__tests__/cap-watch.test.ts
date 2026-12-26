@@ -561,6 +561,7 @@ describe("config/version-caps.json", () => {
     expect(caps.caps.map((c) => c.id).sort()).toEqual([
       "aec-audio-processing-python-3-14",
       "brain-torch-cu126",
+      "cuda-12-family",
       "dotnet-lts-10",
       "electron-below-46",
       "electron-builder-latest-tag-lag",
@@ -855,6 +856,7 @@ describe("the pins of this repository end themselves", () => {
       "training-lock-friday-train-memory",
       "training-lock-friday-train-lite",
       "brain-torch-cu126",
+      "cuda-12-family",
       "wheelhouse-lock-age",
       "python-fallback-3-14",
       "node-lts-line",

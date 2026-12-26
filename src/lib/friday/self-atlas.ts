@@ -66,6 +66,7 @@ export const ATLAS_GROUP_TITLES: Record<string, string> = {
   backups: "Backups",
   logs: "Logs",
   inventory: "Tools and models",
+  "own-files": "My own files",
 };
 
 export const ATLAS_GROUP_ORDER = Object.keys(ATLAS_GROUP_TITLES);

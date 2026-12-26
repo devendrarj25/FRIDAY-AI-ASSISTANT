@@ -123,11 +123,11 @@ describe("everything the code asks resource-paths for is shipped", () => {
       '"finetune_lora.py"',
       '"FRIDAY_MCP.md"',
       '"install-extensions.json"',
-      "provider-keys.json",
-      "install-extensions.user.json",
     ]) {
       expect(verify, needle).toContain(needle);
     }
+    // Every packed config file is asked for in the one table, so a key or a list of his is refused.
+    expect(verify).toContain('require("./pack-plan.cjs").strangers(names)');
   });
 });
 

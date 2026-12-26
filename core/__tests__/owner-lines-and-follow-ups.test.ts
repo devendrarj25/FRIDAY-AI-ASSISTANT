@@ -376,4 +376,62 @@ describe("a talk with FRIDAY and no model", () => {
     expect(await say("bijli bill kitna tha")).not.toMatch(/What is (?:it|the)\b/);
     expect(await say("hmm")).not.toMatch(/AI model|done|on it/i);
   }, 120_000);
+
+  it("an order to switch off, stop or remove runs nothing, by any name of the part", async () => {
+    const { toolRuns } = await import("../../src/lib/friday/brain/tool-forge");
+    const runs = async () =>
+      (await toolRuns("", 500))
+        .map((run) => `${run.id}#${run.action}`)
+        // What a plugin notes by itself on a turn is no run anybody ordered.
+        .filter((run) => !/^plugins\/.*#on-/.test(run));
+    const before = await runs();
+    for (const [line, name] of [
+      ["turn off workflows/saved/meal-week-plan", "Weekly meal plan"],
+      ["disable monthly-bills", "Monthly bills"],
+      ["Morning briefing band karo", "Morning briefing"],
+      ["workflows/core/tender-check बंद करो", "Tender check"],
+      ["turn off skills/core/math-tools", "Math tools"],
+      ["agents/core/money-keeper ko off kar do", "Money Keeper"],
+      ["turn off Text Toolkit", "Text Toolkit"],
+    ] as const) {
+      const said = await say(line);
+      expect(said, line).toMatch(new RegExp(`${name} is already off|Turning off ${name}.*done`));
+      expect((await chat.find(name))?.enabled, line).toBe(false);
+    }
+    expect(await say("stop workflows/core/focus-block")).toContain("is not running");
+    expect(await say("turn off weather")).toContain('Do you mean my Weather tool? Say "turn off');
+    expect(await runs()).toEqual(before);
+  }, 180_000);
+
+  it("knows her folder: whose a thing is, where it goes, tidies it after a yes and takes it back", async () => {
+    const file = chat.file;
+    const { mkdirSync, writeFileSync, existsSync, readFileSync } = await import("node:fs");
+    const mine = JSON.stringify({ id: "mera-kaam", name: "Mera kaam", version: 1 });
+    mkdirSync(file("skills", "core", "mera-kaam"), { recursive: true });
+    writeFileSync(file("skills", "core", "mera-kaam", "skill.json"), mine);
+    mkdirSync(file("mere-papers"), { recursive: true });
+    writeFileSync(file("mere-papers", "a.txt"), "mine");
+    expect(await say("skills/core/mera-kaam kiska hai")).toMatch(
+      /tumhari hai[\s\S]*sahi jagah skills\/custom/,
+    );
+    expect(await say("whose is the state folder")).toMatch(
+      /^state is yours\. Your data: your chats/,
+    );
+    expect(await say("whose is Focus block workflow")).toMatch(/^Focus block is mine/);
+    expect(await say("meri chats kahan hai")).toMatch(/state \(your chats/);
+    expect(await say("where do I put a skill")).toMatch(/skills.custom; that folder is yours/);
+    expect(await say("which skills did I add myself?")).not.toContain("Focus block");
+    expect(await say("is anything missing or misplaced in your folder")).toMatch(
+      /Yours, but between my own files \(1\)[\s\S]*Not mine, so yours[\s\S]*mere-papers/,
+    );
+    expect(await say("update ke baad kya badla")).toMatch(/Ye version 1\.3\.5\.7 hai/);
+    expect(await say("apna folder saaf karo")).toMatch(/Main ye 1 hataungi[\s\S]*haan ka intezar/);
+    expect(existsSync(file("skills", "core", "mera-kaam"))).toBe(true);
+    await chat.settle(/^Tidy the FRIDAY folder: 1 thing$/);
+    expect(readFileSync(file("skills", "custom", "mera-kaam", "skill.json"), "utf8")).toBe(mine);
+    expect(await say("safai wapas karo")).toContain("skills/core/mera-kaam");
+    expect(readFileSync(file("skills", "core", "mera-kaam", "skill.json"), "utf8")).toBe(mine);
+    expect(existsSync(file("skills", "custom", "mera-kaam"))).toBe(false);
+    expect(await say("repair your files")).toContain("I run from the source folder here");
+  }, 180_000);
 });

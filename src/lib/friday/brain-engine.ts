@@ -105,6 +105,7 @@ import {
   asksOfAll,
   helpSubject,
   NAMED_ORDER,
+  offOrder,
   OPENS_PAGE,
   type CapabilityKindTree,
 } from "./brain/capability-words";
@@ -3336,7 +3337,7 @@ class BrainStore {
       ABILITY_ASK.test(said) ||
       sectionNamed(said) ||
       wide ||
-      (NAMED_ORDER.test(said) && isDesktopApp())
+      ((NAMED_ORDER.test(said) || offOrder(said)) && isDesktopApp())
     ) {
       void this.manageToolTurn(run, [goal ?? said, goal ?? work], surface, {
         otherwise: answerOrThink,
@@ -3451,6 +3452,15 @@ class BrainStore {
         if (managed) spoken = manager.spokenAnswer(managed);
         changing = Boolean(managed && manager.CHANGE_KINDS.has(managed.kind));
         if (!managed && (command.kind === "can-do" || command.kind === "list")) resetTalk();
+      }
+      // "Disable meal-week-plan": a part of hers by its bare name is switched off, and never started.
+      if (!managed && !command && offOrder(lines[0])) {
+        managed = await manager.orderedOff(lines[0], {
+          voice: surface === "voice",
+          runId: run.id,
+        });
+        if (managed) spoken = manager.spokenAnswer(managed);
+        changing = Boolean(managed);
       }
     } catch (error) {
       this.push("warn", `tool manager unavailable: ${String(error)}`);

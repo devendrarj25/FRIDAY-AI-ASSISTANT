@@ -599,7 +599,7 @@ describe("llamaCppStrategy follows the facts", () => {
   it("CUDA wheel only for a card the CUDA 12 build supports; the CPU wheel, with the reason, otherwise", async () => {
     const good = await toolchain.llamaCppStrategy(mk("RTX, 576.80", "8.6", nv(8)));
     expect(good).toMatchObject({ ok: true, backend: "cuda", fallback: "cpu" });
-    expect(good.extraIndex).toMatch(/cu124$/);
+    expect(good.extraIndex).toMatch(/cu125$/);
     const old = await toolchain.llamaCppStrategy(mk("card, 391.0", "6.1", nv(8)));
     expect(old).toMatchObject({ ok: true, backend: "cpu" });
     expect(old.note).toMatch(/6\.1/);

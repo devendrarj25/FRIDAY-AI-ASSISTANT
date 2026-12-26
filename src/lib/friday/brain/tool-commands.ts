@@ -10,7 +10,15 @@
  * command names the word tool (or toolkit, टूल, औज़ार), so ordinary conversation never reaches a change.
  */
 
-import { asToolLine, headKind, kindsNamed, type CapabilityKindTree } from "./capability-words";
+import {
+  asToolLine,
+  CAPABILITY_WORDS,
+  headKind,
+  kindSaid,
+  kindsNamed,
+  offOrder,
+  type CapabilityKindTree,
+} from "./capability-words";
 
 export type ToolListFilter =
   | ""
@@ -1435,6 +1443,44 @@ function orderedKinds(line: string): CapabilityKindTree[] {
   return nextToVerb ? [nextToVerb, ...kinds.filter((tree) => tree !== nextToVerb)] : kinds;
 }
 
+const ITEM_ID =
+  /(?<![\p{L}\p{M}\p{N}_./\\:-])["'`]?((tools|skills|plugins|agents|workflows|modules)(?:\/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*){1,3})["'`]?(?![\p{L}\p{N}_/\\])/giu;
+/** "workflows/saved/notes.txt" is a file. */
+const FILE_END =
+  /\.(?:txt|md|json|ya?ml|[cm]?[jt]sx?|py|csv|zip|pdf|docx?|xlsx?|png|jpe?g|log|bak|html?)$/i;
+/** Stands for the id while the line is read: one word no rule knows. */
+const ID_WORD = "theonebyid";
+
+/**
+ * "Turn off workflows/saved/meal-week-plan": a raw id, as a page, a log or the owner writes it. It says its own kind,
+ * so the line is read with a plain name in its place and the id goes back into the command. An order to switch off,
+ * stop or remove is always one, however it is worded: with an id in it, it may never go on to what could run the item.
+ */
+function commandOfId(line: string): CapabilityCommand | null {
+  const ids = [...line.matchAll(ITEM_ID)];
+  if (ids.length !== 1 || FILE_END.test(ids[0]![1]!)) return null;
+  const [whole, id, folder] = ids[0]!;
+  const tree = folder!.toLowerCase() as CapabilityKindTree;
+  const { one } = CAPABILITY_WORDS[tree];
+  const around = [line.slice(0, ids[0]!.index), line.slice(ids[0]!.index! + whole.length)];
+  // "The workflow workflows/saved/x" and "workflows/saved/x workflow ko" say the kind once more.
+  const said = kindSaid(tree).source;
+  const before = around[0]!.replace(new RegExp(`${said}\\s*$`, "iu"), "");
+  const after = around[1]!.replace(new RegExp(`^\\s*${said}`, "iu"), "");
+  const read = parseCapabilityCommand(`${before}${ID_WORD} ${one}${after}`);
+  const back = (value: unknown) =>
+    typeof value === "string" ? value.replaceAll(ID_WORD, id!) : value;
+  if (read && read.tree === tree && JSON.stringify(read.command).includes(ID_WORD))
+    return {
+      tree,
+      command: Object.fromEntries(
+        Object.entries(read.command).map(([key, value]) => [key, back(value)]),
+      ) as ToolCommand,
+    };
+  const order = offOrder(`${before}${ID_WORD}${after}`);
+  return order ? { tree, command: { kind: order.does, target: id! } } : null;
+}
+
 /**
  * A line about any of the six kinds → its kind and command, or null. The rules are `parseToolCommand`'s own: the kind's
  * word is read as the word tool, and the owner's words go back into every part that is kept.
@@ -1442,6 +1488,8 @@ function orderedKinds(line: string): CapabilityKindTree[] {
 export function parseCapabilityCommand(prompt: string): CapabilityCommand | null {
   const line = String(prompt ?? "").trim();
   if (!line) return null;
+  const byId = commandOfId(line);
+  if (byId) return byId;
   const kinds = orderedKinds(line);
   for (const tree of kinds.length ? kinds : (["tools"] as CapabilityKindTree[])) {
     if (tree === "tools") {

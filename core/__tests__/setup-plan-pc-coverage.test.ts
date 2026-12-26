@@ -243,7 +243,7 @@ describe("PC-7: one driver floor table and one driver number", () => {
       ["551.61", "570.65", "576.02", "580.88", "32.0.15.8088", "32.0.15.7602", "31.0.15.5161"].map(
         tier,
       ),
-    ).toEqual(["directml", "directml", "cuda12", "cuda13", "cuda13", "cuda12", "directml"]);
+    ).toEqual(["directml", "directml", "cuda12", "cuda12", "cuda12", "cuda12", "directml"]);
   });
   it("each driver tier and the Windows text of it plans one backend in the plan and in the chain", () => {
     for (const tier of DRIVER_TIERS)

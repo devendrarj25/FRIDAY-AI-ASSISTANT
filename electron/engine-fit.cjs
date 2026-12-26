@@ -23,8 +23,10 @@
  *   osBuildMin                Windows build below which it cannot work (blocks)
  *   osBuildRecommended        Windows build from which it works fully (below it: limited, with the reason)
  *   cudaMin                   lowest CUDA the NVIDIA driver must support, as "12", "12.4" or "13"
- *   cudaLibs                  cuBLAS and cuDNN 9 must be installed: the CUDA 13 set on a driver from 580, the CUDA 12
- *                             set below (their own rows install them)
+ *   cudaLibs                  cuBLAS and cuDNN 9 must be installed: the CUDA 13 set for a row whose cudaMin is 13, the
+ *                             CUDA 12 set otherwise (their own rows install them)
+ *   cudaFamily                12 or 13: the one CUDA family these wheels belong to. A row of another family than the ear's
+ *                             (engine-install.cjs SPEECH_CUDA_FAMILY) is blocked: both write the same files.
  *   computeCapMin             lowest CUDA compute capability, e.g. 7.5
  *   vulkan, avx2              the CPU or GPU feature the build needs
  *   cpuOk, gpuOk              voice manifest: keeps up on a CPU / has a GPU path
@@ -58,9 +60,6 @@ const CUDA_DRIVER_MIN = Object.freeze({
   // CUDA 13 runs from driver 580 (the floor engine-install.cjs gpuStackFor uses; the exact build is unverified).
   13: "580",
 });
-
-/** The NVIDIA driver major version from which the CUDA 13 libraries are the ones to install (engine-install.cjs). */
-const CUDA13_DRIVER_MAJOR = 580;
 
 const num = (value) => {
   if (value === null || value === undefined || value === "") return null;
@@ -142,6 +141,7 @@ function requirementsOf(row) {
     osBuildRecommended: positive(own.osBuildRecommended ?? facts.osBuildRecommended),
     cudaMin: text("cudaMin"),
     cudaLibs: flag("cudaLibs") === true,
+    cudaFamily: positive(own.cudaFamily ?? facts.cudaFamily),
     computeCapMin: positive(own.computeCapMin ?? facts.computeCapMin),
     vulkan: flag("vulkan") === true,
     avx2: flag("avx2") === true,
@@ -490,6 +490,15 @@ function nvidiaChecks(req, f, gpu, cuda, add) {
         );
     } else add("limit", "driver-unknown", "The NVIDIA driver version could not be read.");
   }
+  if (req.cudaFamily !== null) {
+    const ear = require("./engine-install.cjs").SPEECH_CUDA_FAMILY;
+    if (req.cudaFamily !== ear)
+      add(
+        "block",
+        "cuda-family",
+        `Not needed on this PC: speech runs on CUDA ${ear}, and the CUDA ${req.cudaFamily} libraries would write over its files. The CUDA ${ear} rows do the same work.`,
+      );
+  }
   // compute capability, only when a probe supplied it (hardwareFacts carries it as gpus[].computeCap)
   if (req.computeCapMin !== null) {
     const cap = positive(card.computeCap ?? f.computeCap);
@@ -521,13 +530,9 @@ function nvidiaChecks(req, f, gpu, cuda, add) {
   }
   // the CUDA libraries themselves are installable, so a missing pair is a caveat that names its own fix
   if (req.cudaLibs) {
-    // The wording follows the driver: from 580 the CUDA 13 libraries are the ones to install, and the CUDA 12 files
-    // the PC may hold do not count for them (the probe has not looked for the CUDA 13 files unless it says so).
-    const major =
-      versionParts(
-        require("./pc-identity.cjs").nvidiaDriverNumber(card.driver ?? f.driverVersion),
-      )?.[0] ?? null;
-    if (major !== null && major >= CUDA13_DRIVER_MAJOR) {
+    // The wording follows the row: one built for CUDA 13 needs the CUDA 13 libraries, and the CUDA 12 files the PC may
+    // hold do not count for it (the probe has not looked for the CUDA 13 files unless it says so).
+    if ((cudaNumber(req.cudaMin) ?? 0) >= 13) {
       if (cuda.cuda13LibsFound === true) return;
       add(
         "limit",
