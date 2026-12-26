@@ -15,36 +15,28 @@ One topic per file. If you need another topic, open its document. Do not paste i
 | Document | Answers | For |
 | --- | --- | --- |
 | [README.md](../README.md) | What FRIDAY is, who owns it, how to get it, and which document to open next | everyone |
-| [INSTALL.md](../INSTALL.md) | From-zero steps: install the published Setup or build the EXE with CMD (setup, doctor, build, per-PC GPU and CPU plans), open FRIDAY, install models, connect a provider API key, check it works, then update (CMD root update and in-app update for public and private repositories), reinstall and uninstall; plus every owner-facing CMD/npm command, troubleshooting, toolchain download fallbacks and the isolated runtime layout | owner |
+| [INSTALL.md](../INSTALL.md) | From zero to a running FRIDAY: install the published Setup or build the EXE with CMD, open her, add models and keys, check that it works, update, move, reinstall and uninstall; with every command, every switch, the logs and the quick fixes | owner |
 | [docs/FRIDAY_USER_GUIDE.md](FRIDAY_USER_GUIDE.md) | How to use the running desktop app, section by section, plus troubleshooting | owner |
-| [docs/FRIDAY_FEATURES.md](FRIDAY_FEATURES.md) | Every shipped capability, the file that implements it, and the test that covers it | owner, contributors |
-| [docs/FRIDAY_SKILLS.md](FRIDAY_SKILLS.md) | Every built-in skill and system agent, how FRIDAY and her agents pick and combine skills, and how to manage them | owner, contributors |
-| [docs/FRIDAY_IMPORT_FORMAT.md](FRIDAY_IMPORT_FORMAT.md) | JSON manifests for importing a skill, tool, module, plugin, workflow or agent, and what Import & Build does next | owner, contributors |
+| [docs/FRIDAY_FEATURES.md](FRIDAY_FEATURES.md) | Every feature, the files that do it, the tests that hold it, every page, and the research decisions | owner, contributors |
+| [docs/FRIDAY_CAPABILITIES.md](FRIDAY_CAPABILITIES.md) | Skills, tools, agents, plugins, workflows and modules: how each kind works, the manifest and import format, how a new one ships or is added, and the list of everything that ships | owner, contributors |
 
 ## 2. Architecture and data
 
 | Document | Answers | For |
 | --- | --- | --- |
-| [ARCHITECTURE.md](../ARCHITECTURE.md) | The map and tree (which document and file owns what, whose each folder is, what is locked, every folder and file), and how FRIDAY is built: layers, IPC, kernel | owner, developers, contributors |
-| [docs/FRIDAY_ARCHITECTURE_BASELINE.md](FRIDAY_ARCHITECTURE_BASELINE.md) | Where the code lies (generated source map) and the folder and subsystem baseline the architecture audit enforces | developers, contributors |
-| [docs/FRIDAY_MASTER_FLOW.md](FRIDAY_MASTER_FLOW.md) | The owner operating loop and which live module owns each stage | developers, contributors |
+| [ARCHITECTURE.md](../ARCHITECTURE.md) | The map and tree (which document and file owns what, whose each folder is, what is locked, every folder and file), and how FRIDAY works: layers, IPC, start and close, the operating loop, models, capabilities, memory, performance | owner, developers, contributors |
 | [docs/FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md) | Where every folder and file lies, whose it is and which file uses it (generated map), and what install, update, rollback and uninstall do with each | developers, contributors |
-| [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md) | Local model engines, cloud providers, encrypted keys, billing firewall, and privacy egress | owner, developers |
-| [docs/research/FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md](research/FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md) | What the best documented AI systems do that FRIDAY's Brain does not yet do, with sources, how each was read, and what is and is not adopted | owner, developers |
-| [docs/research/FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md](research/FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md) | How the existing Brain maps onto the target cognitive lifecycle, which module owns each capability, and where the evolution attaches | owner, developers |
-| [docs/research/FRIDAY_BRAIN_CAPABILITY_MATRIX.md](research/FRIDAY_BRAIN_CAPABILITY_MATRIX.md) | What the Brain does today against the thirteen capability groups, each marked done, partial, missing or the model's own | owner, developers |
-| [docs/research/FRIDAY_BRAIN_BENCHMARK.md](research/FRIDAY_BRAIN_BENCHMARK.md) | How the Brain is measured, what a result may claim, the security gates, and what is not built | owner, developers |
-| [docs/research/FRIDAY_BRAIN_GAP_ANALYSIS.md](research/FRIDAY_BRAIN_GAP_ANALYSIS.md) | What is partial, missing, outdated or duplicated in the Brain, what to integrate or not, and what each gap needs | owner, developers |
-| [docs/research/FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md](research/FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md) | The phased plan for the Brain evolution with owners, dependencies, benchmark plan, risks and the recommended first phase | owner, developers |
-| [docs/FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md) | What the voice upgrade adds, what it fixed, the provider and hardware rules, the cloud realtime pipe, and what is still unbuilt or unverified | owner, developers |
-| [docs/FRIDAY_MASTER_ROADMAP.md](FRIDAY_MASTER_ROADMAP.md) | The target architecture for one Brain with replaceable capability engines, the hardware-detected model ladder, the capability-by-capability model map with licences, the cloud lane facts, the self-growth loop and the phased roadmap | owner, developers |
+| [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md) | Local engines, cloud providers, keys, firewalls, what is free, routing, the hardware plan, memory and downloads | owner, developers |
+| [docs/FRIDAY_BRAIN.md](FRIDAY_BRAIN.md) | What the Brain is made of and who owns each part, what it can do and what it lacks, how it is measured, the research decisions with sources, and the plan | owner, developers |
+| [docs/FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md) | How she hears, understands, speaks and wakes; cloud lanes, plan for each PC, model origins and licences, privacy, checks, research, what is not built | owner, developers |
+| [docs/FRIDAY_MASTER_ROADMAP.md](FRIDAY_MASTER_ROADMAP.md) | Where FRIDAY is going: the target, one contract for every engine, the hardware ladder, the models chosen or refused by ability with licences, cloud services, what is still to come, open decisions of the owner and research decisions | owner, developers |
 | [docs/FRIDAY_MCP.md](FRIDAY_MCP.md) | How FRIDAY speaks MCP as a local server and as a client, including pairing, scopes, and the exposed tools | owner, developers |
 
 ## 3. Build, version, release and update
 
 | Document | Answers | For |
 | --- | --- | --- |
-| [docs/FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md) | CMD, TEST, and Official packs, the TEST Windows identity, and how an installed copy chooses Stable or Test | owner |
+| [docs/FRIDAY_BUILD_AND_RELEASE.md](FRIDAY_BUILD_AND_RELEASE.md) | How a Windows pack is made and what it holds, TEST beside Official, signing, how setup and Doctor work inside, where every tool, model and library comes from, how each update road works, and the research decisions behind it | owner |
 | [VERSIONING.md](../VERSIONING.md) | The one public version, the npm encoding, counters that keep counting, and when a failed or auto run keeps its number | owner, contributors |
 | [RELEASE.md](../RELEASE.md) | Click-by-click Official, TEST, and local CMD release steps with pre-flight checks | owner |
 | [docs/FRIDAY_GITHUB_ACTIONS.md](FRIDAY_GITHUB_ACTIONS.md) | Every repository workflow: filename, trigger, inputs, permissions, how to run it | owner, contributors |
@@ -65,7 +57,7 @@ One topic per file. If you need another topic, open its document. Do not paste i
 
 | Document | Answers | For |
 | --- | --- | --- |
-| [FRIDAY_STATE.md](../FRIDAY_STATE.md) | Live briefing: architecture snapshot, counts, decisions, gaps, next priorities | contributors (current facts, after the working rules) |
+| [FRIDAY_STATE.md](../FRIDAY_STATE.md) | What FRIDAY is today: snapshot, counts, binding decisions, the owner's runs, what is unverified, gaps, next work | contributors (current facts, after the working rules) |
 | [AGENTS.md](../AGENTS.md) | Working rules: one pull request, the owner runs every workflow and merges, keep what works, same-change tests and docs | contributors and automation |
 
 ## 6. Document roles
@@ -99,7 +91,9 @@ generated from the single registry in `scripts/docs-engine.cjs`. Adding, renamin
 or removing a document means editing that registry and running `npm run docs:sync`;
 `npm run docs:check` (and `core/__tests__/docs-registry.test.ts`) fail when a
 Markdown file is unregistered, missing, thin, wrongly titled, or duplicated across
-two documents. Version declarations are kept in step separately by
+two documents, and when a document points at a link, heading, section, file, npm
+script or test that is not there. The set is agreed (`MOST_DOCUMENTS`): a new fact
+goes into the document that owns its subject. Version declarations are kept in step by
 `scripts/release-engine.cjs`, which runs this engine on every release.
 
 <!-- docs-engine: end generated index -->

@@ -24,7 +24,7 @@
  * the machine, `env` is passed in.
  *
  * The same tier also paces the live readers (`cadenceFor`), and the page's frame report reaches the main process
- * through `createFrameReports` (docs/FRIDAY_ARCHITECTURE_BASELINE.md, section 5.25).
+ * through `createFrameReports` (ARCHITECTURE.md, section 19).
  */
 "use strict";
 

@@ -33,7 +33,7 @@ const REQUIRED = [
   "docs/FRIDAY_GITHUB_ACTIONS.md",
   "docs/FRIDAY_FEATURES.md",
   "docs/FRIDAY_USER_GUIDE.md",
-  "docs/FRIDAY_IMPORT_FORMAT.md",
+  "docs/FRIDAY_CAPABILITIES.md",
 ];
 
 describe("documentation", () => {
@@ -57,6 +57,13 @@ describe("documentation", () => {
         .filter((v) => v !== version);
       expect(artifacts, `${file} references stale artifact versions`).toEqual([]);
     }
+  });
+
+  /** The release engine rewrites every shipping number of this document, so a number that tells history would turn false. */
+  it("names the shipping version in the title of the storage contract and nowhere else", () => {
+    const body = read("docs/FRIDAY_STORAGE_CONTRACT.md");
+    expect(body.split("\n")[0]).toContain(`(v${version})`);
+    expect(body.split(version)).toHaveLength(2);
   });
 
   it("states the release modes and the rebuild-keeps-the-version rule", () => {
@@ -136,10 +143,10 @@ describe("README what-is-new section", () => {
 
 describe("capability import documentation", () => {
   it("documents the real import format and is indexed", () => {
-    const doc = read("docs/FRIDAY_IMPORT_FORMAT.md");
+    const doc = read("docs/FRIDAY_CAPABILITIES.md");
     for (const token of ["skill.json", "manifest.json", "resolveTree", "selfTest", "segment"]) {
       expect(doc, token).toContain(token);
     }
-    expect(read("docs/README.md")).toContain("FRIDAY_IMPORT_FORMAT.md");
+    expect(read("docs/README.md")).toContain("FRIDAY_CAPABILITIES.md");
   });
 });

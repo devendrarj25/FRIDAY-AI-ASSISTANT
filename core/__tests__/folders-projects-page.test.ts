@@ -129,6 +129,29 @@ describe("Folders", () => {
     expect(page.path()).toBe("/library");
   });
 
+  it("lets the list shrink with the window, so its last column never lies over another one", async () => {
+    await act(async () => void (await refreshWorkspaceScan(true)));
+    await open(FoldersPage, "/workspace");
+    await until(() => expect(document.querySelector("table")).toBeTruthy());
+    const table = document.querySelector("table")!;
+    const heads = Array.from(table.querySelectorAll("th"), (th) => th.textContent);
+    expect(heads).toEqual(["Folder", "What", "Files", "Sub-folders", "Index", "Do"]);
+    // The last column is pinned over what does not fit; the cells of the shared table never wrap by themselves.
+    const room = table.closest("[class~='@container']");
+    expect(room, "the list measures its own width").toBeTruthy();
+    expect(room!.className).toContain("[&_td:last-child]:static");
+    expect(room!.className).toContain("[&_th:last-child]:static");
+    for (const row of Array.from(table.querySelectorAll("tbody tr"))) {
+      const [name, what, , , , buttons] = Array.from(row.children, (td) => td.firstElementChild!);
+      expect(what!.classList).toContain("whitespace-normal");
+      expect(what!.className).not.toMatch(/truncate|nowrap/);
+      expect(name!.className).toMatch(/@max-\[[\d.]+rem\]:whitespace-normal/);
+      expect(name!.className).toMatch(/@max-\[[\d.]+rem\]:break-words/);
+      expect(name!.getAttribute("title")).toBeTruthy();
+      expect(buttons!.className).toMatch(/@max-\[[\d.]+rem\]:flex-col/);
+    }
+  });
+
   it("creates what is missing after a yes, and says why a scan failed", async () => {
     await act(async () => void (await refreshWorkspaceScan(true)));
     await open(FoldersPage, "/workspace");

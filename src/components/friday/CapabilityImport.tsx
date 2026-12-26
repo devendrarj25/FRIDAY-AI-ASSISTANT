@@ -12,7 +12,7 @@
  *
  * The accepted manifest format (JSON only), the per-tree schema, real examples
  * and what happens after an import are documented in
- * `docs/FRIDAY_IMPORT_FORMAT.md`.
+ * `docs/FRIDAY_CAPABILITIES.md`.
  *
  * A zip, a folder, a dropped file and a git address are the page's own buttons
  * (capability/AddPanel.tsx, use-import.ts), the same for every kind.

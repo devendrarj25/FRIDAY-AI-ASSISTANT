@@ -2,7 +2,7 @@
  * FRIDAY · the voice engine registry: ONE table of every speech engine FRIDAY uses or may use.
  *
  * Roles: speech to text, text to speech, voice activity, turn end, wake word, speaker, language ID, denoise and Hindi
- * punctuation. Each row carries what the Capability Registry asks of a voice engine (docs/FRIDAY_MASTER_ROADMAP.md 3.3):
+ * punctuation. Each row carries what the Capability Registry asks of a voice engine (docs/FRIDAY_MASTER_ROADMAP.md 2.2):
  * Hindi named yes or no, the licence of the code and of the weights apart, the runtime and whether it is torch-free,
  * the files with their sizes, memory, CPU or GPU, streaming, a latency class, the status and the owner-decision flags.
  * The rows are data (`voice-engine-table.ts`); this file holds the types and the rules that read them.

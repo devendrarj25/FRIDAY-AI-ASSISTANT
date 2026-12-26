@@ -91,22 +91,25 @@ describe("the layout folder count is the manifest's", () => {
 });
 
 describe("the Brain benchmark counts are the registry's", () => {
-  it("the roadmap, the benchmark doc and the features table agree with the category bank", async () => {
+  it("the Brain document and the features table agree with the category bank", async () => {
     const { CATEGORIES } = await import("../../src/lib/friday/self/benchmark-bank");
     const total = CATEGORIES.length;
     const scored = CATEGORIES.filter((row) => row.backing === "app").length;
-    for (const rel of [
-      "docs/research/FRIDAY_BRAIN_BENCHMARK.md",
-      "docs/FRIDAY_FEATURES.md",
-      "docs/research/FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md",
-    ]) {
+    for (const rel of ["docs/FRIDAY_BRAIN.md", "docs/FRIDAY_FEATURES.md"]) {
       const text = read(rel);
       expect(text, rel).toMatch(new RegExp(`${total}[- ]categor`));
       expect(text, rel).toMatch(
         new RegExp(`${scored} (are )?scored in the app|${scored} scored in the app`),
       );
     }
-  });
+    const brain = read("docs/FRIDAY_BRAIN.md");
+    const backed = (kind: string) => CATEGORIES.filter((row) => row.backing === kind).length;
+    expect(brain).toContain(`${backed("tests")} by a named test file`);
+    expect(brain).toContain(`${backed("model")} that need a real model`);
+    const { EVAL_TASKS } = await import("../../src/lib/friday/self/eval-harness");
+    expect(brain).toContain(`(${EVAL_TASKS.length} tasks in `);
+    // The bank loads much of the Brain: a busy machine needs longer than the default five seconds.
+  }, 30_000);
 });
 
 describe("a release moves the Snapshot with the version", () => {

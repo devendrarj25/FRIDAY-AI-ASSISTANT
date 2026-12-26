@@ -30,7 +30,6 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const capabilities = require("../electron/capabilities.cjs");
 const builtinsSync = require("../electron/builtins-sync.cjs");
-const { isHers } = require("../electron/friday-contract.cjs");
 const engine = require("./release-engine.cjs");
 const { filesOf, fileSha } = require("./pack-plan.cjs");
 
@@ -172,6 +171,16 @@ function generate(appRoot, { release = defaultRelease(), plan = null } = {}) {
     for (let at = full; at.length > root.length; at = path.dirname(at)) if (isLeft(at)) return true;
     return false;
   };
+  // Every file and folder the plan packs, by its name in the source folder.
+  const packed = plan && new Set();
+  for (const set of plan?.sets || [])
+    for (const name of set.files)
+      for (
+        let at = name ? `${set.from}/${name}` : set.from;
+        at !== ".";
+        at = path.posix.dirname(at)
+      )
+        packed.add(at);
   const trees = {};
   for (const tree of Object.keys(capabilities.TREES))
     if (!SKIPPED_TREES.has(tree)) trees[tree] = [];
@@ -182,7 +191,7 @@ function generate(appRoot, { release = defaultRelease(), plan = null } = {}) {
     if (USER_STATE_SEGMENTS[item.tree]?.has(item.segment)) continue;
     if (isUserStateItem(item.tree, path.relative(root, item.path))) continue;
     // A place FRIDAY left (modules/ui) still holds her old items after an update; the pack leaves it out, so this does too.
-    if (!isHers(posix(path.relative(root, item.path)))) continue;
+    if (packed && !packed.has(posix(path.relative(root, item.path)))) continue;
     if (left.size && isInLeft(item.path)) continue;
     if (item.id !== item.id.toLowerCase())
       throw new Error(`built-in id must be lowercase: ${item.id}`);

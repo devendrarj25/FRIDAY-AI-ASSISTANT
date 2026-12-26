@@ -26,7 +26,6 @@ const ALLOWLIST = new Set([
   "scripts/docs-engine.cjs", // the guard that looks for those marks
   "scripts/check-provenance.cjs", // the guard that matches assistant commit marks
   "core/__tests__/commit-provenance.test.ts", // throwaway samples that must be caught
-  "docs/FRIDAY_ARCHITECTURE_BASELINE.md", // records the independence contract itself
 ]);
 
 const LIVE_ROOTS = [

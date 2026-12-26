@@ -21,11 +21,27 @@ ARCHITECTURE.md
 docs/README.md
 docs/FRIDAY_MCP.md
 docs/FRIDAY_PROVIDERS_AND_SECRETS.md
-docs/FRIDAY_SKILLS.md
+docs/FRIDAY_CAPABILITIES.md
+docs/FRIDAY_FEATURES.md
 docs/FRIDAY_STORAGE_CONTRACT.md
-docs/FRIDAY_ARCHITECTURE_BASELINE.md
 docs/FRIDAY_BUILD_AND_RELEASE.md
+INSTALL.md
+docs/FRIDAY_MASTER_ROADMAP.md
+docs/FRIDAY_BRAIN.md
 config/mcp-surface.json
+
+# Tables without padding, read and rewritten by tests, docs:sync and the release engine.
+FRIDAY_STATE.md
+AUDIT.md
+CONTRIBUTING.md
+RELEASE.md
+SECURITY.md
+VERSIONING.md
+docs/FRIDAY_GITHUB_ACTIONS.md
+docs/FRIDAY_MERGE_FLOW.md
+docs/FRIDAY_CHANGE_CONTROL.md
+docs/FRIDAY_VOICE_ENGINE.md
+docs/FRIDAY_USER_GUIDE.md
 
 # Published history and recorded snapshots: byte-for-byte as released or generated.
 CHANGELOG.md

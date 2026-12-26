@@ -444,6 +444,22 @@ function useFolderReport(root: string) {
   return { whose, report, undoable, look };
 }
 
+/**
+ * The list in a narrow window. The shared table keeps its last column in view, over whatever does not fit, so nothing may
+ * be too wide: what a folder is for wraps, and with less room long names wrap, the buttons stand one under the other and
+ * the headings wrap. Under 36rem (large letters in a zoomed window) the last column lets go instead of covering another.
+ */
+const TABLE_ROOM = [
+  "@container @max-[44rem]:[&_table]:min-w-0 @max-[44rem]:[&_th]:whitespace-normal",
+  "@max-[44rem]:[&_td:not(:last-child)]:pr-2 @max-[44rem]:[&_th:not(:last-child)]:pr-2",
+  "@max-[36rem]:[&_td:last-child]:static @max-[36rem]:[&_th:last-child]:static",
+].join(" ");
+const CELL = {
+  name: "block w-max max-w-[18rem] truncate font-mono text-xs @max-[64rem]:max-w-[10rem] @max-[64rem]:whitespace-normal @max-[64rem]:break-words @max-[51rem]:max-w-[8rem] @max-[44rem]:max-w-[6.5rem]",
+  what: "block min-w-[7rem] whitespace-normal text-note text-muted-foreground @max-[44rem]:min-w-[5rem]",
+  buttons: "flex items-center gap-1 @max-[51rem]:flex-col @max-[51rem]:items-start",
+};
+
 function FolderList({
   rows,
   scannedAt,
@@ -517,59 +533,57 @@ function FolderList({
         }}
       />
       {shown.length ? (
-        <DataTable
-          pinLast
-          step={20}
-          rowKey={(at) => shown[at]?.path ?? at}
-          columns={["Folder", "What", "Files", "Sub-folders", "Index", "Do"]}
-          rows={shown.map((row) => [
-            <span
-              key="n"
-              className="block max-w-[18rem] truncate font-mono text-xs"
-              title={row.path}
-            >
-              {row.name}
-            </span>,
-            <span key="w" className="text-note text-muted-foreground">
-              {row.about}
-              {row.whose ? ` · ${row.whose}` : ""}
-            </span>,
-            <span key="f" className="font-mono text-xs">
-              {row.files.toLocaleString()}
-            </span>,
-            <span key="s" className="font-mono text-xs text-muted-foreground">
-              {row.stack?.match(/^\d+/)?.[0] ?? "—"}
-            </span>,
-            <StatusPill
-              key="i"
-              label={row.indexed ? "indexed" : "skipped"}
-              tone={row.indexed ? "accent" : "muted"}
-            />,
-            <span key="d" className="flex items-center gap-1">
-              <Button
-                size="sm"
-                variant="outline"
-                className={SMALL_BUTTON}
-                aria-label={`Open ${row.name}`}
-                onClick={() => onOpen(row.name)}
-              >
-                Open
-              </Button>
-              {row.page ? (
+        <div className={TABLE_ROOM}>
+          <DataTable
+            pinLast
+            step={20}
+            rowKey={(at) => shown[at]?.path ?? at}
+            columns={["Folder", "What", "Files", "Sub-folders", "Index", "Do"]}
+            rows={shown.map((row) => [
+              <span key="n" className={CELL.name} title={row.path}>
+                {row.name}
+              </span>,
+              <span key="w" className={CELL.what}>
+                {row.about}
+                {row.whose ? ` · ${row.whose}` : ""}
+              </span>,
+              <span key="f" className="font-mono text-xs">
+                {row.files.toLocaleString()}
+              </span>,
+              <span key="s" className="font-mono text-xs text-muted-foreground">
+                {row.stack?.match(/^\d+/)?.[0] ?? "—"}
+              </span>,
+              <StatusPill
+                key="i"
+                label={row.indexed ? "indexed" : "skipped"}
+                tone={row.indexed ? "accent" : "muted"}
+              />,
+              <span key="d" className={CELL.buttons}>
                 <Button
                   size="sm"
-                  variant="ghost"
+                  variant="outline"
                   className={SMALL_BUTTON}
-                  title={`Shown on the ${row.page.label} page`}
-                  aria-label={`${row.page.label} page for ${row.name}`}
-                  onClick={() => onPage(row)}
+                  aria-label={`Open ${row.name}`}
+                  onClick={() => onOpen(row.name)}
                 >
-                  {row.page.label}
+                  Open
                 </Button>
-              ) : null}
-            </span>,
-          ])}
-        />
+                {row.page ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={SMALL_BUTTON}
+                    title={`Shown on the ${row.page.label} page`}
+                    aria-label={`${row.page.label} page for ${row.name}`}
+                    onClick={() => onPage(row)}
+                  >
+                    {row.page.label}
+                  </Button>
+                ) : null}
+              </span>,
+            ])}
+          />
+        </div>
       ) : (
         <EmptyState
           icon={FolderTree}

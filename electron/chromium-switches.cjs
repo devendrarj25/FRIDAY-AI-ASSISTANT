@@ -14,15 +14,15 @@
  * Graphics: no blanket GPU switch is set. Electron already draws through ANGLE on Direct3D 11 with GPU rasterization
  * where the driver allows it, and `ignore-gpu-blocklist` would force a driver Chromium blocked for a reason. The one
  * opt-in is FRIDAY_GPU_IGNORE_BLOCKLIST=1 ("Try the graphics card anyway"), which stays behind the graphics crash guard
- * (electron/system-health.cjs): two driver crashes still fall back to software drawing.
+ * (electron/system-health.cjs): after two driver crashes in ten minutes the restart draws in software once.
  *
  * Hybrid laptops (an Intel or AMD integrated chip beside a discrete card): Windows runs a program it has no preference
  * for on the integrated chip, so the window drew on the weak chip while the fast card idled. `highPerformanceSwitch`
  * returns Electron's documented `force_high_performance_gpu` switch (process-local; no Windows setting is written) only
  * when the last start measured the window on the integrated chip beside a discrete card, or this switch already moved
  * it (so it does not flip back and forth between starts). Graphics Off, software drawing after a driver fault, the
- * harness runs and FRIDAY_GPU_PREFERENCE=default leave it out. The crash guard still demotes to software after two
- * driver faults. Its effect on Windows (ANGLE picks the high-performance adapter) is unverified on the owner's PC.
+ * harness runs and FRIDAY_GPU_PREFERENCE=default leave it out. The crash guard draws in software once
+ * after a driver fault and holds it at the third within a day. Its effect on Windows (ANGLE picks the high-performance adapter) is unverified on the owner's PC.
  */
 "use strict";
 

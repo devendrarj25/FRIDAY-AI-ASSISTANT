@@ -1,4 +1,4 @@
-/** Import, Upgrade & Build. The page is components/friday/imports/ImportPage.tsx; see docs/FRIDAY_IMPORT_FORMAT.md. */
+/** Import, Upgrade & Build. The page is components/friday/imports/ImportPage.tsx; see docs/FRIDAY_CAPABILITIES.md. */
 import { createFileRoute } from "@tanstack/react-router";
 import { ImportPage } from "@/components/friday/imports/ImportPage";
 import { IMPORT_ADDRESS } from "@/lib/friday/import-sections";

@@ -14,6 +14,10 @@
  *   * fails when a Markdown file exists on disk but is not registered, or a
  *     registered document is missing, thin, or carries the wrong title;
  *   * fails when the same paragraph is copy-pasted into two documents;
+ *   * fails when a document points at something that is not there: a link, a
+ *     heading, a section number, a file or folder of the repository, an npm
+ *     script, a test. Each finding names file and line and says what to do;
+ *   * fails when there are more documents than the agreed set (MOST_DOCUMENTS);
  *   * fails when the skill / tool / agent / plugin / workflow / module counts
  *     stated in FRIDAY_STATE.md or docs/FRIDAY_FEATURES.md differ from the disk
  *     (`--fix` rewrites them, so adding a skill never leaves a stale number).
@@ -23,7 +27,7 @@
  * in docs/FRIDAY_MCP.md plus config/mcp-surface.json, and the maps of the
  * folders: from PATHS in electron/friday-contract.cjs the folder map and what
  * each phase does to a folder (docs/FRIDAY_STORAGE_CONTRACT.md), the source
- * map (docs/FRIDAY_ARCHITECTURE_BASELINE.md) and, from electron-builder.yml,
+ * map (ARCHITECTURE.md) and, from electron-builder.yml,
  * what the EXE unpacks (docs/FRIDAY_BUILD_AND_RELEASE.md). Version
  * declarations stay owned by `scripts/release-engine.cjs` (`syncDocs`), which
  * calls this engine on every release so documentation is future-proof - a new
@@ -85,7 +89,7 @@ const DOCUMENTS = [
     section: "start",
     audience: "owner",
     answers:
-      "From-zero steps: install the published Setup or build the EXE with CMD (setup, doctor, build, per-PC GPU and CPU plans), open FRIDAY, install models, connect a provider API key, check it works, then update (CMD root update and in-app update for public and private repositories), reinstall and uninstall; plus every owner-facing CMD/npm command, troubleshooting, toolchain download fallbacks and the isolated runtime layout",
+      "From zero to a running FRIDAY: install the published Setup or build the EXE with CMD, open her, add models and keys, check that it works, update, move, reinstall and uninstall; with every command, every switch, the logs and the quick fixes",
     topic: "Install, CMD setup, doctor and build, first-launch, CMD and in-app update, uninstall",
   },
   {
@@ -98,55 +102,31 @@ const DOCUMENTS = [
   },
   {
     file: "docs/FRIDAY_FEATURES.md",
-    title: "FRIDAY — Feature & Capability Catalog",
+    title: "FRIDAY — Features",
     section: "start",
     audience: "owner, contributors",
-    answers: "Every shipped capability, the file that implements it, and the test that covers it",
+    answers:
+      "Every feature, the files that do it, the tests that hold it, every page, and the research decisions",
     topic: "Feature catalog with implementation and test map",
   },
   {
-    file: "docs/FRIDAY_SKILLS.md",
-    title: "FRIDAY — Skills and Agents",
+    file: "docs/FRIDAY_CAPABILITIES.md",
+    title: "FRIDAY — Capabilities",
     section: "start",
     audience: "owner, contributors",
     answers:
-      "Every built-in skill and system agent, how FRIDAY and her agents pick and combine skills, and how to manage them",
-    topic: "Complete skill and agent list, routing and management",
-  },
-  {
-    file: "docs/FRIDAY_IMPORT_FORMAT.md",
-    title: "FRIDAY — Capability Import Format",
-    section: "start",
-    audience: "owner, contributors",
-    answers:
-      "JSON manifests for importing a skill, tool, module, plugin, workflow or agent, and what Import & Build does next",
-    topic: "Capability import JSON format",
+      "Skills, tools, agents, plugins, workflows and modules: how each kind works, the manifest and import format, how a new one ships or is added, and the list of everything that ships",
+    topic:
+      "Skills, tools, agents, plugins, workflows and modules: how they work, how to add one, the full list",
   },
   {
     file: "ARCHITECTURE.md",
-    title: "FRIDAY — Architecture Overview",
+    title: "FRIDAY — Map and Architecture",
     section: "architecture",
     audience: "owner, developers, contributors",
     answers:
-      "The map and tree (which document and file owns what, whose each folder is, what is locked, every folder and file), and how FRIDAY is built: layers, IPC, kernel",
-    topic: "Map and tree of the repository and the root folder; architecture, layers and IPC",
-  },
-  {
-    file: "docs/FRIDAY_ARCHITECTURE_BASELINE.md",
-    title: "FRIDAY — Architecture Baseline",
-    section: "architecture",
-    audience: "developers, contributors",
-    answers:
-      "Where the code lies (generated source map) and the folder and subsystem baseline the architecture audit enforces",
-    topic: "Architecture baseline and drift detectors",
-  },
-  {
-    file: "docs/FRIDAY_MASTER_FLOW.md",
-    title: "FRIDAY — Master Operating Flow",
-    section: "architecture",
-    audience: "developers, contributors",
-    answers: "The owner operating loop and which live module owns each stage",
-    topic: "Master operating flow",
+      "The map and tree (which document and file owns what, whose each folder is, what is locked, every folder and file), and how FRIDAY works: layers, IPC, start and close, the operating loop, models, capabilities, memory, performance",
+    topic: "Map and tree of the repository and the root folder; how FRIDAY works",
   },
   {
     file: "docs/FRIDAY_STORAGE_CONTRACT.md",
@@ -163,68 +143,17 @@ const DOCUMENTS = [
     section: "architecture",
     audience: "owner, developers",
     answers:
-      "Local model engines, cloud providers, encrypted keys, billing firewall, and privacy egress",
+      "Local engines, cloud providers, keys, firewalls, what is free, routing, the hardware plan, memory and downloads",
     topic: "Providers, credentials, billing and privacy firewalls",
   },
   {
-    file: "docs/research/FRIDAY_BRAIN_INTELLIGENCE_RESEARCH.md",
-    title: "FRIDAY — Brain Intelligence Research",
+    file: "docs/FRIDAY_BRAIN.md",
+    title: "FRIDAY — Brain",
     section: "architecture",
     audience: "owner, developers",
     answers:
-      "What the best documented AI systems do that FRIDAY's Brain does not yet do, with sources, how each was read, and what is and is not adopted",
-    topic: "Brain research with sources and decisions",
-    inMap: false,
-  },
-  {
-    file: "docs/research/FRIDAY_ULTIMATE_BRAIN_ARCHITECTURE.md",
-    title: "FRIDAY — Ultimate Brain Architecture",
-    section: "architecture",
-    audience: "owner, developers",
-    answers:
-      "How the existing Brain maps onto the target cognitive lifecycle, which module owns each capability, and where the evolution attaches",
-    topic: "Brain architecture and canonical ownership",
-    inMap: false,
-  },
-  {
-    file: "docs/research/FRIDAY_BRAIN_CAPABILITY_MATRIX.md",
-    title: "FRIDAY — Brain Capability Matrix",
-    section: "architecture",
-    audience: "owner, developers",
-    answers:
-      "What the Brain does today against the thirteen capability groups, each marked done, partial, missing or the model's own",
-    topic: "Brain capability inventory with status",
-    inMap: false,
-  },
-  {
-    file: "docs/research/FRIDAY_BRAIN_BENCHMARK.md",
-    title: "FRIDAY — Brain Benchmark",
-    section: "architecture",
-    audience: "owner, developers",
-    answers:
-      "How the Brain is measured, what a result may claim, the security gates, and what is not built",
-    topic: "Brain benchmark method, statistics, gates and traces",
-    inMap: false,
-  },
-  {
-    file: "docs/research/FRIDAY_BRAIN_GAP_ANALYSIS.md",
-    title: "FRIDAY — Brain Gap Analysis",
-    section: "architecture",
-    audience: "owner, developers",
-    answers:
-      "What is partial, missing, outdated or duplicated in the Brain, what to integrate or not, and what each gap needs",
-    topic: "Brain gaps, overlaps and integration decisions",
-    inMap: false,
-  },
-  {
-    file: "docs/research/FRIDAY_BRAIN_IMPLEMENTATION_ROADMAP.md",
-    title: "FRIDAY — Brain Implementation Roadmap",
-    section: "architecture",
-    audience: "owner, developers",
-    answers:
-      "The phased plan for the Brain evolution with owners, dependencies, benchmark plan, risks and the recommended first phase",
-    topic: "Brain phases, benchmark plan and first step",
-    inMap: false,
+      "What the Brain is made of and who owns each part, what it can do and what it lacks, how it is measured, the research decisions with sources, and the plan",
+    topic: "Brain: parts, abilities and gaps, measurement, research decisions, plan",
   },
   {
     file: "docs/FRIDAY_VOICE_ENGINE.md",
@@ -232,18 +161,18 @@ const DOCUMENTS = [
     section: "architecture",
     audience: "owner, developers",
     answers:
-      "What the voice upgrade adds, what it fixed, the provider and hardware rules, the cloud realtime pipe, and what is still unbuilt or unverified",
-    topic: "Voice engine modules, mixed Hindi and English speech, provider routing, cloud realtime",
+      "How she hears, understands, speaks and wakes; cloud lanes, plan for each PC, model origins and licences, privacy, checks, research, what is not built",
+    topic: "Voice: ears, wake word, speaking, Auto mode, cloud lanes, model licences",
   },
   {
     file: "docs/FRIDAY_MASTER_ROADMAP.md",
-    title: "FRIDAY — Master Architecture, Capability Map and Roadmap",
+    title: "FRIDAY — Master Roadmap",
     section: "architecture",
     audience: "owner, developers",
     answers:
-      "The target architecture for one Brain with replaceable capability engines, the hardware-detected model ladder, the capability-by-capability model map with licences, the cloud lane facts, the self-growth loop and the phased roadmap",
+      "Where FRIDAY is going: the target, one contract for every engine, the hardware ladder, the models chosen or refused by ability with licences, cloud services, what is still to come, open decisions of the owner and research decisions",
     topic:
-      "Master roadmap, capability registry, hardware detection ladder, model catalogue, cloud lane, self-growth loop",
+      "Roadmap: target, hardware ladder, model decisions, cloud services, what is still to come",
   },
   {
     file: "docs/FRIDAY_MCP.md",
@@ -260,8 +189,8 @@ const DOCUMENTS = [
     section: "release",
     audience: "owner",
     answers:
-      "CMD, TEST, and Official packs, the TEST Windows identity, and how an installed copy chooses Stable or Test",
-    topic: "Build paths, TEST identity, and Stable versus Test updates",
+      "How a Windows pack is made and what it holds, TEST beside Official, signing, how setup and Doctor work inside, where every tool, model and library comes from, how each update road works, and the research decisions behind it",
+    topic: "Build, setup and Doctor inside, updates, TEST identity, toolchain sources",
   },
   {
     file: "VERSIONING.md",
@@ -358,7 +287,8 @@ const DOCUMENTS = [
     title: "FRIDAY — Project State",
     section: "sessions",
     audience: "contributors (current facts, after the working rules)",
-    answers: "Live briefing: architecture snapshot, counts, decisions, gaps, next priorities",
+    answers:
+      "What FRIDAY is today: snapshot, counts, binding decisions, the owner's runs, what is unverified, gaps, next work",
     topic: "Cross-session project state briefing",
     role: "session",
   },
@@ -374,6 +304,9 @@ const DOCUMENTS = [
   },
 ];
 
+/** The agreed set. A new fact goes into the document that owns its subject; one more document is the owner's decision. */
+const MOST_DOCUMENTS = 25;
+
 /** Markdown outside the registry that is generated or historical, not indexed. */
 const UNREGISTERED_OK = [
   /^docs\/README\.md$/, // the index itself, generated from this registry
@@ -386,7 +319,7 @@ const UNREGISTERED_OK = [
   /^\.lovable\//,
   /^dist/,
   /^\.pytest_cache\//,
-  /^skills\/core\/[^/]+\/(?:SKILL|references\/[^/]+)\.md$/, // what a skill reads at work: part of its pack, listed in docs/FRIDAY_SKILLS.md
+  /^skills\/core\/[^/]+\/(?:SKILL|references\/[^/]+)\.md$/, // what a skill reads at work: part of its pack, listed in docs/FRIDAY_CAPABILITIES.md
   /^CLAUDE\.md$/, // one-line `@AGENTS.md` import, never a second copy of AGENTS.md
   /^recovery\/[^/]+\.md$/, // Main Safety Recovery preservation records, not product documentation
 ];
@@ -395,8 +328,8 @@ const UNREGISTERED_OK = [
 
 const byFile = new Map(DOCUMENTS.map((d) => [d.file, d]));
 
-/** Every Markdown file that physically exists in the checkout. */
-function markdownFiles(dir = ROOT, out = []) {
+/** Every file of the project that physically exists in the checkout, tracked or not. */
+function projectFiles(dir = ROOT, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     const rel = path.relative(ROOT, full).split(path.sep).join("/");
@@ -426,13 +359,16 @@ function markdownFiles(dir = ROOT, out = []) {
         ].includes(entry.name)
       )
         continue;
-      markdownFiles(full, out);
-    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      projectFiles(full, out);
+    } else if (entry.isFile()) {
       out.push(rel);
     }
   }
   return out;
 }
+
+/** Every Markdown file that physically exists in the checkout. */
+const markdownFiles = () => projectFiles().filter((rel) => rel.endsWith(".md"));
 
 const heading = (rel) => /^#\s+(.+)$/m.exec(read(rel))?.[1]?.trim() ?? "";
 
@@ -457,9 +393,10 @@ const ROUTE_END = "<!-- docs-engine: end generated kernel routes -->";
 const MCP_START =
   "<!-- docs-engine: generated mcp surface. Edit scripts/docs-engine.cjs, not this. -->";
 const MCP_END = "<!-- docs-engine: end generated mcp surface -->";
-const SKILLS_START =
-  "<!-- docs-engine: generated skill list. Edit scripts/docs-engine.cjs, not this. -->";
-const SKILLS_END = "<!-- docs-engine: end generated skill list -->";
+const CAPABILITIES = "docs/FRIDAY_CAPABILITIES.md";
+const LIST_START =
+  "<!-- docs-engine: generated capability list. Edit scripts/docs-engine.cjs, not this. -->";
+const LIST_END = "<!-- docs-engine: end generated capability list -->";
 const PROVIDER_STATUS_START =
   "<!-- docs-engine: generated provider status. Edit scripts/docs-engine.cjs, not this. -->";
 const PROVIDER_STATUS_END = "<!-- docs-engine: end generated provider status -->";
@@ -672,75 +609,136 @@ function providerStatusBlock() {
   return `${lines.join("\n")}\n`;
 }
 
-/** Every shipped skill and system agent, read from the manifests on disk. */
-function skillsCatalogBlock() {
-  const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
-  const folders = (rel, manifest) => {
-    const dir = path.join(ROOT, rel);
-    if (!fs.existsSync(dir)) return [];
-    return fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && fs.existsSync(path.join(dir, e.name, manifest)))
-      .map((e) => readJson(path.join(dir, e.name, manifest)))
-      .sort((a, b) => String(a.id || a.role).localeCompare(String(b.id || b.role)));
-  };
-  const cell = (s) =>
-    String(s ?? "")
+/** Every item FRIDAY ships, read from the manifests on disk. What the owner added is not hers and is left out. */
+function capabilityListBlock() {
+  const folder = (file) => file.slice(0, file.lastIndexOf("/"));
+  const items = (dir, name, by) =>
+    manifestsNamed(dir, name)
+      .map((file) => ({ ...JSON.parse(read(file)), folder: folder(file) }))
+      .sort((a, b) => by(a).localeCompare(by(b), "en"));
+  const cell = (text) =>
+    String(text ?? "")
       .replace(/\|/g, "/")
       .replace(/\s+/g, " ")
-      .trim();
-  const skills = folders("skills/core", "skill.json");
-  const core = skills.filter((s) => s.parts?.length);
-  const custom = skills.filter((s) => !s.parts?.length);
-  const agents = folders("agents/system", "manifest.json");
-  const lines = [
-    SKILLS_START,
+      .trim()
+      .replace(/\.$/, "");
+  const table = (title, intro, head, rows) => [
+    `### ${title}`,
     "",
-    `${skills.length} skills ship in \`skills/core/\`: ${core.length} tool-rich skills and ${custom.length} template skills; ${agents.length} system agents in \`agents/system/\` use them.`,
+    intro,
     "",
-    "### Tool-rich skills",
+    `| ${head.join(" | ")} |`,
+    `| ${head.map(() => "---").join(" | ")} |`,
+    ...rows.map((row) => `| ${row.map((text) => text || "none").join(" | ")} |`),
     "",
-    "| Skill | Id | Category | Tools inside | Phrases that reach it |",
-    "| --- | --- | --- | --- | --- |",
   ];
-  for (const s of core) {
-    const tools = (s.parts || []).map((p) => p.name).join(", ") || "—";
-    const say = (s.triggers || []).slice(0, 6).join(", ") || "—";
-    lines.push(
-      `| ${cell(s.name)} | \`${s.id}\` | ${cell(s.category)} | ${cell(tools)} | ${cell(say)} |`,
-    );
-  }
-  const byCat = new Map();
-  for (const s of custom) byCat.set(s.category, [...(byCat.get(s.category) || []), s]);
-  lines.push("", "### Template skills", "");
-  for (const [cat, list] of [...byCat.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    lines.push(
-      `#### ${cat} (${list.length})`,
-      "",
-      "| Skill | Id | What it does |",
-      "| --- | --- | --- |",
-    );
-    for (const s of list) lines.push(`| ${cell(s.name)} | \`${s.id}\` | ${cell(s.summary)} |`);
-    lines.push("");
-  }
-  lines.push(
-    "### System agents (`agents/system/`)",
+  const inFolder = (item) => item.folder;
+  const skills = items("skills", "skill.json", (skill) => `${skill.category}/${skill.id}`);
+  const tools = items("tools", "tool.json", inFolder);
+  const agents = items("agents", "manifest.json", inFolder);
+  const plugins = items("plugins", "plugin.json", inFolder);
+  const flows = items("workflows", "workflow.json", (flow) => `${flow.category}/${flow.id}`);
+  const modules = items("modules", "manifest.json", inFolder);
+  const form = (skill) =>
+    skill.native ? "native" : skill.kind === "instructions" ? "instructions" : "code";
+  const actions = (tool, on) =>
+    Object.entries(tool.actions)
+      .filter(([, action]) => action.default === on)
+      .map(([name, action]) => `\`${name}\`${action.sensitive ? " (sensitive)" : ""}`)
+      .join(", ");
+  const first = (item) => (item.enabled ? "on" : "off");
+  const lines = [
+    LIST_START,
     "",
-    "| Agent | Id | Skills it uses |",
-    "| --- | --- | --- |",
-  );
-  for (const a of agents) {
-    const uses = (a.skills || []).map((x) => `\`${x}\``).join(", ");
-    lines.push(`| ${cell(a.name)} | \`${a.role}\` | ${uses} |`);
-  }
-  lines.push("", SKILLS_END);
+    ...table(
+      `Skills (${skills.length})`,
+      `Folder: \`skills/core/<id>\`, the native ones of the PC \`skills/system/<id>\`. Off in a new FRIDAY: ${skills
+        .filter((skill) => !skill.enabled)
+        .map((skill) => `\`${skill.id}\``)
+        .join(", ")}.`,
+      ["Skill", "Id", "Field", "Form", "What it does", "Tools inside", "Say it like"],
+      skills.map((skill) => [
+        cell(skill.name),
+        `\`${skill.id}\``,
+        cell(skill.category),
+        form(skill),
+        cell(skill.summary),
+        cell((skill.parts || []).map((part) => part.name).join(", ")),
+        cell(skill.phrases?.[0]),
+      ]),
+    ),
+    ...table(
+      `Toolkits (${tools.length}, ${tools.flatMap((tool) => Object.keys(tool.actions)).length} actions)`,
+      "The folder is the id. An action that asks waits for the owner's yes; one that is off waits for its switch, and then asks.",
+      ["Toolkit", "Folder", "What it does", "On", "Asks", "Off"],
+      tools.map((tool) => [
+        cell(tool.name),
+        `\`${tool.folder}\``,
+        cell(tool.summary),
+        actions(tool, "on"),
+        actions(tool, "ask"),
+        actions(tool, "off"),
+      ]),
+    ),
+    ...table(
+      `Agents (${agents.length})`,
+      "Changes speaks of the agent's own plan; a tool that writes asks in any case.",
+      ["Agent", "Folder", "New FRIDAY", "What it does", "Changes"],
+      agents.map((agent) => [
+        `${cell(agent.name)}${agent.hidden ? " (hidden)" : ""}`,
+        `\`${agent.folder}\``,
+        first(agent),
+        cell(agent.summary),
+        agent.risk === "safe" ? "reads only" : "after a yes",
+      ]),
+    ),
+    ...table(
+      `Plugins (${plugins.length})`,
+      "Folder: `plugins/core/<id>`.",
+      ["Plugin", "Id", "New FRIDAY", "What it does", "Permissions"],
+      plugins.map((plugin) => [
+        cell(plugin.name),
+        `\`${plugin.id}\``,
+        first(plugin),
+        cell(plugin.summary),
+        plugin.permissions.map((name) => `\`${name}\``).join(", "),
+      ]),
+    ),
+    ...table(
+      `Workflows (${flows.length})`,
+      "Folder: `workflows/core/<id>`. All are off until the owner turns one on.",
+      ["Workflow", "Id", "Shelf", "What it does"],
+      flows.map((flow) => [
+        cell(flow.name),
+        `\`${flow.id}\``,
+        cell(flow.category),
+        cell(flow.summary),
+      ]),
+    ),
+    ...table(
+      `Modules (${modules.length})`,
+      "All are off until the owner turns one on.",
+      ["Module", "Folder", "What it does", "Actions"],
+      modules.map((item) => [
+        cell(item.title),
+        `\`${item.folder}\``,
+        cell(item.summary),
+        (Array.isArray(item.actions)
+          ? item.actions.map((one) => one.id)
+          : Object.keys(item.actions)
+        )
+          .map((name) => `\`${name}\``)
+          .join(", "),
+      ]),
+    ),
+    LIST_END,
+  ];
   return `${lines.join("\n")}\n`;
 }
 
-function skillsCatalogStale() {
-  const file = "docs/FRIDAY_SKILLS.md";
-  if (!exists(file)) return true;
-  return !read(file).includes(skillsCatalogBlock().trimEnd());
+function capabilityListStale() {
+  if (!exists(CAPABILITIES)) return true;
+  return !read(CAPABILITIES).includes(capabilityListBlock().trimEnd());
 }
 
 function providerStatusStale() {
@@ -853,7 +851,9 @@ function indexBlock() {
     "or removing a document means editing that registry and running `npm run docs:sync`;",
     "`npm run docs:check` (and `core/__tests__/docs-registry.test.ts`) fail when a",
     "Markdown file is unregistered, missing, thin, wrongly titled, or duplicated across",
-    "two documents. Version declarations are kept in step separately by",
+    "two documents, and when a document points at a link, heading, section, file, npm",
+    "script or test that is not there. The set is agreed (`MOST_DOCUMENTS`): a new fact",
+    "goes into the document that owns its subject. Version declarations are kept in step by",
     "`scripts/release-engine.cjs`, which runs this engine on every release.",
     "",
     INDEX_END,
@@ -947,25 +947,26 @@ const COUNT_SITES = [
   },
 ];
 
-function countNamed(dir, name) {
-  const top = path.join(ROOT, dir);
-  if (!fs.existsSync(top)) return 0;
-  let n = 0;
-  const walk = (d) => {
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+/** Every manifest of one name in a tree that is FRIDAY's own; what the owner added in a checkout he lives in is not. */
+function manifestsNamed(dir, name) {
+  const { classOf } = require("../electron/friday-contract.cjs");
+  const found = [];
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(ROOT, rel), { withFileTypes: true })) {
       if (e.name === "node_modules") continue;
-      const full = path.join(d, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.name === name) n += 1;
+      if (e.isDirectory()) walk(`${rel}/${e.name}`);
+      else if (e.name === name && classOf(rel).kind === "shipped") found.push(`${rel}/${e.name}`);
     }
   };
-  walk(top);
-  return n;
+  if (exists(dir)) walk(dir);
+  return found;
 }
 
 /** Counted from disk: { Skills: 214, ... }. */
 function capabilityCounts() {
-  return Object.fromEntries(COUNT_KINDS.map((k) => [k.label, countNamed(k.dir, k.file)]));
+  return Object.fromEntries(
+    COUNT_KINDS.map((k) => [k.label, manifestsNamed(k.dir, k.file).length]),
+  );
 }
 
 /** Every stated count that disagrees with the disk (or whose sentence is gone). */
@@ -1041,6 +1042,184 @@ function duplicates() {
     .map(([block, files]) => ({ files, excerpt: `${block.slice(0, 90)}...` }));
 }
 
+/* ------------------------------------------------------- what points nowhere --- */
+
+/** Not judged: published history is what it was, and nobody repairs it later. */
+const HISTORY = new Set(["CHANGELOG.md"]);
+/** A name without a folder is judged only when it can be nothing but a file of the code. */
+const CODE_NAME = /^\w(?:[\w.-]*\w)?\.(?:tsx?|cjs|py|ps1|nsh)$/;
+/** Program files of others that a document names: they lie in a package or a tool, not in this repository. */
+const FILES_OF_OTHERS = new Set([
+  "convert_lora_to_gguf.py", // llama.cpp
+  "converter.py", // LLaMA-Factory
+  "finetuning_args.py", // LLaMA-Factory
+  "transcribe.py", // faster-whisper
+]);
+/** `<id>`, `*`, `{a,b}`, `vX.Y.Z` and the like stand for many names. */
+const PLACEHOLDER = /[*<>{}$%?=|\u2026]|\.\.\.|(?:^|[/.v])X(?:[/.]|$)/;
+
+/**
+ * The lines of a document that are written by hand, each with its number: [{ n, text, fence }]. Left out are the generated
+ * blocks (their engine checks them) and "What is new" in README.md, which the release engine writes before the file of the
+ * notes is there.
+ */
+function handWritten(text) {
+  const out = [];
+  let fence = "";
+  let block = false;
+  let news = false;
+  text.split("\n").forEach((line, i) => {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    if (mark && !fence) fence = mark;
+    else if (mark && mark.startsWith(fence)) fence = "";
+    else if (!fence) {
+      if (/^## /.test(line)) news = /^##\s*\d+\.\s*What is new in/.test(line);
+      if (/^<!-- (?:docs-engine: generated |pack-table:start)/.test(line)) block = true;
+      if (/^<!-- (?:docs-engine: end |pack-table:end)/.test(line)) block = false;
+    }
+    if (!block && !news) out.push({ n: i + 1, text: line, fence: Boolean(fence || mark) });
+  });
+  return out;
+}
+
+/** The headings of a document as GitHub names them in a link, and the numbers they begin with. */
+function headingsOf(text) {
+  const anchors = new Set([...text.matchAll(/<a (?:id|name)="([^"]+)"/g)].map((hit) => hit[1]));
+  const numbers = new Set();
+  let fence = "";
+  for (const line of text.split("\n")) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    if (mark) fence = fence ? (mark.startsWith(fence) ? "" : fence) : mark;
+    const title = fence ? null : /^#{1,6}\s+(.+?)\s*#*$/.exec(line)?.[1];
+    if (!title) continue;
+    const number = /^(\d+(?:\.\d+)*)[.\s]/.exec(title)?.[1];
+    if (number) numbers.add(number);
+    const slug = title
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}_\- ]/gu, "")
+      .replace(/ /g, "-");
+    let own = slug;
+    for (let n = 1; anchors.has(own); n += 1) own = `${slug}-${n}`;
+    anchors.add(own);
+  }
+  return { anchors, numbers };
+}
+
+/** The document a "section 4.2" speaks of: the one linked or named just before or after it, or null for its own. */
+function sectionOwner(line, from, to) {
+  const target = String.raw`(?:\]\(([^)#\s]*)[^)]*\)|\x60([\w./-]+\.md)\x60)`;
+  const before = new RegExp(`${target}[,\\s(]*$`).exec(line.slice(0, from));
+  const after = new RegExp(`^(?: (?:of|in) (?:the )?)?(?:\\[[^\\]]*)?${target}`).exec(
+    line.slice(to),
+  );
+  const hit = before || after;
+  return hit ? { link: hit[1], name: hit[2] } : null;
+}
+
+/**
+ * Everything a document points at that is not there: [{ file, line, say }]. Only names are looked up, on this disk: no network,
+ * no date, no Git, no version number, so a release or a dependency update cannot make it fail.
+ */
+function deadReferences(texts = null) {
+  const out = [];
+  const files = projectFiles();
+  const names = new Set(files.map((rel) => path.posix.basename(rel)));
+  const scripts = JSON.parse(read("package.json")).scripts;
+  const documents =
+    texts ??
+    [
+      ...DOCUMENTS.map((doc) => doc.file).filter((rel) => rel.endsWith(".md") && !HISTORY.has(rel)),
+      "docs/README.md",
+      ".github/pull_request_template.md",
+    ].flatMap((rel) => (exists(rel) ? [[rel, read(rel)]] : []));
+  const headings = new Map();
+  const headingsIn = (rel, text) => {
+    if (!headings.has(rel)) headings.set(rel, headingsOf(text ?? read(rel)));
+    return headings.get(rel);
+  };
+  const from = (file, target) =>
+    path.posix.normalize(path.posix.join(path.posix.dirname(file), decodeURIComponent(target)));
+
+  for (const [file, text] of documents) headingsIn(file, text);
+  for (const [file, text] of documents) {
+    const add = (line, say) => out.push({ file, line, say });
+    for (const { n, text: line, fence } of handWritten(text)) {
+      for (const [, name] of line.matchAll(/\bnpm run ([\w:.-]*\w)/g))
+        if (!Object.hasOwn(scripts, name))
+          add(n, `package.json has no script "${name}": write the name it has now`);
+      if (fence) continue;
+
+      const plain = line.replace(/`[^`]*`/g, "");
+      for (const hit of plain.matchAll(/\]\(<?([^)\s>]+)>?[^)]*\)|(?:href|src)="([^"]+)"/g)) {
+        const link = hit[1] ?? hit[2];
+        if (/^[a-z][a-z\d+.-]*:|^\/\//i.test(link)) continue;
+        const [, target, anchor] = /^([^#?]*)[^#]*#?(.*)$/.exec(link);
+        const to = target ? from(file, target) : file;
+        if (to !== file && !exists(to))
+          add(n, `the link "${link}" leads to no file: name the file where the subject stands now`);
+        else if (anchor && to.endsWith(".md") && !headingsIn(to).anchors.has(anchor))
+          add(n, `${to} has no heading "#${anchor}": take the anchor of the heading it has now`);
+      }
+
+      for (const hit of line.matchAll(
+        /\bsections? (\d+(?:\.\d+)*(?:(?:, | and | to |-|, and )\d+(?:\.\d+)*)*)/gi,
+      )) {
+        const owner = sectionOwner(line, hit.index, hit.index + hit[0].length);
+        const named = DOCUMENTS.find((doc) => path.posix.basename(doc.file) === owner?.name)?.file;
+        const to = owner?.link ? from(file, owner.link) : (owner && (named ?? owner.name)) || file;
+        if (!to.endsWith(".md") || (to !== file && !exists(to))) continue;
+        for (const number of hit[1].match(/\d+(?:\.\d+)*/g))
+          if (!headingsIn(to).numbers.has(number))
+            add(n, `${to} has no section ${number}: name the section where the subject stands now`);
+      }
+
+      for (const [, span] of line.matchAll(/`([^`]+)`/g))
+        for (const word of span.split(/[\s,;]+/)) {
+          const at = word
+            .replace(/^["'([]+|["')\].:]+$/g, "")
+            .replace(/\\/g, "/")
+            .replace(/^\.\//, "")
+            .replace(/:\d+(?:-\d+)?$|#.*$/, "");
+          if (
+            !at ||
+            PLACEHOLDER.test(at) ||
+            contract.COPY_SUFFIX.test(at) ||
+            /:\/\/|^\/|^[a-z]:/i.test(at)
+          )
+            continue;
+          if (at.includes("/")) {
+            // A folder of the repository; what PATHS says is made on the PC, or lists as a place, needs no file here.
+            if (!exists(at.split("/")[0]) || exists(at)) continue;
+            const place = contract.classOf(at);
+            if (place.path === at || !(contract.isHers(at) || place.kind === "unknown")) continue;
+            add(n, `${at} does not exist: write the path it has now, or take the sentence out`);
+          } else if (CODE_NAME.test(at) && !names.has(at) && !FILES_OF_OTHERS.has(at))
+            add(
+              n,
+              `no file is named ${at}: write the name it has now; a file of another project goes into FILES_OF_OTHERS (scripts/docs-engine.cjs)`,
+            );
+        }
+    }
+  }
+  if (texts) return out;
+
+  // The code points at documents too, in comments and messages.
+  for (const file of files.filter((rel) => /^[^/]+\/.*\.(?:tsx?|cjs|py|ps1|cmd|ya?ml)$/.test(rel)))
+    read(file)
+      .split("\n")
+      .forEach((line, i) => {
+        for (const [name] of line.matchAll(/\bFRIDAY_[A-Z_]+\.md\b/g))
+          if (!names.has(name))
+            out.push({
+              file,
+              line: i + 1,
+              say: `no document is named ${name}: name the one that owns the subject now (docs/README.md)`,
+            });
+      });
+  return out;
+}
+
 /* --------------------------------------------------------------- report --- */
 
 function inspect() {
@@ -1080,9 +1259,11 @@ function inspect() {
     flowStale,
     mcpSurfaceStale: mcpSurfaceStale(),
     providerStatusStale: providerStatusStale(),
-    skillsCatalogStale: skillsCatalogStale(),
+    capabilityListStale: capabilityListStale(),
     staleMaps: staleMaps(),
     countDrift: countDrift(),
+    dead: deadReferences(),
+    tooMany: Math.max(0, DOCUMENTS.length - MOST_DOCUMENTS),
     get ok() {
       return (
         !this.missing.length &&
@@ -1096,9 +1277,11 @@ function inspect() {
         !this.flowStale &&
         !this.mcpSurfaceStale &&
         !this.providerStatusStale &&
-        !this.skillsCatalogStale &&
+        !this.capabilityListStale &&
         !this.staleMaps.length &&
-        !this.countDrift.length
+        !this.countDrift.length &&
+        !this.dead.length &&
+        !this.tooMany
       );
     },
   };
@@ -1147,13 +1330,11 @@ function sync({ root = ROOT } = {}) {
       touched.push("docs/FRIDAY_PROVIDERS_AND_SECRETS.md");
     }
   }
-  if (exists("docs/FRIDAY_SKILLS.md")) {
-    if (
-      writeBlock("docs/FRIDAY_SKILLS.md", SKILLS_START, SKILLS_END, skillsCatalogBlock().trimEnd())
-    ) {
-      touched.push("docs/FRIDAY_SKILLS.md");
-    }
-  }
+  if (
+    exists(CAPABILITIES) &&
+    writeBlock(CAPABILITIES, LIST_START, LIST_END, capabilityListBlock().trimEnd())
+  )
+    touched.push(CAPABILITIES);
   if (exists("docs/FRIDAY_MCP.md")) {
     if (writeBlock("docs/FRIDAY_MCP.md", MCP_START, MCP_END, mcpSurfaceBlock().trimEnd())) {
       touched.push("docs/FRIDAY_MCP.md");
@@ -1190,8 +1371,9 @@ function main() {
   console.log(`capability counts off: ${report.countDrift.length}`);
   console.log(`mcp surface stale    : ${report.mcpSurfaceStale}`);
   console.log(`provider status stale: ${report.providerStatusStale}`);
-  console.log(`skill list stale     : ${report.skillsCatalogStale}`);
+  console.log(`shipped list stale   : ${report.capabilityListStale}`);
   console.log(`folder maps stale    : ${report.staleMaps.length}`);
+  console.log(`points nowhere       : ${report.dead.length}`);
   for (const rel of report.missing) console.log(`  missing        ${rel}`);
   for (const rel of report.unregistered)
     console.log(`  unregistered   ${rel} -> add it to scripts/docs-engine.cjs`);
@@ -1205,8 +1387,15 @@ function main() {
     );
   for (const d of report.duplicates)
     console.log(`  duplicated     ${d.files.join(" == ")} :: ${d.excerpt}`);
+  for (const d of report.dead) console.log(`  points nowhere ${d.file}:${d.line}  ${d.say}`);
+  if (report.tooMany)
+    console.log(
+      `  too many       ${DOCUMENTS.length} documents, agreed are ${MOST_DOCUMENTS}: put the text into the document that owns the subject`,
+    );
   console.log(
-    report.ok ? "documentation: arranged and synced" : "documentation: run `npm run docs:sync`",
+    report.ok
+      ? "documentation: arranged and synced"
+      : "documentation: run `npm run docs:sync`, then repair by hand what is still named above",
   );
   if (!report.ok) process.exitCode = 1;
 }
@@ -1220,7 +1409,9 @@ module.exports = {
   DOC_ROLES,
   UNREGISTERED_OK,
   byFile,
+  MOST_DOCUMENTS,
   markdownFiles,
+  deadReferences,
   indexBlock,
   mapBlock,
   kernelRouteBlock,

@@ -87,10 +87,15 @@ describe("FRIDAY_FEATURES honesty", () => {
   const features = read(FEATURES);
 
   it("every Verified-by test file exists", () => {
-    const named = [...features.matchAll(/core\/__tests__\/[A-Za-z0-9._-]+\.test\.ts/g)].map(
-      (m) => m[0],
-    );
-    expect(named.length).toBeGreaterThan(20);
+    // Without a folder a name means the folder its kind lies in, as the document says at its top.
+    const named = [
+      ...[...features.matchAll(/core\/__tests__\/[A-Za-z0-9._-]+\.test\.ts/g)].map((m) => m[0]),
+      ...[...features.matchAll(/`([A-Za-z0-9._-]+\.test\.ts)`/g)].map(
+        (m) => `core/__tests__/${m[1]}`,
+      ),
+      ...[...features.matchAll(/`(test_[a-z0-9_]+\.py)`/g)].map((m) => `kernel/tests/${m[1]}`),
+    ];
+    expect(new Set(named).size).toBeGreaterThan(400);
     const missing = [...new Set(named)].filter((rel) => !fs.existsSync(path.join(ROOT, rel)));
     expect(missing, missing.join(", ")).toEqual([]);
   });

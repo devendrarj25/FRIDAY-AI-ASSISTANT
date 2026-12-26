@@ -370,8 +370,8 @@ describe("the list of FRIDAY's files a build goes by", () => {
       release: "1.2.3.4",
       plan: today,
     });
-    expect(written.trees.modules).toEqual([]);
-    expect((written.trees.tools || []).map((item) => item.id)).toEqual(["tools/text/hers"]);
+    expect(written.trees["modules"]).toEqual([]);
+    expect((written.trees["tools"] || []).map((item) => item.id)).toEqual(["tools/text/hers"]);
     expect(today.left).toEqual(["tools/text/mera/"]);
     expect(today.old).toEqual([]);
     // A file with the bytes FRIDAY once shipped under that name is hers of old.

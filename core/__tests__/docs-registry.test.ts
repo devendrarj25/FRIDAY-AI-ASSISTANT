@@ -34,7 +34,11 @@ type DocsEngine = {
   folderMapBlock: () => string;
   phaseBlock: () => string;
   sourceMapBlock: () => string;
-  markdownFiles: (dir?: string) => string[];
+  MOST_DOCUMENTS: number;
+  markdownFiles: () => string[];
+  deadReferences: (
+    texts?: Array<[string, string]>,
+  ) => Array<{ file: string; line: number; say: string }>;
   duplicates: () => Array<{ files: string[]; excerpt: string }>;
   inspect: () => {
     missing: string[];
@@ -46,6 +50,8 @@ type DocsEngine = {
     mapStale: boolean;
     staleMaps: string[];
     countDrift: Array<{ file: string; kind: string; stated: number | null; actual: number }>;
+    dead: Array<{ file: string; line: number; say: string }>;
+    tooMany: number;
     ok: boolean;
   };
   capabilityCounts: () => Record<string, number>;
@@ -153,6 +159,16 @@ describe("documentation registry", () => {
         .join("/");
       expect(index, `${doc.file} is not linked from docs/README.md`).toContain(`(${target})`);
     }
+  });
+
+  it("names every registered document in the map of ARCHITECTURE.md, the list a reader is sent to", () => {
+    const map = read("ARCHITECTURE.md").split("\n## 2. ")[1]?.split("\n## ")[0] ?? "";
+    // The rulebook sends a reader here, and the map does not list the pages he comes from or the licence.
+    const start = ["AGENTS.md", "README.md", "ARCHITECTURE.md", "LICENSE"];
+    const absent = docs.DOCUMENTS.map((doc) => doc.file).filter(
+      (file) => !start.includes(file) && !map.includes(`](${file})`),
+    );
+    expect(absent, "add a row to ARCHITECTURE.md, section 2").toEqual([]);
   });
 
   it("exposes the sync entry points the owner and the release engine use", () => {
@@ -309,5 +325,89 @@ describe("the maps of the folders", () => {
     expect(
       files.filter((rel) => /^(?:projects|library|memory|models|runtime|cache)\//.test(rel)),
     ).toEqual([]);
+  });
+});
+
+/** A document that names something which is gone sends a reader, and every AI tool, the wrong way. */
+describe("what the documents point at", () => {
+  const found = (text: string, file = "docs/FRIDAY_MCP.md") =>
+    docs.deadReferences([[file, text]]).map(({ line, say }) => `${line}: ${say}`);
+
+  it("is there: every link, heading, section, file, npm script and test", () => {
+    expect(docs.inspect().dead.map((d) => `${d.file}:${d.line} ${d.say}`)).toEqual([]);
+  });
+
+  it("is named with its line and what to do when it is not there", () => {
+    const text = [
+      "# One",
+      "## 1. First",
+      "[gone](GONE.md) and [no heading](../INSTALL.md#nowhere) and [none here](#second)",
+      "see section 7, and [install](../INSTALL.md), section 99.9",
+      "`electron/gone.cjs`, `electron\\also-gone.cjs:12` and `core/__tests__/gone.test.ts`",
+      "`gone-by-name.test.ts`",
+      "```",
+      "npm run gone:script",
+      "```",
+    ].join("\n");
+    const said = found(text);
+    expect(said).toHaveLength(10);
+    for (const part of [
+      '3: the link "GONE.md" leads to no file',
+      '3: INSTALL.md has no heading "#nowhere"',
+      '3: docs/FRIDAY_MCP.md has no heading "#second"',
+      "4: docs/FRIDAY_MCP.md has no section 7",
+      "4: INSTALL.md has no section 99.9",
+      "5: electron/gone.cjs does not exist",
+      "5: electron/also-gone.cjs does not exist",
+      "5: core/__tests__/gone.test.ts does not exist",
+      "6: no file is named gone-by-name.test.ts",
+      '8: package.json has no script "gone:script"',
+    ])
+      expect(
+        said.filter((line) => line.startsWith(part)),
+        part,
+      ).toHaveLength(1);
+  });
+
+  it("is left alone when it is an example, a place on the owner's PC, or written by the release", () => {
+    const text = [
+      "# One",
+      "## \u{1F9ED} The `main.cjs` part & more",
+      "## Twice",
+      "## Twice",
+      "[a](#-the-maincjs-part--more) [b](#twice-1) [c](https://example.org/x#y) [d](FRIDAY_MCP.md)",
+      "`skills/<id>/skill.json`, `releases/notes/vX.Y.Z.md`, `scripts/*.cjs`, `npm run <name>`",
+      "`logs/main.log`, `cache\\stt`, `config/kernel.yaml.bak`, `runtime/readiness.json`, `index.mjs`",
+      "```",
+      "electron/gone.cjs, section 9 and [x](gone.md) in a code block",
+      "```",
+      "<!-- docs-engine: generated map. Edit scripts/docs-engine.cjs, not this. -->",
+      "| `electron/gone.cjs` | [x](gone.md) |",
+      "<!-- docs-engine: end generated map -->",
+      "## 9. What is new in 9.9.9.9",
+      "[notes](releases/notes/v9.9.9.9.md) for `electron/gone.cjs`",
+    ].join("\n");
+    expect(found(text)).toEqual([]);
+  });
+
+  it("does not change with a version: the release engine and the bots can write a new one at any time", () => {
+    const now = JSON.parse(read("config/friday-version.json")) as {
+      major: number;
+      minor: number;
+      patch: number;
+      revision: number;
+    };
+    const version = [now.major, now.minor, now.patch, now.revision].join(".");
+    const next = docs.DOCUMENTS.filter(
+      (doc) => doc.file.endsWith(".md") && doc.file !== "CHANGELOG.md",
+    ).map((doc): [string, string] => [doc.file, read(doc.file).replaceAll(version, "97.98.99.96")]);
+    expect(next.some(([, text]) => text.includes("97.98.99.96"))).toBe(true);
+    expect(docs.deadReferences(next).map((d) => `${d.file}:${d.line} ${d.say}`)).toEqual([]);
+  });
+
+  it("holds the agreed set: one more document is the owner's decision, not a side effect", () => {
+    expect(docs.DOCUMENTS.length).toBeLessThanOrEqual(docs.MOST_DOCUMENTS);
+    expect(docs.inspect().tooMany).toBe(0);
+    expect(docs.MOST_DOCUMENTS).toBe(25);
   });
 });

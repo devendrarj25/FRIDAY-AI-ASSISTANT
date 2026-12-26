@@ -209,8 +209,8 @@ describe("version synchronization", () => {
   });
 
   /**
-   * Regression (v1.5.0 follow-up audit): docs/FRIDAY_ARCHITECTURE_BASELINE.md
-   * kept saying "baseline locked** on the 1.4.1 checkout" although `syncDocs`
+   * Regression (v1.5.0 follow-up audit): a governed
+   * document kept saying "baseline locked** on the 1.4.1 checkout" although `syncDocs`
    * had always intended to rewrite that phrase - `versionDrift` simply never
    * audited it, so nothing failed. Same class for the SECURITY.md supported
    * row and the README "What is new in X" heading. Retrospective headings and
@@ -224,7 +224,7 @@ describe("version synchronization", () => {
       `${JSON.stringify({ name: "friday", version: "1.6.0" }, null, 2)}\n`,
     );
     fs.writeFileSync(
-      path.join(dir, "docs/FRIDAY_ARCHITECTURE_BASELINE.md"),
+      path.join(dir, "ARCHITECTURE.md"),
       "# FRIDAY - Architecture Baseline (v1.6.0)\nStatus: **baseline locked** on the 1.5.0 checkout.\n",
     );
     fs.writeFileSync(
@@ -244,16 +244,12 @@ describe("version synchronization", () => {
     expect(before.ok).toBe(false);
     expect(
       before.stale.map((s: { file: string; found: string }) => `${s.file}:${s.found}`).sort(),
-    ).toEqual([
-      "README.md:1.5.0",
-      "SECURITY.md:1.5.0",
-      "docs/FRIDAY_ARCHITECTURE_BASELINE.md:1.5.0",
-    ]);
+    ).toEqual(["ARCHITECTURE.md:1.5.0", "README.md:1.5.0", "SECURITY.md:1.5.0"]);
 
     engine.applyVersion("1.6.0", { root: dir });
-    expect(
-      fs.readFileSync(path.join(dir, "docs/FRIDAY_ARCHITECTURE_BASELINE.md"), "utf8"),
-    ).toContain("**baseline locked** on the 1.6.0 checkout");
+    expect(fs.readFileSync(path.join(dir, "ARCHITECTURE.md"), "utf8")).toContain(
+      "**baseline locked** on the 1.6.0 checkout",
+    );
     expect(fs.readFileSync(path.join(dir, "SECURITY.md"), "utf8")).toContain("| 1.6.0 (current) |");
     const readme = fs.readFileSync(path.join(dir, "README.md"), "utf8");
     expect(readme).toContain("What is new in 1.6.0");

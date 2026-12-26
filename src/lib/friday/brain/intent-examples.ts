@@ -10,7 +10,7 @@
  *
  * The same measure ranks a tool or skill shortlist before a router scores it (top-k, with an escape hatch for a
  * prompt that names an item). Method: example-utterance routes with a cheap-first chain, as recorded in
- * docs/FRIDAY_MASTER_FLOW.md (intent pipeline).
+ * ARCHITECTURE.md (The intent engine, in layers).
  */
 
 import type { IntentId } from "../brain-catalog";

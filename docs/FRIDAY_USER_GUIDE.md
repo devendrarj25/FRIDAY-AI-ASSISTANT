@@ -2,662 +2,486 @@
 
 **Current shipping version: 1.3.5.7**
 
-FRIDAY - AI ASSISTANT: A Private, Autonomous and Self Learning OS Based on Local & Cloud Models.
+How to use FRIDAY once her window is open: where to press, and what happens. How the code works is not here. To install, update or remove her, see [INSTALL.md](../INSTALL.md); every feature with its file and test is in [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md); every shipped skill and agent, and how to add your own, in [FRIDAY_CAPABILITIES.md](FRIDAY_CAPABILITIES.md).
 
-How to use FRIDAY after the window is open: the first launch, every sidebar page, chat versus Auto mode, voice, models, memory, Flow Studio, settings, the autonomy dial, Stop everything, and what to do when something is wrong. It is for the owner and for anyone using the app day to day, and it is the click-path only: it says where to press and what happens, not how the code works. Anything that touches Windows install, a real microphone, or the packaged app is marked **unverified** until the owner has run it on the Windows PC; a Linux run does not count.
+**What was tried.** The owner checked setup, build, install and uninstall on his Windows PC. A real microphone, a real speaker, different screens, live cloud accounts and the newest pages are **not yet checked** there. This holds for the whole guide.
 
-Install and pack: [INSTALL.md](../INSTALL.md). The implementation map (every feature, its file and its test): [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md). Every shipped skill and agent: [FRIDAY_SKILLS.md](FRIDAY_SKILLS.md). The pack format for importing your own: [FRIDAY_IMPORT_FORMAT.md](FRIDAY_IMPORT_FORMAT.md). Release acceptance steps: [RELEASE.md](../RELEASE.md).
-
-| You want to…             | Start here                                           |
-| ------------------------ | ---------------------------------------------------- |
-| Talk by typing           | Friday (Main Window), Manual                         |
-| Talk by voice            | Auto mode, after the microphone is allowed           |
-| See how a task ran       | Flow on that page                                    |
-| Choose a model           | Models, then the picker in chat                      |
-| Change a setting         | The footer Settings button                           |
-| Stop FRIDAY right now    | Stop everything (Auto mode bar, Flow Studio toolbar) |
-| Something is not working | Troubleshooting, then Setup & Doctor                 |
+| You want to… | Start here |
+| --- | --- |
+| Talk by typing | Friday (Main Window), Manual |
+| Talk by voice | Auto mode, after the microphone is allowed |
+| See how a task ran | **Flow** on that page |
+| Choose a model | Models, or the picker in chat |
+| Change a setting | The Settings button at the bottom, or Ctrl+K |
+| Stop FRIDAY right now | **Stop everything** (Auto mode bar, Flow Studio) |
+| Something does not work | [Troubleshooting](#11-troubleshooting), then Setup & Doctor |
 
 **Contents:** [1. First minutes](#1-first-minutes) · [2. Chat, Auto mode, and Manual mode](#2-chat-auto-mode-and-manual-mode) · [3. Voice](#3-voice) · [4. Models](#4-models) · [5. Install Manager, updates, and removal](#5-install-manager-updates-and-removal) · [6. Settings](#6-settings) · [7. The autonomy dial and Stop everything](#7-the-autonomy-dial-and-stop-everything) · [8. How to watch, edit, and build flows](#8-how-to-watch-edit-and-build-flows) · [9. The sidebar pages in detail](#9-the-sidebar-pages-in-detail) · [10. Asking FRIDAY about this PC, about herself, and about what she may read](#10-asking-friday-about-this-pc-about-herself-and-about-what-she-may-read) · [11. Troubleshooting](#11-troubleshooting) · [12. Checking a Windows install](#12-checking-a-windows-install)
-
-Sidebar labels come from `src/lib/friday/navigation.ts`. Settings is the shell footer, not a sidebar row.
 
 ## 1. First minutes
 
 ### First launch
 
-- Wait until the kernel status is ready (the chat shows whether the kernel is connected, and **FRIDAY Status** lists it; when it is down a banner appears above the page). FRIDAY opens the normal workspace as soon as a folder is chosen; it does not force a connect-a-model screen. Optional first-run bootstrap (`src/lib/friday/first-run.ts`) offers the one light local chat model (`BOOTSTRAP_MODEL_ID` in that file) and the voice packages `faster-whisper` and `edge-tts` through Install Manager and Models.
-- **The boot window.** While FRIDAY starts, a small window lists every start-up step, grouped as essential and background. Each step shows whether it is waiting, working or done, a short live line, and its own seconds, and the seconds keep counting even while FRIDAY is busy. The window is sized from your screen (about 40 percent by 46 percent of the usable area, never above 960 by 640) and opens on the screen where FRIDAY was last open. On a PC with little memory or few processors it has no endless animation. It closes only when the main window is on screen. If the main window has not appeared after 20 seconds the boot window stays, with the note "Still opening the FRIDAY window", instead of showing an empty window. Opening FRIDAY a second time while it already runs shows no boot window; it brings the running window forward. Not yet seen on a Windows PC at different screen sizes and scales.
-- **The first minute.** This upgrade is meant to open the window sooner and to stop "Not Responding" while FRIDAY reads its own source. That work now runs after FRIDAY is ready, in the background, and nothing is shown for it. The Auto screen and the import strip load the first time you open them, so the first open can show the usual waiting view for a moment. Not yet confirmed on a packaged Windows start.
-- Setup and Doctor (`npm run setup`, `npm run doctor`) are explained in [INSTALL.md](../INSTALL.md); the Setup & Doctor page runs the diagnosis and guarded repairs inside the app.
+- **The boot window** lists each start-up step with its state and seconds. It closes when the main window is on screen. If that takes more than 20 seconds it stays, with "Still opening the FRIDAY window". Opening FRIDAY twice brings the running window forward.
+- **The first minute.** Work such as reading her own source runs after the window is ready. The Auto screen loads when you open it first.
+- **No forced questions.** She opens her normal workspace as soon as a folder is chosen. She offers one light chat model and the voice packages through Models and Install Manager.
+- **When the kernel is down** a banner appears above the page; **FRIDAY Status** says why. The page keeps what is stored on this PC and live data returns by itself.
 
 ### The window at a glance
 
-- **Title strip:** the **Manual / Auto** switch, a live frames-per-second chip, a live **GPU** chip, the network state, the time and the date.
-  - **FPS chip:** how smoothly FRIDAY is drawing on this display, not the display's own rate. Its tone is judged against the refresh rate Windows reports for your screen (60, 144 or 240 Hz), so 40 FPS on a 240 Hz screen reads red, not green; before that rate is known it uses the fastest frames it has seen. The accent tone is smooth, the warning tone means some frames were dropped, red means many were. It shows `--` while it is still measuring. Hover it for the frames against the display's rate, the share dropped, and the rate the decoration is drawn at. It keeps its last reading while the window is hidden or not in use.
-  - **GPU chip:** the load of the graphics card FRIDAY computes on. Hover it for the card's name, load, video memory used, temperature, and whether FRIDAY is computing on it now. It takes the accent tone while a model or speech of FRIDAY's runs on the card, and the warning tone when the card is very hot or almost full. A PC with no graphics reading shows no chip. On a narrow window the chip hides.
-- **Sidebar:** four groups (Core, Capabilities, Connectivity, Operations). Below 1200 pixels wide it shows as icons; your saved choice returns on a wider window, and **Sidebar default** in Settings, Appearance sets it. The phone companion builds its menu from the same list, so a page added to the registry appears on the phone too.
-- **Footer:** the Settings button.
-- **Window size:** the window will not shrink below 1080 by 680 pixels where your screen has room, and below that only down to 960 by 600 on a small screen. A saved window that no longer fits your screen (a monitor taken away, a changed scale) is moved back onto it. Not yet checked at 125 to 175 percent scale on Windows.
-- **Every page with a title:** a **Flow** button (see How to watch, edit, and build flows) and, on measured pages, a live badge (see Notices and live indicators).
+- **Title strip:** the **Manual / Auto** switch, a frames-per-second chip, a **GPU** chip, the network state, time and date. Point at the FPS chip for the frames against your screen's own rate, and why the picture is lighter, when it is. Point at the GPU chip for the card's name, load, memory, temperature and whether FRIDAY computes on it.
+- **Sidebar:** four groups. Below 1200 pixels wide it shows icons only.
+- **Footer:** Settings.
+- **Size:** at least 1080 by 680 pixels, or 960 by 600 on a small screen. A window saved on a monitor that is gone comes back onto your screen.
+- **Every page with a title** has **Flow**, and measured pages a live badge.
 
 ### Sidebar tour
 
-Every row below is a real sidebar entry from `src/lib/friday/navigation.ts`; the sections after this one describe each in detail.
+The labels come from `src/lib/friday/navigation.ts`. Section 9 describes each page.
 
-| Group        | Page                  | What it is for                                                                                                                        |
-| ------------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Core         | Friday (Main Window)  | Chat (Manual) and the voice session (Auto) in one conversation, with the model picker and the live FRIDAY graphic.                    |
-| Core         | Brain                 | What she did in the last turn, your rules for her, her personality, what she knows and how she improves. It is not a second chat box. |
-| Core         | Memory                | The long-term memory console: six tiers, recall, the vector index and the owner controls.                                             |
-| Core         | Library               | Your files, and collections: sets of files, folders and pages she answers from.                                                       |
-| Core         | Models                | Providers, local engines, downloads, routing and what is answering.                                                                   |
-| Core         | Self-Management       | Her health, improvements that wait for you, autonomy, tests and her own map.                                                          |
-| Core         | FRIDAY Status         | The live wiring board: every subsystem reporting in.                                                                                  |
-| Core         | Hardware              | What this PC measured: CPU, RAM, graphics, disks, network, power.                                                                     |
-| Capabilities | Agents                | Workers for a goal: they look, show what they would change, and report.                                                               |
-| Capabilities | Skills                | What she knows how to do, and your prompts.                                                                                           |
-| Capabilities | Tools                 | Single actions on this PC and the web, and the programs they use.                                                                     |
-| Capabilities | Plugins               | Helpers that react to events and times, and packs of items for one kind of work.                                                      |
-| Capabilities | Modules               | Small apps with a form, a report and saved records.                                                                                   |
-| Capabilities | Workflows             | Lists of steps you start, or that start at a time or an event.                                                                        |
-| Capabilities | Automations           | Everything that starts by itself, in one place.                                                                                       |
-| Capabilities | Connectors & MCP      | Services, outside MCP servers, FRIDAY as an MCP server (off until you turn it on), and chat from your phone.                          |
-| Connectivity | FRIDAY Browser        | The in-app Chromium session, used by you and by FRIDAY.                                                                               |
-| Connectivity | Devices               | Your phone by cable, Bluetooth and WiFi, and FRIDAY on your phone.                                                                    |
-| Connectivity | n8n Automation        | An n8n instance you already host, wired to FRIDAY.                                                                                    |
-| Operations   | Friday Hub            | Repository and build control, and capability imports that are tested before they are used.                                            |
-| Operations   | Import & Build        | Bring anything in locally: FRIDAY recognises it, places it and tests it.                                                              |
-| Operations   | Setup & Doctor        | The installation guide, real diagnosis and guarded repairs.                                                                           |
-| Operations   | Install Manager       | Runtimes, GPU stacks, libraries and developer tools from official sources; models and runners are in Models.                          |
-| Operations   | Tasks                 | Your to-do list, what runs, what waits for your yes, and everything she did.                                                          |
-| Operations   | Projects & Workspaces | Scoped instructions, knowledge and sources for the work you do here.                                                                  |
-| Operations   | Folders               | The folders she uses, what each is for, and which page owns it.                                                                       |
-| Operations   | Sandbox               | Isolated development and testing, with approval-gated upgrades.                                                                       |
-| Operations   | Terminal              | cmd, PowerShell, WSL, Git Bash and the FRIDAY virtual environment.                                                                    |
-| Operations   | Logs                  | Kernel, main-process, IPC and disk logs.                                                                                              |
-| Footer       | Settings              | Every setting, in sixteen sections (see Settings).                                                                                    |
+| Group | Page | What it is for |
+| --- | --- | --- |
+| Core | Friday (Main Window) | Chat (Manual) and voice (Auto) in one conversation |
+| Core | Brain | What she did in the last turn, your rules, her personality, how she improves |
+| Core | Memory | What she remembers, and your controls over it |
+| Core | Library | Your files, and collections she answers from |
+| Core | Models | Providers, engines, downloads, routing, what is answering |
+| Core | Self-Management | Her health, improvements that wait for you, tests |
+| Core | FRIDAY Status | What runs and what does not |
+| Core | Hardware | What this PC measured |
+| Capabilities | Agents | Workers for a goal: they look, show what they would change, and report |
+| Capabilities | Skills | What she knows how to do, and your prompts |
+| Capabilities | Tools | Single actions on this PC and the web |
+| Capabilities | Plugins | Helpers that react to events and times, and packs |
+| Capabilities | Modules | Small apps with a form, a report and saved records |
+| Capabilities | Workflows | Lists of steps you start, or that start at a time or an event |
+| Capabilities | Automations | Everything that starts by itself, in one place |
+| Capabilities | Connectors & MCP | Services, MCP servers, FRIDAY as an MCP server, chat from your phone |
+| Connectivity | FRIDAY Browser | The browser inside the app, used by you and by her |
+| Connectivity | Devices | Your phone by cable, Bluetooth and WiFi, and FRIDAY on your phone |
+| Connectivity | n8n Automation | An n8n you already host |
+| Operations | Friday Hub | Repository, releases, and imports that are tested first |
+| Operations | Import & Build | Bring anything in: she recognises it, places it and tests it |
+| Operations | Setup & Doctor | Diagnosis and guarded repairs |
+| Operations | Install Manager | Runtimes, libraries and developer tools from official sources |
+| Operations | Tasks | Your to-dos, what runs, what waits for your yes, everything she did |
+| Operations | Projects & Workspaces | Instructions, knowledge and sources for one piece of work |
+| Operations | Folders | Her folders, what each is for and whose it is |
+| Operations | Sandbox | Trials apart from FRIDAY |
+| Operations | Terminal | cmd, PowerShell, WSL, Git Bash, the FRIDAY environment |
+| Operations | Logs | Live lines and the files on disk |
 
-One page is not in the sidebar: `/character`, the 2D companion (`src/routes/character.tsx`).
+`/character`, the 2D companion, is a page without a sidebar row.
 
 ### Finding your way
 
-- **Ctrl+K** opens a search over pages, tabs, actions, single settings, your skills, tools, agents and other items, connected services and MCP servers. Type in English, Hinglish or Hindi.
-- **Tabs.** Most pages have tabs, and a link or a notice opens the tab it is about. Lists show 20 rows; **Show more** brings the rest.
-- **Back and forward:** Alt+Left and Alt+Right, or the side buttons of the mouse. They do nothing while a dialog is open.
+- **Ctrl+K** searches pages, tabs, actions, single settings, your items, services and MCP servers, in English, Hinglish or Hindi.
+- **Tabs:** a link or a notice opens the tab it is about. Lists show 20 rows; **Show more** brings the rest.
+- **Back and forward:** Alt+Left and Alt+Right, or the mouse's side buttons.
 - **By words:** "open settings", "tasks page kholo", "show me the packs tab".
-- **Text boxes** for a run or a test: Enter sends, Shift+Enter starts a new line, and pasted text keeps its lines.
+- **Text boxes:** Enter sends, Shift+Enter starts a new line.
+
+### Notices and live indicators
+
+- She says nothing while she is starting; then she checks once more and shows only what is still true. The same problem is one notice. At most two popups at a time; more than five a minute become one line in the bell.
+- A notice says what happened, what she already did and what you can do. "Restart needed" appears only when something really changed.
+- A **live badge** (Live, Waiting, Offline) shows how old the data is. An empty list says what to do next; a failed load shows the real error with **Retry**. "Not measured" is never a guess.
 
 ## 2. Chat, Auto mode, and Manual mode
 
-The title strip switches between **Manual** and **Auto**. Both live on **Friday (Main Window)** and share one conversation, so switching either way loses nothing.
+Manual and Auto live on **Friday (Main Window)** and share one conversation, also with the phone. Switching loses nothing.
 
-|            | Manual (chat)                                                                       | Auto mode                                                                                                  |
-| ---------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Screen     | The live graphic with the conversation and composer beneath it, at three chat sizes | The same graphic with live voice status and captions instead of the chat dock, at three voice-window sizes |
-| Microphone | Never opens. The Mic button stays disabled and says Auto mode listens               | The one voice session: the microphone stays open (wake word, hands-free, or hold to talk)                  |
-| Speaks     | Never                                                                               | Each finished sentence, while the rest of the reply is still arriving                                      |
-| Best for   | Typing, long answers, code, files                                                   | Talking, hands-free work, short spoken answers                                                             |
+| | Manual (chat) | Auto mode |
+| --- | --- | --- |
+| Screen | The live graphic, the conversation and the message box | The same graphic with voice status and captions |
+| Microphone | Never opens. The Mic button says Auto mode listens | The one voice session: wake word, hands-free, or hold to talk |
+| Speaks | Never | Each finished sentence, while the rest still arrives |
+| Best for | Typing, long answers, code, files | Talking, hands-free work, short answers |
 
-- Chat lives on **Friday (Main Window)** (`src/routes/index.tsx`): Manual or Auto, model picker, streaming replies. Voice, chat, and the phone companion are one conversation. A busy desktop tells the phone it is busy instead of answering on a second path.
-- **Manual and chat never listen and never speak.** Auto mode is the one voice session: the microphone stays open and FRIDAY speaks each finished sentence while the rest of the reply is still arriving. Hands-free is that Auto conversation; turning it off requires the wake word again, and that choice is remembered. Tray pause stops the microphone. Exec still waits for a yes, and a spoken yes has to be short and on time. While a longer task runs she keeps listening: a quick "are you still working?", "kya kar rahi ho" or "thanks" gets an instant spoken answer and the task goes on; a turn that takes more than a couple of seconds gets a short "One moment, I'm on it" ("Ek second, dekh rahi hu" in Hindi or Hinglish) instead of silence; a real new request still takes over, and "stop" or "ruko" still stops.
-- Stopping a reply keeps the words already on screen. While a read-only lookup runs, the conversation header names it. The reply follows the language of your last message unless Settings pins English, Hindi, or Hinglish. A greeting or thanks gets one short line.
+- Stopping a reply keeps the words already on screen. The header names a look-up while it runs.
+- The reply follows the language of your last message, unless Settings pins one.
+- While a long task runs you can go on talking: a remark or a short question is answered at once, a new request waits its turn, and "stop" or "ruko" ends the reply.
 
 ### Talking so she understands
 
-- English, Hinglish and Hindi, with the verb first or last and with common typing slips. Quoted text, and text after a colon, is kept as you typed it.
-- **"Usko band karo", "dusra wala", "turn it off"** mean what her last answer named, for the next two turns and ten minutes. With several named she asks which one. Clear chat forgets it.
-- **About herself:** "what can you do", "kitni capabilities hai", "kuch bhi band hai kya", "what broke today", "what did you do today".
-- **Reply language:** "hindi me baat karo" or "english only"; it waits for your yes.
-- Turning an item on or off, or taking back the last change with "undo", works for skills, agents, plugins, workflows, modules and tools by their name.
-- The microphone, notifications and the autonomy dial are not switched by a sentence; she tells you where the control is. "Approve all" never decides anything; it lists what waits.
-- "Stop everything" typed or said is the same as the button. Only "resume friday" typed in this window, or the button, lifts it.
+- English, Hinglish and Hindi, with the verb first or last and with typing slips.
+- **"Usko band karo", "dusra wala", "turn it off"** mean what her last answer named, for two turns and ten minutes. With several she asks which one.
+- **About herself:** "what can you do", "kitni capabilities hai", "what broke today", "what did you do today".
+- **Reply language:** "hindi me baat karo", "english only"; it waits for your yes.
+- **"undo"** takes the last change back. Turning a skill, tool, agent, plugin, module or workflow on or off works by its name.
+- The microphone, notifications and the autonomy dial are not switched by a sentence; she tells you where the control is. "Approve all" decides nothing; it lists what waits.
+- **"Stop everything"** typed or said is the same as the button. Only "resume friday" typed in this window, or the button, lifts it.
 
 ### Chat sizes (Manual mode)
 
-The Manual chat has three sizes. Pick them with **1 | 2 | 3** in the conversation header, or Alt+1, Alt+2, or Alt+3 in the chat. The choice is remembered after a restart.
+Pick **1 | 2 | 3** in the header, or Alt+1, Alt+2, Alt+3. The choice is remembered.
 
-1. **Compact:** the full FRIDAY graphic and the last four messages.
-2. **Expanded:** every message in a taller area, with the graphic shrunk so nothing overlaps.
-3. **Full chat:** no graphic. Saved chats sit in a rail on the left (open or closed as you left it) and the conversation is centred. Each message has Copy, code has Copy code, the newest answer has Regenerate (it sends the same turn again, with its files and chosen models), and your newest typed message has Edit and resend. Your open chat is saved on its own as it grows (up to 200 chats; when the list is full FRIDAY asks before the oldest one goes), New chat saves it first, and Delete chat, and Delete on a saved chat, ask before they remove anything. Rename is a field in the chat itself: Enter saves, Escape cancels. A file that is still being read holds Send for a moment, and more than eight files in one message are named in a notice. While the local AI service restarts, the chat says so and keeps what you typed. Scroll up to read and following stops; **Jump to latest** brings it back. Selecting text while a reply streams holds the view still.
+1. **Compact:** the full graphic and the last four messages.
+2. **Expanded:** every message, with a smaller graphic.
+3. **Full chat:** no graphic; saved chats on the left. Every message has Copy, code has Copy code, the newest answer has Regenerate, your newest message has Edit and resend.
 
-Enter sends, Shift+Enter starts a new line. Chat never opens the microphone; the Mic button stays disabled and says Auto mode listens.
+Your open chat is saved as it grows (200 chats; she asks before the oldest goes). Deleting asks first. A file that is still being read holds Send for a moment; eight files fit in one message. Scrolling up stops the following; **Jump to latest** brings it back.
 
 ## 3. Voice
 
-Voice belongs to Auto mode only. This section covers the control bar, the voice you hear, teaching FRIDAY your voice, and the listening settings.
+Voice belongs to Auto mode. The technical side is in [FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md).
 
 ### Which voice speaks
 
-The default spoken voice is hi-IN-SwaraNeural (a female Indian voice) when the network is on and Privacy mode is off. Roman Hinglish is spoken as Hindi while the screen keeps your words. With the network off, Supertonic 3 voice F2 speaks when installed; otherwise Windows speech speaks with a female Indian voice if one is installed, and the status says how to add Hindi (India) if not. Privacy mode and sensitive text never use an online voice. Wake scoring needs the matching model file (`friday.onnx` for "friday"; another word needs its own `.onnx`).
+- **FRIDAY's own voice** speaks by default, online, offline and in privacy mode: a warm young woman's voice made on this PC for Hindi, English and Hinglish. Pick **FRIDAY**, **FRIDAY Bright**, **FRIDAY Calm**, or a plain voice (F1 to F5, M1, M2). Nobody has judged it by ear yet: tell her when the tone is off.
+- **The online voices** (Swara for Hindi, Neerja for English) speak when you pick them, when Speaking is set to Cloud, or when her own voice cannot. They need the network, and never get private or sensitive text.
+- **The Windows voice** is the last step.
+- When another voice had to speak, a caption says which one and why. **Hear Hindi**, **Hear English** and **Hear Hinglish** play a sample (only in Auto mode). **Reset to the best voice** keeps your voice library.
+- A spoken answer is short: three sentences at most, then "The rest is on screen."
 
 ### The Auto mode bar
 
-1. **Listen:** the microphone chip (listening, paused, off, or error), the speech-to-text line (which engine and model, GPU or CPU, and what it is doing: starting, waiting for another model, loading with its seconds, warming, ready), **Retry on GPU** when the card was set aside for speech, hands-free (the button says on or off; point at it for how to talk now), hold to talk, pause or resume, reset microphone. While the speech model loads the strip stays calm: no red line and no Fix voice.
-2. **Speak:** speaking while FRIDAY talks, the voice line (for example "Voice: FRIDAY Voice (Supertonic-3) · local"), and Mute voice in the Transcript size. Mute silences FRIDAY and turns the microphone off too; unmute turns it back on. Settings, Voice lets you pick the microphone, speaker, speech model size and voice engine, and switch noise suppression off.
-3. **Safety:** Ask every time, Balanced, Full autonomy, and Stop everything.
-4. **Tools:** Voice flow, Voice settings (opens Settings, Voice), and in the Transcript size Diagnostics and Pipeline.
+1. **Listen:** the microphone chip; the speech-to-text line (which model, on the card or the processor, and what it is doing); **Retry on GPU** when the card was set aside for speech; hands-free; hold to talk; pause; reset microphone. While the model loads the strip stays calm.
+2. **Speak:** which voice speaks, Stop speaking, and Mute. **Mute turns the microphone off too.**
+3. **Safety:** the autonomy dial and **Stop everything**.
+4. **Tools:** Voice flow, Voice settings, Voice engine, Diagnostics and Pipeline.
 
-An error shows Fix voice, followed by the running task and WORKING or IDLE. Every control has an icon and a name. On a narrow window the names hide behind the icons and slide out when you point at a button; tools that still do not fit go into **More**. The microphone chip and **Stop everything** never hide.
+On a narrow window the names hide behind icons and the rest goes into **More**. The microphone chip and Stop everything never hide.
 
 ### Voice window sizes
 
-Pick them on the captions strip (**Compact**, **Expanded**, **Transcript**), or press Alt+1, Alt+2, or Alt+3 in the voice window while not typing. The choice is remembered after a restart.
-
-1. **Compact:** the full FRIDAY graphic and the last two caption lines.
-2. **Expanded:** the whole caption history, with the graphic shrunk so nothing overlaps. FRIDAY opens this size herself for code, long text, or a long list; your saved choice stays.
-3. **Transcript:** no graphic. The control bar sits on top, the conversation is centred with you on the right and FRIDAY on the left, and copy, clear, delete heard, follow, and the session numbers sit underneath. A confirmation card shows inside the conversation. Scroll up to read and following stops; **Jump to latest** brings it back.
-
-Ctrl+Space (in this window) and Ctrl+Alt+Space (anywhere) hold to talk at every size. Voice settings, How Auto mode listens, chooses **Always listening** (wake word and follow-ups decide a turn) or **Push to talk** (only speech while the key or button is held).
-
-The captions strip has **diagnostics** and **pipeline** buttons; each opens a pane beside the captions (below them on a narrow window), and the same button or Esc closes it.
-
-**The HUD graphic.** The FRIDAY logo fills most of the glow in the centre, in chat and in voice. The live current, the glow on the working card and the status dots keep moving while she works and while you scroll, click or type; only the soft ambient light behind the glass pauses for a moment. When the window is short, the cards show one line each so they never overlap; point at a card for its full text. On a busy or weaker PC she slows the decoration first (halo, sweep, flicker, ambient light); the status keeps moving. Not yet checked on a 240 Hz Windows screen.
+**Compact** (graphic and two caption lines), **Expanded** (all captions) or **Transcript** (no graphic, the whole conversation), on the captions strip or with Alt+1 to Alt+3. For code or a long list she opens Expanded herself; your choice stays.
 
 ### Waking her and talking on
 
-- **Her name.** Say "Friday" at the start of a line, alone or after a call word: hey, hi, hello, okay, suno, oye, arey, सुनो or ऐ. "Friday ko meeting hai" (Friday the day) does not wake her. In Auto mode she can wake as soon as the start of your line shows her name, before your line is finished.
-- **Name only.** Say just "Hey Friday" and she answers in a word; your next line is the command, unless it is plainly said to someone else in the room ("mummy khana de do"). "Mom ko call karo" still goes to her.
-- **Follow-up window.** Right after her reply you can talk on without her name: a short line, a thank you or "how are you", or a line said to "you" is taken as hers. A line about someone else, a story in the past tense, a line said to another person, Friday as a weekday and her own voice are not.
-- Waking her never approves anything: actions still follow the autonomy dial.
+- **Her name** at the start of a line, alone or after hey, hi, hello, okay, suno, oye, arey, सुनो or ऐ. "Friday ko meeting hai" (the day) does not wake her.
+- **Name only:** say "Hey Friday"; your next line is the command, unless it is plainly said to somebody else ("mummy khana de do").
+- **After her answer** you can talk on for eight seconds without her name: a short line, a thank you, or a line said to "you".
+- **Hands-free** (off at first) means no name is needed. Turning it off is remembered.
+- **Push to talk:** hold Ctrl+Space in this window. Ctrl+Alt+Space from anywhere toggles.
+- Waking her never approves anything. She listens for her name in the words she hears; there is no separate wake-word model yet. If you train one, it goes into `models\wake`.
+- When she is unsure what she heard she asks one short question, and never repeats a number or a secret aloud.
 
-### Voice settings you can change yourself (Settings → Voice)
+### Saying yes
 
-- **Where things are.** The Voice section has ten tabs: Overview (health, modes, mute), Hearing (wake word, language, speech size), Speaking (voices, delivery, volume), Voices & words, Microphone, Clean-up (levels, noise, speech detector), Turn taking (pauses, follow-up, interrupting), Engines, Cloud voice (paid use and limits) and Privacy (My voice, keep speech here, delete voice data).
-- **Health:** one row each for the ear (speech recognition), the voice, the microphone and the wake word, and one **Fix everything** button. While the speech model downloads the card says "Getting the speech model ready"; that is progress, not a fault. **Check microphone** names what is wrong (Windows privacy, no device, another app holding it) and opens the Windows page for you. It never opens the microphone while it is muted, paused or stopped.
-- **FRIDAY voice:** "Speaking now with" shows the engine and voice that really spoke last, and "If offline" the one that would. Pick the reply language (Auto, Hindi, English, Hinglish), a mood and a loudness trim, and a voice for each engine and language; **Hear** plays it. Whichever engine speaks, FRIDAY keeps the same pace, tone and wording.
-- **Engines (manual):** every row is **Auto** until you change it. You can pick the ear for Hindi, English and Hinglish, the speech model size, the speaking engine, the wake engine, echo handling, noise suppression, turn-taking and Local, Cloud or Hybrid. Each option says if it is ready, needs a download, is blocked by Privacy mode, needs paid access or is not on this PC. If a pick cannot work, FRIDAY says what she uses instead. Nothing you pick can send private text to a cloud engine.
-- **Cloud first, this PC as the fallback:** with Listening or Speaking set to Cloud (or Hybrid) and your OpenAI or Groq key saved in Models, FRIDAY may send a clip of speech meant for her (after the wake word, with hands-free on, or while a conversation is open) to that provider. It needs paid use allowed and approved with a spend limit and quotas above zero in Settings > Voice; until then a line reads "Cloud listening is waiting for paid access ... This PC listens meanwhile" and nothing is sent. Privacy mode and sensitive text always stay on this PC, and Local never uses the network. If a cloud ear, model or voice fails, is offline or rate limited, this PC takes over, the failed lane rests for a minute or more, and the reason shows in Settings > Voice. Voice Diagnostics lists which engine heard the last turn and which model answered; when a cloud model failed and a local one answered, one line says so, once per cause. Not checked on Windows or with a live account.
-- **Voice mode, brain and Live conversation (2026-12-21):** Listening, Speaking and **Brain for voice mode** each take Auto, Local, Cloud or Hybrid. Brain Local answers spoken turns with this PC's models only. Auto lets a cloud ear fill in only while this PC's ear is loading, failed or slow. **Cloud voice (Gemini speech)** picks the stock Gemini voice (Kore by default) used when a cloud lane may speak. **Live conversation** (off by default) talks speech to speech through Gemini Live inside Auto mode with a model Google lists as free (or with paid access on); turning it on is your yes to sending microphone audio to Google, it may run only the safe tools that are on (a write or exec action waits for a normal turn and your yes), and mute, pause, Stop everything, leaving Auto or privacy mode close it. **Hinglish script** writes a mixed line in Devanagari (default) or Roman letters. In Voice diagnostics the hearing, plan, actual, GPU speech and load timeline rows say what listens and why; "speaking route" is how she speaks.
-- **Listening plan and timing:** FRIDAY reads this PC once and chooses echo handling, noise cleaning and turn timing by itself, and tunes them from measured speed; your own pins always win. Wake sensitivity, follow-up window, spoken-yes window, end-of-speech wait, idle auto-end (off by default), quiet hours and lowering other audio are here. **Reset voice defaults** asks first and lists what it resets and what it keeps.
-- **Tray and keys:** the tray menu has Pause listening (one click), Mute voice, Stop speaking and Open voice settings. Push-to-talk is a key you hold while Auto mode is on (Ctrl+Space by default); from another app the shortcut toggles instead.
+- Say a short yes after her question has ended: "yes", "haan kar do". A long sentence with a yes in it, or a late one, does nothing. A no always wins. She waits 30 seconds (you can set 10 to 60).
+- Another person's voice cannot approve when your voice is saved. Some things are only approved on the screen, such as every tool that writes or runs something.
 
-### FRIDAY's voice (Settings → Voice → FRIDAY's voice)
+### Settings → Voice, tab by tab
 
-The shipped voice is a female Indian voice for both languages: **Swara** for Hindi and **Neerja** for English, with the **Natural** delivery. She picks the voice sentence by sentence, so a Hinglish reply sounds right. Change the Hindi or English voice, pick a delivery (Natural, Warm and soft, Bright and quick, Calm and low), move Speaking rate, Pitch (shown with the Hz it sends) and Volume, and press **Hear Hindi**, **Hear English** or **Hear Hinglish** to listen (she speaks only in Auto mode). **Reset to the best voice** brings Swara, Neerja and Natural back and keeps your voice library. The online voices need the network and Privacy mode off; offline she uses the on-device voice.
+| Tab | What is there |
+| --- | --- |
+| Overview | **Voice health** (ear, voice, microphone, wake word) with **Fix everything**; the switches used most; Listening, Speaking and Brain for voice, each Auto, Local, Cloud or Hybrid; **Live conversation**; **Reset voice defaults** (asks first) |
+| Hearing | Wake word, languages, Hinglish script (Devanagari or Roman), words while you speak, the ears on this PC, timing: follow-up, spoken yes, idle end, quiet hours, lowering other audio |
+| Speaking | Language, tone and length, your name, quiet voice, expressive speech |
+| Voices & words | FRIDAY's voice, speed, pitch and volume, and how a word is said |
+| Microphone | Microphone, speaker, noise suppression, the voice check |
+| Clean-up | Rumble filter, level control, speech detector, noise clean-up, room and other voices |
+| Turn taking | How long she waits after a pause, nods, instant acknowledgement, tasks while talking |
+| Engines | One pick for each job. Leave them on **Auto**; an option says if it is ready, needs a download, is blocked by privacy or needs paid access |
+| Cloud voice | Providers, keys, quotas, paid use |
+| Privacy | My voice, consent, kept clips, **Keep speech on this PC**, delete my voice data |
 
-### The FRIDAY voice (Settings → Voice)
+- FRIDAY reads this PC once and chooses echo handling, noise cleaning and timing by herself. What you pick wins. Change one thing at a time.
+- **If she cuts you off,** set the wait after a pause to Patient. **If a TV wakes her,** keep Room score on. **If your microphone clips,** lower it in Windows.
+- With a Bluetooth headset, use another microphone: its own drops the sound quality while it is open.
 
-When the local voice model is installed, FRIDAY speaks with her own voice: a synthetic, warm young woman's tone that reads Hindi, English and Hinglish and needs no setting. In Settings → Voice pick **FRIDAY** (the default), **FRIDAY Bright** or **FRIDAY Calm**, or one of the plain voices F1 to F5, M1 and M2; an unknown saved value falls back to FRIDAY. She may add small cues such as a pause or a soft tone while she speaks; these delivery tags are invisible, never shown on screen and never read aloud. This voice has not been listened to by the builders: tell her if the tone is off. She speaks only in Auto mode.
+### Cloud ears and voices, and Live conversation
 
-### Teach FRIDAY your voice (Settings → Voice → My voice)
+- **Listening or Speaking on Cloud** uses a provider's key saved in Models. It sends only speech meant for her, never in Privacy mode, never sensitive text. Most ears cost money: until paid use is allowed, approved and given a limit, a line says "Cloud listening is waiting for paid access" and this PC listens.
+- When a cloud part fails, this PC takes over and the page says why. Voice diagnostics shows which ear heard and which model answered.
+- **Live conversation** (off) talks speech to speech through Gemini Live, with a model Google lists as free or with paid access. Switching it on is your yes to sending the microphone's sound to Google. She can use only safe tools in it; mute, pause, Stop everything, leaving Auto or privacy mode end it.
 
-Press **Record** next to each line, say it, then **Stop** (a recording also stops by itself after 12 seconds). Record the wake word eight times in different manners (normal, softer, louder, farther away, quick, slow, from across the room) and six or more sentences in English, Hindi and Hinglish, in a quiet room close to the microphone. Then **Build my voice profile**.
+### Teach FRIDAY your voice
 
-- **Recognise my voice:** a command that needs your confirmation is not run when the voice clearly is not yours. A voice match never approves anything.
-- **Only answer my voice** (off by default): she ignores what clearly is not your voice; "stop" is always heard.
-- **Wake on my own recordings:** your own takes can wake her when the transcript wrote the word differently. It is used only when the profile says "personal wake word: ready".
+Settings → Voice → Privacy → My voice. Agree once, then press **Record** for each line (12 seconds at most): the wake word eight times in different ways, and at least six sentences in English, Hindi and Hinglish, in a quiet room. Then **Build my voice profile**.
+
+- **Recognise my voice:** a clearly different voice cannot run a command that needs your yes. A match never approves anything.
+- **Only answer my voice** (off): she ignores others; "stop" is always heard.
+- **Wake on my own recordings:** used only when the profile says "personal wake word: ready".
 - **Words and names FRIDAY should expect:** names and Hinglish words you use often.
-- After you build the profile, FRIDAY also knows how you usually sound, so her reading of your tone (calm, lively, tense) is right from your first sentence instead of after a few.
-- **Test** listens for 4 seconds and shows how close the sentence is to you. Ask someone else to say a sentence too, to see how far off they score.
+- **Test** shows how close a sentence is to you. Ask somebody else to try too.
 
-The recordings stay on this PC in your FRIDAY folder and the voiceprint is encrypted. Nothing is uploaded. **Forget my voice** deletes the recordings and the profile; **Delete recordings, keep profile** keeps only the profile. This is a convenience, not a lock, and it was only measured on your own recordings.
+The recordings stay in your FRIDAY folder, the voiceprint is encrypted, nothing is uploaded. **Forget my voice** deletes both; **Delete recordings, keep profile** keeps the profile. It is a convenience, not a lock. Build it again after changing the microphone.
 
-### How FRIDAY listens: the listening settings (Settings → Voice)
+### When voice does not work
 
-FRIDAY cleans the sound from your microphone, finds where you start and stop, and decides when your turn is over. The defaults are safe; none of this is tried on your microphone yet, so treat every number as a starting point and change one thing at a time.
-
-- **Cut rumble and hum** (on): removes fan hum and desk thumps below about 85 Hz.
-- **Warn when the microphone is clipping** (on): a meter in Voice diagnostics (`ears-clip`). If it warns, lower the microphone level in Windows. It changes no sound.
-- **Volume levelling**: the browser (default), FRIDAY's own slow leveller (moves only while you speak and never boosts silence), or none. Picking FRIDAY's own turns the browser's off so they never fight.
-- **Speech detector**: Automatic uses the small speech model when it is installed (Models page), else loudness only. Start, end, shortest sound and the sound kept from before you speak are under it; the defaults are 0.5, 0.35, 120 ms and 500 ms.
-- **How long she waits after a pause**: Quick, Normal (default, the same pauses as before) or Patient (waits through long pauses; good if you think aloud). A turn that sounds unfinished ("matlab...", "umm...", a number half said) waits longer.
-- **Start the answer at a likely end of turn** (off): she prepares a reply on this PC early and drops it if you keep talking. Streaming ear only.
-- **Noise clean-up copy** (off): when on, the speech engine hears a cleaned copy; the speech detector and turn checks still use your untouched sound. If the cleaner is missing it falls back to the plain sound and says why. Not yet measured on your recordings.
-- **Room and other voices**: she scores whether the room sounds like speech, music or a TV, and whether a voice is yours. With music or a TV playing she needs a clearer phrase of at least two words before she takes it as you. These are scores only: a voice match never approves anything.
-- **Duck, then stop, when you talk over her** (off, experimental): she gets quieter after a moment of your voice, stops after half a second or one real word, and carries on if you said nothing. A nod such as "haan" or "hmm" does not stop her. It works only when her own voice can be cleaned out of the microphone (the streaming ear is on, or the echo reference is live); otherwise the normal interrupt rule decides, the setting shows a note, and Voice diagnostics says "on, but not active".
-- **Use the PC's own playback as the echo reference** (off): reserved; it does nothing yet.
-- **Noise clean-up** (off): two small optional cleaners are prepared; keep them off unless a test on your own recordings shows fewer wrong words.
-- **Hinglish ear for a strong graphics card** (optional, off by default; the choice is in Settings > Voice, Hinglish ear): an on-demand model that writes Hindi in Devanagari and English in Latin letters. It is used only when asked for and only with a graphics card of at least 4 GB; otherwise the normal ear answers.
-- **Your voice and the speaker tag**: the voice profile now also keeps a speaker fingerprint, stored encrypted and read only by the desktop's main process. If you made your profile earlier, press "build profile" again to get it. A voice match never approves anything.
-- **FRIDAY's own streaming ear** (off): words appear while you speak, in Hindi, English and Hinglish, on this PC only. Setup downloads it (about 755 MB) only when this PC can carry it; otherwise install it from the Models page. If it is missing or fails, the normal listening path carries on and nothing is lost.
-- **Write spoken numbers, times and money as digits** (on): "paanch sau rupaye" is shown as ₹500, only where the reading is sure.
-- When she is not sure what she heard, she asks one short question instead of acting, and she does not repeat a number or a secret back to you.
-- A long dictation (up to about five minutes) is read in pieces cut at your pauses.
-
-### Voice engine panel, Fix voice, and diagnostics
-
-**Voice engine panel.** In Auto mode, the "engine" button on the Live captions strip ("Voice engine" in the toolbar) opens the same mode toggle (Auto, Local, Cloud, Hybrid), ear and voice rows, microphone, speaker, speech model and voice picks as Settings > Voice, beside the captions; "Fine-tune in Settings" opens the page for speed, pitch, wake word, noise and sensitivity. "Fix voice" appears only when something really needs fixing. Not yet checked on the packaged app.
-
-**Fix voice and graphics.** The Fix voice button appears only when a required voice part is really missing or failed; it downloads or repairs in order, shows progress and checks again, and says "fixed" only when the speech ear is loaded and listening again; when it is not, the line gives the measured reason (for example how long the speech model has been loading). On a slow first start the speech model can take a few minutes to load; Auto waits and shows "still loading" instead of failing. Not yet checked on Windows, with a real microphone or a GPU. Optional parts (extra ears, language packs) never raise it. A speech worker that is only starting, loading or resting when idle is normal: nothing turns red, the status says "speech recognition warming up" and Fix voice does not appear. When the speech worker crashed, Fix voice repairs what caused it; a graphics-card fault moves speech to the CPU, and Voice diagnostics shows it as "GPU speech: off for now" until Fix voice has repaired the CUDA runtime libraries. While a speech model downloads, Cancel is on the download chip only. The ear panel adds a row only when it can offer an installed size. A repair of her speaking voice is labelled "speaking voice engine". When the ear is down she says "Speech recognition not ready" in your language, not "Voice failed". Not yet checked on Windows or in the packaged app. Settings, Performance shows Graphics acceleration (Auto, On, Off; applies after Restart now) and Compute (Auto, GPU, CPU), and the permission popup reports the same graphics state.
-
-The button "Put every listening front end setting back" restores the defaults. Voice diagnostics shows seven rows (`ears-vad`, `ears-turn`, `ears-clip`, `ears-agc`, `ears-denoise`, `ears-scene`, `ears-bargein`); a row says "absent" when its part is not running, never a made-up number. Technical detail: [FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md).
+- **Fix voice** appears only when a needed part is really broken. It repairs in order, shows progress, and says "fixed" only when she listens again. Starting, loading and resting are normal: nothing turns red.
+- On a slow first start the speech model can need some minutes; Auto waits and says "still loading".
+- "GPU speech: off for now" means a graphics fault moved speech to the processor. Fix voice or **Retry on GPU** brings it back.
+- **Voice diagnostics** shows what listens, on which device, and why. A part that is not running says "absent".
 
 ## 4. Models
 
-Open **Models** to connect a provider, install a local engine's models, and decide what answers. Chat and Voice use the same route. The router, the billing firewall and the privacy firewall are described in [FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md).
+Open **Models** to connect a provider, install local models, and decide what answers. Chat and voice use the same route. How it chooses is in [FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md).
 
 ### The Models page at a glance
 
-The page is five tabs, **Chat**, **Voice**, **Local**, **Cloud** and **Limits**, under a strip that is always visible.
+**In use now** on top has seven tiles (Brain, Ear, Voice, Privacy, Paid, In memory, Activity); each jumps to its block. **Needs attention** below lists what to fix, each with one button.
 
-- **In use now** strip: seven tiles (Brain, Ear, Voice, Privacy, Paid, In memory, Activity). Each is a button that jumps to the block that owns it. A value FRIDAY cannot read yet says "unknown", never 0, and the Paid tile shows the end time of a timed grant. Below it, **Needs attention** lists up to four fixes from what FRIDAY already knows, each with one button (**Show all** for the rest). The **Activity** tile opens the download queue (Pause, Resume, Cancel) and the model activity log.
-- **Sub-tabs.** Each tab has sub-tabs, one job each: Chat (Answering now, Models you can use, Jobs & modes, Several at once, Test & health), Voice (Pipeline, Language packs, Ears, Voices, Jobs & cloud voices, Wake word & helpers), Local (Installed, Get models, Runs on this PC, Engines, Servers & ComfyUI, Add your own, This PC & speed), Cloud (Keys, Free now, Allowed models, Catalogue, All providers) and Limits (Privacy, Paid & cost, Free proof, Usage). Older links still open the right place. The first time, a PC with nothing installed and no cloud key opens on **Local**, otherwise on **Chat**.
-- **One place for each control.** Your picks are made in the **Chat** models list and nowhere else. Where a setting is also in Settings > AI, Settings > Voice or the chat menu, the caption says "Same setting as ..." and both write one value.
-- **Chat** tab: what is answering now, the models you can use, and **Model choice** with six modes. **Auto** lets FRIDAY choose. **Local only** and **Cloud only** narrow the pool (a pick made earlier narrows it further, and **Clear picks** removes it). **Hybrid** tries a model on this PC first and goes to the cloud only if it cannot answer. **Manual** uses the one model you pick (radio button) and has a fallback choice: **Picked model only** (if it cannot answer, FRIDAY says so and tries nothing else), **Then a model on this PC** (the default) or **Then any allowed model**. **Multi** uses two or more picks (checkboxes) with a way to combine them: pipeline, critic, verifier or judge. Majority vote is listed as "Not wired yet" and cannot be chosen. Whatever the mode, the privacy and billing rules still apply afterwards. **Task routing** (chat and memory jobs), the **Multi-model** view, the **Routing playground** (a dry run that calls no model) and **Router health and usage** (the old Live Status) are here too.
-- **Voice** tab: the **Ear**, **Brain** (read-only here, edited in Chat jobs) and **Voice** pipeline with a Listening mode and a Speaking mode (Auto, Local, Cloud, Hybrid) and your ear and voice picks, which are the same settings as Settings > Voice. Then the ears, the voices, the voice jobs, the cloud voice lanes, the wake word and speaker, the language packs and the live voice stack. A hosted ear or voice says "Hosted by ..." and that audio or text leaves this PC; the Windows and browser speech paths may use an online service and say so. An entry FRIDAY cannot use yet says "Not wired yet" and has no button. This tab never opens the microphone: only Auto mode listens.
-- **Local** tab: installed models (chat models only), **Live Runtime** (what is loaded, which models to keep loaded, and how soon an idle one is released: Short, Normal or Long), **Get models** (search online, Latest and AI refresh; open by default when nothing is installed), **System support**, **Engines and launchers**, **Add your own model**, ComfyUI and Benchmarks. FRIDAY serves each model from the engine it was installed in; to pin one model for chat use Chat, Manual. Start, Stop and Install on an engine ask twice. **Update all** is in the page header. Without the desktop app Live Runtime shows no meters.
-- **Cloud** tab: your keys, **Free models now**, the cloud models you allow, **Connect a cloud provider** (open by default when none is connected), the allowlist, the cloud catalogue and every provider. A key you type is sent once to the app's secure storage and is never kept in the page or shown again. **Test my free models** only tries models with official free proof, refuses on the Private target or Local only, and sends one short test each.
-- **Limits** tab: the **Privacy firewall** (read-only, with a link to the setting), **Billing safety** (paid access, the one-hour grant and the kill switch; each change asks first and is read back), free proof, **Free-tier decisions**, **Cost policy** (Free only, Free first, Paid, Paid only) and **Usage and spend** (counts only). The tab shows a warning dot while the kill switch, open paid access or a reached cap is active. The budget shows only "No cap set", "Within cap" or "Cap reached".
+| Tab | What you do there |
+| --- | --- |
+| **Chat** | See what answers, pick models, choose a mode, set a model for a kind of job, dry-run the router, see health and usage |
+| **Voice** | The ear, brain and voice pipeline, language packs, ears, voices. The same settings as Settings → Voice. It never opens the microphone |
+| **Local** | Installed models, get models, what this PC can run, engines, your own models, what is loaded |
+| **Cloud** | Keys, free models now, the cloud models you allow, all providers |
+| **Limits** | The privacy firewall, paid access and the kill switch, proof of free, budget and usage |
+
+**The six modes** (Chat): **Auto** chooses. **Local only** and **Cloud only** stay on one side. **Hybrid** tries this PC first. **Manual** uses the one you pick, with a fallback you choose. **Multi** uses two or more, with a way to combine them. The privacy and billing rules hold in every mode.
 
 ### Connect providers and choose what answers
 
-- Open **Models**, then **Cloud**, then **Connect a cloud provider**, pick the provider and paste its key; it stays in safeStorage. Each card in **All cloud providers** names the official page and how old that reading is. **Sync now** lists pricing sources close to expiry, **Heal** reports dead models, and the **Routing playground** on the Chat tab asks the router for a plan without calling a model. A browser preview says the desktop step was not run.
-- Where things live: local models, launchers and Import are on the **Local** tab (each launcher card shows its source URL, size, checksum status and pin age; Check for update reads the official release and never installs by itself; Install never starts the file); cloud providers, the catalogue, **Select all free, Select all paid** and **Select both** are on the **Cloud** tab; routing, modes and the dry run are on the **Chat** tab. Confirm paid is required before a paid model can be selected, and **Save selection** is the allowlist.
-- **Which models appear:** the chat list shows only what can answer right now. A provider with no key is absent. A connected provider's free models, read from its own pricing or free-plan page, appear for Auto and for a manual pick. Paid models, and models whose price is unknown, stay off until paid access is on; with paid access on, an unknown price is marked `cost unknown`. You can say a key is on the free tier, or mark one model free or paid; that is stored as `owner declared`. Local models appear when that engine is installed and answering (LM Studio only with a model loaded). A model that hit its limit stays listed, disabled, with the reason and when it returns.
-- Every row is `Provider · Model` with `FREE`, `PAID`, `LOCAL`, or `cost unknown`. The conversation strip says what will answer before you send and what did answer after, with the step count and the chart button. Chat and Voice use the same route; the Doctor line names the lane (`local`, `cloud-free`, `cloud-paid`, `multi-local`, `hybrid`, or `manual`) and one reason. A saved cloud allowlist drops every cloud model that is not on it. Paid stays off unless paid access, the billing firewall, and a budget all allow it. A verified free model that fails falls back to the previous verified version of its family. `npm run models:check --live` prints the same picture for each key on this PC.
-- **Cloud selection** loads what you saved. Saving with nothing selected removes the restriction (it does not block every cloud model); use Local-only to keep a turn off the cloud.
-- **Connect** says what really happened: "connected — N models ready", or "did not connect" with the provider's reason. Azure OpenAI, Bedrock, Vertex, "OpenAI-compatible" and "Custom" are listed as "no connector yet" and cannot be connected.
-- **Task routing is real.** Under Chat, Task routing, the model you give Brain, Coding, Research, Reasoning, Vision or Fast is preferred for that kind of request in typed chat and in Auto mode (spoken turns lead with Fast). It is only a preference: the router still applies your route mode, cost policy and privacy rules, skips a model that is cooling down, and never uses a paid model this way. A model you pick in the chat picker or name in the sentence wins over it. Embedding and Reranking only re-order memory search results (with a model on this PC), and Image generation is saved but marked "not used yet".
-- **Speech to text** in Task routing and Settings → Voice → Speech model size are the same choice; "— Auto —" lets voice mode pick. Only the faster-whisper sizes are listed. **Text to speech** lists Supertonic 3, which speaks when installed (otherwise Edge or the system voice does).
-- **Pick a model by name** in chat or voice: "use qwen2.5 1.5b for this", "gemini se pucho", or "ask claude to check this" sends that turn to that model, or to that provider's models. Just mentioning a name ("what is OpenAI?") does not. The paid and private rules still decide: a named model they block is not used.
-- **Hugging Face**: with your Hugging Face key connected, gated and private repositories download with your account, Safetensors models run on the Hugging Face runner (offline, from your FRIDAY folder), and its cloud models show what they are. Every cloud model is labelled Chat, Vision, Coding, Reasoning, Research, Image, Video, Speech to Text, Text to Speech or Embedding, and **Show** in the Cloud models list filters by it.
-- **Drawing**: say "draw a red car", "generate an image of a sunset over the sea" or "image banao: ek sher jungle me". FRIDAY asks a connected image model (OpenAI, Together AI, xAI, Gemini, DeepInfra or Hugging Face), free ones first, only where your privacy and cost settings allow, shows the picture in the chat and keeps it in `assets\images` in your FRIDAY folder.
+- **Cloud → Connect a cloud provider:** pick it and paste its key. The key goes into Windows-protected storage and is never shown again. "Connected" means a live check worked; otherwise you see the provider's reason.
+- **Which models appear:** only what can answer now. Free models of a connected provider appear by themselves. Paid ones, and those of unknown price, stay off until paid access is on (Limits). A model that reached its limit stays in the list with the time it returns.
+- **Each row** reads `Provider · Model` with `FREE`, `PAID`, `LOCAL` or `cost unknown`. After an answer the conversation says which model gave it.
+- **Test my free models** tries only those with official proof. **Treat key as free tier** is for a plan without a payment method (Groq).
+- **A model by name:** "use qwen for this", "gemini se pucho", "ask claude to check this". Naming one in passing changes nothing.
+- **For a kind of job:** "use qwen for coding", or Task routing. A paid model is never used because of it.
+- **Pictures:** "draw a red car", "image banao: ek sher jungle me". Free image models first; the picture is kept in `assets\images`.
 
 ### Local models and downloads
 
-- Downloads: Pause keeps the partial file, Cancel removes it, and closing the app mid-download leaves it so the next open can continue.
-- **What runs on this PC:** FRIDAY measures the PC when it starts (RAM, graphics card and memory, and free space on the drive the models are stored on) and tells you in the Support column what each local model will do: Optimal, Supported, Tight, CPU only, Unsupported, or Unknown while the PC has not been measured. The Catalog opens on **Runs on this PC**, best fit first with what you have installed on top, and says how many too-big models it left out; **Everything** shows them all. Check system measures again.
-- **Search:** the box is always there. It filters the catalogue as you type; Enter, or **Search online**, also asks the Hugging Face index for GGUF models (and a search with no catalogue match goes online by itself). Each found model shows whether it fits this PC, from the size in its name, and **Install** gives it a transfer row with progress, Pause and Cancel like any other.
-- **Add your own model** (Import & Connect): drop files on the box, **Choose model files** (a real file picker for .gguf, .safetensors, .onnx, .pt, .bin), **Choose a model folder**, or paste a path. FRIDAY checks the file (a GGUF must really be one), keeps it under your FRIDAY folder `models\imported` (a link when the drive allows, otherwise a copy with progress), registers a GGUF with the local engine (starting Ollama if it is not running) and sends one test prompt. It says **ready** only when the model answers, and then it is in the model list. A Safetensors or PyTorch folder is linked into the **Hugging Face runner** (FRIDAY queues its install in the Install Manager when it is missing; it is a large download, PyTorch included) and is ready only after it answers the same test prompt. ONNX and other formats are stored for the runtime that reads them. A failed import shows why, with a retry; importing the same file again keeps one row.
-- **Local engines** FRIDAY finds by themselves: Ollama, LM Studio, llama.cpp, vLLM, LocalAI, Jan, KoboldCpp (port 5001) and GPT4All (turn on its Local API Server, port 4891). Their models appear as soon as the engine answers. Ollama's models lie in the FRIDAY folder (`models\ollama`), or stay where Ollama already keeps them; to have them on another drive, set the Windows variable `OLLAMA_MODELS` to a folder there and restart Ollama and FRIDAY. FRIDAY moves no model that is already downloaded.
-- **Installed means installed.** A local model reads Installed only when the engine really has that exact tag (one `qwen2.5:latest` no longer marks every size), a cloud model reads **Connected** when its provider's key works, and Delete keeps the row until the engine confirms the files are gone. While the page is open the list re-reads the engines every 20 seconds, and also at once after a download, an import or a key change. It also re-reads at once, quietly, when the Install Manager reports a change (a scan, an update or a program installed on this PC), and redraws only when something really changed. Ollama models stay listed as installed while Ollama is stopped (FRIDAY reads Ollama's own model folder), so they are never offered for download again. **Load** and **Unload** go through FRIDAY's memory manager: Load makes room on the card first, and Unload refuses a model a reply that is running or paused still uses.
-- **After a download or a key:** a downloaded model is registered and test-prompted without another click, and a GGUF that finished while the engine was off starts the engine and registers itself. A provider key that is accepted makes that provider's models available at once.
-- **Voice models** (faster-whisper sizes, Silero VAD, Smart Turn, Supertonic 3) show as installed when their files are on this PC. Downloading a speech size here puts it where voice mode loads it. Their files are managed in the Install Manager, so Remove here leaves them in place.
-
-### What the router is doing, and asking FRIDAY about it
-
-- **Router health and usage** (Chat, Test & health): what the router is doing now. It shows the mode, cost policy and strategy, the last models it tried and why, and for every model it has used: Active, Ready, Cooling down, Rate limited, Quarantined, Recovering or Blocked, the retry countdown, requests answered and failed, and tokens in and out (counted from text length unless the provider reports its own number). The test button sends one real request.
-- **Voice stack (live)** (Voice tab): whether Auto mode is listening, the microphone, the loaded speech model, what is speaking, and which voice files are on this PC.
-- **Input → output** filter and line on every model (Text → Text, Image → Text, Audio → Text, Text → Audio, Text → Image, Text → Vector).
-- **Ask FRIDAY** "which models are installed", "which providers are connected", "any model cooling down", "how many tokens have I used today", "router status", or "download qwen2.5 1.5b": she answers from the same data the page shows, without calling a model. She also answers "which runner is loaded", "why did you pick that model", "is this model free", "what fits my GPU" and "which model is fastest", and says "not measured" when she has not read that fact. For a loaded model she says whether it runs on the graphics card, on the processor, or split between them; "placement not reported" means the runner did not say (your own llama-server, for example). Say "use qwen for coding" (or "coding ke liye qwen use karo") to set the model for a kind of job; she confirms in one line, and a paid or unknown-cost model is never used because of it. "clear the coding model" removes it.
-- **Load, unload, start and stop by asking.** In chat or by voice, in English, Hinglish or Hindi: "unload qwen" / "qwen unload karo" / "qwen3:8b ko GPU se hatao"; "free the GPU" / "GPU free karo" / "VRAM खाली करो" (only the graphics card) or "free up memory" / "sab models unload karo" (everything that may go); "load qwen3:8b" / "qwen3:8b load karo"; "start llama server", "llama.cpp band karo", "restart ollama", "lm studio chalu karo"; "use the gpu" / "GPU use karo" / "जीपीयू इस्तेमाल करो" sets Compute to GPU. The autonomy dial decides: Full runs it, Balanced and Ask every time show one approval card. A model a turn is still using is never pulled out, and models you asked to keep loaded stay; she says what she freed. "unload karo" or "unload it" without a model name is not taken as a command.
+- **What fits:** the Support column says Optimal, Supported, Tight, CPU only or Unsupported from what this PC measured. **Runs on this PC** lists the best fit first.
+- **Search** filters as you type; Enter also looks on Hugging Face. Pause keeps the partial file, Cancel removes it, and closing the app lets you go on later.
+- **Add your own model:** drop a file or a folder. She checks it, keeps it under `models\imported`, and says **ready** only after it answered. A PyTorch folder needs the Hugging Face runner, a large install.
+- **Engines:** Ollama, LM Studio, llama.cpp, vLLM, LocalAI, Jan, KoboldCpp and GPT4All are found when they answer. Start, Stop and Install ask twice. Models you already have stay where they are.
+- **By words:** "which models are installed", "download qwen2.5 1.5b", "unload qwen", "GPU free karo", "load qwen3:8b", "start llama server", "what fits my GPU", "why did you pick that model". Loading and stopping follow the autonomy dial, and a model a reply still uses is never pulled out.
 
 ## 5. Install Manager, updates, and removal
 
 ### Install Manager
 
-- **Tabs.** For this PC, Installed, Updates, Catalog (All software, Your own tools), Queue & Activity, Services, and Health & Maintenance (Repair & clean, Versions & abilities). A package opens in a sheet with Overview and History. Tick several rows for one Install, Update or Verify with a single question. The tab shows how many jobs are running and how many services are on.
-- **Always current.** While the page is open it re-reads this PC every five minutes (and when you come back to the window), the services every fifteen seconds, and straight after every install, update or key change. The newest version comes from the vendor (npm, PyPI, GitHub, nodejs.org, go.dev, Rust, VS Code, Temurin) or from winget's own upgrade list; if no source names one, the row says so instead of showing an old number.
-- **Install, with a fallback.** winget first; if it is missing or refuses, the vendor's own installer from its official feed, checked against the vendor's SHA-256 (a file that does not match is thrown away). Tools FRIDAY unpacks for herself (Python, Node, Git, GitHub CLI, Java, KoboldCpp) go under your FRIDAY folder `runtime`, are found by the next scan so they are not downloaded again, and are put on PATH for FRIDAY's own terminal, agents and commands.
-- **Services.** Ollama, LM Studio, Docker Desktop and the databases can be started, stopped and restarted from the Services section or by saying "start docker" / "ollama band karo". What FRIDAY starts stops when it sits unused (you choose how long) and when FRIDAY closes; one that was already running is left alone. Databases are Windows services and ask for administrator approval.
-- **Local builds.** The **Local builds** panel lists models found on this PC in a build you made with `build:win` ("Found on this PC (from a local build)"). **Use local builds** copies the ones whose checksum matches into your FRIDAY folder instead of downloading them; nothing already there is replaced and the build folder stays as it is. The switch **Look for local builds before downloading** is on by default. The label shows in this panel only, not inside the catalog rows.
-- **Ask FRIDAY** "what tools are missing", "what needs an update", "what is broken", "which services are running", "is git installed", "version of node": she answers from this page's data. She also answers from the index of your FRIDAY folder: "where is ffmpeg installed" ("ffmpeg kahan install hai", "ffmpeg कहाँ है"), "what did setup install" ("setup ne kya install kiya"), and "what is in the friday folder" ("root folder me kya hai").
-- **What setup did.** A row setup worked on shows a small note when it matters: **Setup failed**, **Setup skipped**, **Restart needed** or **Setup copy gone** (setup's file is no longer there). Everything setup installed is found from setup's own record, so the app does not download it again. A program you install yourself while FRIDAY runs (for example CUDA or Tesseract) is noticed when Windows announces the change, without a restart.
-- **Needs finishing.** If setup could not finish something (a download that failed, an optional tool or model), Install Manager and Models show a **Needs finishing** section. Press **Install** or **Repair** on the row; a few items show a plain note with the repair command instead. Setup and the build are never stopped by these; only the blockers stop them.
-- A few tools are still installed by their vendor's own wizard (NVIDIA driver, AMD ROCm, ONNX DirectML, LocalAI, Android command-line tools); their row says why and links to the vendor.
-- **Agent tools before the build.** `npm run setup` and `build:win` install the tools FRIDAY needs into your PC before the EXE is made, whatever their size: search and convert helpers, Git and build tools, Go, Rust and Java, WSL 2, Docker Desktop, Windows Sandbox and, with an NVIDIA GPU, CUDA. Anything already installed is reused and an older one is updated. WSL 2, Docker, Sandbox and CUDA show a Windows administrator prompt, and Windows may ask for a restart afterwards. Big models (Models section) and runners only a model needs (Hugging Face runner, vLLM) are installed later, when you choose that model. `FRIDAY_PREFETCH_TOOLKIT=0` skips all of it, `FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0` skips only the administrator ones.
-- **Files, zip and Docker.** Ask FRIDAY to zip a folder, unpack an archive, tell what a file really is, read a Word, Excel, PowerPoint or PDF file, or run a command in a throwaway Docker container. Reading is automatic; creating, unpacking, moving, deleting (into a trash folder you can restore from) and running need your approval at Balanced.
-- **Install agent toolkit.** The button on the Install Manager page queues the same tools the build installs (skipping what is already there), in order, with WSL 2 before Docker. Use it on an app installed from a release.
-- **Fresh PC.** Run `scripts\build-windows.cmd`: if Node.js is missing it prepares the Windows toolchain first. An install that winget cannot do is tried from the vendor, then Chocolatey, then Scoop if you have them.
-- **Sandbox runs.** FRIDAY can run a command in a throwaway Windows Sandbox (workspace read-only, no network) after you approve it.
-- **Refresh, Update all and Cancel.** **Refresh** reads every version source again; if none answers, the page says so with a **Try now** button instead of calling everything current. **Update all** skips a package whose update already ran and still reads older (another copy earlier on PATH, or a vendor build behind its feed) until a version changes; its own row keeps the Update button. **Cancel** stops a download as well as an installer and frees the queue at once; an install that prints nothing for 45 minutes (90 when it asks for administrator rights) is stopped by itself (`FRIDAY_INSTALL_IDLE_MINUTES` changes it).
-- **Your own tools.** Under Catalog, **Your own tools** adds anything that installs with winget, npm or pip: a name, the command FRIDAY looks for, the package and the official page. It is saved in `<FRIDAY folder>\config\install-extensions.user.json`, which an update never touches, shows up as a row, is detected, and updates like the rest. **Remove** takes it off the list; the installed program stays.
-- **Tools a FRIDAY feature runs.** The programs the project runner and the offline voice look for are rows too, and setup installs them: **GCC and G++ (WinLibs)** (`.c`, `.cpp`; the runner also finds `mingw32-make` when `make` is missing), **Maven** and **Gradle** (pinned official zips, checked against the vendor's SHA-256), **Ruby**, **PHP** with **Composer** (a pinned `composer.phar` kept beside a `composer.bat` that runs it), the **.NET SDK** with **dotnet-script** (`dotnet tool install --global`), and **eSpeak NG**. A job shows a "still working" line with the time and the size so far, and a real percent when winget reports one.
+Tabs: For this PC, Installed, Updates, Catalog, Queue & Activity, Services, Health & Maintenance.
 
-### Downloads that match this PC (2026-11-23)
-
-Install Manager > For this PC and Models > Local open with "Downloads for this PC" and "Models this PC can run", in three groups: **Ready for this PC**, **Works with limits** (the reason is written on the row: low disk space, metered network, battery, busy graphics memory) and **Not supported on this PC** (folded, one click away, never cut; each row says what it would need, such as graphics memory, RAM, disk, a newer driver or the CUDA libraries, and names the supported alternative). Each row shows the installed and the latest version, which official source named it, when it was checked and an update badge (update available, up to date, unknown, check failed, stale). Install and Download appear only for rows this PC can run; a limited row asks you to confirm after showing its reasons. Update asks for your OK under "Ask every time" and "Balanced" and runs without a prompt only under "Full autonomy". "Refresh list" is disabled with a countdown while it is rate-limited; offline and privacy mode use the saved list and say so. The Hardware page shows live detection of this PC (system, processor, memory and pressure, graphics cards, CUDA, Vulkan, disks, network, power, health with reasons); a value FRIDAY could not measure reads "not measured". On a PC with an NVIDIA card but without the CUDA libraries the CUDA row says "GPU found; install the CUDA runtime libraries".
+- **For this PC** sorts everything into three groups: **Ready for this PC**, **Works with limits** (the reason is on the row) and **Not supported on this PC** (what it would need, and what to use instead). Hardware shows the same facts live.
+- **Current numbers.** The page reads this PC again every five minutes and after every install. The newest version comes from the maker's own source; when none answers the row says so. **Refresh list** waits a minute between two presses.
+- **Installing** uses winget, else the maker's installer checked against its SHA-256. A mismatch is thrown away. Tools she unpacks herself lie under `runtime` in your FRIDAY folder. **Cancel** stops a download or installer; one that says nothing for 45 minutes stops by itself (`FRIDAY_INSTALL_IDLE_MINUTES` changes that).
+- **Services** (Ollama, LM Studio, Docker, databases): "start docker", "ollama band karo". What FRIDAY started stops when unused and when she closes; what already ran is left alone.
+- **Your own tools** (Catalog): add anything that installs with winget, npm or pip. An update of FRIDAY never touches the list.
+- **Local builds:** models from a build you made on this PC are copied instead of downloaded, when the checksum matches.
+- **Needs finishing** shows what setup could not finish, each with Install or Repair. **Install agent toolkit** fetches the tools her agents use, for an app installed from a release.
+- **Ask:** "what tools are missing", "what needs an update", "is git installed", "ffmpeg kahan install hai", "setup ne kya install kiya", "start docker".
 
 ### Updates
 
-- **Updates (Settings → Updates).** The page has six tabs.
-  - **Overview** says what is installed, what is the newest, which way found it (the GitHub API, or the github.com pages when the API is limited), when it was checked and when the next automatic check is, with one button that does the next right thing, and shows the record of the last folder update.
-  - **Check** has Test connection and Check for updates, the list of ways GitHub is read, the request-limit state, Stable or Test, the notes and files of what was found, and Automatic updates.
-  - **Download and install** has Download only, Install new EXE (or Update the portable EXE), Download & apply on a source checkout, Update content, Restart now, Revert, Copy log, the installers of the channel and every release; the live progress with its stages, size, speed, time left and the source in use is shown above the tabs.
-  - **Update the folder** brings the whole FRIDAY folder to the newest commit of the repository without waiting for a release (see below).
-  - **Repository and token** holds the address, the branch, the read-only token and what the repository answered.
-  - **History and safety** lists every update with Restore data from this backup, the folder snapshots with Take back, a Saved copies list of all three kinds of copy an update leaves (folder update, release update, source update) each with its restore command and a Restore data from this copy button, what is never touched, and Repair and remove. On the Portable EXE it also lists older Portable copies once the new file started well; Remove older copies asks first and keeps the running file and the one to go back to. From CMD, `npm run update:backups` prints the same list.
-- If another update is running (the CMD update, an assistant or a second window) the page says who, and the buttons that change files stay off until it ends. Buttons that only read GitHub (Test connection, Check for updates, the token buttons) stay on during a folder update.
-- The CONNECTED chip and the access answer always show the same, latest test. When GitHub's request limit is used up the page says RATE LIMITED with the time it resets, never Offline, and stops saying it once that time has passed. A notice that your FRIDAY folder is behind GitHub opens Settings > Updates on the Update the folder tab. Not yet checked on Windows or in the packaged app.
-- Paste the repository address (or press "Use the official FRIDAY repository"). A public repository needs no token and FRIDAY never reads your gh login or a GITHUB_TOKEN from the environment. For a private one add a read-only token: GitHub, Settings, Developer settings, Fine-grained tokens, only this repository, permission Contents: Read-only. That token can read releases and files and cannot push, so updating can never change your repository; pushing and releasing use Friday Hub's own connection. Press Test connection to see public or private, whether the token is read-only, and the newest official and test builds.
-- Pick Stable or Test, press Check for updates, read what each file is for, then install. The connection is remembered after you close and reopen FRIDAY; she checks a few seconds after she starts and tells you in Notifications when a new version is out. When a new version is out FRIDAY also downloads and checks the installer in the background (you can switch this off under Automatic updates), so Install starts at once; nothing is installed until you press it. From the second update on, only the parts that changed are downloaded when the earlier installer is still on the PC (the bar then says "Downloading changes"). After an update she installs any new Python packages the version needs and asks you to restart. The bar shows size, speed and time left. A download that drops continues from the same place (the panel says "retrying"); Cancel stops it and Retry resumes. The installer is checked, your data is backed up, FRIDAY closes, the new version installs without a wizard and she reopens. Your chats, memory, settings, models, voices, downloads and uploads are not touched; if the new version does not start, the panel offers to restore the backup.
-- On a source checkout the source zip is merged file by file where each file lives in the repository; nothing is deleted, your data folders are never replaced, and if `package.json` or the Python requirements changed the panel tells you which command to run.
-- An installed FRIDAY also has Update content, which merges only new skills, agents, plugins, modules, workflows, resources and docs from the release without touching the program.
+**Settings → Updates** has six tabs: Overview, Check, Download and install, Update the folder, Repository and token, History and safety. The steps, the CMD commands and every special case are in [INSTALL.md](../INSTALL.md).
 
-- **Update the installed FRIDAY from CMD (`npm run update:app`).** Run it from the FRIDAY folder: it looks for the newest release (Stable, or Test with `--channel test`), downloads the Setup installer (the Portable file for a Portable EXE), checks its SHA-256, backs up your data, then hands over to Setup, which closes FRIDAY, installs in place and reopens it. `npm run update:app:check` only looks. An older version needs `--allow-downgrade` and asks; a release with no checksum needs `--allow-unverified` and asks. A private repository asks once for your own read-only token (hidden, in memory only, never saved). After a Setup cut off by a power loss, `npm run update:app -- --repair` puts the previous program back; your data is never touched. In Settings, Updates, the Install tab says the installer is checked by SHA-256 (it may not be code-signed, so Windows can show a SmartScreen note) and a release with no checksum has an Install anyway button that asks you once more. Windows is unverified.
-
-- **Update the folder (Settings → Updates → Update the folder).** For a source checkout of FRIDAY (a folder with Git) this follows the repository directly: press Check the folder to see how many commits and files would change, then Update the folder (or Update the folder and build, which asks first).
-  - If an update touches a file you edited you choose one of three outcomes, the same as the CLI: Merge my edits in (the default: where the same lines changed the new version is used and yours is saved), Stop if my edits clash (nothing changes), or Replace my edits with GitHub's (a patch is saved first).
-  - A Check lists what will change, your edits that stay untouched and your edits that overlap; Update asks once more with the numbers of that check.
-  - If your own commits and GitHub's both moved, a check or an update changes nothing and the Result shows how many commits each side holds with two buttons, Merge GitHub into this branch and Rebase my commits on GitHub; FRIDAY never picks for you, asks once more, keeps your commits under `refs/friday/`, and a conflict is aborted by Git and leaves the folder as it was.
-  - Update the folder and build on a folder that is already current still builds, and a failed build says the folder was current.
-  - A checkout on another branch has a Branch list (switching asks you first), and a different origin has Update from this repository (it asks natively).
-  - A snapshot is saved first in `backup/update-<UTC>/`, only a fast-forward runs, a folder with commits GitHub does not have is refused, and afterwards your chats, memory, database, projects, settings, skills, agents, plugins, models, voices, installations and downloads are checked and must be byte-identical. The eight steps show as they run; Cancel is honoured until the last, atomic step. Take this update back returns the sources to where they were and keeps your own files.
-  - An installed FRIDAY is a different thing: its data folder holds no sources, so the tab says so, writes nothing there and points to Install new EXE (the release installer is its update path).
-  - A downloaded copy of the source with no `.git` is updated from the app too: pick GitHub (the newest commit of the connected branch) or A zip I downloaded (Choose a zip opens the file dialog; the page sees only the file name and size). A private repository uses the read-only token saved under Repository and token (the Access row shows whether one is saved, Test the token checks it, and a missing token has a Save a token button; the token is never shown). A Check on such a folder names the newest commit and says when a count is unknown instead of showing zeros.
-  - Update the folder and build, or Build the EXE on its own, runs `npm run build:win` and keeps its output on the page (with Copy); a failed build says the sources are updated and your data is unchanged, Cancel stops the build, and a build is refused while FRIDAY runs from inside the folder (close it and use `scripts\build-windows.cmd`).
-  - After an update that changed the program files the Next steps say to restart (Restart FRIDAY now asks first).
-  - The same from CMD: `npm run update:root` asks GitHub or Local, `npm run update:root:build` also rebuilds the EXE, and a private repository asks once for a read-only token (hidden, never saved); the same snapshot and Take back apply. From CMD, a folder whose commits and GitHub's both moved is refused unless you pass `--merge` or `--rebase` (or answer the question in the console): your commits get a safety copy under `refs/friday/`, a conflict is aborted and nothing changes. A renamed remote is found by its address, an older archive is refused unless `--force`, and `npm run update:root -- --check` previews without refusing for your own edits. Windows is unverified.
+- **An installed FRIDAY:** she looks a few seconds after start and every so often, downloads and checks the installer in the background (you can switch that off), and installs only when you press **Install new EXE**. Your data is saved first; she closes, updates without a wizard and opens again. If the new version does not start, the page offers the saved copy.
+- **Never touched:** chats, memory, settings, models, voices, downloads, uploads and everything you added.
+- **Update content** brings only new skills, tools, agents, plugins, modules, workflows and documents.
+- **A source folder:** **Update the folder** follows the repository. Check shows what would change. Where you edited the same file you choose: merge, stop, or replace (your edits are saved first). **Take this update back** undoes it.
+- **A private repository** needs a read-only token (Contents: Read-only). Test connection says whether it works. A public one needs none.
+- "RATE LIMITED" means GitHub asks to wait; the time is shown.
+- **From CMD:** `npm run update:app` for the installed app, `npm run update:root` for the folder.
+- **History and safety** lists every update and every saved copy, each with Restore.
 
 ### Start at sign-in, closing, and uninstall
 
-- **Start at sign-in.** The switch in Settings makes FRIDAY start in the tray when you sign in to Windows (no window over your desktop); open it from the tray icon. The portable EXE is the exception: it runs only while its window is open. It never starts at sign-in, never stays in the tray or the background (the X button asks first when tasks run, then quits FRIDAY and the programs she started), and those three switches show off with "Setup install only". The portable EXE also keeps its own settings and data (`FRIDAY-Portable-Data` beside the file) and runs beside an installed FRIDAY without touching it. Install with Setup when you want FRIDAY at sign-in and in the tray. Uninstall removes the sign-in entry of an installed FRIDAY.
-- **Closing FRIDAY.** The X button quits FRIDAY completely unless you turned on Minimize to system tray. After a full quit nothing listens: the wake word needs FRIDAY running, so keep Minimize to system tray on if you want it with the window closed.
-- **Uninstall.** A normal uninstall keeps your data. The page says before you choose what goes and what stays. Tick "Delete all FRIDAY data too" and answer YES: everything of FRIDAY's goes (chats, memory, models, downloads, installations) and the folder itself; files and folders FRIDAY does not know are named and go only after a yes of their own. A folder FRIDAY did not make, or a source checkout, loses only FRIDAY's own data folders and keeps your files. `Uninstall FRIDAY.exe /S /DELETEDATA` is the same choice from a script (the switch is the confirmation). Keep data is the default: your data, installations and downloads stay, and a reinstall continues from them.
-- **In short:** Keep data removes the App folder, the caches and the start-up entries; Erase all data removes the whole FRIDAY folder after you confirm, and only that folder. Python, Ollama and other programs elsewhere on the PC stay. The owner checked install and uninstall (both choices) on the Windows PC on 2026-12-15 and they worked; any later change to them is unverified until he runs them again.
+- **Start at sign-in** (Settings, General) starts her in the tray. The portable EXE never does, keeps its own data in `FRIDAY-Portable-Data` beside itself, and runs beside an installed FRIDAY.
+- **The X button quits her completely** unless you turned on Minimize to system tray. After that nothing listens.
+- **Uninstall** (Windows Settings, Apps) shows before you choose what goes and what stays. **Keep data** is the default: only the program, caches and start-up entries go, and a reinstall continues from your data. **Delete all FRIDAY data too** asks for YES and removes the whole FRIDAY folder; files she does not know need a yes of their own. Python, Ollama and other programs elsewhere stay.
 
 ## 6. Settings
 
-Press the footer Settings button. The left list has sixteen sections in four groups: You, FRIDAY, Safety and System. The search on top, or Ctrl+K, finds a single setting by its name or another word for it and opens it. A link such as `/settings?section=voice&tab=hearing` opens a tab directly. Settings are stored on this PC and every stored setting is honoured.
+The footer button opens sixteen sections in four groups. The search on top, or Ctrl+K, finds a single setting. Everything is stored on this PC.
 
-| Section          | What you find there                                                                                                                                                                                                                 |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| General          | Start at sign-in, start and minimise to the tray, background services, confirm before closing while tasks run, language, time zone and formats, the page FRIDAY opens on, import and build options, the GitHub token of Friday Hub. |
-| Appearance       | Theme, look, motion, interface density, sidebar default, button labels, and Reset appearance.                                                                                                                                       |
-| Fonts & Text     | Fonts, text sizes, spacing and weights, High contrast text, chat bubble style and chat timestamps.                                                                                                                                  |
-| Notifications    | Recent alerts, toasts, sounds, spoken critical alerts, Do not disturb, quiet hours and which alerts to receive.                                                                                                                     |
-| AI Settings      | Four tabs. You: your name, work, city, languages. Personality: tone, humour, emoji, reply language. Answers: style, format, custom instructions. Routing: routing mode, quality, several models at once.                            |
-| Brain & learning | FRIDAY Core, the chat engine, and Learn from me.                                                                                                                                                                                    |
-| Voice            | Ten tabs (see Voice settings you can change yourself).                                                                                                                                                                              |
-| Companion        | Settings for the 2D companion page.                                                                                                                                                                                                 |
-| Memory           | Remembering chats, snapshots before updates, health and index. Private switches and mirror files are on the Memory page.                                                                                                            |
-| Autonomy         | The Approval level (Strict, Balanced, Trusted, Full autonomy: the same value as the dial), the background worker, idle cycle, research limits, Memory retention and recall budget.                                                  |
-| Permissions      | Tools & approvals: what runs by itself and what always asks. Watching & control: every sense, listener and recorder with a stop, and Panic. Windows: the protections of this PC.                                                    |
-| Security         | Refuse new secrets when OS encryption is unavailable, session lock and timeout, masked keys, blocking unapproved hosts, the audit log, and folder access. Windows Hello is shown switched off, because it is not in this build.     |
-| Performance      | Graphics acceleration and Compute, battery and memory rules, idle times of local models, storage volumes.                                                                                                                           |
-| Updates          | The six-tab update page (see Updates).                                                                                                                                                                                              |
-| Backup & Restore | Snapshots, memory and preferences as files, and **Export everything**.                                                                                                                                                              |
-| Advanced         | Workspace root, window on top, kernel restart, diagnostics, Reset all settings.                                                                                                                                                     |
+| Section | What you find there |
+| --- | --- |
+| General | Start at sign-in, tray, background services, language, time and formats, the page she opens on |
+| Appearance | Theme, look, motion, density, sidebar, button labels |
+| Fonts & Text | Fonts, sizes, High contrast, chat bubbles, timestamps |
+| Notifications | Alerts, toasts, sounds, spoken alerts, Do not disturb, quiet hours |
+| AI Settings | You; Personality; Answers and custom instructions; Routing |
+| Brain & learning | FRIDAY Core, the chat engine, what she may learn from |
+| Voice | Ten tabs ([section 3](#3-voice)) |
+| Companion | The 2D companion page |
+| Memory | Remembering chats, snapshots, health and index |
+| Autonomy | The Approval level, the background worker, research limits, how long memory stays fresh, the recall budget |
+| Permissions | What runs by itself and what asks; every sense and listener with a stop, and **Panic**; Windows' own protections |
+| Security | Encryption, session lock, masked keys, blocked hosts, the audit log, folder access |
+| Performance | Graphics acceleration and Compute, battery and memory rules, idle times, storage |
+| Updates | Section 5 |
+| Backup & Restore | Snapshots, and **Export everything** |
+| Advanced | Workspace root, window on top, kernel restart, diagnostics, Reset all settings |
 
-**Export everything** writes one file with your preferences, memory, rules, paired phones, collections, automation settings, to-dos, n8n switches, saved terminal commands, prompts, packs and work setups. Import adds what is missing and leaves what is there. Phones come back paused. Keys, the n8n address, favourite models and the autonomy dial are not in the file; set them again. **Reset to defaults** in Autonomy keeps Stop everything on until you resume.
-
-### Appearance
-
-Settings, Appearance changes the whole app at once and shows a live preview of your choices.
-
-- **Theme:** Color mode (Dark, Daylight, or Match system), an accent (Cyan, Green, Orange, or Purple), or one of the 8 color combinations.
-- **Look:** Interface style (**Futuristic Glass**, the default, or **Classic**, the earlier look), Glass depth (Subtle, Balanced, Rich), Corner style (Round, Medium, Sharp), Ambient light (Off, Soft, Vivid), Ambient motion (off by default), Blur effect, Neon glow, Scanlines, the live circuit graphic, GPU rendering, Graphic intensity, and Panel opacity.
-- **Motion:** Animations and Reduce motion. Either makes every transition instant.
-- **Layout:** Interface density, Sidebar default (Expanded or Collapsed) and Button labels (On hover, Always, Icons only).
-- **Fonts & Text section:** heading, body and code fonts, Text size, High contrast, chat bubble style and timestamps.
-
-**Lighter look on weaker PCs.** There is no setting for this and no page that shows it. FRIDAY looks at the PC (memory, processors, graphics card, screen size and refresh rate, battery) and, on a weak or battery-powered PC or when the window is drawn in software, draws less: the glass blur is smaller or off, menus, the sidebar and toasts use a solid fill, and the moving graphic runs at a lower frame rate. A strong PC keeps the full look, and a PC is never moved to a lighter look because it has more memory. While the window is not the one in use, the moving graphic slows down; voice is not slowed. The FPS chip tooltip says why when it applies. Not yet seen on a real graphics card, a software-drawn start, or a 144 or 240 Hz screen.
-
-Neon glow only removes glow shadows; Blur effect is the switch that turns blur off. If scrolling or typing ever feels slow, turn Blur effect or Ambient light off. **Reset appearance** restores the shipped defaults. When Windows transparency effects are off, glass turns solid by itself. Below 1200 pixels wide the sidebar shows as icons; your saved choice returns on a wider window.
-
-### Notices and live indicators
-
-**Notices.** FRIDAY tells you nothing while she is still starting: popups and the bell stay quiet until the boot screen has gone and her start-up has finished, then she checks once more and shows only what is still true. A notice says what happened, what she already did and what you can do, and the same problem is one notice, not one per status. You see at most two popups at a time, a little apart; more than five a minute are folded into one line in the bell. Optional add-ons that are not installed, reloaded settings and similar chatter never pop up. "Local AI service is not running" appears only after FRIDAY tried to restart it and it did not come back; "Restart needed" appears only when something really changed (a startup file, or new Python packages) and not in the first minute and a half after a start; close it and it stays closed for the same reason. Popup text is readable in every theme, including High contrast.
-
-**Live indicators.** Pages that show measured data (Status, Hardware, Logs, Models, Setup & Doctor) carry a badge next to their title: a coloured dot, **Live**, **Waiting**, or **Offline**, and how long ago the data arrived. It reads real timestamps; with no desktop app it says Waiting. When the FRIDAY kernel or the network is down, a banner appears above the page, the page keeps what is stored on this PC, and live data returns by itself when the kernel does. A loading page shows placeholder lines, an empty list says what to do next, and a failed load shows the real error with **Retry**. A button that starts longer work shows a spinner at once and stays off until it ends; if it fails you get a notification with the reason. Long tables show 80 rows with Show more and Show all. Cut-off text shows its full text when you point at it.
-
-### Learn from me, How she learns (Settings → Brain & learning)
-
-Four optional controls, all off or empty until you set them. **Base model to learn on** (empty: the night schedule proposes nothing), **Training backend** (empty: FRIDAY's own; an id is used exactly), **Providers that may teach her** (comma separated; empty: no other model's answers are used) and **Use the tuned memory finder** (off: the plain memory search). Learning from memory searches is a data class you tick under "What she may learn from"; only your own search and your own note count, never anything from a tool, web page or screen, and never SENSITIVE text. Outside the desktop app the section says so; if the kernel is offline the choice is kept and applied when it is back (press Retry).
+- **Export everything** writes one file with your preferences, memory, rules, phones, collections, automations, to-dos, prompts and packs. Import adds what is missing. Not in the file: keys, the n8n address, favourite models and the autonomy dial. Phones come back paused.
+- **Appearance:** Dark, Daylight or your system's mode, an accent or one of 8 combinations, **Futuristic Glass** or **Classic**, blur, glow, motion, density. **Reset appearance** goes back. If scrolling feels slow, turn off Blur effect or Ambient light.
+- **A lighter look** comes by itself on a weak or battery-powered PC; a strong one keeps the full look. There is no switch for it.
+- **Graphics:** Graphics acceleration (Auto, On, Off) applies after a restart. Compute (Auto, GPU, CPU) applies at once: CPU keeps speech and models off the card.
+- **How she learns** (Brain & learning) is off or empty until you set it: a base model, a training backend, which providers may teach her, the tuned memory finder. Only your own searches and notes count, never a tool, a web page, the screen or sensitive text.
 
 ## 7. The autonomy dial and Stop everything
 
-FRIDAY decides how much to ask before she acts. The dial sits on the Auto mode bar and on the Flow Studio toolbar.
+The dial sits on the Auto mode bar and on the Flow Studio toolbar. Settings, Autonomy, **Approval level** is the same value, with a fourth step, Trusted (reviewed actions run by themselves, risky ones ask).
 
-| Level          | What it means                                                                                                   |
-| -------------- | --------------------------------------------------------------------------------------------------------------- |
-| Ask every time | She asks for everything, including safe work.                                                                   |
-| Balanced       | Safe, reversible actions run by themselves; everything else asks. A fresh install stays Balanced.               |
-| Full autonomy  | She runs, writes, executes and rewires without a per-action prompt. It is your choice, never a shipped default. |
+| Level | What it means |
+| --- | --- |
+| Ask every time | She asks for everything, safe work too |
+| Balanced | What is safe and can be undone runs; the rest asks. A fresh install starts here |
+| Full autonomy | She runs, writes and executes without asking each time. Only you can choose it |
 
-- Settings, Autonomy, **Approval level** offers Strict, Balanced, Trusted and Full autonomy, the same value as the dial (Trusted also runs reviewed actions on its own; risky actions always ask).
-- A change of FRIDAY herself asks a second time when her last Brain check got worse.
-- A yes to a workflow's or an agent's list of changes ends with that run. Work that starts while you are away reads; what it would change waits for you.
-- Settings, Permissions keeps the finer rules: what is auto-approved and what always asks (shell, network installs, PC control).
-- **Stop everything** always halts new work until **Resume**. A workflow that waited for its time does not start again afterwards; one that waits for your answer stays. While it is on, FRIDAY still lets you free the PC: unloading a model, stopping a model engine or stopping a service still works with your OK (or at once at Full autonomy); loading a model, starting an engine or a service, freeing memory and changing Compute are refused until Resume. In Auto mode it closes the microphone and cuts the voice (Resume reopens them); an approval you give after pressing it is not applied; reminders and her own offers stay quiet while it is on. The tray pause also stops the microphone.
-- Reversible work can be undone: say "undo that" after a memory tidy-up, or use Take back after an update. An audit log of tool calls is kept unless you turn it off (Settings, Security).
+- A yes to a workflow's or an agent's list ends with that run. Work that starts while you are away only reads; its changes wait.
+- **Stop everything** halts all work until **Resume**, closes the microphone and cuts the voice. An approval given after it does nothing. You can still free the PC: unload a model, stop an engine or a service.
+- Work that can be undone: say "undo that", or use Take back after an update. The audit log is in Settings, Security.
 
 ## 8. How to watch, edit, and build flows
 
-On any page that has a title, **Flow** opens Flow Studio for that page. **Full map** shows every route, setting, pack, channel, kernel route, and GitHub workflow from the generated registry; **Page** returns to the slice for the screen you are on.
+**Flow** on a page opens Flow Studio for it. **Full map** shows everything; **Page** goes back.
 
-- **Graph** is the chart, **List** is the same boxes for a keyboard or screen reader, **Blocks** is the stage view, and **Code** is the JSON or YAML of the graph; invalid text leaves the picture as it was. The mode row switches between flowchart, dataflow, state, timeline, architecture, tree, network, sankey, and heatmap; Overview, Layer, Node, and Ports change how much of the graph you see. Search filters the list and the canvas together.
-- **Watch** draws a turn only after the brain records a stage; until then the status stays unknown. **Cancel** stops the turn the same way Stop does. **Step** and the scrubber move through the recording without running a step again. **Keep** sets how many events stay, **Delete recording** clears them, and **Local trace** saves a file only after you tick it (a sensitive line is stored as SENSITIVE). Latency, cost, errors, privacy, risk, and usage are written as words, and cost stays unknown when a turn did not report one. A breakpoint holds the recording before that box.
-- **Edit:** drag a box (it snaps to the grid), drag a wire from a port or an end to reconnect it, double-click a wire to insert a step, and press Delete to remove the selection. **Tidy** snaps positions, **Auto-layout** runs the layout engine and leaves a locked box where it is, and **Undo** puts the last canvas edit back. A locked box (permission, privacy, governance, billing, tool authority) has no switch. Changing label, detail, risk, or enabled stages a draft; a draft cannot lower a risk. **Apply draft** keeps the change for this session and **Roll back** returns the picture you opened. A wire that only describes code changes nothing until **Code this step** finishes and you enable it; a router-strategy or setting wire writes the existing stores; a wire that cannot act shows its reason on the selected box.
-- **Autonomy** sits on this toolbar and on Auto mode: **Ask every time**, **Balanced**, **Full autonomy**. A fresh install stays Balanced; Balanced asks before a write and Full autonomy applies a real wire at once. **Stop everything** halts new work until **Resume**.
-- **Ask in chat or Auto:** "show me the voice flow", "explain the memory flow", "what's happening now", "show work", "make a flow that summarizes my downloads every night", "why did the last run fail", "roll the flow back". A page, file, or clip cannot rewire anything. An import (Mermaid, DOT, n8n JSON, or a pack) stays off until you enable it or press **Accept import**.
-- **Chat and voice as flows:** the conversation strip shows the model that will answer, then the one that did, the step count, and a chart button. The chart opens that turn: message in, classification, routing, model selection, tools, memory, and the reply; a stage that did not run says "not recorded". On Auto mode, **Voice flow** shows wake, listening, speech to text, intent, speaking, then trigger, plan, act, verify, and report. After a spoken answer FRIDAY asks "Do you want me to show you how?"; a yes, "show me how", "explain this", or "dikhao kaise" opens the last recorded chart.
-- **Build from a picture or file:** attach Mermaid, DOT, D2, JSON Canvas, n8n, Node-RED, uncompressed draw.io, SVG, or a PNG or JPEG of a flowchart in the chat composer. It is read on this PC (words come from Tesseract when installed); uncertain boxes are marked, and you confirm them before **Build this diagram** uses the existing forge. A sensitive picture never leaves this PC.
-- **Open in Builder** turns a drawing into the steps of a workflow; a box that no step fits becomes a note and is named. **Run from here** goes on with the last run of that workflow that ended part way.
-- **Export:** Mermaid, DOT, D2 text, JSON Canvas, SVG, PDF (the same chart, Hindi included, as many pages as the boxes need), and PNG come from this panel. DOT can draw through the library bundled in the app; the Graphviz and D2 compilers are optional Install Manager rows. **Sketch** and **Contrast** change only this canvas. **How this works**, **Ask the chart**, **Speak**, and **Wiring check** use the boxes on screen and never apply a fix by themselves.
+- **Views:** Graph, List (for keyboard and screen readers), Blocks, Code. The mode row switches between flowchart, dataflow, state, timeline and more.
+- **Watch** a turn: Step and the scrubber move through the recording without running anything again. Cost says unknown when none was reported. **Local trace** saves a file only when you tick it.
+- **Edit:** drag boxes and wires, double-click a wire to insert a step, Undo takes the last edit back. A locked box (permission, privacy, billing) has no switch. **Apply draft** keeps a change for this session, **Roll back** returns the first picture. A new wire that is code waits for **Code this step** and your enabling.
+- **By words:** "show me the voice flow", "what's happening now", "make a flow that summarizes my downloads every night", "why did the last run fail". After a spoken answer, "dikhao kaise" shows how she did it.
+- **From a picture or file:** attach Mermaid, DOT, D2, JSON Canvas, n8n, Node-RED, draw.io, SVG or a photo of a flowchart. It is read on this PC; confirm the doubtful boxes, then **Build this diagram**. An import stays off until you accept it.
+- **Open in Builder** makes workflow steps of a drawing. **Run from here** goes on with a run that ended part way.
+- **Export:** Mermaid, DOT, D2, JSON Canvas, SVG, PDF, PNG.
 
 ## 9. The sidebar pages in detail
 
 ### Core
 
-- **Brain** has seven tabs.
-  - **Now:** the last turn, step by step. **Knowledge**, **Roles & schedule**, **Improve** (her own review, with numbers) and **Log**.
-  - **Rules:** your rule book. 21 built-in rules can be switched and moved, 33 ready ones wait to be added, and your own hold for all work, one kind of work, one app or one project. Say "add a rule: short answers in mails", "coding ke liye ek rule banao ki ...", "नियम 3 बंद करो", "which rules apply to coding", "suggest some rules for money", "undo". "Pehla rule" is your own first rule. A rule never gives a permission, and a text that looks like a password is refused. A rule for an app follows the window in front only while that sense is on; otherwise it holds when you name the app.
-  - **Personality:** how she talks, and your custom instructions.
-- **Memory** (tabs Memories, Teach, Index, Privacy, Backup & files): long-term notes under the FRIDAY root. Forgetting one record offers Undo, except for a private one. A fact fades only when it is old and unused (half as sure every Memory retention period, 90 days by default; using it keeps it fresh), and your facts, pinned notes and anything verified are never archived by that. A big document import cannot push your own facts out.
-  - When you forget something it is removed from every saved copy, and FRIDAY will not write the same sentence back on her own; saying "remember that ..." again does. "Forget everything about me" also removes the memory rows about you. If your standing notes pass their limit the oldest line goes, never the one you just said.
-  - With learning off, or on "verified only", FRIDAY keeps an unverified guess as an episode and does not make it a standing fact.
-  - A second, SQLite copy of memory (with full-text search in Hindi, English and Hinglish and a daily backup) can run beside the usual file; it is off by default and it has no switch on the Memory page yet. Forgetting removes the row from that copy and from its backups too.
-  - What FRIDAY learns about you is written with care: she keeps the sentence you said, reads the fact in it (English, Hinglish or Devanagari, for example "mera bhai Rahul hai" or "mujhe chai pasand nahi"), and on Balanced stores what you said plainly but asks "main yeh yaad rakhun?" for a guess or a private fact; Ask every time asks for each, Full autonomy stores them. A later opposite statement replaces the older one and the old one stays for a question about the past.
-  - Health, religion, politics, sexuality, money and identity facts are kept sealed with the Windows keystore (never as plain text), and if the keystore is not available they are not stored.
-  - Words from a web page, the screen, a mail, a calendar or a tool never become a preference of yours.
-  - Each turn FRIDAY reads back only what it needs from memory: the best matches, in Hindi, English or Hinglish spelling, up to the Memory recall budget in Settings, Autonomy (2048 tokens by default). A private row is never put in front of a cloud model.
-  - Once a night, when nothing of yours is running, FRIDAY also tidies memory: she folds duplicates into one note, settles things you confirmed more than once as facts, moves old unused ones to History and says in one line what she did. She never touches pinned notes, your identity notes or anything you forgot, and she will not make a change larger than a quarter of what she remembers. On Balanced she asks before moving things to History; on Ask every time she asks for the whole tidy-up; on Full she just does it. Every tidy-up is saved first: say "undo that" and the notes come back exactly as they were.
-  - The tabs Privacy and Backup & files of the Memory page hold your controls:
-    - **Memory used in the last answer** (the real ids; say "what did you use" or "kya tum yaad se bol rahe ho" and she answers from the same list)
-    - **Off the record** (while on, nothing said is remembered anywhere)
-    - **Pause remembering chats** (stops new chat memory and changes no stored row)
-    - **Forget everywhere** (removes one item, with a table that reads every store back and shows the copies it still finds)
-    - **By source** (count and delete everything from chat, voice, taught notes, one library document, tasks, dreaming or a connected app)
-    - **Mirror files and imports** (OWNER.md, MEMORY.md and daily notes in the memory folder you can open and read; private rows are never written there; an edit you make by hand is shown as a proposed change and applied only if you approve; files you drop into the imports folder wait for your yes, one by one, and are treated as quoted text, never as instructions; Export Markdown)
-    - **Reset** (a different verb from Pause: it takes a snapshot, asks a second time, and then removes all memory; "Restore last reset snapshot" brings the text back).
-  - FRIDAY also keeps what you tell her about yourself and ask her to remember: goals, habits, the people in your life ("Rahul meri bhabhi hai") and what to call you, and reminders ("kal 5 baje Rahul ko call yaad dilana"). A reminder stays across a restart, shows up once when it is due (not while Stop everything is on or sounds are muted) and is closed when you say "ho gaya"; one nobody closes ends after 30 days.
-  - When she has done the same job in an app twice and checked it both times, she keeps it as that app's runbook (a file in the memory folder, `runbooks`), reminds herself of it when the app opens, and drops it after two failures.
-  - In Settings, Memory, "Forget these notes" removes the goals, habits and people; "forget everything about me" removes them too.
-  - Saying it your way: "yaad rakhna ki mera bhai Rahul hai" or "remember that ..." stores the sentence (Balanced stores it plainly and asks only for a guess or a private fact; Ask every time asks for each; Full stores all), "bhool jao ..." or "forget ..." removes it from every copy (the table on the Memory page lists each store it checked), and "mere baare me sab bhool jao" removes what she knows about you.
-  - Files you drop into the memory folder named `imports` are only read after you approve them, one by one.
-  - Nothing is sent anywhere to remember or to forget: the optional SQLite copy, the mirror files and the sealed private rows all stay in the FRIDAY folder, and an update or an app-only uninstall leaves them.
-- **Recall check (Hinglish):** the Brain check can score how well FRIDAY finds the right memory in Roman Hinglish, Devanagari and English, including "pichhle mahine" questions, newer facts replacing older ones, and staying silent when nothing matches. It runs on a built-in synthetic set, offline. To use your own, write lines such as `memory: chai || mujhe masala chai pasand hai` and `mujhe kaunsi chai pasand hai || must: masala || not: green`; the file stays on this PC and is never sent anywhere. Sensitive memories never appear in what a cloud model is sent, and the check fails if one does.
-- **Library** has three tabs.
-  - **Files:** what you uploaded, what she made, what was changed (`library/items`).
-  - **Collections:** a set of files, folders or web pages she answers from, naming the file. Say "make a collection House papers", "add this folder to House papers", "what does House papers say about the warranty". A file is read again when it changed. Give a collection to the chat, a project, an agent, a skill or a workflow, or take it back. A private one stays on this PC and is never sent to a cloud model.
-  - **Ready-made:** 12 to start with, such as Warranties and manuals or Study notes; six are private from the start.
-- **Self-Management** (tabs Health, Improvements, Autonomy, Tests, Map & ledger): the approval queue (`governance`) is under Autonomy, Approvals. Risky kinds ask unless Full autonomy is on; Stop everything halts the queue and Auto (it closes the microphone and cuts the voice; Resume reopens them), and a request you approve after pressing it is not applied (it shows as stopped; ask again once you resume); a protected policy file never auto-approves.
-- **FRIDAY Status** (tabs Overview, Subsystems, Runtimes, Wiring): what runs and what does not. A local engine that is not started shows as Not running; an add-on that is not installed as Not set up. Neither is a fault.
-- **Hardware** (tabs Now, This PC, Limits, Security): measured CPU, RAM, and adapters. The **Graphics cards** panel lists every card (NVIDIA, AMD and Intel) with its live load, video memory, temperature where the card reports it, and which FRIDAY processes use it. On a laptop with two graphics chips, Doctor tells you when the window is drawn by the slower one and offers **Use the fast graphics card**, which sets the Windows graphics preference for FRIDAY; from the next start FRIDAY also asks for the fast card herself.
+**Brain** (Now, Rules, Personality, Knowledge, Roles & schedule, Improve, Log). **Rules** is your rule book: built-in rules you can switch, ready ones to add, and your own for all work, one kind of work, one app or one project. Say "add a rule: short answers in mails", "नियम 3 बंद करो", "which rules apply to coding", "undo". A rule never gives a permission, and a text that looks like a password is refused.
+
+**Memory** (Memories, Teach, Index, Privacy, Backup & files)
+
+- **Remember and forget:** "yaad rakhna ki mera bhai Rahul hai", "bhool jao ...", "mere baare me sab bhool jao". Forgetting removes it from every saved copy, and she does not write it back herself. One record can be brought back with Undo, a private one cannot.
+- **What she keeps:** what you say plainly, on Balanced; for a guess or a private fact she asks. A later opposite statement replaces the older one. Nothing from a web page, the screen, a mail or a tool becomes a preference of yours.
+- **Private facts** (health, religion, politics, money, identity) are sealed with Windows' keystore or not stored at all, and never go to a cloud model.
+- **Fading:** only old, unused notes fade. Your own facts, pinned notes and verified ones stay.
+- **At night** she folds duplicates and moves old notes to History, saved first, never more than a quarter; Balanced asks before that. "undo that" brings everything back.
+- **People, goals, reminders:** "kal 5 baje Rahul ko call yaad dilana". A reminder survives a restart and closes when you say "ho gaya".
+- **Your controls** (tabs Privacy and Backup & files): **Memory used in the last answer**; **Off the record**; **Pause remembering chats**; **Forget everywhere**, with a list of every store it checked; delete **by source**; mirror files you can read, where your edit is applied only after your yes; **Reset**, which takes a snapshot and asks twice.
+- Files you drop into the memory folder `imports` are read only after your yes, one by one.
+- The **recall check** of the Brain check scores how well she finds the right memory in Hinglish, Hindi and English, on this PC.
+
+**Library** (Files, Collections, Ready-made). A **collection** is a set of files, folders or pages she answers from, naming the file: "make a collection House papers", "what does House papers say about the warranty". A private one never goes to a cloud model. 12 are ready-made.
+
+**Self-Management** (Health, Improvements, Autonomy, Tests, Map & ledger): what she would improve in herself waits for your yes under Autonomy, Approvals. A protected safety file never approves itself.
+
+**FRIDAY Status** (Overview, Subsystems, Runtimes, Wiring): "Not running" and "Not set up" are no faults.
+
+**Hardware** (Now, This PC, Limits, Security): what was measured, every graphics card with its load and which FRIDAY process uses it. On a laptop with two chips Doctor offers **Use the fast graphics card**.
 
 ### Capabilities
 
-The six pages of capabilities work alike: tiles on top, **To settle** for what needs you, tabs, a search with filters, and the list. A click on a row opens its details: what it is, a test, its runs, code, versions, settings and what it may do. An item that ships with FRIDAY can be turned off but not removed; **Duplicate** gives you a copy to change. Older names of items still work.
+The six pages work alike: tiles on top, **To settle** for what needs you, tabs, search and filters, the list. A click opens the details: what it is, a test, its runs, code, versions, settings and what it may do.
 
-- **Add your own.** **Add & create** takes a zip, a folder, a file or a git address, offers the marketplace, or lets FRIDAY write one ("create a skill that ..."). She checks it first. Only something that only reads turns on after that; anything that writes, runs programs or is in Python, a workflow, and a skill from outside wait for you. If it uses the internet, its first run asks once. Format: [FRIDAY_IMPORT_FORMAT.md](FRIDAY_IMPORT_FORMAT.md).
-- **Untested, Changed on disk, Draft** are off and cannot run until you press Test, or finish the draft.
-- **Undo** is in the notice after a change, and "undo" in chat takes back the last one. Removing asks whether the saved data stays.
-- **By words:** "what agents do you have", "turn off the focus guard plugin", "test the kitchen helper skill", "what can you do for my gst work", "which plugins do you recommend".
+- **Add your own:** **Add & create** takes a zip, a folder, a file or a git address, or lets her write one ("create a skill that ..."). She checks it first. Only what just reads turns on by itself; everything else waits for you. The formats are in [FRIDAY_CAPABILITIES.md](FRIDAY_CAPABILITIES.md).
+- **Untested, Changed on disk, Draft** are off until you press Test or finish it.
+- What ships with FRIDAY can be turned off, not removed; **Duplicate** gives you a copy to change. Older names still work.
+- **By words:** "what agents do you have", "turn off the focus guard plugin", "test the kitchen helper skill", "what can you do for my gst work".
 
-- **Agents** (tabs Agents, Work, Team & memory, Add & create, Activity). Give one a goal, in the box or in chat: "clean up my Downloads folder", "make the study coach agent run every morning at 7".
-  - It looks first. What it would change waits under **Work** as a list; tick what it may touch, say no, or name the folder it asks for.
-  - A run shows its plan, steps, checks and report, with Pause, Stop, Resume, Undo (moved files) and Run again. After a restart you can resume it.
-  - An agent can have its own folder and time. A run at its time only looks.
-  - Some agents need a model for their text. Without one they show the method.
-- **Skills** (tabs Skills, Prompts, Learning, Add & create, Activity). Just say the thing: "decode exit code 1603", "add 18% gst to 5000", "income tax on 15 lakh salary", "RTI likhna hai". If something is missing she asks for it.
-  - Calculators and checks work without a model. A **method** is a way of working that a model follows, for example a resume, a rent agreement or a trip; its **Method** tab shows it.
-  - Tax and GST answers name the year they used. They are information, not advice, and nothing is filed or paid.
-  - **Prompts:** 63 ready texts and your own. Type `/` and the word in chat, or "use the reply prompt". While a prompt waits for a value, your next line is taken as that value; "cancel" ends it.
-  - **Learning:** ways she found herself. One comes into use after it worked for two different requests; **Keep** makes it a skill of your own.
-- **Plugins** (tabs Plugins, Packs, Notes and cards, Events and permissions, Add & create, Activity).
-  - Eight are on in a new FRIDAY: Backup Watcher, Battery and Heat Guard, Bill and Renewal Radar, Break and Eye Coach, Day Brief, Folder Watch, FRIDAY Insight and PC Health Guardian.
-  - Turning one on shows what it asks for. Several at once do not ask; those that need your yes stay silent until you give it under **Events and permissions**, **Your yes**.
-  - Some need a sense, such as the clipboard, downloads or the window in front. The page names it, and you turn it on in Settings, Permissions, Watching & control.
-  - A plugin leaves one card under **Notes and cards** and shows only a few notices a day, none in quiet hours or in a meeting. **Scam Shield** checks a message or link you give it, and names 1930 and cybercrime.gov.in.
-  - **Packs** turn on a set for one kind of work: Business and GST, Developer, Study, Creator, PC care, Daily life, Site and tender, Travel. Turning a pack off puts back what was before. A pack skips no question.
-- **Modules** (tabs Modules, Manage, Add & create, Activity). A module is a small app: open it, fill in its form, get a report, and save it as Markdown; records export as CSV or JSON. Turn one on under **Manage**. Among the 17 are Hisab, Bills and Renewals, Document Desk, PC Health, Folder Studio and Study Room. What changes files is shown first.
-- **Workflows** (tabs Workflows, Running now, Schedule & triggers, Builder, Add & create, Activity). 56 ship, all off.
-  - **Preview** reads and changes nothing. **Run** asks once with the exact list of changes.
-  - Turn one on and it starts at its time or event. "Morning briefing workflow roz subah 8 baje chalao" saves the time after your yes. Each trigger has its own switch.
-  - A run that needs you waits under **Running now**. After three failures in a row it stops starting by itself and tells you.
-  - The **Builder** has six templates and every kind of step; a workflow that ships is saved as your own copy. An n8n export becomes a draft there.
-  - A private answer or ending is shown on the run's own page only.
-- **Automations** (tabs All, Next 7 days, Events, Work setups, Upkeep, New automation, Activity). What starts by itself, from every page, with pause and time. Say "show my automations", "aaj kya kya apne aap chalega", "every day at 7 am tell me the weather", "jab Downloads me PDF aaye to mujhe batao". A new one is shown as a plan first. Something that waits for your yes stands under Needs attention.
-  - **Work setups** open programs, folders and pages together, and can set quiet, sound and model: "office setup banao: chrome aur excel".
-  - **Upkeep** is FRIDAY's own background work. Pausing it leaves your reminders and times alone.
-- **Connectors & MCP** (tabs Services, MCP servers, FRIDAY as MCP server, Channels, Activity).
-  - "Connected" means a live check succeeded. A key is typed on this page, never in chat. **Without you** says what may read a service while you are away; what writes always asks.
-  - **MCP servers:** add a ready one, your own, or find one in the public registry. Each tool has a switch. A tool whose text the server changed, or whose text looks like an order, waits for your **Approve**; approving does not run it.
-  - **Channels:** write to FRIDAY from Telegram, Slack or Discord. Turn the channel on, make a pairing code and send it from your phone within ten minutes. Her answer changes nothing on the PC. **Orders** ("do ...") are off; when you allow them, each waits for a yes to the exact words. A private answer waits for your yes, and risky approvals are decided on the PC only. Someone else you pair as a guest gets plain answers with nothing of yours. "stop" from your phone stops everything. Not tried with real accounts yet.
-- **Tools.**
-  - **What a tool is now.** FRIDAY's tools are 83 toolkits with 767 actions, each toolkit one folder with several actions, all built in. Files and documents: Files, Archives, Backup & Sync, Code & File Search, Instant PC Search, Bulk Rename, Recycle Bin, Private Files, Disk Space Analyzer, Documents, PDF Studio, Slides Studio, Spreadsheets, Format Converter, Printers. Data and developer: Data Toolkit, Charts & Diagrams, Database Explorer, Generators & Codes, HTTP API Client, Regex Lab, Dev Runner, Developer Environment, Git & Code, GitHub, Package Lookup, Security Advisories, World Data, Mutual Funds, Crypto Prices, Shell. Knowledge and productivity: Web Research, Browser Pilot, Knowledge & Dictionary, News & Feeds, Weather, Math, Units & Currency, Calculator & Time, Language Studio, Notes & Memory, Text Toolkit, Tasks & Day Planner, Snippets & Quick Links, Money Desk, Contacts & Messages, Study Cards, Papers, Books & Shows, Skill library, Collections, Holidays, Alerts & Earthquakes, Maps & Routes, Space, Food Facts, India Codes, Reminders & Calendar, Timers & Alarms. Windows and system: Windows Settings, Window Layout, Work Setups, Apps & Windows, Desktop Control, Clipboard, Processes, Services & Startup, Task Scheduler, Event Logs, Apps & Packages, File Safety, Windows Repair, System Monitor, Network Doctor, Local Share, Devices, Secrets Vault. Media and downloads: Image Studio, Audio & Video Studio, Creator Kit, Media Studio, Now Playing, Radio, Screen Recorder, Downloads Manager. When an action needs a program that is not on this PC (qpdf, Pandoc or LibreOffice, Graphviz, FFmpeg, ripgrep and so on), it says which one and offers **Install**; the program is queued in the Install Manager and waits for your OK there, and nothing downloads by itself. The 178 old tool names still work: "tools/text/base64-encode" runs Text Toolkit, encode, and an old switch or permission you set on an old name moved to its action.
-  - **What is on.** Every action has a tier. A safe action (it reads, or does something harmless such as pausing music) is on. A write action is on but asks before each run unless autonomy is Full. An exec action (it runs programs or controls the PC) is off until you turn it on, and then still asks. A few actions are sensitive and stay off: browser cookies, reading a stored secret, a port scan, the cmd and PowerShell shells, git push and merge, merging a pull request and starting a GitHub workflow, creating a Windows scheduled task, input on a phone, two-step sign-in codes, and every mouse and keyboard action. Their output never goes to a model.
-  - **The Tools page.** On top: six tiles (On, Asks, Off, Needs attention, Needs setup, Runs today); click one to see that list. Below them **To settle** shows what needs you (a tool changed on disk, a failed test, a missing program, an approval), each with its button. **Running now** appears while something runs. Then four tabs:
-    - **Tools:** the list. The number on a tile is how many toolkits it lists, with the action count beside it; a dash means it was not read yet. Search by name, by what it does or by an old tool name, in English, Hinglish or Hindi with the words in any order ("pdf merge", "pdf jodo", "आवाज़ कम"); `/` jumps to the search. Filter by source, risk, status and category. Select tools for the bulk buttons Turn on selected, Turn off selected, Turn on all safe, Turn off all and Restore defaults.
-    - **Add & create:** bring a tool in or make one (below).
-    - **Activity:** the newest 50 runs: who asked, when, and how it ended.
-    - **Runtimes:** the programs the tools use, with Open Install Manager.
-  - **Details** opens at the side. **Actions**: a switch for each action, its tier, and Default, Allow, Ask or Deny (Allow only for a safe action). **Test**: fill in the form, or the JSON beside it, and run one action, even while it is off; it still passes the permission gate. **Try** uses small sample files, so you need none of your own. **Runs**: the last runs. **About**: what it may do in plain words, what it needs and its old names. A tool you added also has **Code**, **Versions** and its own **Settings**.
-  - **Bulk switches.** Turn on asks you first when the selection holds a write or exec action, and never turns on an action that is off by default or sensitive: that takes its own switch, after a confirm. **Restore defaults** puts every toolkit that ships with FRIDAY back to its defaults; tools you added keep their switches, and your Allow, Ask and Deny choices are kept.
-  - **Bring in a tool.** On **Add & create** drop a zip, a tool folder or a `tool.json`, or use Marketplace, Zip, Folder or Git clone with a git or GitHub address. FRIDAY tests it in the sandbox and turns on only its safe actions. If you already have a tool with that name she asks: Replace, Keep both or Cancel. The report stays on the page and says what was left out and why.
-  - **Make a tool.** Three ways: say it in chat ("create a tool that counts words in a text file"), press **New custom tool** and write or change the code yourself from a template, or save a **sample tool** in JavaScript or Python, change it and drop it back. A Python tool always asks before it runs. The format: [FRIDAY_IMPORT_FORMAT.md](FRIDAY_IMPORT_FORMAT.md), section 9.
-  - **Change a tool, and go back.** Details, Code: change it and press **Save and test**. If the new version fails, the old one stays and your text is not lost. **Fix with FRIDAY** and **Edit with FRIDAY** let her write the change; she shows you the difference and waits for your yes. **Versions** keeps the last five and has Roll back. A tool from git, GitHub or a pack address also has Check for update. A tool you brought in as a folder or a zip is updated by bringing it in again. **Duplicate** makes a copy, **Export as zip** a file for another PC, without your switches and keys.
-  - **"Changed on disk".** When the files of a tool you added are not the ones that passed the test, she switches it off. Look at the change and press **Test again**. A tool folder you copy in by hand is off for the same reason until its test. The first time you use this version, each tool you added earlier needs that one test.
-  - **Your own tools stay yours.** A tool you added can be removed; one that ships with FRIDAY can only be turned off. If a tool needs a key, you type it in its Settings; it goes only to the one site the tool named, and the tool itself never sees it.
-  - **In chat and voice.** Just say what you want. FRIDAY picks the action, reads the details from your words and answers from its real result. If something is missing, she asks for it. Something that changes files or settings asks first; an action that is off is named with a button to turn it on. You can join two or three steps: "weather in Pune and then translate it to hindi". Asking "how do I…" or "should I…" never changes anything. If no model can be reached, she still tells you what the tool found or did. A question she asks before doing something waits for your yes for 2 minutes. Some examples:
+**Agents.** Give one a goal: "clean up my Downloads folder", "make the study coach agent run every morning at 7". It looks first; what it would change waits under **Work** as a list you tick. A run shows plan, steps and report, with Pause, Stop, Resume and Undo.
 
-    | You want               | English                                                      | Hinglish                                 | हिन्दी                        |
-    | ---------------------- | ------------------------------------------------------------ | ---------------------------------------- | ---------------------------- |
-    | Music                  | "pause the music"                                            | "gaana rok do"                           | "अभी कौन सा गाना चल रहा है"   |
-    | Tasks                  | "plan my day"                                                | "aaj ke kaam dikhao"                     | "मेरे टास्क दिखाओ"              |
-    | Add a task or a note   | "add buy milk to my tasks", "save a note: gate code changed" | "buy milk task list me daalo"            |                              |
-    | Reminders              | "list my reminders" (all of them, set in chat or by a tool)  |                                          |                              |
-    | Sound and screen       | "turn the volume up", "make the screen darker"               | "volume kam karo", "brightness kam karo" |                              |
-    | Dice and coin          | "roll a dice", "flip a coin"                                 | "sikka uchhalo"                          | "पासा फेंको"                   |
-    | Days between dates     | "days between 1 March and 15 April"                          | "1 March se 15 April tak kitne din hain" |                              |
-    | Money                  | "my spending summary"                                        | "kharcha likho 250 chai nashta"          | "इस महीने कितना खर्चा हुआ"      |
-    | Contacts               | "upcoming birthdays"                                         | "Rahul ka number batao"                  | "राहुल का नंबर बताओ"           |
-    | Holidays               | "when is the next public holiday"                            | "agli chhutti kab hai"                   | "अगली छुट्टी कब है"             |
-    | Way and distance       | "route from Jaipur to Ajmer"                                 | "Jaipur se Delhi kitni door hai"         | "जयपुर से दिल्ली कितनी दूर है"    |
-    | Funds and coins        | "bitcoin price"                                              | "hdfc mid cap ka nav kya hai"            | "एसबीआई स्मॉल कैप की नेव क्या है" |
-    | Find and restore files | "find the file named budget on my pc"                        | "recycle bin me kya kya hai"             | "रीसायकल बिन में क्या है"        |
-    | PC trouble             | "what is wrong with my pc"                                   | "ye file safe hai kya setup.exe"         | "मेरे पीसी में क्या खराबी है"      |
-    | Presentations          | "make a presentation about solar power"                      | "solar power par ppt banao"              | "pitch.pptx प्रेजेंटेशन पढ़ो"      |
-    | Radio                  | "play hindi radio" (turn it on first)                        | "radio band karo"                        | "तमिल के रेडियो स्टेशन दिखाओ"    |
+**Skills.** Say the thing: "decode exit code 1603", "add 18% gst to 5000", "income tax on 15 lakh salary", "RTI likhna hai". She asks for what is missing. A **method** (a resume, a rent agreement, a trip) is a way of working a model follows. Tax answers name their year and are information, not advice. **Prompts:** 63 ready ones and your own; type `/` in chat. **Learning:** ways she found herself; **Keep** makes one yours.
 
-  - **Manage tools by talking.** Name the tool and use the word "tool". Turning something off happens at once. Adding, changing, updating or removing a tool, and turning on an action that changes things, wait for your approval.
+**Plugins.** Eight are on at first: Backup Watcher, Battery and Heat Guard, Bill and Renewal Radar, Break and Eye Coach, Day Brief, Folder Watch, FRIDAY Insight, PC Health Guardian. Turning one on shows what it asks for; a sense such as the clipboard is switched on by you in Settings, Permissions. A few notices a day at most, none in quiet hours. **Packs** turn on a set for one kind of work (Business and GST, Developer, Study, Creator, PC care, Daily life, Site and tender, Travel) and put back what was there before.
 
-    | You want             | English                                                                                                    | Hinglish or हिन्दी                           |
-    | -------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-    | See them             | "what tools do you have", "which tools are broken"                                                         | "sare tools dikhao", "कौन से टूल बंद हैं"        |
-    | On or off            | "turn off the weather tool"                                                                                | "weather tool band karo"                    |
-    | Why it does not work | "why did the weather tool fail", or just "why did it fail"                                                 | "weather tool kyu nahi chal raha"           |
-    | Test and fix         | "test the weather tool", "fix my tools"                                                                    | "weather tool theek karo", "सारे टूल ठीक करो" |
-    | Missing programs     | "install what my tools need"                                                                               | "missing tools install karo"                |
-    | What ran             | "what tools did you use today", "which tool failed last"                                                   | "aaj kaun sa tool use kiya"                 |
-    | Make one             | "create a tool that …"                                                                                     | "naya tool banao jo …"                      |
-    | What it can do       | "what can the pdf studio tool do", "is the clipboard tool safe", "which tool is best for screen recording" | "pdf ke liye kaunsa tool hai"               |
-    | Your own and pinned  | "what tools did I add", "which tools did I pin", "how do I add my own tool"                                |                                             |
-    | Is it ready          | "is my new tool ready"                                                                                     | "mera naya tool ban gaya kya"               |
-    | Change your own      | "change my csv tool to keep the header", "rename the csv tool to CSV Fixer"                                | "csv tool edit karo"                        |
-    | Go back              | "roll back the csv tool"                                                                                   | "csv tool ka purana version lao"            |
-    | Copy, share, update  | "duplicate the csv tool", "export the csv tool", "is there an update for the csv tool"                     | "csv tool export karo"                      |
-    | Open the page        | "open the weather tool"                                                                                    | "weather tool kholo", "टूल्स पेज खोलो"         |
+**Modules.** 17 small apps, such as Hisab, Bills and Renewals, Document Desk, PC Health, Folder Studio and Study Room: a form, a report, and records as CSV or JSON. Turn one on under **Manage**.
 
-  - **A change FRIDAY's model suggests.** When her model wants to use an action that changes something, the reply shows a box with the question, every detail and **Run**. Nothing happens until you press it, and the box then says Done or why not. This is only in the typed chat on this PC.
-  - **Live on the page.** The runs, Used and Runs today update as soon as FRIDAY runs a tool from chat, voice or the phone. **Running now** lists timers, alarms, recordings, downloads, media edits, radio, shares, long repairs and keep-awake holds, each with Stop; Stop everything ends all of them. For a few seconds after start an action backed by FRIDAY's local service shows "Reading kernel tiers…" and Turn on all safe waits, until the service has said how risky each of its tools is.
-  - **Toolkit settings in Details.** Weather has a home city (used when you name no place) and metric or imperial units. Holidays, Alerts & Earthquakes, Maps & Routes and Space use the same home city. HTTP API Client has **Allow local network addresses**: off, it reaches only the internet; on, it may also call a device on your own network. FRIDAY's own ports stay blocked either way.
-  - **Notices and spoken lines.** A timer that rings or a download that finishes shows a notice on whatever page is open. In Auto mode FRIDAY also says it; Chat and Manual stay silent, and mute, quiet hours and the tray pause hold it.
-  - **Private output and suggested replies.** A private action (a generated password, your money, your contacts, your fund holdings) shows its result as readable text in the reply bubble under **Only for you** (a password stands alone, so Copy takes just that): it is not in the message text, it is not spoken, no model sees it, and it is not saved with the chat. When an action needs a program, the reply offers a button such as **Install qpdf** that sends that request as your next message.
-  - **What FRIDAY's model may call by itself.** Only actions that are on, safe, not private and not sensitive, and whose program is here. Cancelling or clearing downloads, stopping a recording, music and radio, searching inside every file of the PC and listing the vault stay yours. An action that fails again and again is left out for ten minutes. Input, other apps' windows, the PC's settings, and process and service control ask first.
-  - Every run of a tool action passes one gate: your Deny, Ask or Allow (a deny on the action, the toolkit or an old name wins), the autonomy dial, Stop everything, and a question that ends as no when nobody answers. The question shows what the action will do, with its arguments.
-  - **Good to know.** FRIDAY never sends a message, pays or trades: a message, a UPI code or a map opens ready, and you finish it. A lost password for a locked `.friday` file cannot be recovered. Local Share sends over your own Wi-Fi without encryption, so use it at home. Health, money, tax and disaster answers are information, not advice.
+**Workflows.** 56 ship, all off. **Preview** changes nothing; **Run** asks once with the exact list. "Morning briefing workflow roz subah 8 baje chalao" saves the time after your yes. After three failures in a row it stops by itself and tells you. The **Builder** has six templates.
+
+**Automations.** Everything that starts by itself, with pause and time: "show my automations", "every day at 7 am tell me the weather", "jab Downloads me PDF aaye to mujhe batao". **Work setups** open programs, folders and pages together. **Upkeep** is her own background work.
+
+**Connectors & MCP** (Services, MCP servers, FRIDAY as MCP server, Channels, Activity)
+
+- "Connected" means a live check worked. A key is typed here, never in chat. **Without you** says what may read a service while you are away; writing always asks.
+- **MCP servers:** each tool has a switch; one whose text changed waits for **Approve**.
+- **Channels:** write to her from Telegram, Slack or Discord. Turn it on, make a pairing code, send it within ten minutes. **Orders** are off; when allowed, each waits for your yes. "stop" from your phone stops everything.
+
+### Tools
+
+The built-in toolkits cover files and documents, data and developer, knowledge and productivity, Windows and system, media and downloads. The full list is in [FRIDAY_CAPABILITIES.md](FRIDAY_CAPABILITIES.md) and on the page. When an action needs a program that is not here, she names it and offers **Install**.
+
+- **What is on:** an action that reads is on; one that writes is on and asks; one that runs programs or controls the PC is off until you switch it on, and still asks. Sensitive ones stay off: browser cookies, stored secrets, port scan, raw shells, git push and merge, input on a phone, mouse and keyboard.
+- **The page:** Tools (search by name, by what it does, or by an old name, in three languages), Add & create, Activity (the newest 50 runs), Runtimes. **Details** has a switch, a Test and a Try for each action, its runs and settings. **Turn on all safe** and **Restore defaults** work on many at once.
+- **Your own tool:** describe it in chat, use **New custom tool**, or bring one in. A new version that fails its test changes nothing; **Versions** goes back. A tool whose files changed on disk is off until you press **Test again**.
+- **In chat and voice** just say what you want; she reads the details from your words. You can join steps: "weather in Pune and then translate it to hindi". "How do I…" never changes anything. A question before a change waits two minutes.
+
+| You want | English | Hinglish | हिन्दी |
+| --- | --- | --- | --- |
+| Music | "pause the music" | "gaana rok do" | "अभी कौन सा गाना चल रहा है" |
+| Tasks | "plan my day" | "aaj ke kaam dikhao" | "मेरे टास्क दिखाओ" |
+| A task or a note | "add buy milk to my tasks" | "buy milk task list me daalo" | |
+| Sound and screen | "turn the volume up" | "brightness kam karo" | "आवाज़ कम करो" |
+| Money | "my spending summary" | "kharcha likho 250 chai nashta" | "इस महीने कितना खर्चा हुआ" |
+| Contacts | "upcoming birthdays" | "Rahul ka number batao" | "राहुल का नंबर बताओ" |
+| Holidays | "when is the next public holiday" | "agli chhutti kab hai" | "अगली छुट्टी कब है" |
+| Way and distance | "route from Jaipur to Ajmer" | "Jaipur se Delhi kitni door hai" | "जयपुर से दिल्ली कितनी दूर है" |
+| Funds and coins | "bitcoin price" | "hdfc mid cap ka nav kya hai" | |
+| Files | "find the file named budget on my pc" | "recycle bin me kya kya hai" | "रीसायकल बिन में क्या है" |
+| PC trouble | "what is wrong with my pc" | "ye file safe hai kya setup.exe" | "मेरे पीसी में क्या खराबी है" |
+| Presentations | "make a presentation about solar power" | "solar power par ppt banao" | |
+| Manage tools | "which tools are broken", "why did the weather tool fail" | "weather tool band karo", "missing tools install karo" | "कौन से टूल बंद हैं" |
+| Your own tools | "create a tool that …", "roll back the csv tool" | "naya tool banao jo …" | |
+
+- **Only for you:** a password, your money or contacts show in the reply bubble only: not spoken, not seen by a model, not saved with the chat.
+- **She never** sends a message, pays or trades: it opens ready, and you finish it.
+- **Home city** and units are in the Weather toolkit's settings. **HTTP API Client** reaches only the internet unless you allow your own network. A lost password of a locked `.friday` file cannot be recovered. Local Share is not encrypted: use it at home.
 
 ### Connectivity
 
-- **FRIDAY Browser** is the in-app browser (a submit, login, or purchase click still asks). Bookmarks, history, downloads and Ask FRIDAY are in its side panel; Ctrl+Shift+T reopens a closed tab.
-- **Devices** (tabs Phone by cable, Bluetooth, On this WiFi, FRIDAY on your phone) finds Android, Bluetooth and LAN devices, and pairs the phone companion.
-- **n8n Automation** talks to an n8n you already host. Set its address and key in Connectors. You can see, switch, run and send workflows; each change asks.
+- **FRIDAY Browser:** a submit, login or purchase click still asks. Bookmarks, history, downloads and Ask FRIDAY are in the side panel; Ctrl+Shift+T reopens a closed tab.
+- **Devices** (Phone by cable, Bluetooth, On this WiFi, FRIDAY on your phone) finds Android, Bluetooth and network devices and pairs your phone.
+- **n8n Automation:** set its address and key in Connectors; each change asks.
 
 ### Operations
 
-- **Friday Hub** (tabs Capabilities, Changes, Releases, Revert, Repositories): imports that are tested before use, change sets, releases and going back. A push needs a passing check of the files as they are.
-- **Import & Build** (tabs Import, Sources, Self-upgrade, Build & package, Activity): bring a file, folder, archive or repository in. She works on a copy, looks for faults, repairs what needs no guess, tests it, and waits for your yes.
-- **Setup & Doctor** (tabs Needs you, All checks, Permissions, Repairs, Install guide): diagnosis and guarded repairs. Notes and optional add-ons are not counted as needing you; the Doctor rows are explained under Troubleshooting.
-- **Install Manager:** see Install Manager above.
-- **Tasks** has six tabs.
-  - **Today:** what is due, late and planned, with one button to move everything late.
-  - **To-do:** your list. Type "call the bank tomorrow at 5pm !high" or "pay the rent every month on the 1st" and she reads the date, repeat and priority. A repeating to-do moves to its next date when you tick it. 12 ready lists, such as GST or a trip, are there to start; check their dates.
-  - **Queue:** what she is doing. **Waiting for your yes:** every question from every page, and the standing permissions you can take back.
-  - **All activity:** what ran, who asked and how it ended, without its content. **Meetings & reports:** notes of a meeting as decisions and tasks, and what you worked on.
-  - By words: "add milk, eggs and bread to my shopping list", "mark X done", "move X to friday", "push all my tasks to monday", "aaj kya bacha hai", "har 2 ghante me pani yaad dilao". Your own list changes at once and "undo" takes it back. There is nothing to install.
-- **Projects & Workspaces:** instructions, knowledge and sources for one piece of work; one project is in use at a time, or none. Deleting moves the project's own folder to the Recycle Bin and leaves a folder you linked alone. **Folders** shows the folders of FRIDAY, what each is for and whose it is (hers, yours, or both). When something of hers is missing or changed a line offers **Repair**, when something is misplaced, left over or there twice **Tidy**; both ask once with the list, delete nothing, and a tidying has **Undo** (on the page for a day, in chat later too).
-- **Ask FRIDAY about her folder** in English, Hinglish or Hindi: "whose is plugins/data", "meri chats kahan hai", "where do I put a skill", "what did I add", "kaunsi file missing hai", "update ke baad kya badla", "apna folder saaf karo", "undo the tidying". She answers from the folder itself, without a model, and a repair or a tidying waits for your yes. `FRIDAY-FOLDERS.txt` in the FRIDAY folder says the same in plain words.
-- **Sandbox:** trials apart from FRIDAY; an applied upgrade can be rolled back once. **Terminal:** cmd, PowerShell, WSL, Git Bash and the FRIDAY environment, with 50 ready commands and your saved ones; a command that can change the PC asks. **Logs:** live lines, slow calls and the files on disk, in your local time.
-- `/character` is the 2D companion page (`src/routes/character.tsx`); it is not a sidebar row.
+- **Friday Hub** (Capabilities, Changes, Releases, Revert, Repositories): a push needs a passing check of the files as they are.
+- **Import & Build:** she works on a copy, looks for faults, repairs what needs no guess, tests it, and waits for your yes.
+- **Setup & Doctor** (Needs you, All checks, Permissions, Repairs, Install guide).
+- **Tasks** (Today, To-do, Queue, Waiting for your yes, All activity, Meetings & reports): type "call the bank tomorrow at 5pm !high" or "pay the rent every month on the 1st". By words: "add milk, eggs and bread to my shopping list", "push all my tasks to monday", "aaj kya bacha hai". **Waiting for your yes** collects the questions of every page.
+- **Projects & Workspaces:** one is in use at a time. Deleting moves its folder to the Recycle Bin and leaves a folder you linked alone.
+- **Folders:** what each folder of FRIDAY is for, and whose it is. **Repair** brings back what is missing, **Tidy** puts what is misplaced in order; both ask once, delete nothing, and tidying has Undo. Ask "meri chats kahan hai", "where do I put a skill", "apna folder saaf karo". `FRIDAY-FOLDERS.txt` in your folder says the same.
+- **Sandbox:** an applied upgrade can be rolled back once. **Terminal:** 50 ready commands and your own; one that can change the PC asks. **Logs:** live lines, slow calls, files.
 
 ## 10. Asking FRIDAY about this PC, about herself, and about what she may read
 
-### What FRIDAY can tell you about this PC
-
-Ask in English, Hinglish or Hindi, in chat or by voice: "what GPU do I have", "how much RAM do I have", "which Windows version am I on", "is Chrome installed", "what apps are running", "what is using port 8765", "show my displays", "any driver problems". She answers from a live read of this PC with no model, says "not measured" for anything she could not read, and never shows window titles, folders, serial numbers or addresses. Installed software is read from Windows' own list (portable programs that were never installed do not appear). These facts stay on this PC: if a model is asked about them, only a local model sees them. Ask "kya tum GPU use kar rahi ho" or "why is the GPU not used" ("GPU kyu use nahi ho raha") and she says whether her chat and speech run on the graphics card and, if not, why, from the last graphics reading; "not measured" means the card did not answer. "notepad chalao" starts a program; if two apps match a name she lists them and asks which one.
-
-### What FRIDAY can tell you about herself
-
-Ask in chat or by voice, in English, Hinglish or Hindi: "what are your components", "show me your folder map", "what did you do last", "what is still unverified", "where is the router in your code", "how do you decide which model to use", "tum kaise kaam karti ho". She answers from her own live registries and her own documents, and quotes the file and line for a document. A part she could not read is reported as "not read"; she does not guess. Folder, source and document answers need the installed desktop app; the browser preview says so. Nothing is changed by these questions, and the text stays on this PC.
-
-### Letting her read one more folder, and fixing herself
-
-Say "add the folder D:\Notes to your read roots" (or in Hinglish). She files one request in Approvals; the folder joins her read list only after your yes, and it is read only. A whole drive, your home folder and key or system folders are refused. When she fixes her own files she tries the change on a copy first, names the tests that cover it, asks you before anything is written (unless you chose Full autonomy, where she works inside a short, named grant), keeps the old files so it can be undone, and never edits her approval code, tests or locks. Stop everything halts it at any step.
-
-### What she offers on her own, and how to quiet it
-
-She looks at herself and this PC every few hours while she is idle: a new or missing graphics card, a local runner that went missing, free disk space against a model you planned to download, a low battery before heavy work, a runner that keeps failing, a fault that keeps coming back. She says at most two short lines in twelve hours, never in your quiet hours, never while Stop everything is on, and not at all under Ask every time until you ask. When a safe skill or tool is installed but switched off and would help with what you just asked, she says so in her answer; she never turns it on herself. Decline the same kind three times and she stops offering it for two weeks. The switch for her morning and evening summary is in Settings.
-
-A workflow with a schedule ("daily 9am", "every monday", "har somvar subah 8 baje", "monthly on the 5th") runs only when you have enabled it. A safe one runs as a dry run; one that writes or runs something waits in Approvals for your yes. Reminders understand "kal 5 baje", "parso shaam", "tomorrow 5pm", "in 2 hours".
+- **This PC:** "what GPU do I have", "is Chrome installed", "what is using port 8765", "GPU kyu use nahi ho raha". She answers from a live read, without a model, and says "not measured" when she could not read it. Window titles, serial numbers and addresses are never shown, and only a local model may see these facts. "notepad chalao" starts a program.
+- **Herself:** "what are your components", "what did you do last", "what is still unverified", "tum kaise kaam karti ho". She quotes the file and line of a document and says "not read" when she could not.
+- **One more folder:** "add the folder D:\Notes to your read roots". It joins only after your yes, for reading only. A whole drive, your home folder and system folders are refused.
+- **Fixing herself:** she tries a change on a copy, names the tests, asks you, and keeps the old files. She never edits her approval code, tests or locks.
+- **What she offers by herself:** two short lines in twelve hours at most, about a missing graphics card, low disk space or a fault that comes back. Never in quiet hours or under Stop everything. Say no to one kind three times and she stops for two weeks. The morning and evening summary has its switch in Settings.
 
 ## 11. Troubleshooting
 
-If you are not sure where to start: open **Setup & Doctor** and scan, then **FRIDAY Status** for the subsystem that is red, then **Logs**. A setup step that could not finish shows under **Needs finishing** in Install Manager and Models with an Install or Repair button. If an update went wrong, Settings, Updates, History and safety restores a saved copy. If FRIDAY is doing something you do not want, press **Stop everything**.
+Open **Setup & Doctor** and scan, then **FRIDAY Status**, then **Logs**. Installing and updating has its own list in [INSTALL.md](../INSTALL.md).
 
-| Symptom                                                                | Where to look                                                                                                                                                                                                                                                |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Kernel not ready                                                       | Doctor and `runtime\.venv`; Setup may have set `PythonSetupPending`                                                                                                                                                                                          |
-| The window said "Not Responding", or a toast said "ipc budget expired" | It should no longer happen after this upgrade; if it does, send `<root>\logs\main-stalls.jsonl`, the `startup:` line of `main.log`, and the **Start-up** row of Setup & Doctor. Not yet checked on a Windows PC                                              |
-| Doctor: Start-up                                                       | Information only, never red: the last start's duration, its slowest step, its worst stall and the cold flags, and the median and slowest of the last 10 starts, read from `<root>\logs\boot-timeline.json`                                                   |
-| Blur or glow looks lighter than before                                 | A weaker or battery-powered PC, or a window drawn in software, gets a lighter look by itself (see Appearance). Support can force a tier with `FRIDAY_PERF_PROFILE` set to `full`, `balanced` or `lean` for a comparison; there is no Settings control for it |
-| No voice                                                               | Install Manager rows `faster-whisper` and `edge-tts`; Doctor and Voice diagnostics (dependency, loaded model, worker)                                                                                                                                        |
-| An item says Untested or Changed on disk                               | Open its details and press Test; it cannot run before                                                                                                                                                                                                        |
-| After an update an old skill, plugin or workflow is not in the list    | Say or type its old name: it leads to the one that took it over. Untouched old copies are in `backup\capabilities`                                                                                                                                           |
-| Custom wake word silent                                                | Drop `{word}.onnx` into `<FRIDAY_ROOT>/models/wake`; `friday.onnx` is not used for other names                                                                                                                                                               |
-| Neural TTS robotic or missing                                          | edge-tts needs the network; system speech is the fallback                                                                                                                                                                                                    |
-| Chat empty, no models                                                  | Models page; local engine ports 11434, 1234, 8080, 8000                                                                                                                                                                                                      |
-| Update not offered                                                     | Settings, Updates channel versus GitHub Latest; a SHA-256 mismatch refuses the install                                                                                                                                                                       |
-| TEST EXE versus Official                                               | Different Windows appId; both can be installed                                                                                                                                                                                                               |
-| Doctor: Recent errors in log                                           | Counts real errors only (kernel `INFO:` lines are logged at their own level); the scan reads the last 512 KB                                                                                                                                                 |
-| Doctor: Internet or Cloud AI red while chat works                      | The checks use the same Chromium network stack as provider calls, with the Windows proxy and certificates. The internet check tries three hosts for 6 s each; a failing provider is re-probed once, and one that answered this session shows Warning         |
-| FRIDAY Core or the recall model is missing or the wrong size           | Doctor does not check them. Open the Models page, or press repair on the `friday-core` row in Install Manager (it runs `node scripts/prefetch-models.cjs --core`); it is optional and FRIDAY works without it. Unverified on Windows                         |
-| Doctor: Bundled runtime rows                                           | A pack inside the install is extracted the first time no installed Python or Node is found. Missing means the pack file itself is absent                                                                                                                     |
-| Doctor: Voice layers                                                   | PASS or FAIL from the last voice check and the live Auto session; unchecked layers are one row with the steps                                                                                                                                                |
-| Doctor: Window and kernel watchdog                                     | Warning only for a stall in the last 10 minutes                                                                                                                                                                                                              |
-| Doctor: Content Security Policy                                        | The network meter's three hosts are allowed in `connect-src`; any other violation shows                                                                                                                                                                      |
-| Self-Management issue count                                            | An optional add-on that is not installed (Graphviz, D2, comtypes, llama.cpp, a toolchain pack, the speaker file) is one fact line, not a critical issue                                                                                                      |
-| Status: environment rows                                               | Node.js is the Node built into FRIDAY.exe; the registry never spawns FRIDAY.exe to read a version                                                                                                                                                            |
-| Status: local provider "no answer within N s"                          | That engine is not running or is still loading                                                                                                                                                                                                               |
-| Kernel log                                                             | Routine loopback and `/health` lines are left out; `FRIDAY_KERNEL_VERBOSE_LOG=1` keeps every line                                                                                                                                                            |
-| Routing sync row                                                       | The planner leads with a pinned model only when it can answer on this PC                                                                                                                                                                                     |
+| Symptom | What to do |
+| --- | --- |
+| The kernel is not ready | Doctor; it names the reason and the repair |
+| "Not Responding", or "ipc budget expired" | Send `logs\main-stalls.jsonl` and the **Start-up** row of Setup & Doctor |
+| No voice, or she does not hear | Settings → Voice → Overview, **Fix everything**; then Voice diagnostics |
+| The microphone is silent | **Check microphone**: Windows privacy, no device, or another program holds it |
+| The chat is empty, no models | Models → Local or Cloud; is an engine running, is a key saved? |
+| An item says Untested or Changed on disk | Open its details and press Test |
+| An old skill or plugin is gone after an update | Say its old name; untouched old copies are in `backup\capabilities` |
+| No update is offered | Settings → Updates → Check: channel, connection, limit |
+| Two FRIDAYs in the list of programs | A TEST build is a separate program; both can be installed |
+| Blur or glow is lighter than before | A lighter look on a weak or battery-powered PC (section 6) |
+| Doctor: Cloud AI red while chat works | A provider is asked once more; one that answered this session shows Warning |
+| FRIDAY Core or the recall model is missing | Optional; Models page or the `friday-core` row of Install Manager |
+| Too few lines in the kernel log | Routine ones are left out; `FRIDAY_KERNEL_VERBOSE_LOG=1` keeps all |
+
+Doctor's rows Start-up, Watchdog and Recent errors are information. A missing optional program is one line, not a fault. If FRIDAY does something you do not want, press **Stop everything**.
 
 ## 12. Checking a Windows install
 
-Run these on the Windows PC after `npm run setup` and `npm run build:win`. They stay **unverified** until that PC runs them; a Linux run does not pass them. If a step fails, send the step number, the on-screen text, and the newest `debug\reports\*` file. The release acceptance steps are in [RELEASE.md](../RELEASE.md).
+For the owner, after `npm run setup` and `npm run build:win`. When a step fails, send its number, the text on the screen and the newest file in `debug\reports`. The release steps are in [RELEASE.md](../RELEASE.md); the deeper voice checks in [FRIDAY_VOICE_ENGINE.md](FRIDAY_VOICE_ENGINE.md), section 18.
 
-**Voice** (Auto mode on, tray pause off, Mute microphone off; Manual and chat stay quiet throughout)
+**Voice** (Auto on, not muted, not paused; Manual and chat stay silent all the time)
 
-1. Say "FRIDAY, what time is it?" You hear a female Indian voice and the same answer is on screen.
-2. Say "open chrome and" and pause. FRIDAY waits; finish the sentence and it takes the turn.
-3. While FRIDAY speaks, say "stop": the voice stops and the microphone reopens. Say "continue": it resumes, or says nothing is left.
-4. Say "do it" with no object: FRIDAY asks which one. Say "hey google, turn on the lights": FRIDAY ignores it.
-5. A short, prompt "yes" confirms an action; a long sentence containing "yes", or a late one, does not.
-6. Unplug the microphone, or deny it in Windows privacy: the status stops saying "available". Plug it back in, sleep and resume, or change the default device: the microphone reopens, or says it uses the default device.
-7. Speak 5 normal sentences, a very short word, and a long paragraph: each appears with the right tag and none is dropped. Say a follow-up without the name within a few seconds: she answers. Talk to someone else, or say Friday as a weekday: she stays quiet. Speak over her: she stops and her own voice never appears as your words.
-8. Turn Wi-Fi off: the reply still speaks in a female voice and the status names it. Turn Privacy mode on: no online voice. Turn on "Keep speech on this PC": a Neural voice does not speak that reply.
-9. Open Teams or Zoom: listening pauses and FRIDAY does not talk over the call; close it and Auto listens again.
-10. Say "remember to check the build", then "why did you do that", then "stop everything": the order is kept, the reason is spoken, and the work stops. Reopen FRIDAY: the order is still listed.
-11. Leave the voice screen open for 10 minutes: no flicker or stutter. In Chat mode confirm the microphone is not used.
-12. In a checkout, `npm run voice:check` exits 0 with one PASS, FAIL, or OPTIONAL line per stage; `npm run voice:install` downloads Supertonic, Smart Turn, and the English Moonshine weights into the FRIDAY folder. For Hindi, install **Hindi ear (IndicConformer, int8)** from the Models page: when Hindi is your speech language it hears first and faster-whisper answers if it cannot. Two more optional downloads: **Hindi fallback ear** (Whisper small Hindi fine-tune, CC-BY-4.0), used for Hindi only when the Hindi ear is not installed, and **Hinglish ear** (Hinglish in Roman letters, Apache-2.0), used only when you pick "Hinglish in Roman letters" under Recognition language. Neither is on by default. The voice check lists a pin row for each installed voice model.
+1. "FRIDAY, what time is it?" She speaks, and the same words are on the screen.
+2. "open chrome and", then a pause. She waits; finish the sentence and she takes it.
+3. While she speaks, say "stop": the voice stops and she listens.
+4. "do it" without an object: she asks which one. "hey google, turn on the lights": she ignores it.
+5. A short, prompt "yes" confirms. A long sentence with a yes in it, or a late one, does not.
+6. Unplug the microphone, forbid it in Windows, sleep and wake: she says so, and comes back.
+7. Five normal sentences, one short word, one long paragraph: none is lost. Speak to somebody else, or say Friday as a day: she stays quiet. Speak over her: her own words never appear as yours.
+8. Wi-Fi off, then Privacy mode on: she still speaks, and no online voice is used.
+9. Open Teams or Zoom: she pauses listening and does not talk over the call.
+10. "stop everything": the work stops. Resume: she listens again.
+11. Leave the voice screen open for ten minutes: no flicker or stutter.
 
 **Models** (real keys)
 
-1. Models shows each connected provider's models with a state and next step; free models verified by proof show as Free and nothing paid is selected.
-2. Send a chat with only free models available: it answers and the Doctor shows "why this model". Repeat for code, a long document, and an image.
-3. Remove one key, use a model your key cannot access, and hit a rate limit if you can: each gives a distinct message and a correct cooldown, and other models on that provider still work.
-4. Start LM Studio with no model loaded, then load one; start and stop Ollama. The status follows within seconds and chat routes to the loaded model.
-5. Privacy mode on: no cloud call. Paid off with the billing firewall: nothing paid is ever used silently.
-6. Chat and Voice with the same question show the same lane, model, and reason in the Doctor.
+1. Models shows each provider with a state; proven-free ones show Free, and nothing paid is chosen.
+2. With free models only: a chat, some code, a long document and a picture each get an answer.
+3. Remove a key, use a model your key cannot use, reach a limit: each gives its own message, and the others go on working.
+4. Start LM Studio without a model, then load one; stop and start Ollama. The state follows within seconds.
+5. Privacy mode on: no cloud call. Paid access off: nothing paid is ever used.

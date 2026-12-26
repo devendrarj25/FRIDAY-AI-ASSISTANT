@@ -327,7 +327,7 @@ describe("flow studio wiring", () => {
     const shell = read("src/components/friday/AppShell.tsx");
     const wiring = read("src/components/friday/WiringVisualizer.tsx");
     const brain = read("src/lib/friday/brain-engine.ts");
-    expect(read("docs/FRIDAY_MASTER_FLOW.md")).toContain("Flow Studio");
+    expect(read("ARCHITECTURE.md")).toContain("Flow Studio");
     expect(read("docs/FRIDAY_USER_GUIDE.md")).toContain("How to watch, edit, and build flows");
     expect(shell).toContain("<FlowStudioLazyHost />");
     // The dialog and its heavy engines load on first open, not with the shell.

@@ -365,6 +365,7 @@ function faults(files = trackedFiles()) {
   if (
     files &&
     fs.existsSync(path.join(root, ".git")) &&
+    fs.existsSync(path.join(root, "electron", "seed-prints.json")) &&
     require("./retired-files.cjs").seedState(root).differs
   )
     add("generated", "electron/seed-prints.json", "is not up to date: run npm run arrange");

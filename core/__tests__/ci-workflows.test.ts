@@ -1760,7 +1760,10 @@ describe("safe merge flow", () => {
     for (const line of [
       "public or private",
       "Main Protection",
-      "does not require a review or a status check",
+      // Read from the repository's rulesets: a pull request and the one green status, no approving review.
+      "a pull request for every change",
+      "the status `PR Validation` from GitHub Actions green",
+      "asks for no approving review",
       "private free personal repository",
       "Required Code Owner review is not enforced",
       "non-main development branch",

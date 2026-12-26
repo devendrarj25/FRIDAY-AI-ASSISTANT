@@ -10,7 +10,8 @@ start token to the end token; the cache of the decoder grows each step and the c
 first step. The model hears about 30 s at most, so longer audio is cut into windows and the texts are joined. This is
 the non-streaming network: it gives a final text, not live partials.
 
-Not wired into ``stt.py`` yet; the numbers and the swap point are in docs/FRIDAY_VOICE_ENGINE.md when it is.
+``stt.py`` opens it for a turn declared English when its pinned folder is installed
+(docs/FRIDAY_VOICE_ENGINE.md, section 4).
 """
 
 from __future__ import annotations
