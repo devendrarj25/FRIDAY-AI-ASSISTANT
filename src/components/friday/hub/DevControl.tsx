@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import { deferEffect } from "@/lib/friday/defer-effect";
+/**
+ * Changes: the source checkout of the chosen repository, a change set handed over from the Sandbox, and the road from a
+ * branch to a pull request. Every button is one real git or GitHub operation; main only moves through a merged pull
+ * request, which the owner merges himself.
+ */
+import { useState } from "react";
 import {
+  Check,
+  FilePen,
   GitBranch,
+  GitCommitHorizontal,
   GitPullRequest,
   Hammer,
   Loader2,
@@ -10,661 +17,512 @@ import {
   ShieldAlert,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
-import { toast } from "sonner";
-import { Panel, StatusPill } from "@/components/friday/ui";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  devAvailable,
-  devBranch,
-  devChangeSets,
-  devCheckoutBranch,
-  devCommitFiles,
-  devDiff,
-  devListFiles,
-  devOpenPullRequest,
-  devPublish,
-  devPullRequests,
-  devReadFile,
-  devRemoveChangeSet,
-  devUpdateChangeSet,
-  devValidate,
-  devWorkspace,
-  devWriteFile,
-  onDevValidateProgress,
-  pullRequestBody,
-  type DevChangeSet,
-  type DevWorkspace,
-  type PullRequestInfo,
-  type ValidationStep,
-} from "@/lib/friday/dev-workflow";
-import { githubTestBuild } from "@/lib/friday/github-updates";
+import { EmptyState, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
+import { ErrorState } from "@/components/friday/PageStates";
+import { askConfirm } from "@/lib/friday/ask-owner";
+import { devReadFile, devWriteFile, type DevChangeSet } from "@/lib/friday/dev-workflow";
+import { cn } from "@/lib/utils";
+import { FileWorkbench } from "../files/FileWorkbench";
+import { useFileEditor } from "../files/use-file-editor";
+import { SELECT_CLASS } from "../tools/tool-args";
+import { useCheckout, type Checkout } from "./use-checkout";
 
-/**
- * Friday Hub · development and repository control.
- *
- * Every button here performs one real git or GitHub operation. main is never
- * written to directly: the flow is change set → branch → push → pull request →
- * (your merge) → the existing Official Release flow on Friday Hub.
- */
-export function DevControl() {
-  const desktop = devAvailable();
-  const [space, setSpace] = useState<DevWorkspace | null>(null);
-  const [sets, setSets] = useState<DevChangeSet[]>([]);
-  const [pulls, setPulls] = useState<PullRequestInfo[]>([]);
-  const [steps, setSteps] = useState<ValidationStep[]>([]);
-  const [validation, setValidation] = useState<string>("");
-  const [diffText, setDiffText] = useState<{ file: string; text: string } | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [active, setActive] = useState<string | null>(null);
-  const [switchTo, setSwitchTo] = useState("");
-  const [filePath, setFilePath] = useState("");
-  const [fileText, setFileText] = useState("");
-  const [fileList, setFileList] = useState<string[]>([]);
-  const [confirmWrite, setConfirmWrite] = useState(false);
-  const [validatedOk, setValidatedOk] = useState(false);
+const spin = (on: boolean, icon: React.ReactNode) =>
+  on ? <Loader2 className="size-3.5 animate-spin" /> : icon;
 
-  const refresh = useCallback(async () => {
-    const next = await devWorkspace();
-    setSpace(next);
-    setSwitchTo(next.branch || "");
-    setSets(next.changeSets ?? (await devChangeSets()).changeSets ?? []);
-  }, []);
+const STEP_TONE = {
+  passed: "accent",
+  failed: "destructive",
+  running: "primary",
+  skipped: "muted",
+} as const;
 
-  useEffect(() => {
-    if (!desktop) return;
-    return deferEffect(() => {
-      // A failed read leaves the panel as it is, like a refused one.
-      refresh().catch(() => undefined);
-    });
-  }, [desktop, refresh]);
-
-  useEffect(
-    () =>
-      onDevValidateProgress((step) =>
-        setSteps((prev) => [...prev.filter((s) => s.id !== step.id), step]),
-      ),
-    [],
-  );
-
-  const run = async (id: string, fn: () => Promise<void>) => {
-    setBusy(id);
-    try {
-      await fn();
-    } catch (error) {
-      toast.error(String((error as Error)?.message || error));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const selected = sets.find((item) => item.id === active) ?? null;
-
-  if (!desktop) {
-    return (
-      <Panel title="Development & repo control" hint="desktop only">
-        <p className="text-xs text-muted-foreground">
-          Branching, pushing and pull requests need the FRIDAY desktop app — the browser preview has
-          no git access.
-        </p>
-      </Panel>
-    );
-  }
-
+function CheckoutPanel({ work }: { work: Checkout }) {
+  const { space, busy, diff, steps, validation } = work;
+  const [picked, setPicked] = useState("");
+  const [message, setMessage] = useState("");
+  const [editing, setEditing] = useState(false);
+  const changes = space?.changes ?? [];
+  const target = picked || space?.branch || "";
   return (
-    <div className="space-y-3">
-      <Panel
-        title="Development & repo control"
-        hint={
-          space?.repo
-            ? `${space.hubLabel || space.connectedRepo || "no repo connected"} · ${space.branch}`
-            : "no git checkout"
-        }
-      >
+    <HudPanel
+      title="Source checkout"
+      icon={GitBranch}
+      hint={
+        !space
+          ? "reading"
+          : space.repo
+            ? space.connectedRepo || "no repository connected"
+            : "no source here"
+      }
+    >
+      {!space ? (
+        <LoadingState label="Reading the checkout…" />
+      ) : !space.repo ? (
+        <EmptyState
+          icon={GitBranch}
+          title="No source checkout on this PC"
+          hint={
+            space.message ??
+            "Branches, commits and pull requests need the repository's source on this PC. Change sets can still be read here."
+          }
+        />
+      ) : (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <StatusPill
-              label={space?.repo ? `branch: ${space.branch}` : "no source checkout"}
-              tone={space?.onProtectedBranch ? "warning" : "primary"}
+              label={space.branch ?? "no branch"}
+              icon={GitBranch}
+              tone={space.onProtectedBranch ? "warning" : "primary"}
             />
             <StatusPill
-              label={`${space?.dirty ?? 0} changed file(s)`}
-              tone={space?.dirty ? "accent" : "muted"}
+              label={`${space.dirty ?? 0} changed`}
+              tone={space.dirty ? "accent" : "muted"}
             />
             <StatusPill
-              label={space?.hasToken ? "token: stored" : "token: none"}
-              tone={space?.hasToken ? "primary" : "muted"}
+              label={space.hasToken ? "token stored" : "no token"}
+              tone={space.hasToken ? "accent" : "muted"}
             />
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy !== null}
-              onClick={() => run("refresh", refresh)}
-            >
-              <RefreshCw className={busy === "refresh" ? "size-3.5 animate-spin" : "size-3.5"} />
-              Refresh
-            </Button>
-          </div>
-
-          {space?.onProtectedBranch ? (
-            <p className="flex items-center gap-2 rounded-ctl border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-meta text-warning">
-              <ShieldAlert className="size-3.5" /> You are on {space.branch}. FRIDAY will not commit
-              here — create a feature branch below; main only changes through a merged pull request.
-            </p>
-          ) : null}
-
-          {!space?.repo ? (
-            <p className="text-xs text-muted-foreground">
-              {space?.message ??
-                "No git source checkout was found, so only change-set review is available here."}
-            </p>
-          ) : (
-            <>
-              <div className="max-h-40 overflow-auto rounded-ctl border border-border/60">
-                {(space.changes ?? []).length ? (
-                  (space.changes ?? []).map((change) => (
-                    <button
-                      key={change.path}
-                      type="button"
-                      className="flex w-full items-center gap-2 px-2 py-1 text-left text-meta text-muted-foreground hover:bg-primary/10"
-                      onClick={() =>
-                        void run("diff", async () => {
-                          const result = await devDiff(change.path);
-                          setDiffText({
-                            file: change.path,
-                            text: result.ok
-                              ? result.diff || "(no textual diff — binary or new file)"
-                              : result.error || "diff failed",
-                          });
-                        })
-                      }
-                    >
-                      <span className="w-6 text-primary">{change.state || "M"}</span>
-                      {change.path}
-                    </button>
-                  ))
-                ) : (
-                  <p className="px-2 py-1 text-meta text-muted-foreground">
-                    Working tree is clean.
-                  </p>
-                )}
-              </div>
-
-              {diffText ? (
-                <div className="rounded-ctl border border-primary/20 bg-surface p-2">
-                  <div className="mb-1 flex items-center justify-between">
-                    <p className="label-xs text-primary/70">{diffText.file}</p>
-                    <Button size="sm" variant="ghost" onClick={() => setDiffText(null)}>
-                      Close
-                    </Button>
-                  </div>
-                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-data-sm text-muted-foreground">
-                    {diffText.text}
-                  </pre>
-                </div>
-              ) : null}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  className="h-8 min-w-[160px] border border-border bg-background px-2 text-data"
-                  value={switchTo || space?.branch || ""}
-                  onChange={(event) => setSwitchTo(event.target.value)}
-                >
-                  {(space.branches ?? []).map((branch) => (
-                    <option key={branch} value={branch}>
-                      {branch}
-                    </option>
-                  ))}
-                </select>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy !== null || !(switchTo || space?.branch)}
-                  onClick={() =>
-                    run("checkout", async () => {
-                      const result = await devCheckoutBranch(switchTo || space?.branch || "");
-                      if (!result.ok) {
-                        toast.error(result.error || "Could not switch branch.");
-                        return;
-                      }
-                      setValidatedOk(false);
-                      toast.success(`On ${result.branch}`);
-                      await refresh();
-                    })
-                  }
-                >
-                  <GitBranch className="size-3.5" /> Switch branch
-                </Button>
-              </div>
-
-              <div className="space-y-2 rounded-ctl border border-border/60 p-2">
-                <p className="label-xs text-primary/70">Working-tree file</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    value={filePath}
-                    onChange={(event) => setFilePath(event.target.value)}
-                    placeholder="relative/path.txt"
-                    className="h-8 min-w-[200px] flex-1 text-meta"
-                  />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      run("files", async () => {
-                        const listed = await devListFiles();
-                        if (!listed.ok) {
-                          toast.error(listed.error || "Could not list files.");
-                          return;
-                        }
-                        setFileList(listed.files ?? []);
-                      })
-                    }
-                  >
-                    List files
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy !== null || !filePath.trim()}
-                    onClick={() =>
-                      run("read", async () => {
-                        const result = await devReadFile(filePath.trim());
-                        if (!result.ok) {
-                          toast.error(result.error || "Could not read that file.");
-                          return;
-                        }
-                        setFileText(result.content || "");
-                      })
-                    }
-                  >
-                    Load
-                  </Button>
-                </div>
-                {fileList.length ? (
-                  <div className="max-h-24 overflow-auto">
-                    {fileList.slice(0, 80).map((file) => (
-                      <button
-                        key={file}
-                        type="button"
-                        className="block w-full px-1 py-0.5 text-left text-meta-sm text-muted-foreground hover:bg-primary/10"
-                        onClick={() =>
-                          void run("read", async () => {
-                            setFilePath(file);
-                            const result = await devReadFile(file);
-                            if (!result.ok) {
-                              toast.error(result.error || "Could not read that file.");
-                              return;
-                            }
-                            setFileText(result.content || "");
-                          })
-                        }
-                      >
-                        {file}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-                <textarea
-                  value={fileText}
-                  onChange={(event) => setFileText(event.target.value)}
-                  className="min-h-24 w-full border border-border bg-background p-2 text-data text-muted-foreground"
-                />
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="flex items-center gap-2 text-meta text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={confirmWrite}
-                      onChange={(event) => setConfirmWrite(event.target.checked)}
-                    />
-                    I confirm this write
-                  </label>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy !== null || !filePath.trim() || !confirmWrite}
-                    onClick={() =>
-                      run("write", async () => {
-                        const result = await devWriteFile(filePath.trim(), fileText);
-                        setConfirmWrite(false);
-                        setValidatedOk(false);
-                        if (!result.ok) {
-                          toast.error(result.error || "Write failed.");
-                          return;
-                        }
-                        toast.success(`Wrote ${result.file}`);
-                        await refresh();
-                      })
-                    }
-                  >
-                    Save file
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy !== null || Boolean(space?.onProtectedBranch) || !confirmWrite}
-                    onClick={() =>
-                      run("commit", async () => {
-                        const result = await devCommitFiles(
-                          name.trim() || `friday: ${space?.branch}`,
-                        );
-                        setConfirmWrite(false);
-                        setValidatedOk(false);
-                        if (!result.ok) {
-                          toast.error(result.error || "Commit failed.");
-                          return;
-                        }
-                        toast.success("Committed working tree");
-                        await refresh();
-                      })
-                    }
-                  >
-                    Commit working tree
-                  </Button>
-                </div>
-              </div>
-            </>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy !== null}
-              onClick={() =>
-                run("validate", async () => {
-                  setSteps([]);
-                  const result = await devValidate();
-                  setValidation(result.summary || result.error || "");
-                  if (result.results) setSteps(result.results);
-                  setValidatedOk(Boolean(result.ok));
-                  if (result.ok) toast.success(result.summary || "All checks passed.");
-                  else toast.error(result.summary || result.error || "Validation failed.");
-                })
-              }
-            >
-              {busy === "validate" ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <Hammer className="size-3.5" />
-              )}
-              Validate (audit · typecheck · tests)
-            </Button>
-            {validation ? (
-              <span className="text-meta text-muted-foreground">{validation}</span>
-            ) : null}
-          </div>
-
-          {steps.length ? (
-            <div className="space-y-0.5">
-              {steps.map((step) => (
-                <p key={step.id} className="text-meta text-muted-foreground">
-                  {step.state === "passed" ? "✓" : step.state === "failed" ? "✕" : "·"} {step.label}{" "}
-                  — {step.state}
-                </p>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      </Panel>
-
-      <Panel title="Change sets from Import & Build" hint={`${sets.length} queued`}>
-        <div className="space-y-2">
-          {sets.length ? (
-            sets.map((item) => (
-              <div
-                key={item.id}
-                className={`rounded-ctl border p-2 ${
-                  active === item.id ? "border-primary/50 bg-primary/5" : "border-border/60"
-                }`}
+            <span className="ml-auto flex flex-wrap gap-2">
+              <select
+                aria-label="Branch to switch to"
+                className={cn(SELECT_CLASS, "max-w-56")}
+                value={target}
+                onChange={(event) => setPicked(event.target.value)}
               >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="outline" className="label-xs">
-                    {item.kind}
-                  </Badge>
-                  <button
-                    type="button"
-                    className="text-left text-xs text-foreground"
-                    onClick={() => setActive(active === item.id ? null : item.id)}
-                  >
-                    {item.title}
-                  </button>
-                  <StatusPill
-                    label={item.status}
-                    tone={item.status === "queued" ? "muted" : "primary"}
-                  />
-                  <span className="text-meta text-muted-foreground">
-                    {item.fileCount} file(s) · {item.origin}
-                    {item.tested ? " · tested" : ""}
-                  </span>
-                  {item.pullRequest?.url ? (
-                    <a
-                      className="text-meta text-primary underline"
-                      href={item.pullRequest.url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      PR #{item.pullRequest.number}
-                    </a>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      run("drop", async () => {
-                        const result = await devRemoveChangeSet(item.id);
-                        setSets(result.changeSets ?? []);
-                      })
-                    }
-                  >
-                    <Trash2 className="size-3.5" /> Discard
-                  </Button>
-                </div>
-                {active === item.id ? (
-                  <div className="mt-2 space-y-1">
-                    <p className="text-xs text-muted-foreground">{item.summary}</p>
-                    {item.files.slice(0, 20).map((file) => (
-                      <p key={file} className="text-meta-sm text-muted-foreground">
-                        · {file}
-                      </p>
-                    ))}
-                    {item.problems.length ? (
-                      <p className="text-meta-sm text-warning">
-                        problems: {item.problems.slice(0, 5).join(" · ")}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            ))
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              Nothing handed over yet. Analyse a project in Import &amp; Build and choose “Send
-              change set to Hub”.
-            </p>
-          )}
-        </div>
-      </Panel>
-
-      <Panel title="Branch → push → pull request" hint="main is never written to directly">
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder={selected ? selected.title : "what this change does"}
-              className="h-8 min-w-[220px] flex-1 text-meta"
-            />
-            <Button
-              size="sm"
-              disabled={busy !== null || !space?.repo || !(name.trim() || selected)}
-              onClick={() =>
-                run("branch", async () => {
-                  const result = await devBranch(
-                    name.trim() || selected?.title || "",
-                    selected?.kind,
-                  );
-                  if (!result.ok) {
-                    toast.error(result.error || "Branch could not be created.");
-                    return;
-                  }
-                  if (selected) {
-                    await devUpdateChangeSet(selected.id, {
-                      branch: result.branch ?? null,
-                      status: "branched",
-                    });
-                  }
-                  toast.success(`On ${result.branch}`);
-                  await refresh();
-                })
-              }
-            >
-              <GitBranch className="size-3.5" /> Create branch
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                busy !== null || !space?.repo || Boolean(space?.onProtectedBranch) || !validatedOk
-              }
-              onClick={() =>
-                run("push", async () => {
-                  if (!validatedOk) {
-                    toast.error("Validate this checkout before pushing.");
-                    return;
-                  }
-                  const result = await devPublish(
-                    name.trim() || selected?.title || `friday: ${space?.branch}`,
-                  );
-                  if (!result.ok) {
-                    toast.error(result.error || "Push failed.");
-                    return;
-                  }
-                  if (selected) {
-                    await devUpdateChangeSet(selected.id, {
-                      branch: result.branch ?? null,
-                      status: "pushed",
-                    });
-                  }
-                  toast.success(`Pushed ${result.branch}`);
-                  await refresh();
-                })
-              }
-            >
-              <Upload className="size-3.5" /> Commit &amp; push branch
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy !== null || !space?.repo || Boolean(space?.onProtectedBranch)}
-              onClick={() =>
-                run("pr", async () => {
-                  const branch = space?.branch || "";
-                  const result = await devOpenPullRequest({
-                    branch,
-                    title: selected?.title || name.trim() || branch,
-                    body: pullRequestBody(selected, validation),
-                  });
-                  if (!result.ok) {
-                    toast.error(result.error || "Pull request could not be opened.");
-                    return;
-                  }
-                  if (selected) {
-                    await devUpdateChangeSet(selected.id, {
-                      status: "pr-open",
-                      pullRequest: { number: result.number ?? 0, url: result.url ?? "" },
-                    });
-                  }
-                  toast.success(
-                    result.existing
-                      ? `Pull request #${result.number} already open`
-                      : `Opened #${result.number}`,
-                  );
-                  await refresh();
-                })
-              }
-            >
-              <GitPullRequest className="size-3.5" /> Prepare pull request
-            </Button>
-            {space?.hubRole === "self" ? (
+                {(space.branches ?? []).map((branch) => (
+                  <option key={branch} value={branch}>
+                    {branch}
+                  </option>
+                ))}
+              </select>
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy !== null || !space?.repo || Boolean(space?.onProtectedBranch)}
-                onClick={() =>
-                  run("test-build", async () => {
-                    const result = await githubTestBuild(
-                      space?.branch ? { ref: space.branch } : {},
-                    );
-                    if (!result.ok) {
-                      toast.error(result.error || "Test build could not be started.");
-                      return;
-                    }
-                    toast.success(`Test build started for ${space?.branch}`);
-                  })
-                }
+                disabled={busy !== "" || !target || target === space.branch}
+                title={target === space.branch ? "This branch is open now" : undefined}
+                onClick={() => work.switchBranch(target)}
               >
-                <Rocket className="size-3.5" /> Test build this branch
+                {spin(busy === "checkout", <GitBranch className="size-3.5" />)} Switch branch
               </Button>
-            ) : null}
+            </span>
           </div>
+          {space.onProtectedBranch ? (
+            <p className="flex items-center gap-2 rounded-ctl border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+              <ShieldAlert className="size-3.5 shrink-0" /> You are on {space.branch}. FRIDAY does
+              not commit here: create a branch below. {space.branch} only changes through a merged
+              pull request.
+            </p>
+          ) : null}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <ul
+            aria-label="Changed files"
+            className="max-h-40 overflow-auto rounded-ctl border border-border/60"
+          >
+            {changes.map((change) => (
+              <li key={change.path}>
+                <button
+                  type="button"
+                  className={cn(
+                    "flex w-full items-center gap-2 px-2 py-1 text-left text-meta text-muted-foreground hover:bg-primary/10",
+                    diff?.file === change.path && "bg-primary/10 text-foreground",
+                  )}
+                  onClick={() => void work.showDiff(change.path)}
+                >
+                  <span className="w-6 text-primary">{change.state || "M"}</span>
+                  <span className="min-w-0 truncate">{change.path}</span>
+                  {busy === `diff:${change.path}` ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : null}
+                </button>
+              </li>
+            ))}
+            {!changes.length ? (
+              <li className="px-2 py-1.5 text-xs text-muted-foreground">No changed files.</li>
+            ) : null}
+          </ul>
+          {diff ? (
+            <div className="rounded-ctl border border-primary/20 bg-surface p-2">
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <p className="min-w-0 truncate text-meta text-primary">{diff.file}</p>
+                <Button size="sm" variant="ghost" onClick={work.closeDiff}>
+                  <X className="size-3.5" /> Close
+                </Button>
+              </div>
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-data-sm text-muted-foreground">
+                {diff.text}
+              </pre>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== ""}
+              title="The repository's own audit, typecheck and tests. It can take several minutes."
+              onClick={() => work.validate()}
+            >
+              {spin(busy === "validate", <Hammer className="size-3.5" />)}
+              Validate (audit · typecheck · tests)
+            </Button>
+            <Input
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              aria-label="Commit message"
+              placeholder="Commit message"
+              className="h-8 min-w-[10rem] flex-1 text-xs"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== "" || Boolean(space.onProtectedBranch) || !space.dirty}
+              title={
+                space.onProtectedBranch
+                  ? "Not on this branch: create a branch first"
+                  : space.dirty
+                    ? undefined
+                    : "No changed files"
+              }
+              onClick={() =>
+                work.commit(message.trim() || `friday: ${space.branch}`).then(() => setMessage(""))
+              }
+            >
+              {spin(busy === "commit", <GitCommitHorizontal className="size-3.5" />)} Commit working
+              tree
+            </Button>
+          </div>
+          {busy === "validate" && !steps.length ? (
+            <p role="status" className="text-xs text-primary">
+              Starting the checks…
+            </p>
+          ) : null}
+          {steps.length ? (
+            <ul className="space-y-1" aria-label="Checks">
+              {steps.map((step) => (
+                <li key={step.id} className="text-xs text-muted-foreground">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <StatusPill label={step.state} tone={STEP_TONE[step.state]} />
+                    {step.label}
+                  </span>
+                  {step.state === "failed" && step.detail ? (
+                    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-ctl bg-background p-2 text-data-sm text-destructive">
+                      {step.detail}
+                    </pre>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {validation ? <p className="text-xs text-muted-foreground">{validation}</p> : null}
+
+          <div className="border-t border-border/60 pt-3">
             <Button
               size="sm"
               variant="ghost"
-              disabled={busy !== null}
-              onClick={() =>
-                run("pulls", async () => {
-                  const result = await devPullRequests();
-                  if (!result.ok) {
-                    toast.error(result.error || "Could not read pull requests.");
-                    return;
-                  }
-                  setPulls(result.pulls ?? []);
-                })
-              }
+              aria-expanded={editing}
+              disabled={busy !== "" && !editing}
+              onClick={() => {
+                if (!editing && !work.files) void work.listFiles();
+                setEditing((open) => !open);
+              }}
             >
-              <RefreshCw className={busy === "pulls" ? "size-3.5 animate-spin" : "size-3.5"} />{" "}
-              Check PR status
+              {spin(busy === "files", <FilePen className="size-3.5" />)}
+              {editing ? "Close the file editor" : "Edit a file of the checkout"}
             </Button>
-            <span className="text-meta text-muted-foreground">
-              Merging a green PR into main is what makes an Official Release possible — start that
-              from Friday Hub Build &amp; Release. Push requires a passing Validate on this
-              checkout.
-            </span>
+            {editing ? <CheckoutFiles work={work} /> : null}
           </div>
-
-          {pulls.map((pr) => (
-            <div key={pr.number} className="rounded-ctl border border-border/60 p-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  className="text-xs text-primary underline"
-                  href={pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  #{pr.number} {pr.title}
-                </a>
-                <span className="text-meta text-muted-foreground">
-                  {pr.branch} → {pr.base}
-                </span>
-                <StatusPill
-                  label={
-                    pr.checks.total
-                      ? `checks ${pr.checks.passed}/${pr.checks.total}${pr.checks.failed ? ` · ${pr.checks.failed} failed` : ""}${pr.checks.pending ? ` · ${pr.checks.pending} running` : ""}`
-                      : "no checks yet"
-                  }
-                  tone={pr.checks.failed ? "warning" : pr.checks.pending ? "accent" : "primary"}
-                />
-              </div>
-            </div>
-          ))}
         </div>
-      </Panel>
+      )}
+    </HudPanel>
+  );
+}
+
+function CheckoutFiles({ work }: { work: Checkout }) {
+  const { space } = work;
+  const editor = useFileEditor(
+    `checkout:${space?.dir ?? ""}`,
+    {
+      read: devReadFile,
+      write: devWriteFile,
+      confirm: (path) =>
+        askConfirm({
+          title: `Write ${path}?`,
+          lines: [`It changes the real file in the checkout, on the branch ${space?.branch}.`],
+          confirmLabel: "Write it",
+        }),
+    },
+    () => void work.changed(),
+  );
+  return (
+    <div className="pt-2">
+      <FileWorkbench
+        files={(work.files ?? []).map((path) => ({ path }))}
+        editor={editor}
+        empty={work.busy === "files" ? "Reading the files…" : "No files could be listed."}
+        placeholder="Open a file of the checkout to read or edit it."
+        tools={
+          <Button
+            size="sm"
+            variant="ghost"
+            className="px-2"
+            aria-label="List files"
+            title="List files again"
+            disabled={work.busy !== ""}
+            onClick={() => work.listFiles().then(() => editor.reload())}
+          >
+            <RefreshCw className="size-3.5" />
+          </Button>
+        }
+      />
     </div>
+  );
+}
+
+function ChangeSets({
+  work,
+  active,
+  onPick,
+}: {
+  work: Checkout;
+  active: string | null;
+  onPick: (id: string | null) => void;
+}) {
+  return (
+    <HudPanel title="Change sets" icon={GitCommitHorizontal} hint={`${work.sets.length} waiting`}>
+      {work.sets.length ? (
+        <ul className="space-y-1.5">
+          {work.sets.map((set: DevChangeSet) => (
+            <li
+              key={set.id}
+              className={cn(
+                "rounded-ctl border p-2",
+                active === set.id ? "border-primary/50 bg-primary/5" : "border-border/60",
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-pressed={active === set.id}
+                  className="min-w-0 truncate text-left text-xs text-foreground hover:text-primary"
+                  onClick={() => onPick(active === set.id ? null : set.id)}
+                >
+                  {set.title}
+                </button>
+                <StatusPill
+                  label={set.status}
+                  tone={set.status === "queued" ? "muted" : "primary"}
+                />
+                <span className="text-meta text-muted-foreground">
+                  {set.kind} · {set.fileCount} file(s) · from {set.origin}
+                  {set.tested ? " · tested" : ""}
+                </span>
+                {set.pullRequest?.url ? (
+                  <a
+                    className="text-meta text-primary underline"
+                    href={set.pullRequest.url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    PR #{set.pullRequest.number}
+                  </a>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto h-7"
+                  disabled={work.busy !== ""}
+                  onClick={() => work.discard(set)}
+                >
+                  <Trash2 className="size-3.5" /> Discard
+                </Button>
+              </div>
+              {active === set.id ? (
+                <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                  <p>{set.summary}</p>
+                  <ul className="max-h-40 overflow-auto text-meta">
+                    {set.files.map((file) => (
+                      <li key={file} className="truncate">
+                        {file}
+                      </li>
+                    ))}
+                  </ul>
+                  {set.problems.length ? (
+                    <p className="text-warning">Problems: {set.problems.slice(0, 5).join(" · ")}</p>
+                  ) : null}
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EmptyState
+          title="No change set waits"
+          hint="An upgrade you applied from the Sandbox becomes one: Sandbox, History, To Friday Hub."
+        />
+      )}
+    </HudPanel>
+  );
+}
+
+function BranchRoad({ work, set }: { work: Checkout; set: DevChangeSet | null }) {
+  const { space, busy, validated, pulls } = work;
+  const [name, setName] = useState("");
+  const repo = Boolean(space?.repo);
+  const onBase = Boolean(space?.onProtectedBranch);
+  const title = name.trim() || set?.title || "";
+  const branchWhy = !repo
+    ? "No source checkout on this PC"
+    : title
+      ? undefined
+      : "Say what the change does first";
+  const pushWhy = !repo
+    ? "No source checkout on this PC"
+    : onBase
+      ? "Create a branch first"
+      : validated
+        ? undefined
+        : "Validate this checkout first";
+  const pullWhy = !repo
+    ? "No source checkout on this PC"
+    : onBase
+      ? "Create a branch first"
+      : undefined;
+  const mark = (done: boolean, label: string) => (
+    <StatusPill label={label} tone={done ? "accent" : "muted"} {...(done ? { icon: Check } : {})} />
+  );
+  return (
+    <HudPanel title="Branch → push → pull request" hint="main is never written to directly">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {mark(repo && !onBase, "1 branch")}
+          {mark(validated, "2 validated")}
+          {mark(repo && !onBase && !space?.dirty, "3 committed")}
+        </div>
+        <Input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          aria-label="What this change does"
+          placeholder={set ? set.title : "what this change does"}
+          className="h-8 text-xs"
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            disabled={busy !== "" || Boolean(branchWhy)}
+            title={branchWhy}
+            onClick={() => work.createBranch(title, set)}
+          >
+            {spin(busy === "branch", <GitBranch className="size-3.5" />)} Create branch
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== "" || Boolean(pushWhy)}
+            title={pushWhy}
+            onClick={() => work.push(title || `friday: ${space?.branch}`, set)}
+          >
+            {spin(busy === "push", <Upload className="size-3.5" />)} Commit &amp; push branch
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== "" || Boolean(pullWhy)}
+            title={pullWhy}
+            onClick={() => work.openPull(title || space?.branch || "", set)}
+          >
+            {spin(busy === "pr", <GitPullRequest className="size-3.5" />)} Prepare pull request
+          </Button>
+          {space?.hubRole === "self" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== "" || Boolean(pullWhy)}
+              title={pullWhy}
+              onClick={() => work.testBuild()}
+            >
+              {spin(busy === "test-build", <Rocket className="size-3.5" />)} Test build this branch
+            </Button>
+          ) : null}
+          <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => work.readPulls()}>
+            <RefreshCw className={cn("size-3.5", busy === "pulls" && "animate-spin")} /> Check PR
+            status
+          </Button>
+        </div>
+        {!validated && repo && !onBase ? (
+          <p className="text-xs text-muted-foreground">
+            A push needs a passing Validate of the files as they are now.
+          </p>
+        ) : null}
+        {pulls && !pulls.length ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            No pull request is open in {space?.connectedRepo ?? "this repository"}.
+          </p>
+        ) : null}
+        {(pulls ?? []).map((pr) => (
+          <div
+            key={pr.number}
+            className="flex flex-wrap items-center gap-2 rounded-ctl border border-border/60 p-2"
+          >
+            <a
+              className="text-xs text-primary underline"
+              href={pr.url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              #{pr.number} {pr.title}
+            </a>
+            <span className="text-meta text-muted-foreground">
+              {pr.branch} → {pr.base}
+              {pr.draft ? " · draft" : ""}
+            </span>
+            <StatusPill
+              label={
+                pr.checks.total
+                  ? `checks ${pr.checks.passed}/${pr.checks.total}${pr.checks.failed ? ` · ${pr.checks.failed} failed` : ""}${pr.checks.pending ? ` · ${pr.checks.pending} running` : ""}`
+                  : "no checks yet"
+              }
+              tone={
+                pr.checks.failed
+                  ? "destructive"
+                  : pr.checks.pending || !pr.checks.total
+                    ? "warning"
+                    : "accent"
+              }
+            />
+          </div>
+        ))}
+        <p className="text-xs text-muted-foreground">
+          You merge the pull request yourself on GitHub. After that a release starts under Releases.
+        </p>
+      </div>
+    </HudPanel>
+  );
+}
+
+export function DevControl({ turn }: { turn: number }) {
+  const work = useCheckout(turn);
+  const [active, setActive] = useState<string | null>(null);
+  const set = work.sets.find((item) => item.id === active) ?? null;
+  if (work.error)
+    return (
+      <ErrorState
+        title="The checkout could not be read"
+        error={work.error}
+        onRetry={() => void work.read()}
+      />
+    );
+  return (
+    <>
+      <CheckoutPanel work={work} />
+      <div className="grid gap-4 xl:grid-cols-2">
+        <ChangeSets work={work} active={active} onPick={setActive} />
+        <BranchRoad work={work} set={set} />
+      </div>
+    </>
   );
 }

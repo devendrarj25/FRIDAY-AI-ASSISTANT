@@ -13,7 +13,7 @@ export type AudioPlanRead = {
   /** The figures of this run, not yet stored. */
   measured: TuningMeasured;
   /** Read this PC again (the Retry and Re-read buttons). */
-  reread: () => void;
+  reread: () => Promise<unknown>;
 };
 
 /**
@@ -26,7 +26,7 @@ export function useAudioPlan(): AudioPlanRead {
   useEffect(() => {
     if (audioPlan.state().probe === "idle") void audioPlan.probe();
   }, []);
-  const reread = useCallback(() => void audioPlan.probe(), []);
+  const reread = useCallback(() => audioPlan.probe(), []);
   return {
     plan: audioPlan.plan(),
     facts: audioPlan.currentFacts(),

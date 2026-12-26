@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Clock, ExternalLink, FlaskConical, MessageSquare, RefreshCw, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, LoadingState, MetricBar, StatusPill } from "@/components/friday/ui";
+import { EmptyState, HudPanel, LoadingState, MetricBar, StatusPill } from "@/components/friday/ui";
 import { costChip } from "@/lib/friday/model-chips";
 import { providers } from "@/lib/friday/model-catalog";
 import { explainChoice, signupGuide } from "@/lib/friday/free-board";
@@ -10,14 +10,13 @@ import { FreeRows } from "../cloud/FreeRows";
 import { useFreeTest } from "../cloud/use-free-test";
 import { useCatalogueRefresh } from "../limits/use-catalogue-refresh";
 import { ModelChipPill } from "../ModelChipPill";
-import { ModelPanel } from "../ModelPanel";
 import { useModelsJump } from "../use-models-jump";
 import { useModelsPage } from "../use-models-page";
 
 const SIGNUP_SHOWN = 4;
 
 /**
- * Cloud > Daily > Free models now: the cloud models that have official proof of a zero price, by provider, with how old
+ * Cloud > Free models now: the cloud models that have official proof of a zero price, by provider, with how old
  * the proof is. "Refresh free list" really re-reads the official pricing pages (never in privacy mode, keeping the last
  * good copy when a page does not parse), and "Test my free models" sends one tiny probe to each proven-free model that
  * can answer: privacy first, only free-proof models, never a paid call. Progress and every result stay on screen.
@@ -55,7 +54,7 @@ export function FreeModels() {
   const running = test.phase === "running";
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Free models now"
       hint="free only with official proof"
       actions={
@@ -234,6 +233,6 @@ export function FreeModels() {
           </Button>
         ) : null}
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

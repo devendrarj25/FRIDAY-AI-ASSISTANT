@@ -141,6 +141,8 @@ export type VoiceStripInput = {
   status: VoiceModeStatus | null;
   /** `preferences.voice.privacyMode`. */
   privacyMode: boolean;
+  /** The voice the Voice tab names as speaking now, so both say the same one; absent when none is known. */
+  now?: { name: string; place: string } | null;
 };
 
 const MODE_WORDS: Record<string, string> = {
@@ -214,13 +216,22 @@ export function voiceTile(input: VoiceStripInput): StripTile {
   if (input.phase !== "ready" || !input.status) return unreadVoice("voice", "Voice", input);
   const tts = input.status.local.tts;
   const mode = MODE_WORDS[input.status.speakerMode ?? input.status.mode] ?? "Auto";
+  if (input.now) {
+    return tile("voice", "Voice", {
+      value: input.now.name,
+      sub: `${input.now.place} - Speaking: ${mode}`,
+      tone: "accent",
+      dot: true,
+    });
+  }
   const lead = tts?.chain.find((step) => step.state === "ready") ?? tts?.chain[0];
   if (!lead) {
     return tile("voice", "Voice", { value: "Not set", sub: `Speaking: ${mode}`, tone: "warning" });
   }
-  const name = VOICE_NAMES[lead.id] ?? lead.id;
+  const engine = lead.id === "windows-sapi" ? "sapi" : lead.id;
+  const name = VOICE_NAMES[engine] ?? engine;
   // The online and system voices may send the text off this PC, so the sub line never says "This PC" for them.
-  const away = lead.id === "edge" || lead.id === "sapi";
+  const away = engine === "edge" || engine === "sapi";
   return tile("voice", "Voice", {
     value: name,
     sub: `${lead.id === "edge" ? "hosted by Microsoft" : away ? "system speech" : "This PC"} - Speaking: ${mode}`,
@@ -389,6 +400,8 @@ export type AttentionItem = {
   id: string;
   /** What is wrong, in one plain sentence. */
   text: string;
+  /** More of it, on hover. */
+  detail?: string;
   tone: "destructive" | "warning" | "muted";
   fix: AttentionFix;
 };
@@ -416,7 +429,7 @@ export const PRICING_STALE_MS = 24 * 3_600_000;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** Every problem the page can name from state it already holds, worst first. The row shows the first four. */
+/** Every problem the page can name from state it already holds, worst first. */
 export function attentionItems(input: AttentionInput): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (!input.bridge) {
@@ -447,10 +460,13 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
       });
     }
   }
-  for (const runner of input.runnersStopped) {
+  const stopped = input.runnersStopped.map((runner) => runner.name);
+  if (stopped.length > 0) {
     items.push({
-      id: `runner-${runner.id}`,
-      text: `${runner.name} is stopped`,
+      id: "runners",
+      text:
+        stopped.length === 1 ? `${stopped[0]} is stopped` : `${stopped.length} engines are stopped`,
+      detail: `${stopped.join(", ")}. FRIDAY starts one when a turn needs it.`,
       tone: "warning",
       fix: {
         kind: "jump",
@@ -524,11 +540,6 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
     });
   }
   return items;
-}
-
-/** The first `max` items and how many more there are. */
-export function splitAttention<T>(items: readonly T[], max = 4) {
-  return { shown: items.slice(0, max), hidden: Math.max(0, items.length - max) };
 }
 
 /* -------------------------------------------------------- the activity popover */

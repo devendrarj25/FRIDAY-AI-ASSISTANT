@@ -47,7 +47,8 @@ import {
   type CapabilityResource,
   itemConditionOf,
 } from "./brain/capability-registry";
-import { hub, type HubKind } from "./hub-engine";
+import type { HubEngine, HubKind } from "./hub-engine";
+import { projectWorkspaces } from "./project-workspace-engine";
 import { watchStartup } from "./startup";
 import { buildCapabilityGroups, type CapabilityKind } from "./capabilities";
 import { deliverSenses, emptySenseGate } from "./assistant-conduct";
@@ -700,6 +701,9 @@ function bindSenseOffers(): void {
   });
 }
 
+/** The Hub's store, once it is loaded. */
+let hub: HubEngine | null = null;
+
 export function bootRuntime(): void {
   if (booted || typeof window === "undefined") return;
   booted = true;
@@ -709,7 +713,7 @@ export function bootRuntime(): void {
     // Everything the owner approved in the Friday Hub becomes routable again,
     // with its real state (kind, path, health, active flag) restored from disk.
     capabilityRegistry.registerProvider(() =>
-      hub.activeResources().map((resource) => ({
+      (hub?.activeResources() ?? []).map((resource) => ({
         id: `hub:${resource.kind}:${resource.name}`,
         type: HUB_TYPE[resource.kind],
         name: resource.name,
@@ -824,7 +828,19 @@ export function bootRuntime(): void {
     });
 
     // Re-verify the active ones in the background; never blocks the UI.
-    void hub.boot().then(() => capabilityRegistry.refresh());
+    // The store comes with its first use, so it is not in front of the first screen.
+    void import("./hub-engine")
+      .then(async (loaded) => {
+        hub = loaded.hub;
+        await hub.boot();
+      })
+      .then(() => capabilityRegistry.refresh())
+      .catch(() => undefined);
+    // The names of his collections and projects, so a line that only says one of them is understood.
+    void import("./collections")
+      .then(({ collections }) => collections.ready())
+      .catch(() => undefined);
+    void projectWorkspaces.refreshFromDesktop().catch(() => undefined);
     // The desktop startup flow (scan → services → verify → readiness) owns the
     // real machine state. When it reports READY, resynchronize FRIDAY's own
     // registries so both modes, the brain and every screen agree on what is

@@ -163,7 +163,8 @@ describe("sense feed", () => {
     const feed = feedApi.createSenseFeed({
       now: () => 90,
       foregroundTitle: () => "Notes\nbody",
-      readClipboard: () => "password=hunter2 lunch",
+      // Electron answers with a promise.
+      readClipboard: async () => "password=hunter2 lunch",
       noteClip: (text: string, at: number) => clips.note(root!, text, at),
       watchFolders: (list: string[]) => folders.push(list),
       schedule: (_ms: number, fn: () => void) => ticks.push(fn),

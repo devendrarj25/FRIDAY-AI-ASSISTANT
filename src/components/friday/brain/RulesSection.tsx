@@ -359,7 +359,7 @@ export function RulesSection() {
                   className={`${SMALL_BUTTON} text-destructive`}
                   aria-label={`Remove rule ${at}`}
                   title="Remove this rule"
-                  onClick={() => void removeRule(rule)}
+                  onClick={() => removeRule(rule)}
                 >
                   <Trash2 className="size-3" />
                 </Button>

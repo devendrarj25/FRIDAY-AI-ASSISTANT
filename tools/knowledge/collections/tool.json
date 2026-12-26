@@ -29,9 +29,12 @@
       "keywords": ["list collections", "which collections"],
       "kernelTool": null,
       "mirrors": [],
-      "params": { "type": "object", "additionalProperties": false,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
         "required": [],
-        "properties": {} },
+        "properties": {}
+      },
       "example": {},
       "approvalPrompt": null,
       "phrases": [

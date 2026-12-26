@@ -20,7 +20,9 @@ import { submitForApproval } from "./approval-gate";
 import { CAPABILITY_TREES, CAPABILITY_WORDS, treeOf } from "./capability-words";
 import { parsePackCommand, type PackCommand } from "./pack-commands";
 import type { SectionOptions, SectionResult } from "./section-managers";
-import { namedRow, nameSaid } from "./section-words";
+import { governance } from "../self/governance";
+import { namedRow, nameSaid, plain } from "./section-words";
+import { meaningWords } from "./tool-phrases";
 
 export const PACKS_ROUTE = "/plugins?section=packs";
 const LINK = { label: "Open Packs", route: PACKS_ROUTE };
@@ -38,6 +40,16 @@ const say = (reply: Omit<SectionResult, "handled" | "about">): SectionResult => 
 });
 const no = (text: string, kind: SectionResult["kind"] = "list") => say({ kind, ok: false, text });
 
+const APPROVALS = { label: "Open approvals", route: "/tasks?section=waiting" };
+
+/** The pack whose request was the last thing said. */
+let asked: Pick<Pack, "id" | "name"> | null = null;
+const titleOf = (name: string) => `Turn on the ${name} pack`;
+const requestFor = (name: string) =>
+  governance
+    .getSnapshot()
+    .items.find((item) => item.stage === "waiting-approval" && item.title === titleOf(name));
+
 const namesOf = (pack: Pack) => [pack.name, ...pack.names, pack.id.split("/").pop() ?? ""];
 const some = (list: readonly string[], most = 8) =>
   list.length > most
@@ -49,7 +61,7 @@ export function insideOf(pack: Pack): string {
   const asks = pack.items.filter((item) => item.asks && !item.missing);
   const lines = [
     `${pack.name}: ${pack.about || "your own pack"}`,
-    `Inside: ${countsOf(pack.items) || "nothing that is installed here"}. ${pack.on ? "The pack is on." : off.length ? `Turning it on turns on ${off.length}: ${some(off.map((item) => item.name))}.` : "Everything in it is on already."}`,
+    `Inside: ${countsOf(pack.items) || "nothing that is installed here"}. ${pack.on ? "The pack is on." : off.length ? `The pack is off. Turning it on turns on ${off.length}: ${some(off.map((item) => item.name))}.` : "Everything in it is on already."}`,
   ];
   for (const tree of CAPABILITY_TREES) {
     const rows = pack.items.filter((item) => item.tree === tree && !item.missing);
@@ -70,6 +82,26 @@ export function insideOf(pack: Pack): string {
   return lines.join("\n");
 }
 
+/** The packs a subject means ("studying", "paisa", "पढ़ाई"), the best first. */
+export function packsAbout(all: readonly Pack[], subject: string): Pack[] {
+  // "For studying" is for study.
+  const want = meaningWords(subject.replace(/(\p{L}{4,})ing\b/giu, "$1"));
+  const scored = all.map((pack) => {
+    const own = new Set(meaningWords([pack.name, ...pack.names, pack.about].join(" ")));
+    const inside = new Set(meaningWords(pack.items.map((item) => item.name).join(" ")));
+    const score = want.reduce(
+      (sum, word) => sum + (own.has(word) ? 3 : inside.has(word) ? 1 : 0),
+      0,
+    );
+    return { pack, score };
+  });
+  const top = Math.max(0, ...scored.map((row) => row.score));
+  return scored
+    .filter((row) => row.score > 0 && row.score * 2 >= top)
+    .sort((a, b) => b.score - a.score)
+    .map((row) => row.pack);
+}
+
 type Found = { pack: Pack } | { result: SectionResult | null };
 function find(
   all: readonly Pack[],
@@ -86,13 +118,18 @@ function find(
         kind,
       ),
     };
+  const near = target.split(/\s+/).length > 3 ? [] : packsAbout(all, target);
+  // "Paisa wala pack", "पढ़ाई वाला पैक": one of them is meant by its subject.
+  if (near.length === 1) return { pack: near[0]! };
   // "What is in the lunch pack" is not about FRIDAY; an order to switch or delete one is answered.
-  if (!sure || target.split(/\s+/).length > 4) return { result: null };
+  if (!near.length && (!sure || target.split(/\s+/).length > 4)) return { result: null };
   return {
     result: say({
       kind,
       ok: false,
-      text: `No pack is called “${target}”. There are: ${all.map((row) => row.name).join(", ")}.`,
+      text: near.length
+        ? `No pack is called “${target}”. Near it: ${near.map((row) => row.name).join(", ")}.`
+        : `No pack is called “${target}”. There are: ${all.map((row) => row.name).join(", ")}.`,
     }),
   };
 }
@@ -118,22 +155,25 @@ async function turnOn(pack: Pack): Promise<SectionResult> {
   };
   if (strong.length) {
     const gate = await submitForApproval(
-      `Turn on the ${pack.name} pack`,
+      titleOf(pack.name),
       `Turns on ${pack.items.filter((item) => !item.on && !item.missing).length} things. These change files or settings or run programs, and still ask before each run unless autonomy is Full: ${strong.map((item) => `${item.name} (${item.risk})`).join(", ")}.`,
       strong.some((item) => item.risk === "exec") ? "risky" : "review",
       strong.map((item) => `capability:${item.id}`).slice(0, 40),
       go,
     );
-    if (gate.state === "waiting")
+    if (gate.state === "waiting") {
+      asked = pack;
       return say({
+        asks: true,
         kind: "enable",
         ok: true,
         text: `The ${pack.name} pack waits for your yes, because ${strong.length} of the things in it change files or run programs: ${some(
           strong.map((item) => item.name),
           5,
         )}. Nothing has changed yet. Allow it on the Tasks page.`,
-        links: [openAt(pack), { label: "Open approvals", route: "/tasks" }],
+        links: [openAt(pack), APPROVALS],
       });
+    }
     if (gate.state === "rejected")
       return no(`You did not allow the ${pack.name} pack, so nothing changed.`, "enable");
     if (gate.state === "failed") return no(gate.detail, "enable");
@@ -274,6 +314,24 @@ async function manage(line: string, _options: SectionOptions): Promise<SectionRe
       spoken: `There are ${all.length} packs: ${all.map((pack) => pack.name).join(", ")}. ${on.length ? `On now: ${on.map((pack) => pack.name).join(", ")}.` : "None is on."}`,
     });
   }
+  if (command.kind === "suggest") {
+    const fits = packsAbout(all, command.about).slice(0, 3);
+    return say({
+      kind: "list",
+      ok: fits.length > 0,
+      text: fits.length
+        ? `For ${command.about}:\n${fits.map((pack) => `- ${pack.name}${pack.on ? " (on)" : ""}: ${pack.about || countsOf(pack.items)}`).join("\n")}`
+        : `I have no pack for ${command.about}. There are: ${all.map((pack) => pack.name).join(", ")}.`,
+      spoken: fits.length
+        ? `${fits[0]!.name}: ${fits[0]!.about}`
+        : `I have no pack for ${command.about}.`,
+      links: fits.length ? fits.map(openAt) : [LINK],
+      chips: fits.map((pack) => ({
+        label: pack.name,
+        prompt: `what is in the ${pack.name} pack`,
+      })),
+    });
+  }
   if (command.kind === "create") return make(command);
   if (command.kind === "import") {
     const done = await packs.importFile();
@@ -315,6 +373,16 @@ async function manage(line: string, _options: SectionOptions): Promise<SectionRe
     case "on":
       return turnOn(pack);
     case "off": {
+      const waits = requestFor(pack.name);
+      if (waits) {
+        governance.reject(waits.id);
+        return say({
+          kind: "disable",
+          ok: true,
+          text: `${pack.name} stays off. Its request to be turned on is withdrawn.`,
+          links: [openAt(pack)],
+        });
+      }
       const done = await packs.turnOff(pack.id);
       const wasOn = done.ok && done.already !== true;
       return say({
@@ -399,4 +467,34 @@ async function manage(line: string, _options: SectionOptions): Promise<SectionRe
   }
 }
 
-export const packManager = { manage };
+const YES =
+  /^(?:yes|yeah|yep|ok(?:ay)?|sure|do it|go ahead|haa?n|ha|ji|kar do|theek hai|हाँ|हां|जी|कर दो|ठीक है)$/;
+const NO = /^(?:no|nope|cancel|nahi|nahin|na|mat karo|rehne do|नहीं|मत करो|रहने दो)$/;
+
+/** The line after "it waits for your yes": a no takes the request back, the yes itself is the button that shows it all. */
+async function answer(line: string): Promise<SectionResult | null> {
+  const pack = asked;
+  asked = null;
+  const waits = pack && requestFor(pack.name);
+  if (!pack || !waits) return null;
+  const said = plain(line);
+  if (NO.test(said)) {
+    governance.reject(waits.id);
+    return say({
+      kind: "disable",
+      ok: true,
+      text: `${pack.name} stays off. Nothing was changed.`,
+      links: [openAt(pack)],
+    });
+  }
+  if (!YES.test(said)) return null;
+  return say({
+    kind: "enable",
+    ok: true,
+    text: `The yes for the ${pack.name} pack is a button, because the pack changes files or runs programs: press Approve under Waiting for your yes on the Tasks page. It lists everything that would be turned on.`,
+    spoken: `Press Approve on the Tasks page, under waiting for your yes.`,
+    links: [APPROVALS],
+  });
+}
+
+export const packManager = { manage, answer };

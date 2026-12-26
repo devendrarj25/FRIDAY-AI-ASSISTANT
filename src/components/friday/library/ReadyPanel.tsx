@@ -79,7 +79,7 @@ export function ReadyPanel({
                       className={SMALL_BUTTON}
                       disabled={sets.busy !== null}
                       aria-label={`Make ${starter.name}`}
-                      onClick={() => void make(starter)}
+                      onClick={() => make(starter)}
                     >
                       {making === starter.id ? <Loader2 className="size-3.5 animate-spin" /> : null}
                       Make it

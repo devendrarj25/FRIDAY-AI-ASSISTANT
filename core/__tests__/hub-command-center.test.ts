@@ -467,7 +467,11 @@ describe("real second repo: branch, edit, validate, push, open PR", () => {
 
 describe("Hub de-duplication", () => {
   it("does not duplicate Updates self-check or merge capability Clone from GitHub", () => {
-    const hubPage = read("src/routes/hub.tsx");
+    const hubPage = fs
+      .readdirSync("src/components/friday/hub")
+      .map((file) => read(`src/components/friday/hub/${file}`))
+      .concat(read("src/routes/hub.tsx"))
+      .join("\n");
     expect(hubPage).toContain("Clone &amp; inspect");
     expect(hubPage).toContain("hub.inspectGithub");
     expect(hubPage).toContain("Bring in a capability");
@@ -478,7 +482,6 @@ describe("Hub de-duplication", () => {
     expect(hubPage).not.toContain("checkAllUpdates");
     expect(read("src/lib/friday/hub-chat.ts")).not.toContain("githubCheck");
     expect(read("src/lib/friday/hub-chat.ts")).not.toContain("checkForUpdates");
-    expect(read("src/components/friday/hub/HubChat.tsx")).not.toContain("githubCheck");
     expect(updatesSource()).toContain("githubCheck()");
     const main = read("electron/main.cjs");
     const push = main.slice(

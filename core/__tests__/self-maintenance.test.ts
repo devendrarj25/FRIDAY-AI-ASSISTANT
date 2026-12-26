@@ -495,4 +495,22 @@ describe("self-maintenance index", () => {
     // Nothing left to find the second time.
     expect(await selfMaintenance.detectOfflineChanges(root)).toEqual([]);
   });
+
+  it("asks once for a file that changes again, and never for the copy a safe write leaves", async () => {
+    start();
+    await selfMaintenance.ensureIndex({ root });
+    const edit = (rel: string, state = "changed") => ({ path: rel, state, area: "config" });
+    const first = await selfMaintenance.assessBatch([edit("config/a.json")]);
+    const other = await selfMaintenance.assessBatch([edit("config/b.json")]);
+    const again = await selfMaintenance.assessBatch([
+      edit("config/a.json"),
+      edit("config/a.json.bak", "added"),
+    ]);
+    expect(again.files.map((file: { path: string }) => file.path)).toEqual(["config/a.json"]);
+    const waiting = selfMaintenance.snapshot().pending.map((entry: { id: string }) => entry.id);
+    expect(waiting).toContain(other.id);
+    expect(waiting).toContain(again.id);
+    expect(waiting).not.toContain(first.id);
+    expect(await selfMaintenance.assessBatch([edit("config/a.json.bak")])).toBeNull();
+  });
 });

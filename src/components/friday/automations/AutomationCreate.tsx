@@ -124,7 +124,7 @@ function PlanCard({
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy !== "" || !state.supported} onClick={() => void build()}>
+        <Button size="sm" disabled={busy !== "" || !state.supported} onClick={() => build()}>
           {busy === "build" ? (
             <Loader2 className="size-3.5 animate-spin" />
           ) : (
@@ -137,7 +137,7 @@ function PlanCard({
               : "Set it up"}
         </Button>
         {canTry ? (
-          <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void attempt()}>
+          <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => attempt()}>
             {busy === "try" ? (
               <Loader2 className="size-3.5 animate-spin" />
             ) : (

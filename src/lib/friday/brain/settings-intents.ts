@@ -1122,7 +1122,11 @@ export function readSettingsIntent(
     });
   }
 
-  const standing = text.match(/^(?:from now on(?: always)?|hamesha)[:,]?\s+(.+)$/i);
+  const standing =
+    text.match(/^(?:from now on(?: always)?|hamesha)[:,]?\s+(.+)$/i) ??
+    text.match(
+      /^((?:always|never) (?:answer|reply|respond|speak|talk|write|use|give|show|keep|start|end|say|address|explain)\b.+)$/i,
+    );
   if (standing?.[1] && !/\b(call me|wake|hands[- ]?free)\b/i.test(standing[1])) {
     const next = standing[1].trim();
     const current = identity.getSnapshot().profile.customInstructions.trim();

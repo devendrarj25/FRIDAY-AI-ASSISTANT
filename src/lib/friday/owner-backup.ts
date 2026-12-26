@@ -11,6 +11,7 @@ import { restoreChannels, savedChannels } from "./channels";
 import { collections } from "./collections";
 import { personalDesk } from "./personal-desk";
 import { promptLibrary } from "./prompt-library";
+import { restoreTerminalCommands, savedTerminalCommands } from "./terminal-commands";
 
 export type OwnerBackupPart = {
   key: string;
@@ -51,6 +52,12 @@ export const OWNER_BACKUP_PARTS: readonly OwnerBackupPart[] = [
     one: "to-do",
     save: () => personalDesk.getSnapshot().tasks,
     restore: (value) => personalDesk.importNow(value),
+  },
+  {
+    key: "commands",
+    one: "saved command",
+    save: savedTerminalCommands,
+    restore: restoreTerminalCommands,
   },
 ];
 

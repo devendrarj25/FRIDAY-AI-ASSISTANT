@@ -70,9 +70,9 @@ function matchAll(text, regex, group = 1) {
 const HANDLE = /ipcMain\.handle\(\s*["'`]([^"'`]+)["'`]/g;
 const LISTEN = /ipcMain\.on\(\s*["'`]([^"'`]+)["'`]/g;
 // preload.cjs exposes channels directly (ipcRenderer.invoke/send/sendSync) and
-// through its own `on("channel")` subscription helper.
+// through its own `on("channel")` and `watched("channel")` subscription helpers.
 const PRELOAD =
-  /(?:ipcRenderer\.(?:invoke|sendSync|send|on)|(?:^|[^.\w])on)\(\s*["'`]([\w-]+:[\w-]+|[\w-]+)["'`]/g;
+  /(?:ipcRenderer\.(?:invoke|sendSync|send|on)|(?:^|[^.\w])(?:on|watched))\(\s*["'`]([\w-]+:[\w-]+|[\w-]+)["'`]/g;
 // Main -> renderer pushes. `send("area:event", …)` is the shared helper in
 // main.cjs; every module that owns a window pushes through some receiver
 // (`webContents.send`, `this.overlay?.send`, `tray.send`, …), so any
@@ -186,10 +186,12 @@ function scanUi(root) {
     ...collect(root, "src/lib"),
   ];
   const nav = new Set();
+  // A link may name a tab or a filter of the page ("/plugins?status=attention"): the page is the part before it.
+  const link = (to) => nav.add(to.replace(/[?#].*$/, "") || "/");
   for (const file of shellFiles) {
     const text = read(path.join(root, file));
-    for (const to of matchAll(text, /to:\s*"(\/[^"]*)"/g)) nav.add(to);
-    for (const to of matchAll(text, /to="(\/[^"]*)"/g)) nav.add(to);
+    for (const to of matchAll(text, /to:\s*"(\/[^"]*)"/g)) link(to);
+    for (const to of matchAll(text, /to="(\/[^"]*)"/g)) link(to);
   }
   return { pages, aliases, nav, embedded };
 }
@@ -278,7 +280,7 @@ function buildGraph(root) {
     kernelCalled: kernel.callers.size,
     kernelRoutes: kernel.routes.length,
     pages: ui.pages.length,
-    navEntries: ui.nav.size,
+    navEntries: ui.pages.filter((page) => ui.nav.has(page) || ui.embedded.includes(page)).length,
     capabilityTrees: capabilities.filter((t) => t.registered).length,
     rendererFiles: rendererFiles.length,
     sourceAvailable,

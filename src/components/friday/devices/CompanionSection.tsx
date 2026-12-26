@@ -89,7 +89,7 @@ export function CompanionSection({
               size="sm"
               variant="outline"
               className={SMALL_BUTTON}
-              onClick={() => void copy(companion.url!)}
+              onClick={() => copy(companion.url!)}
             >
               <Copy className="size-3" /> Copy address
             </Button>
@@ -110,7 +110,7 @@ export function CompanionSection({
                 className={SMALL_BUTTON}
                 disabled={busy !== null}
                 onClick={() =>
-                  void run("companion", "Companion access is on. Restart FRIDAY now.", () =>
+                  run("companion", "Companion access is on. Restart FRIDAY now.", () =>
                     setCompanion(true).then(() => setTurnedOn(true)),
                   )
                 }
@@ -131,7 +131,7 @@ export function CompanionSection({
             variant="outline"
             disabled={busy !== null || !companion?.url}
             title={companion?.url ? undefined : "Companion access has to be on first"}
-            onClick={() => void run("pair", "", () => store.pair())}
+            onClick={() => run("pair", "", () => store.pair())}
           >
             {busy === "pair" ? (
               <Loader2 className="size-4 animate-spin" />
@@ -197,7 +197,7 @@ export function CompanionSection({
                   className={SMALL_BUTTON}
                   aria-label={`Revoke ${phone.name}`}
                   disabled={busy !== null}
-                  onClick={() => void revoke(phone)}
+                  onClick={() => revoke(phone)}
                 >
                   Revoke
                 </Button>

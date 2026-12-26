@@ -4,6 +4,7 @@
  * One line in English, Hinglish or Hindi becomes one command, or null when it is about something else. Reading comes
  * first: a question is only answered, a refusal ("mat karo") changes nothing. Everything here is pure.
  */
+import type { AutomationSource } from "../automations";
 import { readAutomationLine } from "../automation-words";
 
 export type AutomationCommand =
@@ -11,13 +12,16 @@ export type AutomationCommand =
   | { kind: "week"; day: "today" | "tomorrow" | "week" }
   | { kind: "about"; target: string }
   | { kind: "switch"; target: string; on: boolean }
-  | { kind: "switch-all"; on: boolean }
+  /** Only those of one source when it is named: "pause all scheduled workflows". */
+  | { kind: "switch-all"; on: boolean; source?: AutomationSource }
   | { kind: "run"; target: string }
   | { kind: "time"; target: string; words: string }
   | { kind: "remove"; target: string }
   | { kind: "create"; line: string }
   | { kind: "create-ask" }
   | { kind: "ran" }
+  /** The one that starts next. */
+  | { kind: "next" }
   | { kind: "open" }
   /** The parts of a work setup besides what it opens. */
   | {
@@ -38,7 +42,10 @@ const SPELLED: [RegExp, string][] = (
     ["सेटअप", "setup"],
     ["मेरे|मेरा|मेरी|अपने|अपना", "mere"],
     ["सारे|सभी|सब", "sab"],
-    ["कौन\\s*कौन\\s*से|कौन\\s*से|कौन\\s*सा|कौनसे", "kaun se"],
+    [
+      "kaun\\s?s[ai]|konsi|kon\\s?s[aei]|कौन\\s*सी|कौनसी|कौन\\s*कौन\\s*से|कौन\\s*से|कौन\\s*सा|कौनसे",
+      "kaun se",
+    ],
     ["क्या\\s*क्या|क्या", "kya"],
     ["क्यों|क्यूँ|क्यूं", "kyun"],
     ["कब", "kab"],
@@ -46,7 +53,7 @@ const SPELLED: [RegExp, string][] = (
     ["कल", "kal"],
     ["इस\\s*हफ़्ते|इस\\s*हफ्ते", "is hafte"],
     ["अपने\\s*आप|खुद", "apne aap"],
-    ["चलेगा|चलेगी|चलेंगे", "chalega"],
+    ["चलेगा|चलेगी|चलेंगे|चलेंगी", "chalega"],
     ["चला|चली|चले", "chala"],
     ["चलता|चलते|चलती", "chalta"],
     ["चालू|शुरू", "chalu"],
@@ -111,7 +118,7 @@ const target = (raw: string): string =>
     .trim();
 
 const LIST = new RegExp(
-  `^(?:(?:show|list|see|display|give me|tell me(?: about)?|what are|which are|dikhao|batao)\\s+)?(?:me\\s+)?(?:(?:all|my|your|the|mere|sab|active|running|paused|broken|failed|failing|ready|kaun se|which|what|how many|kitne|kya)\\s+)*${A}(?:\\s+(?:list|dikhao|batao|are (?:on|active|running|scheduled|paused|off|there|broken|ready|failing)|do (?:i|you) have|kaun se(?: hain)?|chalu hain?|band hain?|hain?|hai kya|need attention|failed|chal rahe hain))*$`,
+  `^(?:(?:show|list|see|display|give me|tell me(?: about)?|what are|which are|dikhao|batao)\\s+)?(?:me\\s+)?(?:(?:all|of|my|your|the|mere|sab|active|running|paused|broken|failed|failing|ready|kaun se|which|what|how many|kitne|kya)\\s+)*${A}(?:\\s+(?:list|dikhao|batao|are (?:on|active|running|scheduled|paused|off|there|broken|ready|failing)|do (?:i|you) have|kaun se(?: hain)?|chalu hain?|band hain?|hain?|hai kya|need attention|failed|chal rahe hain))*$`,
   "i",
 );
 const statusIn = (text: string): "all" | "on" | "paused" | "attention" | "ready" =>
@@ -147,10 +154,20 @@ export function parseAutomationCommand(line: string, now = Date.now()): Automati
   const asks = /[?？]\s*$/.test(String(line).trim());
   const setup = parseSetup(text);
   if (setup) return setup;
+  const ofOne = switchAllOfOne(text);
+  if (ofOne) return ofOne;
   const named = HAS.test(text);
   // "aaj kya kya schedule par hai", "what is scheduled for tomorrow", "next 7 days me kya chalega": asked of all at once.
   if (!named && WHAT_IS_DUE.test(text)) return { kind: "week", day: DAY(text) };
   if (!named && !ALONE.test(text)) return implied(line, text, asks, now);
+
+  if (
+    new RegExp(
+      `^(?:how (?:do|can|to)(?: i)? (?:make|create|set up|add|build) (?:an? |my )?${A}|(?:ek )?${A} kaise (?:bana\\w*|laga\\w*|set kar\\w*)(?: hain?)?)$`,
+      "i",
+    ).test(text)
+  )
+    return { kind: "create-ask" };
 
   // What ran, and what will run.
   if (
@@ -161,7 +178,17 @@ export function parseAutomationCommand(line: string, now = Date.now()): Automati
   )
     return { kind: "ran" };
   if (
-    /\b(?:will|next|upcoming|coming|going to|scheduled|chalega|hoga|aane wal\w+)\b/i.test(text) &&
+    new RegExp(
+      `^(?:(?:mera\\s+|meri\\s+)?(?:agl[aei])\\s+${A}\\s+(?:kab|kaun se|kya)\\b.*|(?:which|what)(?: is)?(?: the| my)? (?:next )?${A}(?: runs?| starts?| is)?(?: next)?|when (?:is|does|will) (?:the|my) next ${A}(?: (?:run|start))?)$`,
+      "i",
+    ).test(text) &&
+    /\b(?:next|agl[aei])\b/i.test(text)
+  )
+    return { kind: "next" };
+  if (
+    /\b(?:will|next|upcoming|coming|going to|scheduled|chalega|chalegi|chalenge|chalengi|hoga|honge|aane wal\w+)\b/i.test(
+      text,
+    ) &&
     /\b(?:what|which|show|list|next|upcoming|kya|kaun se|kaunse|dikhao|batao)\b/i.test(text) &&
     !new RegExp(`\\bwhen will\\b|\\bkab\\b`, "i").test(text)
   )
@@ -178,7 +205,8 @@ export function parseAutomationCommand(line: string, now = Date.now()): Automati
     ).test(text)
   )
     return { kind: "open" };
-  if (LIST.test(text)) return { kind: "list", status: statusIn(text) };
+  if (LIST.test(text) || new RegExp(`^what (?:can|do) (?:my|the|your) ${A} do$`, "i").test(text))
+    return { kind: "list", status: statusIn(text) };
   // A question about one: when, why, how it went.
   const about =
     new RegExp(
@@ -260,6 +288,31 @@ export function parseAutomationCommand(line: string, now = Date.now()): Automati
 }
 
 const ON = /\b(?:resume|unpause|turn on|switch on|enable|activate|chalu|start|on)\b/i;
+
+const STARTED_ALONE =
+  "(?:scheduled|automatic|timed|schedule\\s+(?:wale|wali|kiye\\s+hue)|apne\\s+aap\\s+(?:chalne\\s+)?wale)";
+const SOURCE_WORDS: [string, AutomationSource][] = [
+  ["work ?flows?", "workflow"],
+  ["agents?", "agent"],
+  ["plug-?ins?", "plugin"],
+  ["reminders?", "reminder"],
+];
+
+/** "Pause all scheduled workflows": every automation of one source. Without "scheduled" it is about the items themselves. */
+function switchAllOfOne(text: string): AutomationCommand | null {
+  if (REFUSAL.test(text)) return null;
+  for (const [words, source] of SOURCE_WORDS) {
+    const kind = `(?:${STARTED_ALONE}\\s+${words}|${words}\\s+(?:schedules?|automations?|on\\s+a\\s+schedule|that\\s+(?:run|start)\\s+(?:by\\s+themselves|on\\s+a\\s+schedule)))`;
+    if (
+      new RegExp(
+        `^(?:pause|stop|turn off|switch off|disable|hold|resume|unpause|turn on|switch on|enable|start)\\s+(?:(?:all|every|sab|of|my|the|mere)\\s+)*${kind}$|^(?:(?:sab|saare|sare|mere)\\s+)*${kind}\\s+(?:ko\\s+)?(?:band|rok|chalu|on|off|pause|resume)(?:\\s+(?:karo|kar do|do))?$`,
+        "i",
+      ).test(text)
+    )
+      return { kind: "switch-all", on: ON.test(text), source };
+  }
+  return null;
+}
 
 /** "Every day at 7 tell me the weather": an automation nobody called one. Never built, only offered as a plan. */
 function implied(line: string, text: string, asks: boolean, now: number): AutomationCommand | null {

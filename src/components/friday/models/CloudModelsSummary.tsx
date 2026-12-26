@@ -1,17 +1,16 @@
 import { useMemo } from "react";
 import { Lock, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, LoadingState, MetricBar, StatusPill } from "@/components/friday/ui";
+import { EmptyState, HudPanel, LoadingState, MetricBar, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { allowSummary } from "@/lib/friday/models-cloud";
 import { allowlistStore, useAllowlist } from "./cloud/allowlist-store";
-import { ModelPanel } from "./ModelPanel";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 
 /**
- * Cloud > Daily > Cloud models you allow: a read-only summary of the saved allowlist (how many are allowed, how many
- * can answer now, how many wait for paid access). The list itself is edited in Manage > Cloud models allowlist; this
+ * Cloud > Cloud models you allow: a read-only summary of the saved allowlist (how many are allowed, how many
+ * can answer now, how many wait for paid access). The list itself is edited in the allowlist under it; this
  * block only counts and links there. Counts come from the saved list and the router's own rows, never a guess.
  */
 export function CloudModelsSummary() {
@@ -25,7 +24,7 @@ export function CloudModelsSummary() {
   const percent = summary.allowed > 0 ? Math.round((summary.usable / summary.allowed) * 100) : 0;
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Cloud models you allow"
       hint="the models the router may use"
       actions={
@@ -116,6 +115,6 @@ export function CloudModelsSummary() {
           </Button>
         </p>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

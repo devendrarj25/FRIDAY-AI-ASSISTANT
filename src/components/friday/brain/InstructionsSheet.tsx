@@ -134,11 +134,11 @@ export function InstructionsSheet({ note, onClose }: { note: NoteKey; onClose: (
                   ? undefined
                   : "There is no line to make a rule of"
             }
-            onClick={() => void makeRules()}
+            onClick={() => makeRules()}
           >
             <ListPlus className="size-4" /> Make rules of the lines
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => void close()}>
+          <Button size="sm" variant="ghost" onClick={() => close()}>
             Cancel
           </Button>
         </div>

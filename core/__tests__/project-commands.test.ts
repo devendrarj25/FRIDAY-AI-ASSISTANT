@@ -47,11 +47,21 @@ describe("projects in the owner's words", () => {
   it.each(CASES)("%s", (line, wanted) => {
     expect(parseProjectCommand(line, ITEMS)).toEqual(wanted);
   });
+  it("an order about a project that is not there says so instead of guessing", () => {
+    expect(parseProjectCommand("delete the Moon project", ITEMS)).toEqual({
+      op: "unknown",
+      name: "Moon",
+    });
+    expect(parseProjectCommand("Moon project kholo", ITEMS)).toEqual({
+      op: "unknown",
+      name: "Moon",
+    });
+  });
   it.each([
     "Project Labour app: create readme.md with hello",
     "my school project is due tomorrow",
     "what is a project manager",
-    "delete the Moon project",
+    "delete the project",
     "tell me about project management methods",
     "in the Labour app project write a function that adds wages",
   ])("leaves this to the rest of the turn: %s", (line) => {

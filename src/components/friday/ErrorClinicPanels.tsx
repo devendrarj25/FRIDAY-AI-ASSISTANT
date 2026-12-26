@@ -8,7 +8,6 @@
  * model a fixed set of questions, so it runs only when he presses its button.
  */
 import { useMemo, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import { Play, Scale, Stethoscope } from "lucide-react";
 import { ActionButton, EmptyState, HudPanel, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
@@ -73,9 +72,6 @@ import {
 import { STARTER_TASKS } from "@/lib/friday/self/personal-starter";
 import { describeWays, type WayResult } from "@/lib/friday/self/retrieval-ab";
 import { runRetrievalAb } from "@/lib/friday/self/retrieval-ab-run";
-import { LearnedSkills } from "@/components/friday/skills/LearnedSkills";
-import { isDesktopApp } from "@/lib/friday/desktop";
-import { SKILLS_ADDRESS } from "@/lib/friday/skills-sections";
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 
@@ -381,7 +377,7 @@ export function PersonalEvalPanel() {
           </select>
           <span>{parsed.tasks.length} request(s) read</span>
         </label>
-        {parsed.problems.length ? (
+        {text.trim() && parsed.problems.length ? (
           <ul className="grid gap-1 text-meta-sm text-warning">
             {parsed.problems.slice(0, 5).map((line) => (
               <li key={line}>{line}</li>
@@ -649,18 +645,5 @@ export function ModelComparePanel() {
         </div>
       )}
     </HudPanel>
-  );
-}
-
-/** The learned skills, the same panel as Skills > Learning; one that is kept opens on the Skills page. */
-export function SkillsPanel() {
-  const navigate = useNavigate();
-  const [now] = useState(() => Date.now());
-  return (
-    <LearnedSkills
-      supported={isDesktopApp()}
-      now={now}
-      onKept={(id) => navigate(SKILLS_ADDRESS.link({ item: id }))}
-    />
   );
 }

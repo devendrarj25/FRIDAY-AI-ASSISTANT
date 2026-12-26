@@ -602,7 +602,7 @@ export const AI_REFRESH_NEEDS_DESKTOP = "AI refresh needs the desktop app and a 
 export const DEVICE_NOTE =
   "Device note: planning only. The real graphics choice is in Settings, Performance.";
 
-/** What "Check system" read, as the one line the accordion summary and the page use. */
+/** What "Check system" read, as the one line the page uses. */
 export function systemFacts(
   system: {
     os: string;

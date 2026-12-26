@@ -48,7 +48,7 @@ export function ProjectOverview({
         ))}
       </dl>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" onClick={() => void projects.reveal(row)}>
+        <Button size="sm" variant="outline" onClick={() => projects.reveal(row)}>
           Open its folder
         </Button>
         {row.instructions.trim() ? null : (

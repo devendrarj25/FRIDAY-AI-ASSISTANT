@@ -167,7 +167,7 @@ export function PromptsPanel({ page }: { page: Page<SkillsLive> }) {
                 ? "Every prompt and text of your own in one file"
                 : "You have no prompt of your own yet"
             }
-            onClick={() => void live.exportFile()}
+            onClick={() => live.exportFile()}
           >
             <FileDown className="size-3.5" />
             Export mine

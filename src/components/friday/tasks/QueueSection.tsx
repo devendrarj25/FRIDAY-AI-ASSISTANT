@@ -197,12 +197,7 @@ export function QueueSection({
               {follow ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
               {follow ? "Pause follow" : "Follow"}
             </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className={SMALL_BUTTON}
-              onClick={() => void runNext()}
-            >
+            <Button size="sm" variant="outline" className={SMALL_BUTTON} onClick={() => runNext()}>
               <Play className="size-3.5" /> Run next
             </Button>
           </>

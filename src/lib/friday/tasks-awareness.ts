@@ -9,7 +9,7 @@
 
 import { graphProgress, taskGraph, type GraphState, type TaskGraph } from "./self/task-graph";
 import { personalDesk } from "./personal-desk";
-import { countTasks } from "./task-view";
+import { countTasks } from "./task-counts";
 import { ledger, type PendingApproval, type TaskRecord } from "./self/task-ledger";
 
 export type TasksFilter =

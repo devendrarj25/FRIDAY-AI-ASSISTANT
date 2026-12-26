@@ -7,12 +7,10 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetVoicePatch } from "../../src/components/friday/settings/voice-settings-model";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = resolve(import.meta.dirname, "../..");
-const source = readFileSync(
-  resolve(root, "src/components/friday/settings/VoiceSettings.tsx"),
-  "utf8",
-).replace(/\r\n/g, "\n");
+const source = voiceSettingsSource();
 
 /** The click handler of the reset button: from its `onClick` to the success toast. */
 function resetHandler(): string {

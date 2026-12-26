@@ -11,7 +11,7 @@ const read = (rel: string) =>
 
 describe.each([
   ["memory/BackupPanels.tsx", "memoryEngine"],
-  ["settings/MemorySettings.tsx", "memory"],
+  ["settings/BackupSettings.tsx", "memory"],
 ])("%s restore", (file, engine) => {
   const source = read(file);
   it("falls back to the disk copy and shows the count", () => {
@@ -22,6 +22,6 @@ describe.each([
   it("has a loading state and a Retry on error", () => {
     expect(source).toContain("Restoring");
     expect(source).toMatch(/label: "Retry"/);
-    expect(source).toMatch(/disabled=\{[^}]*restoring/);
+    expect(source).toMatch(/disabled=\{(?:[^}]*restoring|busy !== null)/);
   });
 });

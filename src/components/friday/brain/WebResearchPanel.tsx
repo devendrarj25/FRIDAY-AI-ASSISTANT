@@ -78,7 +78,7 @@ export function WebResearchPanel() {
         {error ? (
           <p role="alert" className="flex flex-wrap items-center gap-2 text-meta text-destructive">
             {error}
-            <Button size="sm" variant="outline" onClick={() => void go()}>
+            <Button size="sm" variant="outline" onClick={() => go()}>
               Retry
             </Button>
           </p>

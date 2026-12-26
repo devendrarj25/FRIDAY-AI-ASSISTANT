@@ -72,12 +72,7 @@ export function BackupPanels() {
           >
             <Save className="size-4" /> Backup
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={restoring}
-            onClick={() => void restoreNow()}
-          >
+          <Button size="sm" variant="outline" disabled={restoring} onClick={() => restoreNow()}>
             {restoring ? "Restoring…" : "Restore"}
           </Button>
           <Button
@@ -198,7 +193,7 @@ export function BackupPanels() {
           >
             Hygiene now
           </Button>
-          <Button size="sm" variant="outline" onClick={() => void clearWorking()}>
+          <Button size="sm" variant="outline" onClick={() => clearWorking()}>
             Clear working
           </Button>
         </div>

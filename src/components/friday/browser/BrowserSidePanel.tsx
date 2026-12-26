@@ -75,7 +75,7 @@ export function BrowserSidePanel({
               className={SMALL_BUTTON}
               disabled={!browser.visits.length}
               onClick={() =>
-                void askConfirm({
+                askConfirm({
                   title: "Clear the history?",
                   lines: ["The list of visited pages is emptied. Bookmarks and sign-ins stay."],
                   confirmLabel: "Clear",
@@ -121,7 +121,7 @@ export function BrowserSidePanel({
               disabled={!browser.downloads.length}
               title="Empties the list; the files stay"
               onClick={() =>
-                void tried(async () => {
+                tried(async () => {
                   browser.setDownloads(await clearDownloads());
                   toast.success("The list is empty. The files are still there.");
                 }, "The list could not be cleared.")
@@ -158,7 +158,7 @@ export function BrowserSidePanel({
                       disabled={!done || !item.file}
                       title={done ? undefined : "Not finished"}
                       onClick={() =>
-                        void tried(async () => {
+                        tried(async () => {
                           const answer = await revealDownload(item.file);
                           if (answer?.ok === false)
                             toast.error(answer.error || "The folder could not be opened.");

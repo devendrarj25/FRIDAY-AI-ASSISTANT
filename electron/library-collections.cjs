@@ -1267,7 +1267,11 @@ function createDesktopCollections({ root, halted = () => false } = {}) {
     // The owner names the place himself, so the place is granted; the rest of the rules stay (no credential file, no
     // whole drive, no home folder, no link that leads elsewhere).
     checkRead: (place) => {
-      const full = path.isAbsolute(place) ? place : path.join(home, place);
+      // "My data folder" is one of his own folders, else one in the FRIDAY folder.
+      const own = path.isAbsolute(place) ? place : path.join(home, place);
+      const here = path.join(rootOf() || home, place);
+      const full =
+        !path.isAbsolute(place) && !fs.existsSync(own) && fs.existsSync(here) ? here : own;
       return runtime.resolveRead(
         { folders: { workspace: rootOf(), read: [full], write: [], readOnly: [] } },
         full,

@@ -78,7 +78,8 @@ export function PromptForm({
     const box = textRef.current;
     const at = box?.selectionStart ?? draft.text.length;
     set({ text: `${draft.text.slice(0, at)}${piece}${draft.text.slice(box?.selectionEnd ?? at)}` });
-    window.requestAnimationFrame(() => {
+    // After the box holds the new words.
+    window.setTimeout(() => {
       box?.focus();
       box?.setSelectionRange(at + piece.length, at + piece.length);
     });
@@ -174,7 +175,7 @@ export function PromptForm({
             size="sm"
             variant="outline"
             disabled={busy || !goal.trim()}
-            onClick={() => void write()}
+            onClick={() => write()}
           >
             {writing ? (
               <Loader2 className="size-4 animate-spin" />
@@ -329,7 +330,7 @@ export function PromptForm({
               size="sm"
               variant="outline"
               className={SMALL_BUTTON}
-              onClick={() => void save(true)}
+              onClick={() => save(true)}
             >
               Replace that one
             </Button>

@@ -7,6 +7,7 @@
  * that is missing is asked for, one at a time, and the owner's next line is the answer. Every change can be undone.
  */
 import type { Attachment } from "../attachments";
+import { copyText } from "../clipboard";
 import { kernelApi } from "../kernel-api";
 import { bringSkillMd } from "../self/skill-keep";
 import {
@@ -446,6 +447,28 @@ function list(library: PromptLibrary, filter: string): SectionResult {
         .split(" ")
         .some((word) => word.length > 3 && said.includes(word)),
   );
+  if (said === "most used") {
+    const used = live.filter((prompt) => prompt.uses > 0).sort((a, b) => b.uses - a.uses);
+    return say({
+      kind: "list",
+      ok: true,
+      text: used.length
+        ? `Used most:\n${used
+            .slice(0, LISTED)
+            .map(
+              (prompt) =>
+                `- ${prompt.name}: ${prompt.uses} ${prompt.uses === 1 ? "time" : "times"}`,
+            )
+            .join("\n")}`
+        : "You have not used a prompt yet. Type / in the chat box, or say “use the reply prompt”.",
+      spoken: used.length
+        ? `You use ${used
+            .slice(0, 3)
+            .map((prompt) => prompt.name)
+            .join(", ")} most.`
+        : "You have not used a prompt yet.",
+    });
+  }
   if (/^(?:own|mine|apne|custom|khud ke)$/.test(said)) {
     return say({
       kind: "list",
@@ -681,6 +704,14 @@ async function manage(line: string, options: SectionOptions): Promise<SectionRes
       const prompt = library.prompts.find((row) => row.keyword && plain(row.keyword) === word);
       return prompt ? start(prompt, command.rest, options) : null;
     }
+    case "explain":
+      return say({
+        kind: "describe",
+        ok: true,
+        text: "A prompt is a request you keep and send again, with places to fill, like “write a reply to {name}”. A skill is something I can do, with steps, checks or a small program of its own, and I pick it by myself when a line needs it. Say “make a skill from the reply prompt” to turn one into the other.",
+        spoken:
+          "A prompt is a request you keep and send again. A skill is something I can do, and I pick it by myself.",
+      });
     case "list":
       return list(library, command.filter);
     case "find": {
@@ -758,6 +789,17 @@ async function manage(line: string, options: SectionOptions): Promise<SectionRes
             : {}),
         });
       if (command.kind === "edit") return edit(prompt, command, library, options);
+      if (command.kind === "copy") {
+        const copied = await copyText(prompt.text);
+        return copied
+          ? say({
+              kind: "export",
+              ok: true,
+              text: `Copied the words of “${prompt.name}”.${prompt.fields.length ? ` Fill ${prompt.fields.map((field) => field.name).join(", ")} yourself, or say “use the ${prompt.name} prompt” and I ask for them.` : ""}`,
+              links: [openAt(prompt)],
+            })
+          : no("Another program holds the clipboard, so nothing was copied. Try again.", "export");
+      }
       if (command.kind === "skill") return makeSkill(prompt);
       if (command.kind === "rename") {
         const to = folded(command.to).slice(0, 80);
@@ -768,6 +810,17 @@ async function manage(line: string, options: SectionOptions): Promise<SectionRes
               ok: true,
               text: `“${prompt.name}” is called “${done.name}” now.`,
               links: [openAt({ id: done.id!, name: done.name! })],
+              chips: [{ label: "Undo", prompt: "undo" }],
+              undo: async () => {
+                const back = await promptLibrary.save({
+                  id: done.id!,
+                  name: prompt.name,
+                  text: prompt.text,
+                });
+                return back.ok
+                  ? { ok: true, text: `It is called “${prompt.name}” again.` }
+                  : { ok: false, text: back.error || "It could not be renamed back." };
+              },
             })
           : no(done.error || "It was not renamed.", "edit");
       }

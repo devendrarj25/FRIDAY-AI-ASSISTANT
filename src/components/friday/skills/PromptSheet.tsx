@@ -134,7 +134,7 @@ export function PromptSheet({
               variant="outline"
               className={SMALL_BUTTON}
               disabled={busy}
-              onClick={() => void live.mark(prompt, { pinned: !prompt.pinned })}
+              onClick={() => live.mark(prompt, { pinned: !prompt.pinned })}
             >
               {prompt.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
               {prompt.pinned ? "Unpin" : "Pin"}
@@ -146,7 +146,7 @@ export function PromptSheet({
                 className={SMALL_BUTTON}
                 disabled={live.working(`skill:${prompt.id}`)}
                 title="A skill is a method FRIDAY finds and follows by herself"
-                onClick={() => void live.makeSkill(prompt)}
+                onClick={() => live.makeSkill(prompt)}
               >
                 {live.working(`skill:${prompt.id}`) ? (
                   <Loader2 className="size-3.5 animate-spin" />
@@ -161,7 +161,7 @@ export function PromptSheet({
               variant="outline"
               className={SMALL_BUTTON}
               disabled={live.working("export")}
-              onClick={() => void live.exportFile([prompt.id])}
+              onClick={() => live.exportFile([prompt.id])}
             >
               <FileDown className="size-3.5" />
               Export
@@ -172,7 +172,7 @@ export function PromptSheet({
                 variant="outline"
                 className={SMALL_BUTTON}
                 disabled={busy}
-                onClick={() => void live.mark(prompt, { hidden: false })}
+                onClick={() => live.mark(prompt, { hidden: false })}
               >
                 <RotateCcw className="size-3.5" />
                 Show again
@@ -184,7 +184,7 @@ export function PromptSheet({
                 className={SMALL_BUTTON}
                 disabled={busy}
                 onClick={() =>
-                  void live.remove(prompt).then((gone) => {
+                  live.remove(prompt).then((gone) => {
                     if (gone && !prompt.base) onClose();
                   })
                 }

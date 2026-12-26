@@ -170,7 +170,7 @@ describe("memory controls panel content", () => {
 describe("memory controls wiring", () => {
   const source = read("src/components/friday/MemoryControls.tsx");
 
-  it("stands whole in Memory settings, and in two parts on the Memory page that miss nothing", () => {
+  it("stands in two parts on the Memory page that miss nothing, and Memory settings links to both", () => {
     const page = read("src/components/friday/memory/MemoryPage.tsx");
     expect(page).toContain('<MemoryControls part="privacy" />');
     expect(page).toContain('<MemoryControls part="files" />');
@@ -181,9 +181,9 @@ describe("memory controls wiring", () => {
     // The switches of the Privacy tab are there before the kernel has answered, and when it does not.
     for (const phase of ["loading", "error"] as const)
       expect(html({ part: "privacy", phase, error: "x" })).toContain("Pause remembering chats");
-    expect(read("src/components/friday/settings/MemorySettings.tsx")).toContain(
-      "<MemoryControls />",
-    );
+    const settings = read("src/components/friday/settings/MemorySettings.tsx");
+    expect(settings).toContain('page("privacy")');
+    expect(settings).toContain('page("files")');
   });
 
   it("uses every handler the view declares, builds from the shared components and owns no timer", () => {
@@ -200,12 +200,15 @@ describe("memory controls wiring", () => {
     const settings = read("src/components/friday/settings/MemorySettings.tsx");
     for (const label of [
       "Remember conversations automatically",
-      "Snapshot now",
-      "Export JSON",
-      "Clear working",
+      "Check memory health",
+      "Rebuild index",
       "Forget these notes",
     ]) {
       expect(settings).toContain(label);
     }
+    // The snapshot, the export and Clear working have one home, which the settings link to.
+    const files = read("src/components/friday/memory/BackupPanels.tsx");
+    for (const label of ["memoryEngine.backup()", "Export memory", "Import JSON", "Clear working"])
+      expect(files).toContain(label);
   });
 });

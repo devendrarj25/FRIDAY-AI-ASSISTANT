@@ -1,3 +1,4 @@
+import { installPageSource } from "./helpers/install-page-source";
 import { pageSource } from "./helpers/folder-source";
 import { tasksPageSource } from "./helpers/tasks-page-source";
 import { describe, expect, it } from "vitest";
@@ -43,9 +44,10 @@ describe("FRIDAY Status labels stay honest", () => {
   });
 
   it("keeps the Status page off the Hardware console", () => {
-    const src = read("src/routes/status.tsx");
-    expect(src).not.toContain("MachineTiles");
-    expect(src).not.toContain("MachinePanel");
+    const src = ["StatusPage.tsx", "OverviewSection.tsx", "status-rows.ts"]
+      .map((file) => read(`src/components/friday/status/${file}`))
+      .join("\n");
+    expect(src).not.toMatch(/GraphicsPanel|MachinePanel|StoragePanel|PcStatusPanel/);
     expect(src).not.toContain("Resource Load");
     expect(src).toContain("Open Hardware");
     expect(src).not.toMatch(/enabled\("workflows"\) \? "Running"/);
@@ -103,7 +105,7 @@ describe("Logs stream", () => {
   });
 
   it("subscribes to the live telemetry ring instead of a 3s poll", () => {
-    const src = read("src/routes/logs.tsx");
+    const src = pageSource("logs", "log-view");
     expect(src).toContain("onTelemetryLog");
     expect(src).toContain("onTelemetryIpc");
     expect(src).not.toContain("setInterval");
@@ -145,9 +147,9 @@ describe("Tasks stream", () => {
 
 describe("Doctor stream", () => {
   it("subscribes to the live diagnostic store instead of a poll", () => {
-    const src = read("src/routes/doctor.tsx");
+    const src = pageSource("doctor", "doctor");
     expect(src).toContain("useDoctor");
-    expect(src).toContain("Ask FRIDAY");
+    expect(src).toContain("<AskFridayPanel");
     expect(src).toContain("doctor.scan");
     expect(src).toContain("doctor.fix");
     expect(src).toContain("doctor.autoDiagnose");
@@ -164,7 +166,7 @@ describe("Doctor stream", () => {
 
 describe("Install Manager stream", () => {
   it("subscribes to the live installer store instead of a poll", () => {
-    const src = read("src/routes/install-manager.tsx");
+    const src = installPageSource();
     expect(src).toContain("useInstaller");
     expect(src).toContain("Ask FRIDAY");
     expect(src).toContain("installer.enqueue");

@@ -55,6 +55,9 @@ const TIME_WORD =
 const CLOCK = /^(?:\d{1,2}(?:[:.]\d{2})?|baje|बजे|am|pm|a\.m\.?|p\.m\.?|at)[,.]?$/iu;
 const MARK = "\u0001";
 /** The title without the words that said when: each shortest run of words that reads as a time goes, with its joiners. */
+/** "Weekly report" beside "every Sunday" is the name of the report. */
+const HOW_OFTEN = /^(?:daily|weekly|monthly|yearly)$/i;
+
 function withoutWhen(text, now) {
   let words = String(text).trim().split(/\s+/);
   const has = (list) => {
@@ -63,12 +66,21 @@ function withoutWhen(text, now) {
   };
   for (let round = 0; round < 4 && has(words); round += 1) {
     let cut = null;
+    let often = null;
     for (let size = 1; size <= Math.min(6, words.length) && !cut; size += 1)
       for (let i = 0; i + size <= words.length && !cut; i += 1) {
         const part = words.slice(i, i + size);
-        if (!part.includes(MARK) && has(part)) cut = [i, size];
+        if (part.includes(MARK) || !has(part)) continue;
+        if (!part.some((word) => HOW_OFTEN.test(word))) cut = [i, size];
+        else if (size > 1) continue;
+        else if (i + 1 < words.length) often ??= [i, 1];
+        else cut = [i, 1];
       }
-    if (!cut) return String(text).trim();
+    if (!cut && often && !words.includes(MARK)) cut = often;
+    if (!cut) {
+      if (words.includes(MARK)) break;
+      return String(text).trim();
+    }
     // "at 5" reads as a time by itself; the "pm" or "shaam" beside it belongs to it.
     while (TIME_WORD.test(words[cut[0] + cut[1]] || "")) cut[1] += 1;
     // "har somvar subah 8 baje": the clock belongs to the day before it.

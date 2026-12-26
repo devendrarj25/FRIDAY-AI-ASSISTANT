@@ -72,18 +72,18 @@ export function ProjectsPage() {
             size="sm"
             variant="outline"
             disabled={projects.busy !== null}
-            onClick={() => void projects.openFolder().then((row) => row && open(row))}
+            onClick={() => projects.openFolder().then((row) => row && open(row))}
           >
             <FolderOpen className="size-4" /> Open folder
           </Button>
-          <Button size="sm" variant="outline" onClick={() => void projects.reveal()}>
+          <Button size="sm" variant="outline" onClick={() => projects.reveal()}>
             <FolderTree className="size-4" /> Reveal projects folder
           </Button>
           <Button
             size="sm"
             variant="outline"
             disabled={projects.busy !== null}
-            onClick={() => void projects.reload()}
+            onClick={() => projects.reload()}
           >
             {projects.busy === "reload" ? (
               <Loader2 className="size-4 animate-spin" />

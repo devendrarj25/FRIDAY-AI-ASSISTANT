@@ -5,6 +5,7 @@
  */
 import { attachmentDirective, attachmentOwnerText, type Attachment } from "./attachments";
 import { plain } from "./brain/section-words";
+import { meaningWords } from "./brain/tool-phrases";
 
 export type PromptField = { name: string; default?: string; options?: string[] };
 /** "text": it needs one; "maybe": it can take one; "none": it takes none. */
@@ -188,6 +189,22 @@ export function searchPrompts(library: PromptLibrary, words: string): SavedPromp
     .split(" ")
     .filter((word) => word.length > 1 && !SMALL.has(word));
   if (!want.length) return [];
+  const hits = searchWords(library, want);
+  if (hits.length) return hits;
+  // "ईमेल लिखने", "chitthi": by what the words mean in the other languages.
+  const meant = meaningWords(words);
+  return library.prompts
+    .filter((prompt) => !prompt.hidden)
+    .map((prompt) => {
+      const own = meaningWords([prompt.name, ...prompt.names, prompt.about].join(" "));
+      return { prompt, score: meant.filter((word) => own.includes(word)).length };
+    })
+    .filter((row) => row.score > 0)
+    .sort((a, b) => b.score - a.score || byUse(a.prompt, b.prompt))
+    .map((row) => row.prompt);
+}
+
+function searchWords(library: PromptLibrary, want: readonly string[]): SavedPrompt[] {
   const label = new Map(library.categories.map((one) => [one.key, one.label]));
   return library.prompts
     .filter((prompt) => !prompt.hidden)

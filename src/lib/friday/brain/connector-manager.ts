@@ -41,6 +41,7 @@ import { MCP_PRESETS, presetDraft, serverIdFrom } from "../mcp-presets";
 import { submitForApproval } from "./approval-gate";
 import { parseConnectorCommand, type ConnectorCommand } from "./connector-commands";
 import type { SectionOptions, SectionResult } from "./section-managers";
+import { readConnectorRuns, serviceOfRun } from "../connector-runs";
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const short = (text: string, max = 200) => {
@@ -144,7 +145,7 @@ function listServices(all: Connector[]): SectionResult {
 }
 
 async function service(
-  command: Extract<ConnectorCommand, { service: unknown }>,
+  command: Exclude<Extract<ConnectorCommand, { service: unknown }>, { kind: "needs" }>,
   all: Connector[],
 ): Promise<SectionResult> {
   const row = all.find((item) => item.id === command.service.id)!;
@@ -579,6 +580,12 @@ async function channel(
     });
   }
   const row = channelOf(status, command.channel);
+  if (!row && command.kind === "phone" && !status.channels.some((one) => one.people.length))
+    return reply({
+      kind: "describe",
+      ok: false,
+      text: `No phone is paired, so nothing is sent to one. ${PAIR_FIRST}`,
+    });
   if (!row) return reply({ kind: "describe", ok: false, text: WHICH });
   const links = [
     link("Open Channels", "channels"),
@@ -723,6 +730,9 @@ async function channel(
   }
 }
 
+const PAIR_FIRST =
+  "Connect the bot under Services, turn its channel on, then say “pair my phone with Telegram”.";
+
 const ME = /^(?:me|myself|mujhe|mujhko|apne ?aap|मुझे|मुझको)$/iu;
 const personFor = (row: ChannelRow, name: string): ChannelPerson | undefined =>
   ME.test(name.trim())
@@ -732,7 +742,6 @@ const personFor = (row: ChannelRow, name: string): ChannelPerson | undefined =>
 /* -------------------------------------------------------------------- turn */
 
 async function history(): Promise<SectionResult> {
-  const { readConnectorRuns, serviceOfRun } = await import("../connector-runs");
   const [runs, all] = await Promise.all([readConnectorRuns(), listConnectors()]);
   const nameOf = (id: string) => all.find((row) => row.id === id)?.name ?? id;
   const today = runs.filter((run) => new Date(run.at).toDateString() === new Date().toDateString());
@@ -755,7 +764,7 @@ async function history(): Promise<SectionResult> {
 }
 
 async function carryOut(
-  command: ConnectorCommand,
+  command: Exclude<ConnectorCommand, { kind: "needs" }>,
   all: Connector[],
   voice: boolean,
 ): Promise<SectionResult> {
@@ -775,6 +784,32 @@ async function carryOut(
       });
     case "history":
       return history();
+    case "paired": {
+      const status = await readChannels();
+      const rows = status.channels.filter((row) => row.people.length);
+      return rows.length
+        ? listChannels(status)
+        : say("channel", "channels", {
+            kind: "list",
+            ok: true,
+            text: `Nobody is paired. Only a phone you paired yourself can write to me. ${PAIR_FIRST}`,
+            chips: [{ label: "Pair my phone", prompt: "pair my phone with Telegram" }],
+          });
+    }
+    case "from-phone": {
+      const status = await readChannels();
+      const live = status.channels.filter((row) => row.people.some((one) => one.role === "me"));
+      return say("channel", "channels", {
+        kind: "describe",
+        ok: true,
+        text: live.length
+          ? `Yes. Your phone is paired on ${live.map((row) => row.name).join(" and ")}: write to your bot there and I answer.`
+          : `Yes, through ${status.channels.map((row) => row.name).join(", ")}. ${PAIR_FIRST} What you write there starts no change on this PC unless you allow orders from your phone. FRIDAY's own phone page is under Devices.`,
+        chips: live.length
+          ? []
+          : [{ label: "Set up Telegram", prompt: "turn on the telegram channel" }],
+      });
+    }
     case "open": {
       const label = CONNECTORS_ADDRESS.sections.find((row) => row.key === command.section)!.label;
       return say("connector", command.section, {
@@ -810,6 +845,10 @@ export const connectorManager = {
     );
     const command = parseConnectorCommand(line, { services: all, people: people ?? [] });
     if (!command) return null;
+    if (command.kind === "needs")
+      return all.find((row) => row.id === command.service.id)?.connected
+        ? null
+        : carryOut({ kind: "about", service: command.service }, all, options.voice === true);
     try {
       return await carryOut(command, all, options.voice === true);
     } catch (error) {

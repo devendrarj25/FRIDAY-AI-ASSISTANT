@@ -16,7 +16,11 @@ export type PromptCommand =
   | { kind: "edit"; target: string; change: string; whole: boolean }
   | { kind: "rename"; target: string; to: string }
   | { kind: "reset" | "remove" | "pin" | "unpin" | "hide" | "show"; target: string }
+  /** Its words go to the clipboard. */
+  | { kind: "copy"; target: string }
   | { kind: "skill"; target: string }
+  /** What a prompt is, and how it differs from a skill. */
+  | { kind: "explain" }
   | { kind: "export" }
   | { kind: "import"; path: string };
 
@@ -42,7 +46,7 @@ const FLUFF = new Set(
   (
     "show list display give tell open see me my mere all sab the your you have do can i use are there what which how many kitne kaunse kya " +
     "of saved any built in ready made available prompts prompt please ki ke ka liye list dikhao batao hai aur for about par ko friday mujhe tumhare paas " +
-    "abhi now wale wala"
+    "abhi now wale wala library sunao kholo in is"
   ).split(" "),
 );
 const leftOver = (line: string) =>
@@ -137,6 +141,38 @@ export function parsePromptCommand(prompt: string): PromptCommand | null {
     if (m && name(m[1])) return { kind, target: name(m[1]) };
   }
 
+  m =
+    re(`^copy\\s+${MY}(.{1,80}?)\\s+${P}(?:\\s+(?:to (?:the |my )?clipboard|text))?$`).exec(said) ??
+    re(`^${MY}(.{1,80}?)\\s+${P}\\s+(?:ko\\s+)?copy\\s+karo$`).exec(said);
+  if (m && name(m[1])) return { kind: "copy", target: name(m[1]) };
+
+  if (
+    /^(?:what (?:is|are) (?:a |the )?(?:saved )?prompts?(?: for)?|prompts? (?:kya|kis liye) (?:hai|hota hai|hote hai)|(?:what(?:'s| is) the )?(?:difference|farak) between .*\bprompts?\b.*|.*\bprompts?\b.*\b(?:farak|fark|antar)\b.*|how (?:is|are) (?:a )?prompts? different from (?:a )?skills?)$/i.test(
+      said,
+    ) &&
+    /^what (?:is|are)|kya|kis liye|difference|farak|fark|antar|different/i.test(said) &&
+    said.length < 90
+  )
+    return { kind: "explain" };
+
+  // ---- which are used, which are his
+  if (
+    /^(?:which|what|kaunse)\s+(?:of my\s+)?prompts?\b.*\b(?:most|zyada|often|sabse)\b/i.test(
+      said,
+    ) ||
+    /^(?:show |list )?(?:me )?(?:my )?(?:most used|top|favou?rite) prompts$/i.test(said)
+  )
+    return { kind: "list", filter: "most used" };
+  if (
+    /^(?:mere\s+)?(?:khud ke\s+|apne\s+)?(?:likhe|banaye|save)\s*(?:hue\s+|kiye\s+)*prompts?\s+(?:dikhao|batao|sunao|kaunse hai)$/i.test(
+      said,
+    ) ||
+    /^(?:show|list|what are)\s+(?:me\s+)?(?:the\s+)?prompts\s+(?:i|that i)\s+(?:wrote|made|saved|created)$/i.test(
+      said,
+    )
+  )
+    return { kind: "list", filter: "mine" };
+
   // ---- files
   if (
     /^(?:export|save|back ?up)\b.*\bprompts\b|\bprompts\s+(?:ko\s+)?(?:export|backup)\b/i.test(
@@ -154,8 +190,9 @@ export function parsePromptCommand(prompt: string): PromptCommand | null {
       `^(?:find|search|look for|is there|do you have|have you got|any)\\s+(?:me\\s+)?(?:a|an|any)?\\s*(?:saved\\s+)?${P}\\s+(?:for|about|to|that|on)\\s+(.+)$`,
     ).exec(said) ??
     re(
-      `^(.{2,80}?)\\s+(?:ke liye|ka|ke)\\s+(?:koi|kaunse|ek)?\\s*${P}\\s+(?:hai(?:\\s+kya)?|dhundo|batao|hai batao)$`,
+      `^(.{2,80}?)\\s+(?:ke liye|ka|ke)\\s+(?:koi|kaunse|ek)?\\s*${P}\\s+(?:hai(?:\\s+kya)?|dhundo|batao|dikhao|do|chahiye|hai batao)$`,
     ).exec(said);
+  m ??= re(`^(.{2,80}?)\\s+ke liye\\s+(?:koi\\s+|ek\\s+)?${P}$`).exec(said);
   if (m) return { kind: "find", about: trimmed(m[1]) };
   m =
     re(
@@ -173,14 +210,14 @@ export function parsePromptCommand(prompt: string): PromptCommand | null {
   // ---- a new one from what it should do
   m =
     re(
-      `^(?:create|make|build|add)\\s+(?:me\\s+)?${MY}${P}\\s+(?:that|which|to|for|jo)\\s+(.{3,})$`,
+      `^(?:create|make|build|add|write|draft)\\s+(?:me\\s+)?${MY}${P}\\s+(?:that|which|to|for|jo)\\s+(.{3,})$`,
     ).exec(said) ??
     re(`^(?:mujhe\\s+)?${MY}${P}\\s+banao\\s+(?:jo|jisse|jisme|that|for)\\s+(.{3,})$`).exec(said) ??
     re(`^(.{3,}?)\\s+(?:ke liye|wala)\\s+${MY}${P}\\s+banao$`).exec(said);
   if (m) return { kind: "create", goal: trimmed(m[1]) };
   if (
     re(
-      `^(?:(?:create|make|build|add)\\s+(?:me\\s+)?${MY}${P}|(?:mujhe\\s+)?${MY}${P}\\s+banao)$`,
+      `^(?:(?:create|make|build|add|write)\\s+(?:me\\s+)?${MY}${P}|(?:mujhe\\s+)?${MY}${P}\\s+banao)$`,
     ).test(said)
   )
     return { kind: "create", goal: "" };
@@ -188,11 +225,14 @@ export function parsePromptCommand(prompt: string): PromptCommand | null {
   // ---- the list
   if (
     /^(?:show|list|display|give|tell|what|which|how many|see|open)\b.*\bprompts\b/i.test(said) ||
-    /\bprompts?\s+(?:dikhao|batao|ki\s+list(?:\s+(?:dikhao|batao))?|kaunse(?:\s+kaunse)?\s+hai|kitne\s+hai)$/i.test(
+    /\bprompts?\s+(?:dikhao|batao|sunao|ki\s+list(?:\s+(?:dikhao|batao))?|kaunse(?:\s+kaunse)?\s+hai|kitne\s+hai)$/i.test(
       said,
     ) ||
     /^(?:mere\s+)?(?:paas\s+)?(?:kaunse|kitne)\s+prompts?\s+(?:hai|use karo)/i.test(said) ||
-    /^(?:my\s+|mere\s+|all\s+|sab\s+)?prompts$/i.test(said)
+    /^(?:my\s+|mere\s+|all\s+|sab\s+)?prompts$/i.test(said) ||
+    /^(?:(?:my|mere|the|show|open|see|what is in|what'?s in)\s+)*prompts?\s+library(?:\s+(?:me\s+)?(?:kya(?:\s+kya)?(?:\s+hai)?|dikhao|kholo|batao|sunao|me|hai))*$/i.test(
+      said,
+    )
   )
     return { kind: "list", filter: leftOver(said) };
 

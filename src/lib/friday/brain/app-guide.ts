@@ -16,7 +16,6 @@
  */
 
 import { ALL_NAV_ITEMS, NAV_GROUPS, type NavItem } from "../navigation";
-import { PAGE_ADDRESSES } from "../page-addresses";
 import { readSource, sourceAccessAvailable } from "../self/maintenance-bridge";
 import { capabilityMatrix } from "../self/capability-matrix";
 import { systemMap } from "../system-map";
@@ -210,6 +209,7 @@ export async function buildGuide(item: NavItem): Promise<FeatureGuide> {
   }
   guide.headline = parsed.headline;
   guide.subtitle = parsed.subtitle;
+  const { PAGE_ADDRESSES } = await import("../page-addresses");
   const tabs = PAGE_ADDRESSES.find((row) => row.path === item.to)?.sections ?? [];
   guide.panels = [
     ...tabs.map((tab) => ({ title: tab.label, hint: "a tab" })),

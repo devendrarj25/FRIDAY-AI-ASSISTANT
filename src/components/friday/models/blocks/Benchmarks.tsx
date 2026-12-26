@@ -1,6 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { DataTable, EmptyState } from "@/components/friday/ui";
-import { ModelPanel } from "../ModelPanel";
+import { DataTable, EmptyState, HudPanel } from "@/components/friday/ui";
 import { modelById } from "@/lib/friday/model-catalog";
 import { useModelsPage } from "../use-models-page";
 import { useModelsJump } from "../use-models-jump";
@@ -11,7 +10,7 @@ export function Benchmarks() {
   const jump = useModelsJump();
   const measured = Object.values(state.benchmarks).filter((b) => modelById.has(b.modelId));
   return (
-    <ModelPanel title="Benchmarks & comparison" hint={`${measured.length} measured`}>
+    <HudPanel title="Benchmarks & comparison" hint={`${measured.length} measured`}>
       {measured.length === 0 ? (
         <EmptyState
           title="No benchmark yet."
@@ -67,6 +66,6 @@ export function Benchmarks() {
             })}
         />
       )}
-    </ModelPanel>
+    </HudPanel>
   );
 }

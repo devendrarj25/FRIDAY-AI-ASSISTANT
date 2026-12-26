@@ -222,6 +222,11 @@ const EVENTS: readonly EventRule[] = [
     `${WHEN}(?:friday|you) (?:starts?|opens?|is (?:opened|started)|khule|shuru ho|chalu ho|start ho)(?: jaye)?|\\bfriday (?:start|khule|shuru|chalu)(?: hone)? par\\b`,
     () => ({ kind: "app-start" }),
   ),
+  // Opening the PC itself is signing in, not a program in front.
+  rule(
+    `${WHEN}(?:main |mai )?(?:pc|computer|laptop) (?:kholu|kholun|khule|on karu|on karun|on ho|chalu karu|chalu karun|chalu ho|start karu|start karun)(?: jaye)?|${WHEN}(?:i )?(?:open|start|boot|turn on|switch on)(?: up)? (?:the |my )?(?:pc|computer|laptop)(?=\\s|,|$)`,
+    () => ({ kind: "unlock" }),
+  ),
   rule(`${WHEN}(?:a |any |the |my |koi )?downloads? ${DONE}`, () => ({ kind: "download" })),
   rule(
     `${WHEN}${NEW}([\\p{L}]+)?(?: files?| documents?)? (?:arrives?|comes?|lands?|shows? up|appears?|is (?:added|saved|put|copied|downloaded)|(?:is )?added|gets saved) (?:in|into|to|inside|on) ${FOLDER}`,
@@ -229,6 +234,11 @@ const EVENTS: readonly EventRule[] = [
   ),
   rule(`${WHEN}${NEW}([\\p{L}]+)?(?: files?)? (?:is |gets )?downloaded`, (hit) =>
     fileTrigger("downloads", hit[1]),
+  ),
+  // "Jab koi nayi PDF downloads me aaye": the kind of file stands before the folder.
+  rule(
+    `${WHEN}${NEW}([\\p{L}]+)?(?: files?)? ${FOLDER} (?:me|mein|main|par) (?:aaye|aaya|aayi|aa jaye|aa jaaye|aata hai|aati hai|aae|save ho|save hoye)(?: jaye)?`,
+    (hit) => fileTrigger(hit[2]!, hit[1]),
   ),
   rule(
     `${WHEN}?${FOLDER} (?:me|mein|main|par) ${NEW}([\\p{L}]+)?(?: files?)? (?:aaye|aaye|aaya|aayi|aa jaye|aa jaaye|aata hai|aati hai|aaye|aae|save ho|save hoye)(?: jaye)?`,
@@ -351,7 +361,7 @@ export function readAutomationLine(text: string, now: number): AutomationLine {
 
 /** "Tell me the weather" has something to look up; "tell me" and "tell me to save" have not. */
 const LOOK_UP =
-  /(?<![\p{L}\p{M}])(?:weather|mausam|news|khabar|price|rate|bhav|score|summary|report|status|list|count|how|what|which|kitn[aeiy]\p{L}*|kya|kaun\p{L}*|मौसम|खबर|समाचार|भाव|कितन[ाीे])(?![\p{L}\p{M}])/iu;
+  /(?<![\p{L}\p{M}])(?:weather|mausam|news|khabar|price|rate|bhav|score|summary|report|status|list|count|how|what|which|kitn[aeiy]\p{L}*|kya|kaun\p{L}*|kaam|tasks?|to-?dos?|plan|schedule|agenda|meetings?|काम|टास्क|मौसम|खबर|समाचार|भाव|कितन[ाीे])(?![\p{L}\p{M}])/iu;
 const needsLook = (action: string) => LOOK_UP.test(action);
 
 /** An item of a list whose name the action says; the longest name wins. Pure. */

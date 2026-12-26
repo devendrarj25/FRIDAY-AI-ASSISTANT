@@ -87,9 +87,9 @@ describe("production must not present mock operational state", () => {
           /\.tsx?$/.test(name) &&
           /from ["'](?:@\/lib\/friday|\.{1,2}(?:\/[\w.-]+)*)\/mock["']/.test(read(name)),
       );
-    expect(files).toEqual(
-      expect.arrayContaining(["src/routes/logs.tsx", "src/lib/friday/use-kernel-status.ts"]),
-    );
+    expect(files).toContain("src/lib/friday/use-kernel-status.ts");
+    // Logs shows no sample lines at all: without the desktop app it says so (logs-page.test.ts presses it).
+    expect(files.filter((file) => /routes\/logs|friday\/log-view\//.test(file))).toEqual([]);
     for (const file of files) expect(read(file), file).toMatch(/isDesktopApp|supported/);
     // A page on the shared capability page shows no sample rows at all: no mock import, and the honest desktop-only
     // state in the words of its kind (stronger than gating the sample data).

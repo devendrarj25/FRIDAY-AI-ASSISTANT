@@ -3,6 +3,7 @@
  * one action cluster per row decided by what is known about it, and every bulk, destructive or consent step behind
  * the one confirmation dialog. Pure helpers are run; the page wiring is read from source.
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { afterEach, describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -19,9 +20,9 @@ import {
   LIST_SECTIONS,
   PANEL_SECTIONS,
   categoryChoices,
+  installViewOf,
   gpuBundleRows,
   inList,
-  askLines,
   isInstallSection,
   jobOf,
   jobsWaitText,
@@ -43,7 +44,7 @@ import {
 
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
-const PAGE = read("src/routes/install-manager.tsx");
+const PAGE = installPageSource();
 const PARTS_DIR = "src/components/friday/install";
 const PARTS = readdirSync(path.join(root, PARTS_DIR))
   .filter((name) => name.endsWith(".tsx"))
@@ -80,7 +81,7 @@ const job = (over: Partial<Job> = {}): Job => ({
 });
 
 describe("sections and deep links", () => {
-  it("has the nine sections in page order, For this PC first", () => {
+  it("has the seven sections in page order, For this PC first", () => {
     expect(INSTALL_SECTIONS.map((s) => s.key)).toEqual([
       "overview",
       "installed",
@@ -88,9 +89,7 @@ describe("sections and deep links", () => {
       "catalog",
       "queue",
       "services",
-      "own",
       "maintenance",
-      "ask",
     ]);
     expect(DEFAULT_INSTALL_SECTION).toBe("overview");
     expect(new Set(INSTALL_SECTIONS.map((s) => s.label)).size).toBe(INSTALL_SECTIONS.length);
@@ -102,6 +101,19 @@ describe("sections and deep links", () => {
     expect(parseInstallSearch({ section: "software" })).toEqual({ section: "catalog" });
     expect(parseInstallSearch({ section: "health" })).toEqual({ section: "maintenance" });
     expect(parseInstallSearch({ section: "activity" })).toEqual({ section: "queue" });
+    // Your own tools is a part of the Catalog now, and Ask FRIDAY the last panel of every section.
+    expect(parseInstallSearch({ section: "own" })).toEqual({ section: "catalog", view: "own" });
+    expect(parseInstallSearch({ section: "ask" })).toEqual({ section: "overview" });
+    expect(parseInstallSearch({ section: "catalog", status: "missing" })).toEqual({
+      section: "catalog",
+      status: "missing",
+    });
+    expect(parseInstallSearch({ section: "queue", status: "missing", view: "own" })).toEqual({
+      section: "queue",
+    });
+    expect(installViewOf("maintenance", "versions")).toBe("versions");
+    expect(installViewOf("maintenance", "nope")).toBe("care");
+    expect(installViewOf("queue", "care")).toBe("");
     expect(parseInstallSearch({ section: "bogus" })).toEqual({});
     expect(parseInstallSearch({ section: 3 })).toEqual({});
     expect(parseInstallSearch({})).toEqual({});
@@ -127,25 +139,14 @@ describe("sections and deep links", () => {
 
   it("maps every panel to a section that exists", () => {
     for (const [title, home] of Object.entries(PANEL_SECTIONS)) {
-      expect(home === "always" || home === "lists" || isInstallSection(home), title).toBe(true);
+      expect(home === "always" || isInstallSection(home), title).toBe(true);
     }
   });
 
-  it("the route validates its search with the parser and the page shows one tab row and one tab panel", () => {
-    expect(PAGE).toMatch(
-      /validateSearch: \(search: Record<string, unknown>\): InstallLink => \(\{\s*section: parseInstallSearch\(search\)\.section/,
-    );
-    // The linked row is picked once per link, and focused once it is drawn.
-    expect(PAGE).toContain("item: parseInstallSearch(search).item");
-    expect(PAGE).toMatch(
-      /if \(link\.item && appliedItem !== link\.item\)[\s\S]{0,200}setSelectedPkg\(link\.item\)/,
-    );
-    expect(PAGE).toMatch(/focusedItem\.current === item\) return;[\s\S]{0,400}target\.focus\(/);
-    expect(PAGE).toContain("<InstallTabs");
-    expect(PAGE).toContain('role="tabpanel"');
-    expect(PAGE).toContain('id="install-panel"');
-    expect(read(`${PARTS_DIR}/InstallTabs.tsx`)).toContain('idPrefix="install"');
-    expect(read(`${PARTS_DIR}/InstallTabs.tsx`)).toContain("<SectionTabs");
+  it("the route validates its search with the parser and the page shows the shared tab row and panel", () => {
+    expect(PAGE).toContain("const link = parseInstallSearch(search);");
+    expect(PAGE).toContain("<SectionPageTabs");
+    expect(PAGE).toContain("<SectionPanel address={INSTALL_TABS}");
     expect(PAGE).not.toContain("<FilterTabs\n          tabs={INSTALL_SECTIONS");
   });
 });
@@ -205,8 +206,9 @@ describe("the lists", () => {
     expect(PAGE).toContain("installer.listedEntries()");
     expect(PAGE).not.toMatch(/return installer\.entries\(\);/);
     expect(PAGE).not.toContain("<LlmEnginePanel");
-    // The link to Models sits at the top of each list.
-    expect(PAGE.match(/<ModelsLinkCard \/>/g)).toHaveLength(3);
+    // Installed, Updates and Catalog are one list part, with the link to Models under it.
+    expect(PAGE.match(/<ModelsLinkCard \/>/g)).toHaveLength(1);
+    expect(PAGE.match(/<PackageList /g)).toHaveLength(2);
   });
 
   it("counts the Models page's rows by section for the link card", () => {
@@ -391,7 +393,7 @@ describe("row actions (a row the scan has not read offers a scan, nothing else)"
 describe("confirmation and consent", () => {
   it("asks through the shared dialog, never window.confirm", () => {
     for (const source of [PAGE, ...PARTS]) expect(source).not.toContain("window.confirm");
-    expect(PAGE).toContain("<ConfirmDialog pending={pending}");
+    expect(PAGE).toContain("<ConfirmDialog pending={page.pending}");
     expect(read(`${PARTS_DIR}/ConfirmDialog.tsx`)).toContain("<AlertDialog");
   });
 
@@ -532,12 +534,12 @@ describe("live and honest", () => {
     expect(states).toContain("<EmptyState");
     expect(states).toContain("Clear filters");
     expect(PAGE).toContain("Browser preview: the jobs below run on a simulated engine.");
-    expect(PAGE.match(/listState\("/g)).toHaveLength(3);
+    expect(PAGE.match(/listState\(EMPTY_TITLE\[section\]\)/g)).toHaveLength(1);
   });
 
   it("the Catalog's status filter counts as a filter only on the Catalog", () => {
     // Installed and Updates ignore the status filter, so an empty Installed list never offers to clear it.
-    const states = PAGE.slice(PAGE.indexOf("const listState"), PAGE.indexOf("const listFilters"));
+    const states = PAGE.slice(PAGE.indexOf("const listState"), PAGE.indexOf("const count = (key"));
     expect(states).toMatch(
       /const statusFiltered = section !== "catalog" \? false : tab !== "all";/,
     );
@@ -597,7 +599,7 @@ describe("the GPU stack bundle", () => {
 
 describe("Your own tools", () => {
   it("has its own section and shows loading, error with Retry, empty and preview states", () => {
-    expect(PAGE).toMatch(/section === "own" && <OwnToolsPanel title="Your own tools" \/>/);
+    expect(PAGE).toMatch(/view === "own" \? \(?\s*<OwnToolsPanel title="Your own tools" \/>/);
     const panel = read("src/components/friday/OwnToolsPanel.tsx");
     expect(panel).toContain("info === undefined ? (");
     expect(panel).toContain("<LoadingState");
@@ -689,14 +691,12 @@ describe("one look across the page", () => {
     expect(jobsWaitText(1)).toBe("1 job waits");
     expect(jobsWaitText(2)).toBe("2 jobs wait");
     expect(PAGE).not.toContain("job(s)");
-    expect(PAGE).toContain(
-      "{jobsWaitText(waitingJobs.length)} for your OK before FRIDAY changes this PC",
-    );
+    expect(PAGE).toContain("`${jobsWaitText(waitingJobs.length)} for your OK`");
   });
 
   it('the Catalog reads "read from this PC" like Installed, never "kernel bridge"', () => {
     expect(PAGE).not.toContain("kernel bridge");
-    expect(PAGE.match(/\$\{desktop \? "read from this PC" : "preview engine"\}/g)).toHaveLength(2);
+    expect(PAGE.match(/\$\{desktop \? "read from this PC" : "preview engine"\}/g)).toHaveLength(1);
   });
 
   it("Local builds wears the same section header as the other panels", () => {
@@ -721,7 +721,7 @@ describe("one look across the page", () => {
 
   it("the Installed Location column takes the width, and a long path still cuts with its full text as a title", () => {
     expect(TABLE).not.toContain("max-w-[240px]");
-    expect(TABLE).toContain("max-w-[clamp(16rem,36vw,40rem)] truncate");
+    expect(TABLE).toContain("max-w-[clamp(10rem,24vw,40rem)] truncate");
     Object.assign(installer.state, {
       bridge: "desktop",
       probed: ["Git"],
@@ -746,7 +746,7 @@ describe("one look across the page", () => {
       }),
     );
     expect(html).toMatch(
-      /class="block max-w-\[clamp\(16rem,36vw,40rem\)\] truncate[^"]*" title="C:/,
+      /class="block max-w-\[clamp\(10rem,24vw,40rem\)\] truncate[^"]*" title="C:/,
     );
   });
 
@@ -754,18 +754,6 @@ describe("one look across the page", () => {
     expect(TABLE).toContain('<Download className="size-3" /> Update');
     expect(PAGE).toContain('<Download className="size-4" /> Update to');
     expect(TABLE).not.toContain("RefreshCw");
-  });
-
-  it("Ask FRIDAY shows nothing before a question is asked, then the thread from the first question", () => {
-    const m = (role: "user" | "friday", text: string) => ({ id: text, role, text });
-    expect(askLines([m("friday", "Hey.")])).toEqual([]);
-    expect(askLines([])).toEqual([]);
-    const thread = [m("friday", "Hey."), m("user", "install python"), m("friday", "Queued.")];
-    expect(askLines(thread).map((x) => x.text)).toEqual(["install python", "Queued."]);
-    const long = Array.from({ length: 20 }, (_, i) => m(i % 2 ? "friday" : "user", `t${i}`));
-    expect(askLines(long)).toHaveLength(8);
-    expect(askLines(long).at(-1)?.text).toBe("t19");
-    expect(PAGE).toContain("const recent = askLines(brainState.messages);");
   });
 
   it("the Update Manager's Application row reads the app update store, and the scan time", () => {

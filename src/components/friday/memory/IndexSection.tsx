@@ -39,7 +39,7 @@ export function IndexSection() {
           icon={DatabaseZap}
           hint={`checked ${relative(vector.checkedAt)}`}
           actions={
-            <Button size="sm" variant="ghost" onClick={() => void vectorIndex.refresh()}>
+            <Button size="sm" variant="ghost" onClick={() => vectorIndex.refresh()}>
               Refresh status
             </Button>
           }
@@ -162,7 +162,7 @@ export function IndexSection() {
             variant="outline"
             disabled={off || !query.trim()}
             title={waits}
-            onClick={() => void vectorIndex.search(query)}
+            onClick={() => vectorIndex.search(query)}
           >
             <Search className={cn("size-4", vector.busy && "animate-pulse")} /> Search index
           </Button>

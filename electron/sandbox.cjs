@@ -190,10 +190,11 @@ const MISSING = (tool, why) =>
   `${tool} is not installed — open Install Manager and install ${tool} so this check can run. (${why})`;
 
 /**
- * Verify the current workspace contents in isolation.
+ * Verify the current workspace contents in isolation. `overlay` puts files over the copy first (`{full, dest}`), so what
+ * is tested is FRIDAY with an import in place, and not only FRIDAY as she is.
  * @returns {{ ok:boolean, dir:string|null, checks:{id:string,label:string,ok:boolean,detail:string}[] }}
  */
-async function verify({ root, areas = [], onProgress = () => {} } = {}) {
+async function verify({ root, areas = [], overlay = [], onProgress = () => {} } = {}) {
   if (!root || !fs.existsSync(root)) {
     return { ok: false, dir: null, checks: [], error: "No FRIDAY workspace is selected." };
   }
@@ -208,6 +209,23 @@ async function verify({ root, areas = [], onProgress = () => {} } = {}) {
       ok: copied > 0,
       detail: `${copied} file(s) copied to ${dir}`,
     });
+    let laid = 0;
+    for (const file of overlay) {
+      const target = path.resolve(dir, String(file.dest || ""));
+      const rel = path.relative(dir, target);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(file.full, target);
+      laid += 1;
+    }
+    if (overlay.length) {
+      checks.push({
+        id: "overlay",
+        label: "Import in place",
+        ok: laid === overlay.length,
+        detail: `${laid} of ${overlay.length} file(s) of the import put into the copy`,
+      });
+    }
     const linked = linkModules(root, dir);
 
     const scripts = scriptsOf(dir);
@@ -692,6 +710,7 @@ function pythonContainerImage(policy) {
 module.exports = {
   pythonContainerImage,
   stopContainers,
+  removeContainer,
   verify,
   copyProject,
   runIsolated,

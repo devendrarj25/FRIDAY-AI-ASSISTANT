@@ -6,23 +6,31 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (rel: string) => readFileSync(resolve(root, rel), "utf8").replace(/\r\n/g, "\n");
 const dir = "src/components/friday/settings/";
-const page = read(`${dir}VoiceSettings.tsx`);
+const page = voiceSettingsSource();
 
 describe("the page", () => {
-  it("draws the health row first and the new cards in order", () => {
-    const order = [
-      "<VoiceHealthRow />",
-      "<FridayVoice />",
-      "<VoiceIdentityCard />",
-      "<VoiceEnginesManual />",
-      "<VoiceTimingCard />",
-    ].map((needle) => page.indexOf(needle));
-    for (const at of order) expect(at).toBeGreaterThan(0);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  it("draws the health row first of all, and each card once, in the tab of its job", () => {
+    const tab = (name: string) => read(`${dir}voice/Voice${name}Tab.tsx`);
+    const panels = (name: string) =>
+      [...tab(name).matchAll(/^ {6}<(\w+)/gm)].map((hit) => hit[1] ?? "");
+    expect(panels("Overview")[0]).toBe("VoiceHealthRow");
+    expect(panels("Speaking")).toEqual(["FridayVoice", "HudPanel", "VoiceIdentityCard"]);
+    expect(panels("Turns")[0]).toBe("VoiceTimingCard");
+    expect(panels("Engines")[0]).toBe("VoiceEnginesManual");
+    for (const card of [
+      "VoiceHealthRow",
+      "FridayVoice",
+      "VoiceIdentityCard",
+      "VoiceEnginesManual",
+      "VoiceTimingCard",
+      "VoiceAudioPlanCard",
+    ])
+      expect(page.split(`<${card} />`), card).toHaveLength(2);
   });
 
   it("the reply language is a select (Auto, Hindi, English, Hinglish), not a free-text field", () => {

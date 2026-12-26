@@ -1,7 +1,6 @@
 import type {
   ChatTurn,
   KernelStatus,
-  LogLine,
   MemoryRecord,
   ModelEntry,
   RuntimeEntry,
@@ -321,44 +320,5 @@ export const memoryRecords: MemoryRecord[] = [
     snippet: "Prefers short answers, no hedging, always states the risk before running exec tools.",
     score: 0.77,
     at: "2 weeks ago",
-  },
-];
-
-export const logLines: LogLine[] = [
-  {
-    id: "l1",
-    at: "09:41:02",
-    level: "info",
-    source: "bridge",
-    message: "client connected · token ok",
-  },
-  {
-    id: "l2",
-    at: "09:41:03",
-    level: "info",
-    source: "router",
-    message: "resolved role=brain -> llamacpp/qwen2.5-32b",
-  },
-  {
-    id: "l3",
-    at: "09:41:05",
-    level: "debug",
-    source: "memory",
-    message: "vector search k=6 in 41ms",
-  },
-  {
-    id: "l4",
-    at: "09:41:09",
-    level: "warn",
-    source: "permission",
-    message: "shell.cmd blocked, awaiting user approval",
-  },
-  { id: "l5", at: "09:41:14", level: "info", source: "planner", message: "step 3/5 complete" },
-  {
-    id: "l6",
-    at: "09:38:51",
-    level: "error",
-    source: "runtime",
-    message: "vllm endpoint unreachable at 127.0.0.1:8000",
   },
 ];

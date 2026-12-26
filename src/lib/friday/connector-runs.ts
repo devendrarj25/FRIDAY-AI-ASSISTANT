@@ -12,8 +12,7 @@ export const serviceOfRun = (run: Pick<ConnectorRun, "id">): string =>
 
 /** The newest calls first. Throws with the plain reason when the log cannot be read. */
 export async function readConnectorRuns(): Promise<ConnectorRun[]> {
-  const own = (rows: ConnectorRun[]) => rows.filter((row) => row.id.startsWith(OURS));
-  const named = own((await toolRuns("connectors", READ)) as ConnectorRun[]);
-  // A log that does not know services as a kind of their own still holds their lines.
-  return named.length ? named : own((await toolRuns("", READ)) as ConnectorRun[]);
+  return ((await toolRuns("connectors", READ)) as ConnectorRun[]).filter((row) =>
+    row.id.startsWith(OURS),
+  );
 }

@@ -323,7 +323,7 @@ export function MemoriesSection() {
                 className={`${SMALL_BUTTON} text-destructive`}
                 aria-label={`Forget ${row.title}`}
                 title="Forget this record everywhere"
-                onClick={() => void forgetOne(row)}
+                onClick={() => forgetOne(row)}
               >
                 <Trash2 className="size-3" />
               </Button>
@@ -351,7 +351,7 @@ export function MemoriesSection() {
             <Button
               size="sm"
               onClick={() =>
-                void navigate({
+                navigate({
                   to: MEMORY_ADDRESS.path,
                   search: MEMORY_ADDRESS.link({ section: "teach" }).search as never,
                 })

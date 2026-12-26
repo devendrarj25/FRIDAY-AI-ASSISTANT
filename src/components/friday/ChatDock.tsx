@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowRight,
   Boxes,
@@ -34,8 +34,7 @@ import {
   Eraser,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { PromptMenu, PromptsAsTyped } from "@/components/friday/skills/PromptCommands";
-import { slashTyped } from "@/components/friday/skills/prompt-slash";
+import { slashTyped } from "@/components/friday/skills/slash-typed";
 import { LoadingState } from "@/components/friday/ui";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -149,6 +148,13 @@ import { isNotableRoute } from "@/lib/friday/capability-runtime";
 
 /** The composer grows with its text up to about eight lines, then scrolls. */
 const INPUT_MAX_PX = 184;
+/** The prompts come with the first menu or "/" that shows them. */
+const PromptMenu = lazy(() =>
+  import("@/components/friday/skills/PromptCommands").then((m) => ({ default: m.PromptMenu })),
+);
+const PromptsAsTyped = lazy(() =>
+  import("@/components/friday/skills/PromptCommands").then((m) => ({ default: m.PromptsAsTyped })),
+);
 
 function fitInput(el: HTMLTextAreaElement | null) {
   if (!el) return;
@@ -804,7 +810,9 @@ export function ChatDock() {
           <span className="ml-2 truncate text-note text-muted-foreground">{c.label}</span>
         </DropdownMenuItem>
       ))}
-      <PromptMenu onPick={insertCommand} />
+      <Suspense fallback={null}>
+        <PromptMenu onPick={insertCommand} />
+      </Suspense>
     </>
   );
 
@@ -1190,7 +1198,9 @@ export function ChatDock() {
 
               {/* "/…" is being typed: the prompts it may become. */}
               {slashDraft !== null && !busy ? (
-                <PromptsAsTyped typed={slashDraft} onPick={replaceSlash} />
+                <Suspense fallback={null}>
+                  <PromptsAsTyped typed={slashDraft} onPick={replaceSlash} />
+                </Suspense>
               ) : null}
 
               {/* Related capabilities FRIDAY suggests for what is being typed. */}

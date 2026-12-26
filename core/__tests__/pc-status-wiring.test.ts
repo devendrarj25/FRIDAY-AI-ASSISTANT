@@ -178,8 +178,8 @@ const state = (view: PcStatusState["view"], extra: Partial<PcStatusState> = {}):
   refresh: vi.fn(),
   ...extra,
 });
-const html = (s: PcStatusState, compact = false) =>
-  renderToStaticMarkup(createElement(PcStatusPanel, { state: s, compact }));
+const html = (s: PcStatusState, only?: string[]) =>
+  renderToStaticMarkup(createElement(PcStatusPanel, { state: s, ...(only ? { only } : {}) }));
 
 describe("the PC status panel states", () => {
   it("loading: a measuring line and no numbers", () => {
@@ -235,11 +235,18 @@ describe("the PC status panel states", () => {
     expect(out).toContain("not running");
   });
 
-  it("compact (Status page): health, memory and the governor only", () => {
-    const out = html(state({ phase: "ready", facts: facts(), governor }), true);
-    expect(out).toContain('data-pc-section="memory"');
-    expect(out).toContain('data-pc-section="governor"');
-    expect(out).not.toContain('data-pc-section="processor"');
+  it("a tab shows only the sections it asks for, and one alone needs no second title or health box", () => {
+    const ready = state({ phase: "ready", facts: facts(), governor });
+    const some = html(ready, ["memory", "processor"]);
+    expect(some).toContain('data-pc-section="memory"');
+    expect(some).toContain('data-pc-section="processor"');
+    expect(some).toContain("data-pc-health");
+    expect(some).not.toContain('data-pc-section="governor"');
+    const one = html(ready, ["governor"]);
+    expect(one).toContain('data-pc-section="governor"');
+    expect(one).toContain("high: idle models are being unloaded");
+    expect(one).not.toContain("data-pc-health");
+    expect(one).not.toContain('data-pc-section="memory"');
   });
 
   it("disables the refresh button while it is reading", () => {
@@ -260,15 +267,19 @@ describe("the pages read through the shared channels, with no timer of their own
     expect(hook).toContain("const PENDING_RETRY_MAX = 3;");
   });
 
-  it("Hardware and Status render the panel from one hook call each, and keep their old panels", () => {
-    const system = read("src/routes/system.tsx");
-    const status = read("src/routes/status.tsx");
-    expect(system).toContain("const pc = usePcStatus();");
-    expect(system).toContain("<PcStatusPanel state={pc} />");
+  it("Hardware and Status read the facts with one hook call each; Hardware shows every section of them", async () => {
+    const dir = "src/components/friday";
+    const system = read(`${dir}/hardware/HardwarePage.tsx`);
+    const status = read(`${dir}/status/StatusPage.tsx`);
+    for (const page of [system, status])
+      expect(page.match(/usePcStatus\(\)/g), "one call").toHaveLength(1);
     expect(system).toContain('title="Hardware Overview"');
-    expect(system).toContain('title="Acceleration"');
-    expect(status).toContain("<PcStatusPanel state={pc} compact />");
     expect(status).toContain("Open Hardware →");
+    // The two tabs together leave no section of the facts out.
+    const { pcSections } = await import("../../src/lib/friday/pc-status");
+    const shown =
+      read(`${dir}/hardware/PcSection.tsx`) + read(`${dir}/hardware/HardwareLimits.tsx`);
+    for (const section of pcSections(facts(), governor)) expect(shown).toContain(`"${section.id}"`);
   });
 
   it("the channels exist end to end: preload, main handler and budget class", () => {

@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { billing, type AccessTier } from "@/lib/friday/billing";
 import { modelRegistry } from "@/lib/friday/model-registry";
 import { providerById, providers, type ProviderId } from "@/lib/friday/model-catalog";
@@ -28,7 +28,6 @@ import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import type { useModels } from "@/lib/friday/use-models";
 import { useConnectIntent } from "./cloud/connect-intent";
 import { SELECT_CLASS } from "./chat/chat-bits";
-import { ModelPanel } from "./ModelPanel";
 import { useModelsJump } from "./use-models-jump";
 
 const cloud = providers.filter((p) => p.kind === "cloud");
@@ -43,7 +42,7 @@ const TIER_WORDS: Record<AccessTier, string> = {
 };
 
 /**
- * Cloud > Manage > Connect a cloud provider: pick a provider from the registry, give your key (and, if you run your own
+ * Cloud > Connect a cloud provider: pick a provider from the registry, give your key (and, if you run your own
  * gateway, its base URL), and connect. The key field is write-only: it is sent to Windows secure storage by the main
  * process, cleared from this form the moment you press Connect, and never shown again. Every outcome is a sentence
  * under the buttons, not a pop-up, and a stored key never authorises spending (paid access is the Limits tab).
@@ -171,7 +170,7 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
   };
 
   return (
-    <ModelPanel title="Connect a cloud provider">
+    <HudPanel title="Connect a cloud provider">
       <div className="space-y-3" data-connect-panel="">
         <div>
           <label className="label-xs mb-1 block text-muted-foreground" htmlFor="connect-provider">
@@ -365,6 +364,6 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </ModelPanel>
+    </HudPanel>
   );
 }

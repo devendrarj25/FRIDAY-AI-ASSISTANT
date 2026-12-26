@@ -81,7 +81,7 @@ export function RowActions({
           className={SMALL_BUTTON}
           disabled={!state.supported || busy !== "" || cannot !== ""}
           aria-label={`Run ${row.name} now`}
-          onClick={() => void state.run(row)}
+          onClick={() => state.run(row)}
         >
           {busy === "run" ? (
             <Loader2 className="size-3 animate-spin" />

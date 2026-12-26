@@ -76,7 +76,7 @@ export function DevicesPage() {
           size="sm"
           variant="outline"
           disabled={state.busy || !state.supported}
-          onClick={() => void store.refresh()}
+          onClick={() => store.refresh()}
         >
           {state.working === "refresh" ? (
             <Loader2 className="size-4 animate-spin" />

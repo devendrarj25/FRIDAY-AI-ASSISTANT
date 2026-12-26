@@ -17,7 +17,7 @@ const REMIND_EN =
   /^(?:please\s+)?(?:remind me (?:to|about)|add (?:a |the )?task\b|add to(?: my)? (?:list|tasks)|todo:)\s+(.+)/i;
 /** The thing first, the order last: "kal 5 baje bill bharna yaad dilana", "कल 5 बजे बिल भरना याद दिलाना". */
 const REMIND_HI =
-  /^(?:(?:mujhe|friday|please|मुझे|फ्राइडे)[\s,]+)*(.{3,}?)\s+(?:(?:ka|ki|ke liye|का|की|के लिए)\s+)?(?:(?:yaad|reminder)\s+(?:dila\s*(?:na|dena|do|dijiye|diyo)|laga\s*(?:do|dena)|set\s+kar(?:o|\s*do|na))|याद\s+दिला(?:ना|\s*देना|\s*दो|ओ))[.!।]*$/iu;
+  /^(?:(?:mujhe|friday|please|मुझे|फ्राइडे)[\s,]+)*(.{3,}?)\s+(?:(?:ka|ki|ke liye|का|की|के लिए)\s+)?(?:(?:yaad|reminder)\s+(?:dila\s*(?:na|dena|do|dijiye|diyo)|laga(?:o|na|\s*do|\s*dena)|set\s+kar(?:o|\s*do|na))|याद\s+दिला(?:ना|\s*देना|\s*दो|ओ))[.!।]*$/iu;
 /** "Yaad dilana ki kal bill bharna hai". */
 const REMIND_KI =
   /^(?:(?:mujhe|please|मुझे)\s+)?(?:yaad\s+dila\s*(?:na|dena|do)|याद\s+दिला(?:ना|\s*देना|\s*दो))\s+(?:ki|ke|कि|के)\s+(.{3,})$/iu;

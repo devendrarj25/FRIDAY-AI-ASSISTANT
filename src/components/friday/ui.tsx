@@ -363,8 +363,11 @@ export function Ring({
   sub,
   tone = "primary",
   size = 84,
+  text = `${value}%`,
 }: {
   value: number;
+  /** What stands in the ring when the reading is no percentage, or was not taken. */
+  text?: string;
   label: string;
   sub?: string;
   tone?: Tone;
@@ -398,7 +401,7 @@ export function Ring({
           />
         </svg>
         <div className="absolute inset-0 grid place-items-center leading-none">
-          <span className="font-display text-sm font-bold text-foreground">{value}%</span>
+          <span className="font-display text-sm font-bold text-foreground">{text}</span>
         </div>
       </div>
       <p className={cn("label-xs", toneText(tone))}>{label}</p>

@@ -110,7 +110,7 @@ export function CollectionsPanel({
                   ? "Names, sources, marks and whom they are given to; not the files"
                   : "You have none of your own yet"
               }
-              onClick={() => void sets.saveFile()}
+              onClick={() => sets.saveFile()}
             >
               <Download className="size-3.5" /> Save list
             </Button>
@@ -119,7 +119,7 @@ export function CollectionsPanel({
               variant="outline"
               className={SMALL_BUTTON}
               disabled={sets.busy === "load-file"}
-              onClick={() => void sets.loadFile()}
+              onClick={() => sets.loadFile()}
             >
               <FolderInput className="size-3.5" /> Load list
             </Button>
@@ -233,7 +233,7 @@ export function CollectionsPanel({
                   disabled={!row.sources.length || sets.busy !== null}
                   aria-label={`Read ${row.name} again`}
                   title="Read every source of it again"
-                  onClick={() => void sets.readAgain(row)}
+                  onClick={() => sets.readAgain(row)}
                 >
                   {sets.busy === `read:${row.id}` ? (
                     <Loader2 className="size-3.5 animate-spin" />
@@ -289,7 +289,7 @@ export function CollectionsPanel({
                   variant="outline"
                   className={SMALL_BUTTON}
                   aria-label={`Bring back ${row.name}`}
-                  onClick={() => void sets.restore(row)}
+                  onClick={() => sets.restore(row)}
                 >
                   Bring back
                 </Button>
@@ -299,7 +299,7 @@ export function CollectionsPanel({
                     variant="ghost"
                     className={SMALL_BUTTON}
                     aria-label={`Delete ${row.name} for good`}
-                    onClick={() => void sets.forget(row)}
+                    onClick={() => sets.forget(row)}
                   >
                     Delete for good
                   </Button>

@@ -20,7 +20,7 @@ export type TaskLine = {
 };
 
 const ORDER =
-  /^\s*(?:please\s+)?(?:remind me (?:to|about)|add (?:a |the )?(?:new )?(?:task|to-?do)(?:\s+to)?|new task|(?:meri )?to-?do (?:list )?(?:me|mein) (?=.*(?:add|daal|likh))|to-?do\s*(?::|-|\s)|remember to|yaad dilana(?: ki| ke)?|mujhe yaad dilana(?: ki| ke)?|याद दिलाना(?: कि)?)\s*[:,-]?\s*/iu;
+  /^\s*(?:please\s+)?(?:remind me (?:to|about)|remind me(?=\s+(?:every|each|daily|at|on|in|today|tonight|tomorrow|next)\b)|add (?:a |the )?(?:new )?(?:task|to-?do)(?:\s+to)?|new task|(?:meri )?to-?do (?:list )?(?:me|mein) (?=.*(?:add|daal|likh))|to-?do\s*(?::|-|\s)|remember to|yaad dilana(?: ki| ke)?|mujhe yaad dilana(?: ki| ke)?|याद दिलाना(?: कि)?)\s*[:,-]?\s*/iu;
 const ORDER_END =
   /[\s,]+(?:(?:add|daal|likh) ?(?:karo|kar do|do|lo|na)|(?:ka |ki |ke liye )?(?:yaad|reminder) (?:dilana|dila dena|dilao|laga do|laga dena|set karo)|(?:का |की |के लिए )?याद (?:दिलाना|दिला देना|दिलाओ))[.!।\s]*$/iu;
 const TIME_WORD =
@@ -28,6 +28,10 @@ const TIME_WORD =
 /** The clock that stands beside a day: "8 baje", "9:30 am". */
 const CLOCK = /^(?:\d{1,2}(?:[:.]\d{2})?|baje|बजे|am|pm|a\.m\.?|p\.m\.?|at)[,.]?$/iu;
 const MARK = "\u0001";
+/** "Weekly report" beside "every Sunday" is the name of the report. */
+const HOW_OFTEN = /^(?:daily|weekly|monthly|yearly)$/i;
+const EVERY_FEW =
+  /((?:\b(?:har|every|each)|हर)\s+[\d०-९]{1,4}\s*(?:min(?:ute)?s?|ghant[ae]|hours?|hrs?|din|days?|मिनट|घंटे|घंटा|दिन))\s+(?:me|mein|main|में)(?=\s)/giu;
 const PART_OF_DAY =
   /(?<![\p{L}\p{M}])(?:subah|savere|morning|dopahar|afternoon|shaam|sham|evening|raat|night|tonight|सुबह|सवेरे|दोपहर|शाम|रात)(?![\p{L}\p{M}])/iu;
 
@@ -59,12 +63,21 @@ export function withoutWhen(text: string, now: number): string {
   };
   for (let round = 0; round < 4 && reads(words); round += 1) {
     let cut: [number, number] | null = null;
+    let often: [number, number] | null = null;
     for (let size = 1; size <= Math.min(6, words.length) && !cut; size += 1)
       for (let i = 0; i + size <= words.length && !cut; i += 1) {
         const part = words.slice(i, i + size);
-        if (!part.includes(MARK) && reads(part)) cut = [i, size];
+        if (part.includes(MARK) || !reads(part)) continue;
+        if (!part.some((word) => HOW_OFTEN.test(word))) cut = [i, size];
+        else if (size > 1) continue;
+        else if (i + 1 < words.length) often ??= [i, 1];
+        else cut = [i, 1];
       }
-    if (!cut) return text.trim();
+    if (!cut && often && !words.includes(MARK)) cut = often;
+    if (!cut) {
+      if (words.includes(MARK)) break;
+      return text.trim();
+    }
     while (TIME_WORD.test(words[cut[0] + cut[1]] ?? "")) cut[1] += 1;
     // "har somvar subah 8 baje": the clock belongs to the day before it.
     if (
@@ -111,7 +124,13 @@ export function readTaskLine(text: string, now: number): TaskLine {
     waitingOn: "",
     estimateMin: null,
   };
-  rest = ` ${rest.trim().replace(ORDER, "").replace(ORDER_END, "").trim()} `;
+  rest = ` ${rest
+    .trim()
+    .replace(ORDER, "")
+    .replace(ORDER_END, "")
+    // "Har 2 ghante me" is every two hours, not once in two hours.
+    .replace(EVERY_FEW, "$1")
+    .trim()} `;
   const take = (pattern: RegExp, note: (hit: RegExpExecArray) => void) => {
     const hit = pattern.exec(rest);
     if (!hit) return;
@@ -143,6 +162,7 @@ export function readTaskLine(text: string, now: number): TaskLine {
   out.repeat = due.repeat;
   out.title = (due.at === null ? said : withoutWhen(said, now))
     .replace(/[.!?।]+$/u, "")
+    .replace(due.at === null ? /^$/ : /^(?:to|ki|कि)\s+(?=\S)/iu, "")
     .trim()
     .slice(0, 200);
   return out;

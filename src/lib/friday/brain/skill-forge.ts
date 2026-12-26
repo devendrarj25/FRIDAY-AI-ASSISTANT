@@ -271,43 +271,6 @@ export async function forgeSkill(
   return run;
 }
 
-/**
- * Improve an existing skill: re-plan, rewrite with the failure history in hand
- * and install as the next version. The previous version stays for rollback.
- */
-export async function improveSkill(
-  id: string,
-  reason: string,
-  options: ForgeOptions = {},
-): Promise<ForgeRun> {
-  const items = (await listCapabilities().catch(() => null))?.items ?? [];
-  const own = items.find(
-    (item) => item.tree === "skills" && (item.id === id || item.id.split("/").pop() === id),
-  );
-  return forgeSkill(
-    { goal: reason, change: reason, repairOf: { id: own?.id ?? `skills/custom/${id}` } },
-    options,
-  );
-}
-
-/** Skills that are measurably struggling and deserve an upgrade pass. */
-export function upgradeCandidates(
-  skills: SkillManifest[],
-): { skill: SkillManifest; reason: string }[] {
-  return skills
-    .filter((skill) => !skill.builtin && skill.runs >= 3)
-    .map((skill) => {
-      const rate = skill.failures / Math.max(skill.runs, 1);
-      return rate >= 0.34
-        ? {
-            skill,
-            reason: `fails ${Math.round(rate * 100)}% of runs (${skill.failures}/${skill.runs})`,
-          }
-        : null;
-    })
-    .filter((entry): entry is { skill: SkillManifest; reason: string } => entry !== null);
-}
-
 /* ------------------------------------------------------- learned skills -- */
 
 /**

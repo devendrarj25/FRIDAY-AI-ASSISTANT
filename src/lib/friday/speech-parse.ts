@@ -87,7 +87,7 @@ const SPELLED: [RegExp, string][] = (
     ["मिनट", "minute"],
     ["सेकंड|सेकेंड|सेकण्ड", "second"],
     ["दिन", "din"],
-    ["महीने|महीना", "mahine"],
+    ["maheen[aei]|mahiney|महीने|महीना", "mahine"],
     ["हफ्ते|हफ़्ते|हफ्ता", "hafte"],
     ["तारीख|तारीख़", "tarikh"],
     ["हर", "har"],

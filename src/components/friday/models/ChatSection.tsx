@@ -7,7 +7,7 @@ import { TaskRouting } from "./blocks/TaskRouting";
 import { RoutingModes } from "./RoutingModes";
 import { SectionBody } from "./SectionBody";
 
-/** Chat: which model answers now and the models you can use (Daily), then how routing works (Manage). */
+/** Chat: which model answers now, the models you can use, and how routing works. */
 export function ChatSection() {
   return (
     <SectionBody

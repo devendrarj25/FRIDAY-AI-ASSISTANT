@@ -126,7 +126,7 @@ export function GiveTo({ row, sets }: { row: Collection; sets: CollectionsState 
                 className={SMALL_BUTTON}
                 disabled={working}
                 aria-label={`Take back from ${to.name || to.id}`}
-                onClick={() => void sets.take(row, to)}
+                onClick={() => sets.take(row, to)}
               >
                 Take back
               </Button>

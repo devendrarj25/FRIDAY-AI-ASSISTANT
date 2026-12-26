@@ -293,7 +293,9 @@ describe("the wiring", () => {
     expect(read("electron/preload.cjs")).toContain('ipcRenderer.invoke("app:uninstall", { mode })');
     expect(read("electron/ipc-budget-table.cjs")).toContain('"app:uninstall": "long-job"');
     expect(read("src/lib/friday/desktop.ts")).toContain("export async function uninstallApp");
-    expect(read("src/routes/settings.tsx")).toContain("<RepairAndRemove />");
+    expect(read("src/components/friday/settings/updates/HistoryTab.tsx")).toContain(
+      "<RepairAndRemove />",
+    );
   });
 
   it("the page has loading, unavailable, error-with-Retry states and no path in its text", () => {

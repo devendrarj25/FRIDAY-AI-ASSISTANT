@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Activity, FolderOpen, Gauge, RefreshCw } from "lucide-react";
@@ -11,33 +11,7 @@ import { useNetwork } from "@/lib/friday/use-network";
 import { useKernelStatus } from "@/lib/friday/use-kernel-status";
 import { desktopApi, revealWorkspaceFolder } from "@/lib/friday/desktop";
 import { preferences } from "@/lib/friday/preferences";
-import {
-  PLUGIN_SENSE_HINT,
-  PLUGIN_SENSE_IDS,
-  PLUGIN_SENSE_LABEL,
-  PLUGIN_SENSE_TOGGLE,
-  SENSE_IDS,
-  SENSE_LABEL,
-  SENSE_TOGGLE,
-  approvedFolderList,
-  isSenseId,
-  senseHint,
-  stopAllPatch,
-  switchesFromToggles,
-  watchingLine,
-} from "@/lib/friday/senses";
 import { usePreferences } from "@/lib/friday/use-preferences";
-import { assistantMode } from "@/lib/friday/assistant-mode";
-import { cameraSnapshot, setCameraEnabled } from "@/lib/friday/camera-awareness";
-import {
-  controlNotes,
-  controlRows,
-  panicPlan,
-  subscribeControl,
-} from "@/lib/friday/control-center";
-import { setScreenVision, screenVisionSnapshot } from "@/lib/friday/screen-awareness";
-import { autonomy } from "@/lib/friday/self/autonomy";
-import { useAutonomy, useLedger } from "@/lib/friday/self/use-self";
 import { useAppVersion } from "@/lib/friday/version";
 import { models } from "@/lib/friday/models-engine";
 import { GpuControls } from "@/components/friday/settings/GpuControls";
@@ -55,64 +29,6 @@ export function SystemSettings() {
   const kernel = useKernelStatus();
   const version = useAppVersion();
   const prefs = usePreferences();
-  const dial = useAutonomy();
-  const voice = useSyncExternalStore(
-    assistantMode.subscribe,
-    assistantMode.getSnapshot,
-    assistantMode.getSnapshot,
-  );
-  const noted = useSyncExternalStore(subscribeControl, controlNotes, controlNotes);
-  const ledger = useLedger();
-  const latest = ledger.tasks.reduce<(typeof ledger.tasks)[number] | null>(
-    (best, task) => (!best || task.startedAt > best.startedAt ? task : best),
-    null,
-  );
-  const rows = controlRows({
-    toggles: prefs.toggles,
-    halted: dial.halted,
-    level: dial.approvalLevel,
-    listening: voice.mode === "auto" && voice.listening,
-    handsFree: voice.handsFree,
-    screenOn: screenVisionSnapshot().enabled,
-    cameraOn: cameraSnapshot().enabled,
-    consent: false,
-    lastEventAt: noted.senseAt,
-    lastReceipt: latest?.title ?? noted.receipt,
-  });
-  const stopRow = (id: string) => {
-    if (id.startsWith("sense:")) {
-      const sense = id.slice("sense:".length);
-      if (isSenseId(sense)) preferences.setToggle(SENSE_TOGGLE[sense], false);
-      return;
-    }
-    if (id === "listener:mic") {
-      assistantMode.setMode("manual");
-      return;
-    }
-    if (id === "listener:hands-free") {
-      assistantMode.setHandsFree(false);
-      return;
-    }
-    if (id === "recorder:screen") {
-      void setScreenVision({ enabled: false });
-      return;
-    }
-    if (id === "recorder:camera") {
-      void setCameraEnabled(false);
-      return;
-    }
-    if (id === "autonomy:dial") autonomy.stopEverything();
-  };
-  const panic = () => {
-    const plan = panicPlan();
-    autonomy.stopEverything();
-    preferences.update({ toggles: plan.toggles });
-    assistantMode.setHandsFree(false);
-    assistantMode.setMode("manual");
-    void setScreenVision({ enabled: false });
-    void setCameraEnabled(false);
-    toast.success("Stopped. Senses are off.");
-  };
 
   const isOn = (k: string) => prefs.toggles[k] === true;
   const flip = (k: string) => preferences.setToggle(k, !isOn(k));
@@ -191,83 +107,6 @@ export function SystemSettings() {
         </dl>
       </HudPanel>
 
-      <HudPanel
-        title="What FRIDAY is watching"
-        hint={watchingLine(switchesFromToggles(prefs.toggles), prefs.toggles)}
-      >
-        {SENSE_IDS.map((id) => (
-          <ToggleRow
-            key={id}
-            label={SENSE_LABEL[id]}
-            hint={senseHint(id)}
-            on={prefs.toggles[SENSE_TOGGLE[id]] === true}
-            onToggle={() =>
-              preferences.setToggle(SENSE_TOGGLE[id], prefs.toggles[SENSE_TOGGLE[id]] !== true)
-            }
-          />
-        ))}
-        {PLUGIN_SENSE_IDS.map((id) => (
-          <ToggleRow
-            key={id}
-            label={PLUGIN_SENSE_LABEL[id]}
-            hint={PLUGIN_SENSE_HINT[id]}
-            on={prefs.toggles[PLUGIN_SENSE_TOGGLE[id]] === true}
-            onToggle={() =>
-              preferences.setToggle(
-                PLUGIN_SENSE_TOGGLE[id],
-                prefs.toggles[PLUGIN_SENSE_TOGGLE[id]] !== true,
-              )
-            }
-          />
-        ))}
-        <label className="mt-3 block text-meta text-muted-foreground">
-          Approved folders ({approvedFolderList(prefs.fields["senseFolders"]).length})
-          <input
-            value={prefs.fields["senseFolders"] ?? ""}
-            onChange={(event) => preferences.setField("senseFolders", event.target.value)}
-            placeholder="notes, Downloads"
-            className="mt-1 h-8 w-full rounded-ctl border border-border bg-background px-2 font-mono text-xs text-foreground"
-          />
-        </label>
-        <div className="mt-3">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => preferences.update({ toggles: stopAllPatch() })}
-          >
-            Stop all watching
-          </Button>
-        </div>
-      </HudPanel>
-
-      <HudPanel title="Owner control" hint="Each sense, listener, and recorder, with a stop">
-        <ul className="space-y-2">
-          {rows.map((row) => (
-            <li key={row.id} className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium">{row.label}</p>
-                <p className="text-meta text-muted-foreground">
-                  {row.on ? "ON" : "OFF"} · {row.detail}
-                </p>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!row.on}
-                onClick={() => stopRow(row.id)}
-              >
-                Stop
-              </Button>
-            </li>
-          ))}
-        </ul>
-        <div className="mt-3">
-          <Button size="sm" variant="outline" onClick={panic}>
-            Panic
-          </Button>
-        </div>
-      </HudPanel>
-
       <HudPanel title="Performance">
         <GpuControls />
         <ToggleRow
@@ -327,7 +166,14 @@ export function SystemSettings() {
                 toast.error("Live sampling runs in the FRIDAY desktop app");
                 return;
               }
-              void api.systemMetrics().then(() => toast.success("Telemetry refreshed"));
+              void api
+                .systemMetrics()
+                .then(() => toast.success("Telemetry refreshed"))
+                .catch((error: unknown) =>
+                  toast.error(
+                    `This PC could not be read: ${String((error as Error)?.message ?? error)}`,
+                  ),
+                );
             }}
           >
             <RefreshCw className="size-4" /> Refresh telemetry
@@ -362,6 +208,17 @@ export function SystemSettings() {
             Unload loaded models
           </Button>
         </div>
+        <SettingLinks
+          lead="In their own place:"
+          items={[
+            {
+              label: "What FRIDAY is watching and Owner control",
+              section: "permissions",
+              tab: "watching",
+            },
+            { label: "Motion and effects", section: "appearance", setting: "Animations" },
+          ]}
+        />
       </HudPanel>
 
       <HudPanel title="Storage" hint="real volumes on this machine">
@@ -377,9 +234,13 @@ export function SystemSettings() {
             ))}
           </div>
         ) : (
-          <p className="text-note text-muted-foreground">
+          <p className="text-note text-muted-foreground" role="status">
             <Activity className="mr-1 inline size-3" />
-            Volume readings are reported by the FRIDAY desktop app.
+            {!desktopApi()
+              ? "Volume readings are reported by the FRIDAY desktop app."
+              : sample
+                ? "No drive could be read on this PC."
+                : "Reading the drives…"}
           </p>
         )}
       </HudPanel>
@@ -412,6 +273,7 @@ function Tune({
         </span>
       </div>
       <Slider
+        aria-label={label}
         min={min}
         max={max}
         step={1}

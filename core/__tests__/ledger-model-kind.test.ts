@@ -271,7 +271,7 @@ describe("the live wiring", () => {
   });
 
   it("the Tasks page marks a queued goal typed, the Brain page marks its box typed", () => {
-    expect(read("src/routes/tasks.tsx")).toMatch(
+    expect(read("src/components/friday/tasks/QueueSection.tsx")).toMatch(
       /taskGraph\.submit\([\s\S]{0,400}promptOrigin: "typed"/,
     );
     expect(read("src/components/friday/brain/BrainPage.tsx")).toContain("<AskFridayPanel");

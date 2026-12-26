@@ -357,7 +357,10 @@ function createSenseFeed(deps = {}) {
         if (clipboard.blockedSource(title)) return;
         let text = "";
         try {
-          text = String(typeof deps.readClipboard === "function" ? deps.readClipboard() : "");
+          text =
+            typeof deps.readClipboard === "function"
+              ? String((await deps.readClipboard()) ?? "")
+              : "";
         } catch {
           text = "";
         }

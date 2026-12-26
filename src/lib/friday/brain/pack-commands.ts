@@ -11,6 +11,8 @@ export type PackCommand =
   | { kind: "create"; name: string; items: string[] }
   | { kind: "add" | "take"; target: string; items: string[] }
   | { kind: "rename"; target: string; to: string }
+  /** "Which pack is good for studying": the words after "for". */
+  | { kind: "suggest"; about: string }
   | { kind: "import" };
 
 const P = "packs?";
@@ -44,6 +46,21 @@ export function parsePackCommand(prompt: string): PackCommand | null {
   if (OTHER.test(line) || !re(`\\b${P}\\b`).test(line)) return null;
   let m: RegExpExecArray | null;
 
+  // "Is the developer pack on" only asks.
+  m =
+    re(
+      `^(?:is|are)\\s+${MY}(.{1,60}?)\\s+${P}\\s+(?:on|off|active|running|enabled|chalu|band)(?:\\s+now)?$`,
+    ).exec(line) ??
+    re(
+      `^(?:kya\\s+)?${MY}(.{1,60}?)\\s+${P}\\s+(?:on|off|chalu|band|active)\\s+hai(?:\\s+(?:kya|na))?$`,
+    ).exec(line);
+  if (m && !/^(?:kaunse|kitne|which|any|sab|mere|all|koi)$/i.test(named(m[1])))
+    return { kind: "what", target: named(m[1]) };
+  m = re(
+    `^what\\s+(?:will|does|would)\\s+${MY}(.{1,60}?)\\s+${P}\\s+(?:turn on|switch on|change|install|add)$`,
+  ).exec(line);
+  if (m) return { kind: "what", target: named(m[1]) };
+
   m =
     re(
       `^(?:create|make|build|save|new)\\s+(?:me\\s+)?${MY}${P}\\s+(?:called|named)\\s+(.{1,60}?)\\s*(?::|\\bwith\\b|\\bfrom\\b|\\bof\\b)\\s*(.+)$`,
@@ -70,7 +87,11 @@ export function parsePackCommand(prompt: string): PackCommand | null {
   m = re(`^${MY}(.{1,60}?)\\s+${P}\\s+se\\s+(.+?)\\s+(?:hatao|nikalo|remove karo)$`).exec(line);
   if (m) return { kind: "take", target: named(m[1]), items: names(m[2]) };
 
-  m = re(`^rename\\s+${MY}(.{1,60}?)\\s+${P}\\s+(?:to|as)\\s+(.{1,60})$`).exec(line);
+  m =
+    re(`^rename\\s+${MY}(.{1,60}?)\\s+${P}\\s+(?:to|as)\\s+(.{1,60})$`).exec(line) ??
+    re(
+      `^${MY}(.{1,60}?)\\s+${P}\\s+ka\\s+naam\\s+(.{1,60}?)\\s+(?:karo|rakho|rakh do|badlo)$`,
+    ).exec(line);
   if (m) return { kind: "rename", target: named(m[1]), to: named(m[2]) };
 
   m =
@@ -107,6 +128,18 @@ export function parsePackCommand(prompt: string): PackCommand | null {
     ).test(line)
   )
     return { kind: "import" };
+
+  m =
+    re(
+      `^(?:which|what|any)\\s+${P}\\s+(?:(?:is|are|would be|should i use|do i need|can i use)\\s+)?(?:(?:the\\s+)?(?:good|best|right|useful|helpful|made|meant)\\s+)?(?:for|to|when)\\s+(.{2,60})$`,
+    ).exec(line) ??
+    re(
+      `^(?:suggest|recommend|is there|find)\\s+(?:me\\s+)?(?:a|an|any|some)?\\s*${P}\\s+(?:for|to)\\s+(.{2,60})$`,
+    ).exec(line) ??
+    re(
+      `^(.{2,60}?)\\s+ke\\s+liye\\s+(?:koi\\s+|kaunse\\s+|kya\\s+|achha\\s+|accha\\s+)*${P}(?:\\s+(?:hai|achha|accha|sahi|theek|lagao|batao|chahiye|rahega|kaunse))*$`,
+    ).exec(line);
+  if (m) return { kind: "suggest", about: m[1]!.trim() };
 
   if (
     re(`^(?:show|list|tell|give|what|which|how many|see|open)\\b.*\\bpacks\\b`).test(line) ||

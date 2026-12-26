@@ -127,7 +127,7 @@ export function McpServerDetails({
             className={SMALL_BUTTON}
             disabled={busy !== null || off}
             title={off ? "Turn the server on first" : undefined}
-            onClick={() => void read()}
+            onClick={() => read()}
           >
             {busy === "read" ? (
               <Loader2 className="size-3 animate-spin" />
@@ -467,7 +467,7 @@ function Extras({ server, kind }: { server: McpServer; kind: "prompts" | "resour
               }
               title={row.inputs.some((arg) => arg.required) ? "Fill in what it needs" : undefined}
               onClick={() =>
-                void open(row.key, {
+                open(row.key, {
                   ...row.wanted,
                   args: filled(
                     Object.fromEntries(
@@ -506,7 +506,7 @@ function Extras({ server, kind }: { server: McpServer; kind: "prompts" | "resour
                   variant="ghost"
                   className={SMALL_BUTTON}
                   onClick={() =>
-                    void copyText(shown.text).then((ok) =>
+                    copyText(shown.text).then((ok) =>
                       ok ? toast.success("Copied.") : toast.error("It could not be copied."),
                     )
                   }

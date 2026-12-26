@@ -25,15 +25,15 @@ const TYPED_PAGES = [
   "src/lib/friday/import-chat.ts",
   "src/components/friday/browser/use-browser.ts",
   "src/components/friday/browser/PageMenu.tsx",
-  "src/routes/doctor.tsx",
-  "src/routes/install-manager.tsx",
+  // Setup & Doctor, Logs and Terminal ask through this one hook.
+  "src/components/friday/use-page-ask.ts",
+  "src/components/friday/use-page-ask.ts",
   "src/components/friday/library/AskCollection.tsx",
   "src/components/friday/library/use-library.ts",
-  "src/routes/logs.tsx",
   "src/components/friday/projects/use-projects.ts",
-  "src/routes/sandbox.tsx",
+  "src/components/friday/sandbox/ProjectRun.tsx",
+  "src/components/friday/sandbox/use-sandbox.ts",
   "src/components/friday/tasks/TasksPage.tsx",
-  "src/routes/terminal.tsx",
 ];
 
 describe("typed pages pass promptOrigin typed", () => {

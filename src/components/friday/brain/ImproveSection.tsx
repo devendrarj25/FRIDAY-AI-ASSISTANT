@@ -75,7 +75,7 @@ function Suggestions() {
                     variant="outline"
                     disabled={busy !== null}
                     aria-label={`Dismiss: ${row.title}`}
-                    onClick={() => void answer(row, false)}
+                    onClick={() => answer(row, false)}
                   >
                     Dismiss
                   </Button>
@@ -84,13 +84,13 @@ function Suggestions() {
                       size="sm"
                       disabled={busy !== null}
                       aria-label={`Apply: ${row.title}`}
-                      onClick={() => void answer(row, true)}
+                      onClick={() => answer(row, true)}
                     >
                       {busy === row.id ? <Loader2 className="size-4 animate-spin" /> : null}
                       Apply
                     </Button>
                   ) : row.route ? (
-                    <Button size="sm" onClick={() => void navigate({ href: row.route!.to })}>
+                    <Button size="sm" onClick={() => navigate({ href: row.route!.to })}>
                       {row.route.label}
                     </Button>
                   ) : null}
@@ -208,7 +208,7 @@ function Updates() {
             size="sm"
             variant="outline"
             disabled={checkingUpdates}
-            onClick={() => void brain.checkUpdates()}
+            onClick={() => brain.checkUpdates()}
           >
             <RefreshCw className={cn("size-4", checkingUpdates && "animate-spin")} /> Check now
           </Button>
@@ -258,7 +258,7 @@ function Updates() {
               size="sm"
               variant="outline"
               className={SMALL_BUTTON}
-              onClick={() => void navigate({ href: OWNER[row.id]!.to })}
+              onClick={() => navigate({ href: OWNER[row.id]!.to })}
             >
               {OWNER[row.id]!.label}
             </Button>
@@ -267,7 +267,7 @@ function Updates() {
               key="a"
               size="sm"
               className={SMALL_BUTTON}
-              onClick={() => void brain.applyUpdate(row.id)}
+              onClick={() => brain.applyUpdate(row.id)}
             >
               <Download className="size-3" /> Install
             </Button>

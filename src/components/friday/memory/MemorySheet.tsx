@@ -308,7 +308,7 @@ export function MemorySheet({
               >
                 Correct (keep history)
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => void close()}>
+              <Button size="sm" variant="ghost" onClick={() => close()}>
                 Cancel
               </Button>
             </div>

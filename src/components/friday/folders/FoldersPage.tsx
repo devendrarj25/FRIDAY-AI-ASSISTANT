@@ -141,12 +141,7 @@ function Folders({ root }: { root: string }) {
       importStrip={false}
       actions={
         <>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void change()}
-            disabled={busy !== null}
-          >
+          <Button size="sm" variant="outline" onClick={() => change()} disabled={busy !== null}>
             {busy === "change" ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (
@@ -154,10 +149,10 @@ function Folders({ root }: { root: string }) {
             )}
             Change folder
           </Button>
-          <Button size="sm" variant="outline" onClick={() => void open()} disabled={busy !== null}>
+          <Button size="sm" variant="outline" onClick={() => open()} disabled={busy !== null}>
             <FolderOpen className="size-4" /> Open folder
           </Button>
-          <Button size="sm" onClick={() => void rescan()} disabled={busy !== null}>
+          <Button size="sm" onClick={() => rescan()} disabled={busy !== null}>
             {busy === "scan" ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (

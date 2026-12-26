@@ -1527,11 +1527,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "import:inspect",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "import:pick-folder",
       file: "electron/main.cjs",
     },
     {
       channel: "import:pick-zip",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "import:repair",
       file: "electron/main.cjs",
     },
     {
@@ -7416,8 +7424,8 @@ export const FLOW_REGISTRY = {
       total: 613,
     },
     ipc: {
-      mapped: 671,
-      total: 671,
+      mapped: 673,
+      total: 673,
     },
     kernel: {
       mapped: 14,

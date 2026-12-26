@@ -31,10 +31,10 @@ const STATES: BridgeState[] = ["loading", "empty", "error", "offline"];
  */
 const KEEPS: Record<string, string[]> = {
   "/": ["Stop everything", "Ask every time", "Balanced", "Full autonomy"],
-  "/brain": ["Brain", "Brain core", "Agents"],
+  "/brain": ["Brain", "Brain core", "Personality", "Knowledge"],
   "/memory": ["Memory"],
   "/library": ["Library", "Upload", "Reveal folder"],
-  "/self-management": ["Self-Management", "Last diagnosis", "Measured ability"],
+  "/self-management": ["Self-Management", "Last diagnosis", "Diagnose now", "Copy report"],
   "/status": ["FRIDAY Status", "System Overview", "Detailed Status"],
   "/system": ["Hardware", "Hardware Overview", "VRAM"],
   "/skills": ["Skills", "All Skills", "Refresh", "Activity"],
@@ -50,15 +50,15 @@ const KEEPS: Record<string, string[]> = {
   "/devices": ["Devices", "Phone by cable", "Bluetooth"],
   "/n8n": ["n8n Automation", "Connection", "Workflows"],
   "/hub": ["Friday Hub", "Bring in a capability", "Folder"],
-  "/import": ["Import, Upgrade & Build", "Imports", "Files"],
+  "/import": ["Import, Upgrade & Build", "Imports", "New import"],
   "/doctor": ["Setup & Doctor", "Healthy", "Warnings"],
-  "/install-manager": ["Install Manager", "Environment Summary", "Catalog"],
+  "/install-manager": ["Install Manager", "Update all", "Catalog"],
   "/tasks": ["Tasks", "Queue", "Pause all", "Resume paused"],
   "/projects": ["Projects & Workspaces", "New project", "Projects"],
   "/workspace": ["Primary folder"],
-  "/sandbox": ["Sandbox", "Runtime", "Isolation engines"],
+  "/sandbox": ["Sandbox", "Projects", "Applied upgrades"],
   "/terminal": ["Terminal", "Console", "Shell profile"],
-  "/logs": ["Logs", "Stream", "Filter the live buffer"],
+  "/logs": ["Logs", "Files", "Refresh", "Copy", "Pause follow"],
   "/settings": ["Settings", "General", "Appearance"],
 };
 
@@ -164,6 +164,15 @@ describe("route smoke: every route in four states", () => {
       await Page.preload?.();
       // The main window loads the Auto mode chunk through lazy(): wait for it once as well.
       if (path === "/") await import("../../src/components/friday/AutoMode");
+      // Which folder FRIDAY lives in is asked once per window and kept: here none is chosen, so the page is its setup.
+      if (path === "/workspace") {
+        stubBridge("offline");
+        const first = await mountInRouter(
+          createElement(ShellPresenceContext.Provider, { value: true }, createElement(Page)),
+          path,
+        );
+        await first.unmount();
+      }
       for (const state of STATES) {
         const logged: string[] = [];
         vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {

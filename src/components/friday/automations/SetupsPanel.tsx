@@ -121,11 +121,7 @@ export function SetupsPanel({
         hint={setups ? `${setups.length} saved` : "apps, folders and pages that open together"}
         actions={
           <span className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              disabled={!state.supported || busy !== ""}
-              onClick={() => void capture()}
-            >
+            <Button size="sm" disabled={!state.supported || busy !== ""} onClick={() => capture()}>
               {busy.startsWith("capture") ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
@@ -137,7 +133,7 @@ export function SetupsPanel({
               size="sm"
               variant="outline"
               disabled={!state.supported || busy !== ""}
-              onClick={() => void create()}
+              onClick={() => create()}
             >
               <Plus className="size-3.5" />
               New setup
@@ -146,7 +142,7 @@ export function SetupsPanel({
               size="sm"
               variant="ghost"
               disabled={!setups?.length}
-              onClick={() => void carry("export")}
+              onClick={() => carry("export")}
             >
               <FileDown className="size-3.5" />
               Export
@@ -155,7 +151,7 @@ export function SetupsPanel({
               size="sm"
               variant="ghost"
               disabled={!state.supported}
-              onClick={() => void carry("import")}
+              onClick={() => carry("import")}
             >
               <FileUp className="size-3.5" />
               Import
@@ -209,7 +205,7 @@ export function SetupsPanel({
                   className={SMALL_BUTTON}
                   disabled={busy !== ""}
                   aria-label={`Open the setup ${row.name}`}
-                  onClick={() => void act("launch_setup", row.name)}
+                  onClick={() => act("launch_setup", row.name)}
                 >
                   {busy === `launch_setup:${row.name}` ? (
                     <Loader2 className="size-3 animate-spin" />
@@ -262,7 +258,7 @@ export function SetupsPanel({
                   className={SMALL_BUTTON}
                   disabled={busy !== ""}
                   aria-label={`Add the setup ${row.name}`}
-                  onClick={() => void add(row)}
+                  onClick={() => add(row)}
                 >
                   {busy === `save_setup:${row.name}` ? (
                     <Loader2 className="size-3 animate-spin" />

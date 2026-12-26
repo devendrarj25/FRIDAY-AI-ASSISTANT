@@ -101,7 +101,9 @@ describe("the /models deep link", () => {
   it("is answered with both keys on the route, so the router cannot merge the raw ones back in", async () => {
     const { readFileSync } = await import("node:fs");
     const route = readFileSync("src/routes/models.tsx", "utf8");
-    expect(route).toContain("section: link.section, open: link.open, tab: undefined");
+    expect(route).toContain(
+      "section: link.section, view: link.view, open: link.open, tab: undefined",
+    );
   });
 });
 

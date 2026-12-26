@@ -12901,11 +12901,61 @@ ipcMain.handle("import:verify", async (_e, scanOrId) => {
       error: "Sandbox verification needs the FRIDAY source project.",
     };
   }
-  return sandbox.verify({
+  // Her own checks are run with the import in place. Content (packs, documents, models) is no part of what they test.
+  const code = importer.stagedPlacements(scan).filter((file) => !file.hot);
+  if (!code.length) {
+    return {
+      ok: true,
+      skipped: true,
+      error: "It changes no code of FRIDAY herself, so her own checks have nothing new to test.",
+    };
+  }
+  const result = await sandbox.verify({
     root,
     areas: (scan.areas || []).map((a) => a.area || a),
+    overlay: code,
     onProgress: (progress) => send("import:progress", { id: scan.id, ...progress }),
   });
+  return {
+    ...result,
+    steps: (result.checks || []).map(({ label, ok, detail }) => ({ name: label, ok, detail })),
+  };
+});
+
+// The faults of a staged import and the repairs that need no guess. Both touch the staged copy only.
+const importUpgrade = lazyModule(() => require("./import-upgrade.cjs"));
+ipcMain.handle("import:inspect", async (_e, scanOrId) => {
+  const scan = importScan(scanOrId);
+  const files = scan ? importer.stagedPlacements(scan) : [];
+  if (!files.length)
+    return { ok: false, error: "This import is no longer staged — scan it again." };
+  const found = await require("./python.cjs")
+    .resolvePython(null)
+    .catch(() => null);
+  const result = await importUpgrade.inspectStaged({ files, python: found?.executable || null });
+  return {
+    ...result,
+    files: files.map(({ path: from, size, dest, area, hot }) => ({
+      path: from,
+      size,
+      dest,
+      area,
+      hot,
+    })),
+  };
+});
+ipcMain.handle("import:repair", (_e, scanOrId, wanted) => {
+  const scan = importScan(scanOrId);
+  if (!scan?.contentRoot || !fs.existsSync(scan.contentRoot))
+    return {
+      ok: false,
+      error: "This import is no longer staged — scan it again.",
+      fixed: [],
+      failed: [],
+    };
+  const done = importUpgrade.repairStaged({ dir: scan.contentRoot, wanted });
+  rememberImportScan(importer.refreshScan(scan));
+  return done;
 });
 
 ipcMain.handle("import:reveal", (_e, target) => {
@@ -12914,7 +12964,8 @@ ipcMain.handle("import:reveal", (_e, target) => {
     typeof target === "string" && path.isAbsolute(target)
       ? target
       : path.join(root || "", String(target || ""));
-  if (full && fs.existsSync(full)) shell.showItemInFolder(full);
+  if (!full || !fs.existsSync(full)) return false;
+  shell.showItemInFolder(full);
   return true;
 });
 
@@ -12950,6 +13001,7 @@ ipcMain.handle("import:apply", async (_e, scanOrId, options) => {
     root: getWorkspaceRoot(),
     scan,
     areas,
+    keepBackup: options?.keepBackup !== false,
     onProgress: (progress) => send("import:progress", progress),
   });
   if (result.ok) {
@@ -15228,7 +15280,10 @@ ipcMain.handle("hub:read", (_e, scanId, file) => {
 ipcMain.handle("hub:write", (_e, scanId, file, content) => {
   const dir = stagedDir(scanId);
   if (!dir) return { ok: false, error: "This import is no longer staged — bring it in again." };
-  return hubLab.writeStaged({ dir, file: String(file || ""), content });
+  const done = hubLab.writeStaged({ dir, file: String(file || ""), content });
+  // An edited manifest can make it another kind of package: installing it follows what it is now.
+  if (done.ok) rememberImportScan(importer.refreshScan(importScan(String(scanId))));
+  return done;
 });
 
 ipcMain.handle("hub:analyze", (_e, scanId) => {
@@ -15237,7 +15292,7 @@ ipcMain.handle("hub:analyze", (_e, scanId) => {
   return hubLab.analyze({ root: getWorkspaceRoot(), dir });
 });
 
-ipcMain.handle("hub:extract", (_e, scanId, groups) => {
+ipcMain.handle("hub:extract", async (_e, scanId, groups) => {
   const dir = stagedDir(scanId);
   if (!dir) return { ok: false, error: "This import is no longer staged — bring it in again." };
   const result = hubLab.extract({
@@ -15245,7 +15300,14 @@ ipcMain.handle("hub:extract", (_e, scanId, groups) => {
     dir,
     groups: Array.isArray(groups) ? groups : [],
   });
-  if (result.ok && result.applied) scheduleRescan(getWorkspaceRoot(), 300);
+  if (result.ok && result.applied) {
+    scheduleRescan(getWorkspaceRoot(), 300);
+    // Off until it passed its check, the same as an import on its own page.
+    if (path.resolve(packagedCapabilityRoot()) !== path.resolve(getWorkspaceRoot()))
+      result.verification = await verifyInstalledCapabilities(
+        (result.capabilities || []).slice(0, 50),
+      );
+  }
   return result;
 });
 
@@ -15642,7 +15704,11 @@ ipcMain.handle("reminders:pull", () => reminderStore.pull(getWorkspaceRoot()));
 // A reminder the owner finished or moved on the to-do list is finished or moved here too.
 ipcMain.handle("reminders:settle", (e, id, change) =>
   fromMainWindow(e)
-    ? reminderStore.settle(getWorkspaceRoot(), id, change && typeof change === "object" ? change : {})
+    ? reminderStore.settle(
+        getWorkspaceRoot(),
+        id,
+        change && typeof change === "object" ? change : {},
+      )
     : { ok: false, error: "Only FRIDAY's own window may do that." },
 );
 ipcMain.handle("self:list-source", (_e, relative) =>
@@ -15730,7 +15796,8 @@ ipcMain.handle("collections:pick", async (_e, what) => {
 });
 ipcMain.handle("collections:open", async (_e, ref) => fridayCollections.open(ref, shell));
 ipcMain.handle("collections:save-file", async (e, ids) => {
-  if (!fromMainWindow(e)) return { ok: false, error: "Only the Library page can save collections." };
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Library page can save collections." };
   const { data } = fridayCollections.exportAll({ ids: Array.isArray(ids) ? ids : [] });
   if (!data.items.length) return { ok: false, error: "There is no collection of yours to save." };
   const picked = await dialog.showSaveDialog(liveWin(), {
@@ -15750,7 +15817,8 @@ ipcMain.handle("collections:save-file", async (e, ids) => {
   }
 });
 ipcMain.handle("collections:load-file", async (e) => {
-  if (!fromMainWindow(e)) return { ok: false, error: "Only the Library page can load collections." };
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Library page can load collections." };
   const picked = await dialog.showOpenDialog(liveWin(), {
     title: "Load collections",
     properties: ["openFile"],

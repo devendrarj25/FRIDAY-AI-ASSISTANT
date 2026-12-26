@@ -3,6 +3,7 @@
  * the stored settings of D9, the Brain settings controls and the "Learn from me" panel. Source-pinned where the
  * code is React; behaviour-tested where it is a pure module.
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -268,7 +269,7 @@ describe("the screens", () => {
   const learn = read("src/components/friday/settings/LearnSettings.tsx");
   const panel = read("src/components/friday/LlmEnginePanel.tsx");
   const tune = read("src/components/friday/FinetunePanel.tsx");
-  const manager = read("src/routes/install-manager.tsx");
+  const manager = installPageSource();
 
   it("Brain settings holds the engine panel and the Learn panel", () => {
     expect(brain).toContain("<LlmEnginePanel");

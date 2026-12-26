@@ -11,6 +11,7 @@ import {
   type PcmContext,
   type PcmTimers,
 } from "../../src/lib/friday/voice-engine/pcm-clip-player";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = resolve(import.meta.dirname, "../..");
 const source = (rel: string) => readFileSync(resolve(root, rel), "utf8").replace(/\r\n/g, "\n");
@@ -716,7 +717,7 @@ describe("wiring of the two opt-in settings (source-pinned; the live path cannot
     const registry = source("src/lib/friday/flow-registry.gen.ts");
     expect(registry).toContain('"voice.fastFirstClause"');
     expect(registry).toContain('"voice.pcmPlayback"');
-    const ui = source("src/components/friday/settings/VoiceSettings.tsx");
+    const ui = voiceSettingsSource();
     expect(ui.match(/prefs\.voice\.fastFirstClause === true/g)).toHaveLength(1);
     expect(ui.match(/prefs\.voice\.pcmPlayback === true/g)).toHaveLength(1);
     expect(ui).toContain("preferences.setVoice({ fastFirstClause:");

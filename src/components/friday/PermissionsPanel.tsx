@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { CheckCircle2, CircleHelp, ExternalLink, RefreshCw, ShieldAlert } from "lucide-react";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import { Button } from "@/components/ui/button";
@@ -107,13 +108,43 @@ export function PermissionsPanel({
   const offline = net.online === false;
   const checks = useWindowsChecks();
   const shown = (list?.items ?? []).filter((item) => !firstRun || needsAttention(item));
+  /** Reads Windows again and says what came back, for one permission or for all. */
+  const checkAgain = async (id?: string) => {
+    const [read] = await Promise.all([reload(), id ? undefined : checks.recheck()]);
+    if (!read) return void toast.error("Windows did not answer.");
+    const one = read.items.find((item) => item.id === id);
+    if (one)
+      return void toast.message(`${one.label}: ${WORD[one.state].toLowerCase()}. ${one.detail}`);
+    const off = read.items.filter((item) => item.state === "off").length;
+    if (off) toast.warning(`Checked again: ${off} of ${read.items.length} are off.`);
+    else {
+      const unknown = read.items.filter((item) => item.state === "unknown").length;
+      toast.success(
+        unknown
+          ? `Checked again: nothing is off, and Windows does not tell about ${unknown}.`
+          : "Checked again: everything is on.",
+      );
+    }
+  };
+  const openPage = async (opened: Promise<{ ok: boolean; error?: string } | undefined>) => {
+    const answer = await opened;
+    if (!answer?.ok) toast.error(answer?.error || "Windows did not open that page.");
+  };
   return (
     <HudPanel
       title={firstRun ? "Let FRIDAY work properly" : "Permissions"}
       hint="FRIDAY asks and guides; Windows decides"
       icon={ShieldAlert}
       actions={
-        <Button size="sm" variant="outline" onClick={() => reload()}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={status === "no-desktop"}
+          title={
+            status === "no-desktop" ? "Only the desktop app can read this" : "Read Windows again"
+          }
+          onClick={() => checkAgain()}
+        >
           <RefreshCw className="size-3.5" aria-hidden="true" />
           Check all again
         </Button>
@@ -141,13 +172,16 @@ export function PermissionsPanel({
         />
       ) : null}
       {status === "ready" && shown.length > 0 ? (
-        <ul className="space-y-2" aria-label="Permissions FRIDAY asks for">
+        <ul
+          className={firstRun ? "space-y-2" : "grid gap-2 lg:grid-cols-2"}
+          aria-label="Permissions FRIDAY asks for"
+        >
           {shown.map((item) => (
             <Row
               key={item.id}
               item={item}
-              onOpen={() => open(item.id)}
-              onCheck={() => reload()}
+              onOpen={() => void openPage(open(item.id))}
+              onCheck={() => void checkAgain(item.id)}
               onNotNow={() => notNow(item.id)}
               onAskAgain={() => askAgain(item.id)}
               onAct={(action) => void act(action)}
@@ -172,7 +206,7 @@ export function PermissionsPanel({
               <p className="mt-1 text-meta text-warning">{row.fix}</p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {row.canOpen ? (
-                  <Button size="sm" onClick={() => checks.open(row.settingsId)}>
+                  <Button size="sm" onClick={() => openPage(checks.open(row.settingsId))}>
                     <ExternalLink className="size-3.5" aria-hidden="true" />
                     Open Windows settings
                   </Button>

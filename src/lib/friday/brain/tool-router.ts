@@ -2269,6 +2269,7 @@ const withoutWhen = (text: string): string => {
     .replace(REPEAT_WORDS, " ")
     .replace(WHEN_WORDS, " ")
     .replace(/\s+/g, " ")
+    .trim()
     .replace(/^(?:(?:mujhe|mujhko|मुझे|please|friday)\s+)+/iu, "")
     .replace(/^(?:to|ki|कि|ko|for)\s+/i, "")
     .replace(/(?<=\p{L}\p{M}*(?:ne|ना|ने|na))\s+(?:ko|को|ka|का)$/iu, "")

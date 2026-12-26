@@ -90,6 +90,18 @@ const ON_DEMAND = [
   "lib/friday/flow-workflow.ts",
   "lib/friday/brain/workflow-model.ts",
   "lib/friday/self/workflow-triggers.ts",
+  // The tabs of every page, the word table of every language, the stores of the sections and what searches them: a
+  // question about a page, a section's own line or its page loads them.
+  "lib/friday/page-addresses.ts",
+  "lib/friday/brain/tool-phrases.ts",
+  "lib/friday/brain/task-manager.ts",
+  "lib/friday/task-view.ts",
+  "lib/friday/collections.ts",
+  "lib/friday/capability-packs.ts",
+  "lib/friday/prompt-library.ts",
+  // The Hub's store comes after the first capability scan, the training rails when the night schedule opens.
+  "lib/friday/hub-engine.ts",
+  "lib/friday/learn-from-me.ts",
 ] as const;
 
 /**
@@ -138,6 +150,10 @@ const ON_DEMAND = [
  *
  * Lowered to 7510 KB (measured 7471) with the one manager of all six kinds of 2026-12-25: the workflow canvas with the
  * step and trigger model (about 90 KB), which a new import had put in front of the first screen, loads on first use.
+ *
+ * Held at 7510 KB (measured 7482) with the sections of 2026-12-26 (automations, prompts, packs, tasks, channels,
+ * collections, rules): they had brought 7749 KB in front of the first screen, and the modules pinned above moved behind
+ * import() instead of a higher number.
  */
 const HOME_SOURCE_BUDGET_KB = 7510;
 

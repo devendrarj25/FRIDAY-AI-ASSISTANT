@@ -892,6 +892,8 @@ async function scanImport({
     ...(layout ? { layout } : {}),
     label: info.label,
     packageName: info.packageName,
+    ...(info.manifestKind ? { manifestKind: info.manifestKind } : {}),
+    ...(info.manifestName ? { manifestName: info.manifestName } : {}),
     version,
     stack: [...stack],
     areas: [...areas.values()].sort((a, b) => b.files - a.files),
@@ -1403,17 +1405,7 @@ async function applyImport({
   }
 
   ensureLayout(root);
-  const info = {
-    mode: scan.mode,
-    packageName: scan.packageName,
-    manifestKind: scan.manifestKind,
-    manifestName: scan.manifestName,
-    ...(scan.layout ? { layout: scan.layout } : {}),
-    // The scan travels over IPC, so the recognised packages are re-derived here
-    // from the same staged tree — apply must place files exactly where the
-    // preview said it would.
-    packages: scan.mode === "loose" ? discoverPackages(contentRoot) : undefined,
-  };
+  const info = placementInfo(scan, contentRoot);
 
   const allowed = Array.isArray(areas) && areas.length ? new Set(areas.map(String)) : null;
   let preserved = 0;
@@ -1660,6 +1652,56 @@ function rollbackImport({ root, backup }) {
   return done;
 }
 
+/**
+ * What decides where the files of a staged import go. A scan travels over IPC and is kept on disk without all of it, so
+ * the rest (the kind and name a manifest declares, the packages in a mixed drop) is read again from the same staged
+ * files: apply places every file exactly where the preview said, a skill under skills/ and never under modules/.
+ */
+function placementInfo(scan, contentRoot) {
+  const said = {
+    mode: scan.mode,
+    packageName: scan.packageName,
+    manifestKind: scan.manifestKind,
+    manifestName: scan.manifestName,
+    layout: scan.layout || undefined,
+  };
+  const info = { ...inspectPackage(contentRoot, scan.packageName || path.basename(contentRoot)) };
+  for (const [key, value] of Object.entries(said)) if (value !== undefined) info[key] = value;
+  return { ...info, packages: scan.mode === "loose" ? discoverPackages(contentRoot) : undefined };
+}
+
+/**
+ * A scan after its staged files were edited or repaired: a manifest that reads now makes a pack of what was loose files,
+ * so what it is, and with it where every file goes, is worked out again. The id stays.
+ */
+function refreshScan(scan) {
+  const contentRoot = scan?.contentRoot;
+  if (!contentRoot || scan.layout || !fs.existsSync(contentRoot)) return scan;
+  const info = inspectPackage(contentRoot, scan.packageName || path.basename(contentRoot));
+  const { manifestKind: _kind, manifestName: _name, ...rest } = scan;
+  return {
+    ...rest,
+    mode: info.mode,
+    label: info.label,
+    ...(info.manifestKind ? { manifestKind: info.manifestKind } : {}),
+    ...(info.manifestName ? { manifestName: info.manifestName } : {}),
+  };
+}
+
+/**
+ * Every file of a staged import with the place it would go to, worked out the way applyImport does it. `hot` files are
+ * content; the others are FRIDAY's own code and settings.
+ */
+function stagedPlacements(scan) {
+  const contentRoot = scan?.contentRoot;
+  if (!contentRoot || !fs.existsSync(contentRoot)) return [];
+  const info = placementInfo(scan, contentRoot);
+  return walk(contentRoot).map((file) => {
+    const verdict = classify(file.path, { ...info, full: file.full });
+    return { ...file, dest: verdict.dest, area: verdict.area, hot: verdict.hot };
+  });
+}
+
 /** How many documents are read at once after an import: each one may hold a worker thread and an OCR process. */
 const EXTRACT_CONCURRENCY = 2;
 
@@ -1802,6 +1844,9 @@ module.exports = {
   versionNewer,
   rollbackImport,
   verifyStagedPacks,
+  waitingCapabilities,
+  stagedPlacements,
+  refreshScan,
   filenameFromDownload,
   stageBytes,
   stageFile,

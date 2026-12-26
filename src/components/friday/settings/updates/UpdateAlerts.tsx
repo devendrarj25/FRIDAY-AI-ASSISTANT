@@ -20,7 +20,7 @@ export function UpdateAlerts() {
   const limited = c.rateLimited === true;
   const limitedText = `GitHub's API limit is used up${c.rateLimitedUntil ? ` until ${when(c.rateLimitedUntil)}` : " for now"}, and the github.com pages did not answer either. `;
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 empty:hidden">
       {c.lockHolder ? (
         <p
           role="status"

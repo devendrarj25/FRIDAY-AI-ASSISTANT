@@ -9,6 +9,9 @@ import type { RunLine } from "@/lib/friday/tasks-activity";
 /** The newest lines of each kind: a busy kind must not push the quiet ones out. Main answers at most 100 per read. */
 const PER_KIND = 100;
 
+/** Connected services write their calls to the same log. */
+const LOGGED = [...CAPABILITY_TREES, "connectors"] as const;
+
 type Bridge = {
   listCapabilities?: () => Promise<{ items?: { id: string; name: string }[] }>;
   onToolRunsChanged?: (listener: () => void) => () => void;
@@ -24,8 +27,9 @@ export type RunLog = {
   nameOf: (id: string) => string;
 };
 
-/** "tools/data/pdf-desk" without its name: "pdf desk". */
-const plainName = (id: string) => (id.split("/").at(-1) ?? id).replace(/[-_]+/g, " ");
+/** "tools/data/pdf-desk" without its name: "pdf desk"; "connectors/mcp:files" is "files". */
+const plainName = (id: string) =>
+  (id.split("/").at(-1) ?? id).replace(/^mcp:/, "").replace(/[-_]+/g, " ");
 
 export function useRunLog(active: boolean): RunLog {
   const supported = isDesktopApp();
@@ -37,7 +41,7 @@ export function useRunLog(active: boolean): RunLog {
   const load = useCallback(async () => {
     if (!supported) return;
     try {
-      const parts = await Promise.all(CAPABILITY_TREES.map((tree) => toolRuns(tree, PER_KIND)));
+      const parts = await Promise.all(LOGGED.map((kind) => toolRuns(kind, PER_KIND)));
       setRuns((parts.flat() as unknown as RunLine[]).sort((a, b) => b.at - a.at));
       setError(null);
     } catch (failure) {

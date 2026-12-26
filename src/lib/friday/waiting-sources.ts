@@ -1,9 +1,11 @@
 /**
  * The questions only the open window knows: a paused chat action, a terminal command, an install that needs an OK, a
- * package of the Hub, a workflow that stopped, a tool of an outside server, a memory to keep for good, a spoken task.
+ * package of the Hub, a workflow that stopped, a tool of an outside server, a memory to keep for good, a rule FRIDAY
+ * proposed, a message from a paired phone, a spoken task.
  * Loaded with the Tasks page, so the rest of the app does not carry them.
  */
 import { brain } from "./brain-engine";
+import { identity, type IdentityRule } from "./brain/identity";
 import { brainKnowledge } from "./brain/knowledge-base";
 import {
   answerWorkflowRun,
@@ -12,6 +14,14 @@ import {
   workflowRunStore,
   type LiveRun,
 } from "./brain/workflow-engine";
+import {
+  cancelPairing,
+  channelsSupported,
+  knownChannels,
+  readChannels,
+  releaseWaiting,
+  type ChannelsStatus,
+} from "./channels";
 import {
   mcpPendingReason,
   mcpServersSupported,
@@ -79,6 +89,12 @@ export function waitingOfMcp(rows: readonly McpPendingTool[]): WaitingItem[] {
   }));
 }
 
+/** Main says that a service, a server or a channel changed. */
+const onServicesChanged = (tell: () => void): (() => void) | undefined =>
+  (
+    desktopApi() as unknown as { onConnectorsChanged?: (cb: () => void) => () => void } | null
+  )?.onConnectorsChanged?.(tell);
+
 /** What the main process last said about them; read when the list is watched and whenever a server changes. */
 let mcpRows: readonly McpPendingTool[] = [];
 function watchMcp(listener: () => void): () => void {
@@ -95,13 +111,97 @@ function watchMcp(listener: () => void): () => void {
       () => undefined,
     );
   read();
-  const off = (
-    desktopApi() as unknown as { onConnectorsChanged?: (cb: () => void) => () => void } | null
-  )?.onConnectorsChanged?.(read);
+  const off = onServicesChanged(read);
   return () => {
     gone = true;
     off?.();
   };
+}
+
+const SERVICES = { telegram: "Telegram", slack: "Slack", discord: "Discord" } as const;
+
+/** What came from a phone and waits: an answer with private details, an order, and a phone that is being paired. */
+export function waitingOfChannels(status: ChannelsStatus | null): WaitingItem[] {
+  if (!status) return [];
+  const route = "/connectors?section=channels";
+  const pairing = status.pairing;
+  return [
+    ...status.waiting.map((row): WaitingItem => ({
+      id: `channels:${row.code}`,
+      source: "channels",
+      who: `${SERVICES[row.channel]}: ${row.name}`,
+      title: row.kind === "order" ? `Do what ${row.name} wrote` : `Send this answer to ${row.name}`,
+      why:
+        row.kind === "order"
+          ? "An order from a phone runs only after your yes to its exact words."
+          : "It holds private details, so it was not sent.",
+      changes: [row.text],
+      risk: "medium",
+      at: null,
+      endsAt: row.expiresAt,
+      approve: () => mustWork(releaseWaiting(row.code, true)),
+      deny: () => mustWork(releaseWaiting(row.code, false)),
+      route,
+      routeLabel: "Channels",
+    })),
+    // The code is typed on the phone itself, so there is no yes to press here.
+    ...(pairing
+      ? [
+          {
+            id: `channels:pairing:${pairing.channel}`,
+            source: "channels",
+            who: SERVICES[pairing.channel],
+            title: `Pair a phone with ${SERVICES[pairing.channel]}`,
+            why: `Send the code ${pairing.code} to FRIDAY from that phone${pairing.role === "guest" ? ". It joins as a guest" : ""}.`,
+            risk: "low" as const,
+            at: null,
+            endsAt: pairing.expiresAt,
+            deny: () => mustWork(cancelPairing()),
+            route,
+            routeLabel: "Channels",
+          },
+        ]
+      : []),
+  ];
+}
+
+function watchChannels(listener: () => void): () => void {
+  if (!channelsSupported()) return () => undefined;
+  let gone = false;
+  const read = () =>
+    void readChannels().then(
+      () => {
+        if (!gone) listener();
+      },
+      // Main did not answer: what was known stays, and the Channels tab says why.
+      () => undefined,
+    );
+  read();
+  const off = onServicesChanged(read);
+  return () => {
+    gone = true;
+    off?.();
+  };
+}
+
+/** Rules FRIDAY proposed after a correction. None of them counts before the owner's yes. */
+export function waitingOfRules(rules: readonly IdentityRule[]): WaitingItem[] {
+  return rules
+    .filter((rule) => !rule.approved)
+    .map((rule) => ({
+      id: `rule:${rule.id}`,
+      source: "rules",
+      who: "Rule book",
+      title: `New rule: ${rule.text.length > 90 ? `${rule.text.slice(0, 89)}…` : rule.text}`,
+      why: "FRIDAY proposed it after you corrected her.",
+      changes: [rule.text],
+      risk: "low",
+      at: rule.createdAt,
+      approve: () => identity.approveRule(rule.id),
+      deny: () => identity.removeRule(rule.id),
+      route: `/brain?section=rules&item=${encodeURIComponent(rule.id)}`,
+      routeLabel: "Rules",
+    }));
 }
 
 const APPROVAL_TOOL = /^([\w-]+)[./]/;
@@ -231,10 +331,22 @@ export function registerWindowSources(): () => void {
           at: ask.at,
           approve: () => brainKnowledge.decideConsent(ask.id, true),
           deny: () => brainKnowledge.decideConsent(ask.id, false),
-          route: "/brain",
+          route: "/brain?section=knowledge",
           routeLabel: "Brain",
         })),
       subscribe: brainKnowledge.subscribe,
+    }),
+    registerWaitingSource({
+      key: "rules",
+      label: "Rules",
+      read: () => waitingOfRules(identity.getSnapshot().rules),
+      subscribe: identity.subscribe,
+    }),
+    registerWaitingSource({
+      key: "channels",
+      label: "Phones",
+      read: () => waitingOfChannels(knownChannels()),
+      subscribe: watchChannels,
     }),
     registerWaitingSource({
       key: "voice",

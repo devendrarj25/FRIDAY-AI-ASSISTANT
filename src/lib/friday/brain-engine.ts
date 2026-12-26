@@ -2691,7 +2691,8 @@ class BrainStore {
       message: null,
       lane: "full",
       ...carry,
-      ...(this.state.activeRunId ? { runId: this.state.activeRunId } : {}),
+      // The run stands first in the list even when it was answered at once and is over already.
+      ...(this.state.runs[0] ? { runId: this.state.runs[0].id } : {}),
     };
   }
 
@@ -3382,6 +3383,7 @@ class BrainStore {
           manager.noteUndo(section.undo);
           changing = true;
         }
+        await manager.openWhatIsNamed(lines[0], section);
         managed = section;
       }
       if (!managed && next.wide)

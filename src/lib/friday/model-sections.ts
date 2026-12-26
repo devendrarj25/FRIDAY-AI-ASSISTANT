@@ -1,5 +1,5 @@
 /**
- * Models screen sections. Every existing tab stays reachable from one section.
+ * The Models page: its tabs, the sub-tabs of each one and the blocks they hold, and the address that opens them.
  * The renderer never marks an installer runnable: Windows signature checks
  * stay in electron/local-library.cjs.
  */
@@ -23,15 +23,68 @@ export const MODEL_SECTIONS = [
 
 export type ModelSection = (typeof MODEL_SECTIONS)[number]["key"];
 
+export function isModelSection(value: unknown): value is ModelSection {
+  return MODEL_SECTIONS.some((section) => section.key === value);
+}
+
+/** The page's own address for its tab row. */
+export const MODELS_TABS = {
+  path: "/models",
+  sections: MODEL_SECTIONS,
+  isSection: isModelSection,
+} as const;
+
+/** The sub-tabs of each tab, in order: one job each. The first one opens with the tab. */
+export const MODEL_VIEWS: Readonly<
+  Record<ModelSection, readonly { readonly key: string; readonly label: string }[]>
+> = {
+  chat: [
+    { key: "now", label: "Answering now" },
+    { key: "usable", label: "Models you can use" },
+    { key: "jobs", label: "Jobs & modes" },
+    { key: "multi", label: "Several at once" },
+    { key: "health", label: "Test & health" },
+  ],
+  voice: [
+    { key: "pipeline", label: "Pipeline" },
+    { key: "packs", label: "Language packs" },
+    { key: "ears", label: "Ears" },
+    { key: "voices", label: "Voices" },
+    { key: "cloud", label: "Jobs & cloud voices" },
+    { key: "wake", label: "Wake word & helpers" },
+  ],
+  local: [
+    { key: "installed", label: "Installed" },
+    { key: "get", label: "Get models" },
+    { key: "fit", label: "Runs on this PC" },
+    { key: "engines", label: "Engines" },
+    { key: "servers", label: "Servers & ComfyUI" },
+    { key: "import", label: "Add your own" },
+    { key: "pc", label: "This PC & speed" },
+  ],
+  cloud: [
+    { key: "keys", label: "Keys" },
+    { key: "free", label: "Free now" },
+    { key: "allowed", label: "Allowed models" },
+    { key: "browse", label: "Catalogue" },
+    { key: "providers", label: "All providers" },
+  ],
+  limits: [
+    { key: "privacy", label: "Privacy" },
+    { key: "billing", label: "Paid & cost" },
+    { key: "proof", label: "Free proof" },
+    { key: "usage", label: "Usage" },
+  ],
+};
+
+export const isModelView = (section: ModelSection, value: unknown): value is string =>
+  MODEL_VIEWS[section].some((view) => view.key === value);
+
 export const DEFAULT_MODEL_SECTION: ModelSection = "chat";
 
 export const LOCAL_ANSWER_STRATEGIES = ["show-all", "first-good", "majority", "judged"] as const;
 
 export type LocalAnswer = (typeof LOCAL_ANSWER_STRATEGIES)[number];
-
-export function isModelSection(value: unknown): value is ModelSection {
-  return MODEL_SECTIONS.some((section) => section.key === value);
-}
 
 export function normaliseLocalAnswer(value: string): LocalAnswer {
   return (LOCAL_ANSWER_STRATEGIES as readonly string[]).includes(value)
@@ -395,9 +448,8 @@ export function modalityOf(model: {
 /* ------------------------------------------------------------------ blocks */
 
 /**
- * The facts the accordion headers and the first-open rule read. The page builds
- * this once from its stores (use-models-page.ts); this file stays free of React,
- * so a block summary is a plain function that a test can call.
+ * The facts a block's one-line summary reads. The page builds this once from its stores (use-models-page.ts); this
+ * file stays free of React, so a summary is a plain function that a test can call.
  */
 export type ModelsSummaryInput = {
   /** The desktop bridge is connected, so counts are measured, not estimated. */
@@ -465,19 +517,15 @@ export const EMPTY_SUMMARY_INPUT: ModelsSummaryInput = {
   cloudUsable: 0,
 };
 
-export type ModelBlockZone = "daily" | "manage";
-
 export type ModelBlock = {
   /** The id a deep link names: /models?section=local&open=get. */
   id: string;
   section: ModelSection;
-  /** Daily blocks are always open at the top; Manage blocks are accordions, closed until needed. */
-  zone: ModelBlockZone;
+  /** The sub-tab of its tab that holds it. */
+  view: string;
   title: string;
-  /** One line under the title in the accordion header. */
+  /** One line about it as it is now: what Ask FRIDAY reads about this page. */
   summary: (input: ModelsSummaryInput) => string;
-  /** Manage only: open on the first visit when this is true (a saved choice wins afterwards). */
-  defaultOpen?: (input: ModelsSummaryInput) => boolean;
   /** What the owner called it before: old tab keys and panel titles, so nothing is lost. */
   replaces?: readonly string[];
 };
@@ -486,27 +534,27 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const known = (input: ModelsSummaryInput, text: string) =>
   input.bridge ? text : `${text} (estimate)`;
 
-/** Every block of the five tabs, in the order it appears: Daily first, then Manage. */
+/** Every block of the five tabs, in the order it appears. */
 export const MODEL_BLOCKS: readonly ModelBlock[] = [
   // ---- Chat
   {
     id: "now",
     section: "chat",
-    zone: "daily",
+    view: "now",
     title: "Answering chat now",
     summary: (i) => `Routing: ${i.routeModeLabel}`,
   },
   {
     id: "usable",
     section: "chat",
-    zone: "daily",
+    view: "usable",
     title: "Chat models you can use",
     summary: (i) => plural(i.installedLocal + i.cloudUsable, "model"),
   },
   {
     id: "jobs",
     section: "chat",
-    zone: "manage",
+    view: "jobs",
     title: "Task routing",
     summary: (i) =>
       `${plural(i.jobsSet, "chat job")} set${i.jobsUnused ? `, ${i.jobsUnused} not used yet` : ""}`,
@@ -515,28 +563,28 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "modes",
     section: "chat",
-    zone: "manage",
+    view: "jobs",
     title: "Routing & Modes",
     summary: (i) => `${i.routeModeLabel} - ${i.qualityLabel} quality - ${i.strategyLabel}`,
   },
   {
     id: "multi",
     section: "chat",
-    zone: "manage",
+    view: "multi",
     title: "Multi-model mode",
     summary: (i) => `${i.multiOn ? "On" : "Off"} - ${plural(i.multiPicked, "model")} picked`,
   },
   {
     id: "playground",
     section: "chat",
-    zone: "manage",
+    view: "health",
     title: "Routing playground",
     summary: () => "Dry run - no model is called",
   },
   {
     id: "health",
     section: "chat",
-    zone: "manage",
+    view: "health",
     title: "Router health and usage",
     summary: () => "Router, last models tried, usage and model status",
     replaces: ["live"],
@@ -545,63 +593,63 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "pipeline",
     section: "voice",
-    zone: "daily",
+    view: "pipeline",
     title: "Voice pipeline",
     summary: () => "Ear, brain and voice",
   },
   {
     id: "packs",
     section: "voice",
-    zone: "daily",
+    view: "packs",
     title: "Voice language packs",
     summary: () => "English, Hindi and Hinglish",
   },
   {
     id: "ears",
     section: "voice",
-    zone: "daily",
+    view: "ears",
     title: "Ears (hear you)",
     summary: () => "Speech to text engines",
   },
   {
     id: "voices",
     section: "voice",
-    zone: "daily",
+    view: "voices",
     title: "Voices (speak)",
     summary: () => "Text to speech engines",
   },
   {
     id: "voice-jobs",
     section: "voice",
-    zone: "manage",
+    view: "cloud",
     title: "Voice jobs",
     summary: () => "Speech to text and text to speech",
   },
   {
     id: "lanes",
     section: "voice",
-    zone: "manage",
+    view: "cloud",
     title: "Cloud voice lanes",
     summary: () => "Which cloud voices may be used, and why not",
   },
   {
     id: "wake",
     section: "voice",
-    zone: "manage",
+    view: "wake",
     title: "Wake word and speaker",
     summary: () => "Wake word and speaker match",
   },
   {
     id: "helpers",
     section: "voice",
-    zone: "manage",
+    view: "wake",
     title: "Helper engines",
     summary: () => "VAD, turn end, denoise, punctuation, language ID",
   },
   {
     id: "stack",
     section: "voice",
-    zone: "manage",
+    view: "pipeline",
     title: "Voice stack (live)",
     summary: () => "What the voice session is doing now",
   },
@@ -609,7 +657,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "installed",
     section: "local",
-    zone: "daily",
+    view: "installed",
     title: "Installed models",
     summary: (i) => plural(i.installedLocal, "model"),
     replaces: ["installed"],
@@ -617,7 +665,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "runtime",
     section: "local",
-    zone: "daily",
+    view: "installed",
     title: "Live Runtime",
     summary: (i) => (i.running ? `${i.running} loaded` : "Nothing is loaded"),
     replaces: ["runtime"],
@@ -625,47 +673,60 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "get",
     section: "local",
-    zone: "manage",
+    view: "get",
     title: "Get models",
     summary: (i) =>
       i.probed
         ? `${i.catalogTotal} known - ${i.fitCount} fit this PC - ${i.recommended} recommended`
         : `${i.catalogTotal} known - fit not checked yet`,
-    defaultOpen: (i) => i.installedLocal === 0,
     replaces: ["catalog"],
+  },
+  {
+    id: "fit",
+    section: "local",
+    view: "fit",
+    title: "Models this PC can run",
+    summary: () => "Chat models, ears, voices and engines by what this PC can run",
   },
   {
     id: "system",
     section: "local",
-    zone: "manage",
+    view: "pc",
     title: "System support",
     summary: (i) => (i.probed && i.systemLine ? i.systemLine : "This PC has not been checked yet"),
   },
   {
     id: "engines",
     section: "local",
-    zone: "manage",
+    view: "engines",
     title: "Engines and launchers",
-    summary: (i) => `Launchers - ${plural(i.localProviders, "local provider")}`,
+    summary: () => "Launchers and runtimes, installed, updated, started and stopped",
+  },
+  {
+    id: "servers",
+    section: "local",
+    view: "servers",
+    title: "Local providers",
+    summary: (i) => `${plural(i.localProviders, "local server")} FRIDAY can talk to`,
   },
   {
     id: "import",
     section: "local",
-    zone: "manage",
+    view: "import",
     title: "Add your own model",
     summary: (i) => (i.imported ? `${i.imported} imported` : "Nothing imported yet"),
   },
   {
     id: "comfy",
     section: "local",
-    zone: "manage",
+    view: "servers",
     title: "ComfyUI",
     summary: () => "Image workflows on this PC",
   },
   {
     id: "bench",
     section: "local",
-    zone: "manage",
+    view: "pc",
     title: "Benchmarks & comparison",
     summary: (i) => (i.benchmarks ? plural(i.benchmarks, "run") : "None yet"),
     replaces: ["benchmarks"],
@@ -674,51 +735,50 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "keys",
     section: "cloud",
-    zone: "daily",
+    view: "keys",
     title: "Cloud keys",
     summary: (i) => `${i.cloudConnected} connected`,
   },
   {
     id: "free",
     section: "cloud",
-    zone: "daily",
+    view: "free",
     title: "Free models now",
     summary: () => "Proven by an official page",
   },
   {
     id: "allowed",
     section: "cloud",
-    zone: "daily",
+    view: "allowed",
     title: "Cloud models you allow",
     summary: (i) => `${i.cloudUsable} of ${i.cloudModels} usable now`,
   },
   {
     id: "connect",
     section: "cloud",
-    zone: "manage",
+    view: "keys",
     title: "Connect a cloud provider",
     summary: (i) => `${i.cloudProviders} supported`,
-    defaultOpen: (i) => i.cloudConnected === 0,
     replaces: ["connect"],
   },
   {
     id: "allowlist",
     section: "cloud",
-    zone: "manage",
+    view: "allowed",
     title: "Cloud models allowlist",
     summary: (i) => plural(i.cloudModels, "cloud model"),
   },
   {
     id: "browse",
     section: "cloud",
-    zone: "manage",
+    view: "browse",
     title: "Browse cloud catalogue",
     summary: (i) => `${plural(i.cloudCatalog, "hosted model")} in the catalogue`,
   },
   {
     id: "providers",
     section: "cloud",
-    zone: "manage",
+    view: "providers",
     title: "All cloud providers",
     summary: (i) => `${i.cloudProviders} - ${i.cloudConnected} connected`,
     replaces: ["providers"],
@@ -727,42 +787,42 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "privacy",
     section: "limits",
-    zone: "daily",
+    view: "privacy",
     title: "Privacy firewall",
     summary: (i) => (i.qualityLabel === "Private" ? "Private (chat)" : "Standard"),
   },
   {
     id: "billing",
     section: "limits",
-    zone: "daily",
+    view: "billing",
     title: "Billing safety",
     summary: () => "Paid access, kill switch, budget",
   },
   {
     id: "proof",
     section: "limits",
-    zone: "manage",
+    view: "proof",
     title: "Free proof and catalogue",
     summary: (i) => known(i, "Pricing evidence and catalogue changes"),
   },
   {
     id: "decisions",
     section: "limits",
-    zone: "manage",
+    view: "proof",
     title: "Free-tier decisions",
     summary: () => "What you declared free",
   },
   {
     id: "cost",
     section: "limits",
-    zone: "manage",
+    view: "billing",
     title: "Cost policy",
     summary: (i) => i.policyLabel,
   },
   {
     id: "usage",
     section: "limits",
-    zone: "manage",
+    view: "usage",
     title: "Usage and spend",
     summary: () => "Tokens used and reset",
   },
@@ -775,8 +835,8 @@ export const MODEL_PAGE_BLOCKS = [
   { id: "activity", title: "Model activity log" },
 ] as const;
 
-export function blocksFor(section: ModelSection, zone: ModelBlockZone): ModelBlock[] {
-  return MODEL_BLOCKS.filter((block) => block.section === section && block.zone === zone);
+export function blocksFor(section: ModelSection, view: string): ModelBlock[] {
+  return MODEL_BLOCKS.filter((block) => block.section === section && block.view === view);
 }
 
 export function blockById(id: string): ModelBlock | undefined {
@@ -790,20 +850,28 @@ export function homeOfBlock(id: string): ModelSection | "page" | null {
   return MODEL_PAGE_BLOCKS.some((entry) => entry.id === id) ? "page" : null;
 }
 
-/** Whether a Manage block starts open: a saved choice first, then the block's own rule. */
-export function isBlockOpen(
-  block: ModelBlock,
-  saved: Readonly<Record<string, boolean>>,
+/** What Ask FRIDAY is told about this page: the open place, then every block in one line. Pure. */
+export function modelsFacts(
   input: ModelsSummaryInput,
-): boolean {
-  const choice = saved[block.id];
-  if (typeof choice === "boolean") return choice;
-  return block.defaultOpen ? block.defaultOpen(input) : false;
+  place: { section: ModelSection; view: string },
+): string {
+  const tab = MODEL_SECTIONS.find((section) => section.key === place.section)?.label ?? "";
+  const view = MODEL_VIEWS[place.section].find((entry) => entry.key === place.view)?.label ?? "";
+  return [
+    `[Models page] The owner looks at Models > ${tab} > ${view}.`,
+    ...MODEL_BLOCKS.map((block) => `${block.title}: ${block.summary(input)}`),
+  ].join("\n");
 }
 
 /* -------------------------------------------------------------- deep links */
 
-export type ModelsLink = { section?: ModelSection | undefined; open?: string | undefined };
+export type ModelsLink = {
+  section?: ModelSection | undefined;
+  /** A sub-tab of the section. */
+  view?: string | undefined;
+  /** A block: its tab and sub-tab open and it is brought into view. */
+  open?: string | undefined;
+};
 
 /**
  * Old tab keys of the nine-tab page, with the section each was reached from.
@@ -862,7 +930,7 @@ export function legacyModelsLink(section?: string, tab?: string): ModelsLink {
 }
 
 /**
- * The route's validateSearch: /models?section=chat|voice|local|cloud|limits&open=<block-id>.
+ * The route's validateSearch: /models?section=chat|voice|local|cloud|limits&view=<sub-tab>&open=<block-id>.
  * It also accepts the old section and tab keys. Anything unknown is dropped, so a bad link
  * never breaks the page, and /models with no search stays valid.
  */
@@ -884,13 +952,23 @@ export function parseModelsSearch(raw: Record<string, unknown>): ModelsLink {
     // A block name wins over a section that does not hold it.
     if (home !== "page" && link.section !== home) link.section = home;
   }
+  // A block already says which sub-tab it is in.
+  if (link.section && !blockById(link.open ?? "") && isModelView(link.section, raw["view"]))
+    link.view = raw["view"];
   return link;
+}
+
+/** The sub-tab a link opens: the block's own, then the one it names, then the first of the tab. Pure. */
+export function viewOfLink(section: ModelSection, link: ModelsLink | undefined): string {
+  const block = blockById(link?.open ?? "");
+  if (block?.section === section) return block.view;
+  if (link?.section === section && isModelView(section, link.view)) return link.view;
+  return MODEL_VIEWS[section][0]!.key;
 }
 
 /* ------------------------------------------------------------- saved choices */
 
 export const MODELS_SECTION_KEY = "friday.models.section.v1";
-export const MODELS_UI_KEY = "friday.models.ui.v1";
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
@@ -921,27 +999,6 @@ export function readSavedSection(storage: StorageLike | null | undefined): Model
 
 export function writeSavedSection(storage: StorageLike | null | undefined, section: ModelSection) {
   writeJson(storage, MODELS_SECTION_KEY, { v: 1, section });
-}
-
-/** Which accordions the owner opened or closed. Only known block ids with a true/false value are kept. */
-export function readSavedOpen(storage: StorageLike | null | undefined): Record<string, boolean> {
-  const stored = readJson(storage, MODELS_UI_KEY);
-  const open =
-    stored && typeof stored === "object" ? (stored as Record<string, unknown>)["open"] : null;
-  const out: Record<string, boolean> = {};
-  if (open && typeof open === "object") {
-    for (const [id, value] of Object.entries(open as Record<string, unknown>)) {
-      if (typeof value === "boolean" && homeOfBlock(id)) out[id] = value;
-    }
-  }
-  return out;
-}
-
-export function writeSavedOpen(
-  storage: StorageLike | null | undefined,
-  open: Readonly<Record<string, boolean>>,
-) {
-  writeJson(storage, MODELS_UI_KEY, { v: 1, open });
 }
 
 /**

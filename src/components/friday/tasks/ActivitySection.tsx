@@ -187,7 +187,7 @@ export function ActivitySection({
                   variant="outline"
                   className={SMALL_BUTTON}
                   aria-label={`Open ${name}`}
-                  onClick={() => void navigate(routeTarget(row.route!) as never)}
+                  onClick={() => navigate(routeTarget(row.route!) as never)}
                 >
                   Open <ArrowRight className="size-3" />
                 </Button>

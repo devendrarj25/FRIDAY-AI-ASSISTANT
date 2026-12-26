@@ -1,6 +1,6 @@
 import { Square } from "lucide-react";
 import { IdleReleaseTabs, KeepLoadedButton } from "@/components/friday/ModelResidencyControls";
-import { EmptyState, MetricBar, StatusPill } from "@/components/friday/ui";
+import { EmptyState, HudPanel, MetricBar, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { Button } from "@/components/ui/button";
 import { useKeepLoaded, useRuntimeStatus } from "@/lib/friday/capability-runtime";
@@ -11,7 +11,6 @@ import { fridayGpuUse } from "@/lib/friday/pc-status";
 import { GPU_COMPUTE_ROLES, useSystemSample } from "@/lib/friday/use-live-metrics";
 import { EngineChips } from "../local/EngineChips";
 import { refreshLoaded } from "../local/local-actions";
-import { ModelPanel } from "../ModelPanel";
 import { useModelsPage } from "../use-models-page";
 
 const normalTag = (id: string) =>
@@ -34,7 +33,7 @@ function matchResident(id: string, resident: readonly ResidentRow[]): ResidentRo
 }
 
 /**
- * Block "runtime" (Local > Daily): what is loaded on this PC right now. The engines row comes first (state and a quick
+ * Block "runtime" (Local): what is loaded on this PC right now. The engines row comes first (state and a quick
  * Start), then every loaded model with its size, where it sits (GPU or CPU), context and idle timer, and Unload and Keep
  * loaded. Short, Normal and Long set how long an idle model stays. VRAM and storage bars close the block; a bar says
  * "estimate" when the numbers are the preview's and not read from this PC.
@@ -71,7 +70,7 @@ export function LiveRuntime() {
   });
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Live Runtime"
       hint={`${rows.length} loaded`}
       actions={<IdleReleaseTabs />}
@@ -183,6 +182,6 @@ export function LiveRuntime() {
           </p>
         ) : null}
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

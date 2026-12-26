@@ -20,7 +20,7 @@ export function CheckResults() {
       {desktop && unifiedLoad !== "idle" ? (
         <HudPanel
           title={unified.length ? "Available updates" : "Updates"}
-          hint="One list from checkAllUpdates: the application plus plugins, modules, workflows and themes that publish a real update feed. Channel filtering is github-sync.isTestRelease, not a second rule."
+          hint="The application, and the plugins, modules, workflows and themes that publish updates of their own. Test builds show only on the Test channel."
           actions={unifiedAt ? <StatusPill label={`read ${when(unifiedAt)}`} tone="muted" /> : null}
         >
           {unifiedLoad === "loading" && !unifiedAt ? (

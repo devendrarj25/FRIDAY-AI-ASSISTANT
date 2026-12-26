@@ -14,6 +14,7 @@ import {
   hindiLightFallbackNote,
   hindiLightSpeakable,
 } from "../../src/lib/friday/tts-ladder";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (rel: string) =>
   readFileSync(resolve(process.cwd(), rel), "utf8").replace(/\r\n/g, "\n");
@@ -291,7 +292,7 @@ describe("speakText builds the engine request only for Hindi-script clauses", ()
 
 describe("the settings row and the docs", () => {
   it("has one honest switch row wired to the stored key", () => {
-    const source = read("src/components/friday/settings/VoiceSettings.tsx");
+    const source = voiceSettingsSource();
     expect(source).toContain("Use FRIDAY Voice Lite for Hindi (optional download)");
     expect(source).toContain("on={prefs.voice.hindiLightVoice === true}");
     expect(source).toContain(

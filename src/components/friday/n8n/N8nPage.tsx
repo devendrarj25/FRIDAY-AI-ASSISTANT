@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AppShell } from "@/components/friday/AppShell";
+import { AskFridayPanel } from "@/components/friday/AskFridayPanel";
 import { SectionPageTabs, SectionPanel } from "@/components/friday/SectionPageTabs";
 import { onVisibleSecond } from "@/lib/friday/frame-clock";
 import { oldN8nState, type N8nFile } from "@/lib/friday/n8n-page";
@@ -19,6 +20,7 @@ import { usePageSection } from "@/lib/friday/use-page-section";
 import { SettleStrip } from "../capability/SettleStrip";
 import { SummaryTiles } from "../capability/SummaryTiles";
 import { ConnectionPanel } from "./ConnectionPanel";
+import { n8nFacts } from "./n8n-words";
 import { N8nApproval } from "./N8nApproval";
 import { N8nRuns } from "./N8nRuns";
 import { N8nWorkflows } from "./N8nWorkflows";
@@ -162,6 +164,13 @@ export function N8nPage() {
             <SettingsPanel n8n={n8n} />
           )}
         </SectionPanel>
+        <AskFridayPanel
+          page="n8n"
+          about="FRIDAY knows this connection, its workflows and their last runs. Ask what failed, or tell her to run one: a run waits for your yes."
+          placeholder="which n8n workflow failed last? · run my report workflow in n8n"
+          extra={() => n8nFacts(n8n)}
+          shape={(text) => (/n8n/i.test(text) ? text : `${text} in n8n`)}
+        />
       </div>
     </AppShell>
   );

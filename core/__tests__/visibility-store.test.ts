@@ -351,7 +351,7 @@ describe("what must not follow the visibility", () => {
       "src/lib/friday/use-live-metrics.ts",
       "src/lib/friday/network.ts",
       "src/lib/friday/live-poll.ts",
-      "src/routes/logs.tsx",
+      "src/components/friday/log-view/use-logs.ts",
       "src/lib/friday/persist.ts",
     ]) {
       expect(read(file), file).toContain("visibility-store");

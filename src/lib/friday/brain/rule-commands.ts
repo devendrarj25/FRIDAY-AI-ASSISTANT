@@ -269,6 +269,14 @@ const READS: readonly Read[] = [
     `^RULE (?:no\\.? |number |#|नंबर )?(\\d{1,3}|[०-९]{1,3}) (?:kya (?:hai|kehta hai|bolta hai)|kyu?n .{0,40}|batao|sunao|dikhao|क्या (?:है|कहता है)|क्यों .{0,40}|बताओ|सुनाओ|दिखाओ)${END}`,
     (hit) => describe(hit[1]),
   ),
+  match(
+    `^(?:which|what|kaun ?sa|konsa|कौन सा) RULE (?:is|comes|hai|है) ?(?:the )?(?:first|on top|at the top|sabse upar|sabse pehle|सबसे ऊपर|सबसे पहले)${END}|^(?:sabse (?:upar|pehle)|सबसे (?:ऊपर|पहले)) (?:kaun ?sa|konsa|कौन सा) RULE (?:hai|है)${END}`,
+    () => describe("1"),
+  ),
+  match(
+    `^(?:are you|do you|did you) (?:following|follow|using|use|keeping|keep) (?:all )?(?:of )?my RULES${END}|^(?:kya )?(?:tum |aap )?mere RULES (?:maan|follow kar) rah[aei] ho${END}`,
+    () => ({ kind: "list", filter: "mine" }),
+  ),
   // the order
   match(
     `^(?:move|put|bring|take) (?:the |my )?(.*?) ?RULE (.*?) ?(?:to (?:the )?|at (?:the )?)?(top|first|up|higher|bottom|last|down|lower)(?: place)?${END}`,
@@ -362,6 +370,10 @@ const READS: readonly Read[] = [
   ),
   match(
     `^(?<text>.{8,}?)[,.;।:]?\\s+(?:ye|yeh|is ko|isko|ise|ye ek|yeh ek|ये|यह|इसको|इसे)(?: ek| एक)? RULE (?:banao|bana do|bana lo|add karo|yaad rakho|बनाओ|बना दो|बना लो|याद रखो)${END}`,
+    (hit, projects) => fresh(hit, projects),
+  ),
+  match(
+    `^(?<text>.{8,}?)[,.;:]?\\s+(?:and |please )?(?:make|keep|save|add|note) (?:it|this|that)(?: as)? (?:a |my |your )?(?:new |standing )?RULE${END}`,
     (hit, projects) => fresh(hit, projects),
   ),
   match(

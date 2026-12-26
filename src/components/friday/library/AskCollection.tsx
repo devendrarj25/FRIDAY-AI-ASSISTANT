@@ -82,7 +82,7 @@ export function AskCollection({ row, sets }: { row: Collection; sets: Collection
               variant="outline"
               className={SMALL_BUTTON}
               disabled={busy}
-              onClick={() => void look(question)}
+              onClick={() => look(question)}
             >
               {question}
             </Button>
@@ -121,7 +121,7 @@ export function AskCollection({ row, sets }: { row: Collection; sets: Collection
                 className={`${SMALL_BUTTON} ml-auto`}
                 aria-label={`Open ${passage.title}`}
                 onClick={() =>
-                  void sets.open(
+                  sets.open(
                     passage.kind === "library"
                       ? passage.where.replace("library:", "")
                       : passage.where,

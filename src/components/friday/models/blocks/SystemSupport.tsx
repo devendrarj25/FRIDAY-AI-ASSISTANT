@@ -1,8 +1,7 @@
 import { MonitorCog } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { FilterTabs, MetricBar, StatusPill } from "@/components/friday/ui";
-import { ModelPanel } from "../ModelPanel";
+import { FilterTabs, HudPanel, MetricBar, StatusPill } from "@/components/friday/ui";
 import { supportedFormats } from "@/lib/friday/model-catalog";
 import { formatGb, models as engine } from "@/lib/friday/models-engine";
 import { DEVICE_NOTE, systemFacts } from "@/lib/friday/models-local";
@@ -12,7 +11,7 @@ import { useModelsPage } from "../use-models-page";
 export function SystemSupport() {
   const { state, vramUsed, counts } = useModelsPage();
   return (
-    <ModelPanel
+    <HudPanel
       title="System support"
       hint={
         state.system.probedAt
@@ -88,6 +87,6 @@ export function SystemSupport() {
           </div>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

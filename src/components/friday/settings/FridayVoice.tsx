@@ -105,7 +105,7 @@ export function FridayVoice() {
           {INDIAN_FEMALE_VOICES.find((row) => row.id === hindiVoice)?.note}{" "}
           {INDIAN_FEMALE_VOICES.find((row) => row.id === englishVoice)?.note} These are online
           neural voices (they need the network and Privacy mode off). Offline she speaks with the
-          on-device voice, and with a Windows voice if that is missing; the voice library below adds
+          on-device voice, and with a Windows voice if that is missing; Voices &amp; words adds
           more.
         </p>
       </div>

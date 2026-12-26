@@ -1,6 +1,6 @@
 // FRIDAY · the one run log of everything she can run (main process).
 //
-// Every run of every kind (tool, skill, plugin, agent, workflow, module) writes one row to
+// Every run of every kind (tool, skill, plugin, agent, workflow, module, connected service) writes one row to
 // `<workspace>/logs/tool-runs.jsonl`. The pages, the health of an item, the self-model and "why did it fail" read only
 // that. A row says what ran, who started it and how it went; never its input or its output.
 const fs = require("node:fs");
@@ -10,7 +10,15 @@ const { lazyModule } = require("./lazy-module.cjs");
 
 const lifecycle = lazyModule(() => require("./tool-lifecycle.cjs"));
 
-const TREES = new Set(["tools", "plugins", "skills", "agents", "workflows", "modules"]);
+const TREES = new Set([
+  "tools",
+  "plugins",
+  "skills",
+  "agents",
+  "workflows",
+  "modules",
+  "connectors",
+]);
 /** Who started a run. */
 const TRIGGERS = new Set([
   "chat",
@@ -22,6 +30,7 @@ const TRIGGERS = new Set([
   "workflow",
   "model",
   "mcp",
+  "channel",
 ]);
 
 /** The tree of an id ("skills/custom/x" -> "skills"); an old bare id counts as a tool. */

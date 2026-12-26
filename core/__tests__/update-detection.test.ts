@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { describeTransfer } from "../../src/lib/friday/github-updates";
+import { SETTINGS_ADDRESS } from "../../src/lib/friday/settings-sections";
 import { updatesSource } from "./helpers/updates-source";
 
 const require_ = createRequire(import.meta.url);
@@ -258,9 +259,7 @@ describe("one start-up check, owned by the main process", () => {
     expect(shell).not.toMatch(/import\s*\{[^}]*\bgithubCheck\b[^}]*\}\s*from/);
     expect(shell).not.toContain("startUpdateCheck");
     // The toggle still saves autoCheck, and main's scheduler is what honours it.
-    expect(src("src/components/friday/settings/GeneralSettings.tsx")).toContain(
-      "githubSetConfig({ autoCheck: next })",
-    );
+    expect(updatesSource()).toContain('onToggle={() => c.flip("autoCheck")}');
     const main = src("electron/main.cjs");
     const scheduler = main.slice(main.indexOf("function scheduleGithubChecks()"));
     expect(scheduler.slice(0, 1600)).toContain(
@@ -621,20 +620,15 @@ describe("an installed FRIDAY notices its own folder in the background", () => {
     const centre = src("src/components/friday/NotificationCenter.tsx");
     expect(centre).toContain("const target = routeTarget(item.route);");
     expect(centre).toContain("search: target.search as never");
-    expect(centre).toContain("routeTarget(route).to.replace");
-    // The settings page reads ?tab= and passes it to the Updates section, which starts on that tab.
-    const page = src("src/routes/settings.tsx");
-    expect(page).toContain('const tabParam = useSearchParam("tab");');
-    expect(page).toContain("initialTab: updatesTab");
-    const tabsType = /export type UpdatesTab = ([^;]+);/.exec(
-      src("src/components/friday/settings/updates/UpdatesContext.ts"),
-    )![1]!;
-    const known = [...tabsType.matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort();
-    const listed = /const UPDATES_TABS: readonly UpdatesTab\[\] = \[([^\]]+)\]/.exec(page)![1]!;
-    expect([...listed.matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort()).toEqual(known);
-    expect(known).toContain("root");
+    expect(centre).toContain("navLabel(routeTarget(route).to)");
+    // The address names the tab, and the Updates section opens on it.
+    expect(SETTINGS_ADDRESS.parse({ section: "updates", tab: "root" })).toMatchObject({
+      section: "updates",
+      tab: "root",
+    });
+    expect(SETTINGS_ADDRESS.parse({ section: "updates", tab: "gone" }).tab).toBeUndefined();
     expect(src("src/components/friday/settings/updates/UpdatesSection.tsx")).toContain(
-      "useState<UpdatesTab>(initialTab ?? rememberedTab)",
+      "const tab = named ?? rememberedTab;",
     );
   });
 });

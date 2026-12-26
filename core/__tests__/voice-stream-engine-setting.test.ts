@@ -12,6 +12,7 @@ import {
   sanitizeStreamEngine,
   type FridayPreferences,
 } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 const stt = createRequire(import.meta.url)("../../electron/stt.cjs");
@@ -79,7 +80,7 @@ describe("storing and migrating the two settings", () => {
 });
 
 describe("Voice settings", () => {
-  const ui = read("src/components/friday/settings/VoiceSettings.tsx");
+  const ui = voiceSettingsSource();
 
   it("shows an engine picker that writes through the sanitiser, with every pick listed", () => {
     expect(ui).toContain("sanitizeStreamEngine(prefs.voice.streamEngine)");

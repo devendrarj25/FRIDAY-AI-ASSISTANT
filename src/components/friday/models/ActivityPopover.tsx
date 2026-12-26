@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { StatusPill } from "@/components/friday/ui";
 import { isJobActive } from "@/lib/friday/models-engine";
@@ -21,15 +21,7 @@ export function ActivityPopover() {
     activityPopover.getSnapshot,
     () => false,
   );
-  const { state, isOpenById, setBlockOpen } = useModelsPage();
-  const deepLinked = isOpenById("activity");
-
-  // /models?open=activity opens the popover once; the saved flag is cleared so a reload does not reopen it.
-  useEffect(() => {
-    if (!deepLinked) return;
-    activityPopover.set(true);
-    setBlockOpen("activity", false);
-  }, [deepLinked, setBlockOpen]);
+  const { state } = useModelsPage();
 
   const anchor = useMemo(
     () => ({

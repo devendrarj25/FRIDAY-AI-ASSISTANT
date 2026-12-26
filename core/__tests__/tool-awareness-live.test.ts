@@ -262,7 +262,7 @@ describe("a tool a spoken turn did not wait for", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let done = false;
     const turn = coreBrain
-      .cognize("kal ka kaam batao", { mode: "auto", surface: "voice" })
+      .cognize("kal mausam kaisa rahega", { mode: "auto", surface: "voice" })
       .finally(() => (done = true));
     for (let i = 0; !done && i < 4000; i += 1) {
       await new Promise<void>((next) => setImmediate(next));

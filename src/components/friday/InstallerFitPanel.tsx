@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ChevronDown, ChevronRight, Download, RefreshCw, Wrench } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, RefreshCw, Search, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -12,7 +12,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { EmptyState, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
+import { Input } from "@/components/ui/input";
+import { EmptyState, FilterTabs, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import type { InstallerCatalog, InstallerCatalogRow } from "@/lib/friday/desktop";
 import { installer, isJobActive as isInstallerJobActive } from "@/lib/friday/installer-engine";
@@ -23,6 +24,7 @@ import {
   dialOf,
   doctorRowsFor,
   doctorView,
+  FIT_KINDS,
   groupRows,
   INSTALLER_SCOPES,
   windowRows,
@@ -37,6 +39,7 @@ import {
   updateOutcome,
   type AutonomyDial,
   type FitGroup,
+  type FitKind,
   type FitState,
   type InstallerScope,
   type InstallTarget,
@@ -83,7 +86,6 @@ export type InstallerFitViewProps = {
   now: number;
   /** Groups open at the start; the unsupported one is folded unless named here. */
   initiallyOpen?: readonly FitState[];
-  query?: string;
   lookups: TargetLookups;
   /** Is a download or an update of this row already running. */
   isBusy: (row: InstallerCatalogRow, target: InstallTarget | null) => boolean;
@@ -405,7 +407,10 @@ export function InstallerFitView(props: InstallerFitViewProps) {
     error: state.error,
     inScope: catalog ? rowsInScope(catalog, kinds) : 0,
   });
-  const groups = catalog ? groupRows(catalog, { kinds, query: props.query ?? "", now }) : [];
+  const [query, setQuery] = useState("");
+  const [fitKind, setFitKind] = useState<FitKind | "all">("all");
+  const groups = catalog ? groupRows(catalog, { kinds, query, fitKind, now }) : [];
+  const found = groups.reduce((sum, group) => sum + group.rows.length, 0);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [pending, setPendingState] = useState<Pending | null>(null);
   // Set when the owner pressed the yes, so the close that follows is not read as a dismissal.
@@ -426,7 +431,10 @@ export function InstallerFitView(props: InstallerFitViewProps) {
   const notices = catalog ? catalogNotices(catalog) : [];
   const finishing = catalog ? setupNoticeViews(catalog, scope) : [];
   // The Install Manager's Doctor rows, without the model runners' (the Models page owns those).
-  const doctor = doctorRowsFor(catalog, scope).map(doctorView);
+  // Only what needs him: the whole list of checks is on Setup & Doctor.
+  const doctor = doctorRowsFor(catalog, scope)
+    .map(doctorView)
+    .filter((item) => item.repair || item.tone === "warning" || item.tone === "destructive");
 
   return (
     <HudPanel
@@ -499,6 +507,48 @@ export function InstallerFitView(props: InstallerFitViewProps) {
                 hint="The catalogue has no downloads for this page."
               />
             ) : (
+              <div className="flex flex-wrap items-center gap-2" data-fit-toolbar="">
+                <div className="relative min-w-[14rem] max-w-sm flex-1">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="Search this list..."
+                    aria-label={`Search: ${props.title}`}
+                    className="h-8 pl-8 text-sm"
+                  />
+                </div>
+                {scope === "models" ? (
+                  <FilterTabs
+                    label="Kind"
+                    value={fitKind}
+                    onChange={(key) => setFitKind(key as FitKind | "all")}
+                    tabs={[...FIT_KINDS]}
+                  />
+                ) : null}
+              </div>
+            )}
+            {phase !== "empty" && found === 0 ? (
+              <EmptyState
+                title="Nothing matches."
+                hint="Clear the search or choose another kind."
+                action={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setQuery("");
+                      setFitKind("all");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                }
+              />
+            ) : phase === "empty" ? null : (
               groups.map((group) => (
                 <Group
                   key={group.state}
@@ -587,15 +637,7 @@ const lookups: TargetLookups = {
  * The connected panel: the Install Manager passes `scope="installManager"` (tools, engines, runtime packs), the Models
  * page `scope="models"` (voice models and curated chat models). Both read the one catalogue store.
  */
-export function InstallerFitPanel({
-  scope,
-  title,
-  query,
-}: {
-  scope: InstallerScope;
-  title?: string;
-  query?: string;
-}) {
+export function InstallerFitPanel({ scope, title }: { scope: InstallerScope; title?: string }) {
   const catalogState = useInstallerCatalog();
   const clock = useAgeClock();
   const installerState = useInstaller();
@@ -652,7 +694,6 @@ export function InstallerFitPanel({
       title={title ?? (scope === "models" ? "Models this PC can run" : "Downloads for this PC")}
       state={catalogState}
       now={Math.max(clock, catalogState.catalog?.generatedAt ?? 0)}
-      {...(query !== undefined ? { query } : {})}
       lookups={lookups}
       isBusy={(_row, target) =>
         target?.via === "installer"

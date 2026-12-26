@@ -470,7 +470,8 @@ describe("bulk switches and the kernel's tool switches", () => {
     const handlers: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
     const source = main.slice(
       main.indexOf("const BULK_ENABLE_LIMIT"),
-      main.indexOf("\n});", main.indexOf('ipcMain.handle("capabilities:set-enabled-many"')) + 4,
+      // The channel and the one function that writes, which the packs use too.
+      main.indexOf("\n}\n", main.indexOf("async function switchMany(")) + 2,
     );
     build(source + "\nconst __done = true;", "__done", {
       ipcMain: {

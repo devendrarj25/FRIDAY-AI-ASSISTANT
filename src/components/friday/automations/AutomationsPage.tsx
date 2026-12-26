@@ -238,7 +238,7 @@ export function AutomationsPage() {
             size="sm"
             variant="outline"
             disabled={state.reading}
-            onClick={() => void state.refresh()}
+            onClick={() => state.refresh()}
           >
             <RefreshCw className={`size-3.5 ${state.reading ? "animate-spin" : ""}`} />
             Refresh

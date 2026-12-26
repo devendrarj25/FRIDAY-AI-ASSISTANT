@@ -203,7 +203,11 @@ export function planOf(task: AutomationTask, now = Date.now()): AutomationPlan {
   }
 }
 
-const TELL_ME = /^(?:(?:please|then)\s+)?(?:tell|show|give|send|read)\s+me\s+(?:about\s+)?/iu;
+const TELL_ME =
+  /^(?:(?:please|then)\s+)?(?:(?:tell|show|give|send|read)\s+me\s+(?:about\s+)?|(?:mujhe|mujhko|मुझे|मुझको)\s+)/iu;
+/** "Aaj ka schedule", "my day": the day he has before him, not the task list of Windows. */
+const MY_DAY =
+  /^(?:(?:the|my|mera|mere|today'?s|aaj|ka|ki|आज|का|मेरा)\s+)*(?:schedule|day|plan|agenda|din|शेड्यूल|दिन|प्लान)(?:\s+(?:for\s+)?(?:today|the day))?$/iu;
 const TELL_ME_END =
   /\s+(?:batao|bata (?:do|dena)|sunao|suna (?:do|dena)|dikhao|dikha (?:do|dena)|बताओ|बता (?:दो|देना)|सुनाओ|दिखाओ)$/iu;
 /** How well a request must fit a workflow nobody named. */
@@ -276,7 +280,12 @@ export async function planFromLine(
       if (at === null) return ask("That time never comes. Say another one.");
       return plan({ kind: "reminder", text, at, repeat: line.repeat });
     }
-    const words = text ? capital(text) : EVENT_NOTICE[trigger.kind]?.(trigger);
+    // "Tell me its name": what the event brings is the notice itself.
+    const itself =
+      /^(?:(?:its|the|uska|iska|उसका)\s+)?(?:file\s+)?(?:name|level|title|time|naam|नाम)$/iu.test(
+        text,
+      );
+    const words = text && !itself ? capital(text) : EVENT_NOTICE[trigger.kind]?.(trigger);
     if (!words) return ask("What should I tell you then?");
     return plan({ kind: "notice", text: words, trigger });
   }
@@ -311,7 +320,8 @@ export async function planFromLine(
   const { chooseActions, proposeAction, argsFor } = await import("./brain/tool-router");
   const usable = catalog.tools.filter((pack) => pack.enabled !== false);
   // "Tell me the weather" asks for the weather: the order to her is no place, name or subject.
-  const wanted = action.replace(TELL_ME, "").replace(TELL_ME_END, "").trim() || action;
+  const asked = action.replace(TELL_ME, "").replace(TELL_ME_END, "").trim() || action;
+  const wanted = MY_DAY.test(asked) ? "plan my day" : asked;
   const read = chooseActions(wanted, usable, { limit: 1 })[0];
   const pick = read?.ready ? read : proposeAction(wanted, usable)?.entry;
   if (pick?.action) {
@@ -323,7 +333,7 @@ export async function planFromLine(
         action: pick.action.name,
         name: pick.tool.name,
         does: String(pick.action.summary || pick.action.name.replace(/_/g, " ")),
-        said: wanted,
+        said: asked,
         risk: (pick.action.effectiveRisk ?? "exec") as Risk,
         args: args.args,
         trigger,

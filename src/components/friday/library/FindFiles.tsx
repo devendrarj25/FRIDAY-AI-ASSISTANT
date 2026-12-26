@@ -102,7 +102,7 @@ export function FindFiles({ row, sets }: { row: Collection; sets: CollectionsSta
               size="sm"
               disabled={!chosen.length || sets.busy !== null}
               onClick={() =>
-                void sets
+                sets
                   .add(
                     row,
                     chosen.map((item) =>

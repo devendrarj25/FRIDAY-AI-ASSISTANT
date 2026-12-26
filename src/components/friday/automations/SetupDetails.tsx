@@ -119,7 +119,7 @@ export function SetupDetails({
             size="sm"
             className={SMALL_BUTTON}
             disabled={busy !== ""}
-            onClick={() => void act("launch_setup", name)}
+            onClick={() => act("launch_setup", name)}
           >
             {working("launch_setup") ? (
               <Loader2 className="size-3 animate-spin" />
@@ -133,7 +133,7 @@ export function SetupDetails({
             variant="outline"
             className={SMALL_BUTTON}
             disabled={busy !== ""}
-            onClick={() => void look()}
+            onClick={() => look()}
           >
             {working("preview") ? (
               <Loader2 className="size-3 animate-spin" />
@@ -148,7 +148,7 @@ export function SetupDetails({
             className={SMALL_BUTTON}
             disabled={busy !== ""}
             title="Asks its windows to close, and puts quiet and the model back"
-            onClick={() => void act("close_setup", name)}
+            onClick={() => act("close_setup", name)}
           >
             {working("close_setup") ? (
               <Loader2 className="size-3 animate-spin" />
@@ -162,7 +162,7 @@ export function SetupDetails({
             variant="ghost"
             className={SMALL_BUTTON}
             disabled={busy !== ""}
-            onClick={() => void rename()}
+            onClick={() => rename()}
           >
             <Pencil className="size-3" />
             Rename
@@ -172,7 +172,7 @@ export function SetupDetails({
             variant="ghost"
             className={SMALL_BUTTON}
             disabled={busy !== ""}
-            onClick={() => void remove()}
+            onClick={() => remove()}
           >
             <Trash2 className="size-3" />
             Remove
@@ -221,7 +221,7 @@ export function SetupDetails({
                       : undefined
                   }
                   aria-label={`Take ${item.name} out`}
-                  onClick={() => void act("save_setup", name, { remove: [item.opens] })}
+                  onClick={() => act("save_setup", name, { remove: [item.opens] })}
                 >
                   <X className="size-3" />
                 </Button>

@@ -53,7 +53,14 @@ export type TerminalLine = {
   text: string;
 };
 
-export type PendingCommand = { id: string; command: string; cwd: string; risk: "write" | "exec" };
+export type PendingCommand = {
+  id: string;
+  command: string;
+  cwd: string;
+  risk: "write" | "exec";
+  /** The shell this one line asked for; without it, the console's own. */
+  shell?: string;
+};
 
 /** One manifest folder found by the workspace scan. */
 export type DiskItem = { id: string; name: string; version?: string | null; enabled?: boolean };
@@ -67,6 +74,24 @@ export type DiskRegistries = {
   workflows?: DiskItem[] | undefined;
   tools?: DiskItem[] | undefined;
 };
+
+/** One finished command of the console. */
+export type ConsoleRun = {
+  id: string;
+  command: string;
+  shell: string;
+  cwd: string;
+  /** Who asked for it: the owner on the Terminal page, or FRIDAY. */
+  by: "owner" | "friday";
+  at: number;
+  ms: number;
+  ok: boolean;
+  code: number | null;
+  error?: string;
+};
+const RUNS_KEPT = 100;
+/** How long the end of a run waits for its last lines. */
+const OUTPUT_WAIT_MS = 500;
 
 export type OpsState = {
   agents: Agent[];
@@ -90,6 +115,8 @@ export type OpsState = {
   pendingCommand: PendingCommand | null;
   /** Recent commands the owner (or FRIDAY) typed, newest first. */
   history: string[];
+  /** What each command that ran came to, newest first. */
+  runs: ConsoleRun[];
 
   log: OpsLogLine[];
 };
@@ -113,6 +140,8 @@ class OpsStore {
   private rootReady = false;
   private unsubscribeOutput: (() => void) | null = null;
   private activeRun: string | null = null;
+  /** Runs whose last output is still on its way: called when it is here. */
+  private lastOutput = new Map<string, () => void>();
   private state: OpsState = {
     agents: [],
     plugins: [],
@@ -133,6 +162,7 @@ class OpsStore {
     runningCommand: null,
     pendingCommand: null,
     history: [],
+    runs: [],
 
     log: [],
   };
@@ -544,7 +574,8 @@ class OpsStore {
     this.print("ok", `shell → ${known?.label ?? id}`);
   }
 
-  submitCommand(raw: string) {
+  /** Runs a line of the owner. `shell` is for this line alone; without it the console's own shell runs it. */
+  submitCommand(raw: string, options: { shell?: string } = {}) {
     const command = raw.trim();
     if (!command) return;
     // While a command is running, input goes to its stdin (interactive prompts).
@@ -567,19 +598,32 @@ class OpsStore {
     const line = classified.text;
     this.print("cmd", `> ${line}`);
     this.remember(line);
-    const risky = classifyCommand(line) === "exec";
+    // `cd`, `home`, `help` and the other built-ins are the console's own: they start nothing, so nothing is asked.
+    const risky = classified.kind !== "builtin" && classifyCommand(line) === "exec";
     const execTool = this.state.tools.find((t) => t.name === "shell.cmd");
     if (risky) {
       if (execTool && !execTool.enabled) {
         this.print("err", "shell.cmd is blocked in Tools & Runtimes");
         return;
       }
-      this.set({ pendingCommand: { id: uid(), command: line, cwd: this.state.cwd, risk: "exec" } });
-      this.print("warn", "! approval required (exec) — confirm below");
+      if (this.state.pendingCommand) {
+        this.print("warn", "! another command still waits for your answer — answer it first");
+        return;
+      }
+      this.set({
+        pendingCommand: {
+          id: uid(),
+          command: line,
+          cwd: this.state.cwd,
+          risk: "exec",
+          ...(options.shell ? { shell: options.shell } : {}),
+        },
+      });
+      this.print("warn", "! approval required (exec) — answer above the console");
       this.log("warn", `approval required for \`${line}\``);
       return;
     }
-    this.execute(line);
+    this.execute(line, options.shell);
   }
 
   private remember(command: string) {
@@ -592,12 +636,12 @@ class OpsStore {
     if (!pending) return;
     this.set({ pendingCommand: null });
     if (!allow) {
-      this.print("err", "denied by Dev");
+      this.print("err", "denied by you");
       this.log("warn", `denied \`${pending.command}\``);
       return;
     }
     this.log("ok", `approved \`${pending.command}\``);
-    this.execute(pending.command);
+    this.execute(pending.command, pending.shell);
   }
 
   /**
@@ -608,7 +652,13 @@ class OpsStore {
   async initTerminal(): Promise<void> {
     if (this.rootReady || !terminalAvailable()) return;
     this.rootReady = true;
-    const [root, shells] = await Promise.all([terminalRoot(), terminalShells()]);
+    const [root, shells] = await Promise.all([terminalRoot(), terminalShells()]).catch(
+      (failure: unknown) => {
+        // The next look asks again instead of staying on a console that never learned its folder.
+        this.rootReady = false;
+        throw failure;
+      },
+    );
     const patch: Partial<OpsState> = {};
     if (root) patch.cwd = root;
     if (shells.length) {
@@ -623,6 +673,7 @@ class OpsStore {
     this.set(patch);
     this.unsubscribeOutput?.();
     this.unsubscribeOutput = onTerminalOutput((event) => {
+      if (event.phase === "done") this.lastOutput.get(event.runId)?.();
       if (event.phase !== "output" || !event.text) return;
       for (const line of String(event.text).replace(/\r/g, "").split("\n")) {
         if (line.length) this.print(event.kind === "err" ? "err" : "out", line);
@@ -638,9 +689,9 @@ class OpsStore {
     void terminalCancel(runId);
   }
 
-  private execute(command: string) {
+  private execute(command: string, shell?: string) {
     if (terminalAvailable()) {
-      void this.executeReal(command);
+      void this.executeReal(command, shell);
       return;
     }
     this.executePreview(command);
@@ -666,12 +717,12 @@ class OpsStore {
   }
 
   /** Real execution: a child process in the FRIDAY workspace. */
-  private async executeReal(command: string) {
+  private async executeReal(command: string, shell?: string) {
     await this.initTerminal();
     const builtin = await this.tryBuiltin(command);
     if (builtin) return builtin;
     // The owner typed this on the Terminal page: the one place that marks a command as his own.
-    return this.spawn(command, { origin: "owner" });
+    return this.spawn(command, { origin: "owner", ...(shell ? { shell } : {}) });
   }
 
   /**
@@ -783,6 +834,8 @@ class OpsStore {
         return { ok: false, error: skip.note, cwd };
       }
     }
+    const at = Date.now();
+    const printed = new Promise<void>((resolve) => this.lastOutput.set(runId, resolve));
     const result = await terminalExec({
       command,
       cwd,
@@ -791,8 +844,28 @@ class OpsStore {
       ...(options.origin ? { origin: options.origin } : {}),
       runId,
     });
+    // The answer can overtake the last lines of output: the "exit" line comes after them, not in between.
+    if (result.runId)
+      await Promise.race([printed, new Promise((resolve) => setTimeout(resolve, OUTPUT_WAIT_MS))]);
+    this.lastOutput.delete(runId);
     this.activeRun = null;
-    this.set({ busy: null, runningCommand: null });
+    const run: ConsoleRun = {
+      id: runId,
+      command,
+      shell,
+      cwd,
+      by: options.origin === "owner" ? "owner" : "friday",
+      at,
+      ms: result.ms ?? Date.now() - at,
+      ok: result.ok,
+      code: result.code ?? null,
+      ...(result.error ? { error: result.error } : {}),
+    };
+    this.set({
+      busy: null,
+      runningCommand: null,
+      runs: [run, ...this.state.runs].slice(0, RUNS_KEPT),
+    });
     publishTerminalSession({
       lastExitOk: result.ok,
       lastExitCode: result.code ?? null,

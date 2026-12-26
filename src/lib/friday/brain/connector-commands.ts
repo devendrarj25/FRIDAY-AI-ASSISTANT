@@ -10,12 +10,17 @@ export type ServiceName = { id: string; name: string };
 export type ConnectorCommand =
   | { kind: "list"; what: "services" | "servers" | "channels" | "ready" }
   | { kind: "about" | "check" | "connect" | "disconnect" | "why"; service: ServiceName }
+  /** Work a service would do; answered only while it is not connected. */
+  | { kind: "needs"; service: ServiceName }
   | { kind: "history" }
   | { kind: "alone"; service: ServiceName; mode: "read" | "never" }
   | { kind: "channel"; channel: ChannelId; on: boolean }
   | { kind: "channel-about" | "test"; channel: ChannelId }
   | { kind: "pair"; channel?: ChannelId; role: "me" | "guest"; name?: string }
   | { kind: "pair-cancel" }
+  /** "Who is paired with you", "can I talk to you from my phone". */
+  | { kind: "paired" }
+  | { kind: "from-phone" }
   | { kind: "person"; person: string; channel?: ChannelId; act: "remove" | "pause" | "resume" }
   | { kind: "phone"; what: "approvals" | "reminders" | "orders"; on: boolean; channel?: ChannelId }
   | { kind: "say"; person: string; channel: ChannelId; text: string }
@@ -60,7 +65,7 @@ const LIST = edge(
   "list|show|which|what(?:'s| is| are)?|how many|dikhao|dikha|batao|bata|kaun ?se|kaun|kitne|kya|दिखाओ|दिखा|बताओ|बता|कौन(?: ?से| ?सी| ?सा)?|कितने|क्या",
 );
 const CONNECT = edge(
-  "connect|link|set up|setup|add|jodo|jod do|jod|connect (?:karo|kar do|kardo)|जोड़ो|जोड़|कनेक्ट",
+  "connect|link|set up|setup|add|jodo|jodu|jodun|jodna|jod do|jod|connect (?:karo|kar do|kardo)|जोड़ो|जोड़ूँ|जोड़ूं|जोड़ना|जोड़|कनेक्ट",
 );
 const DISCONNECT = edge(
   "disconnect|unlink|log ?out of|sign out of|remove|hata(?:o| do)?|tod(?:o| do)|डिस्कनेक्ट|हटाओ|हटा|तोड़ो",
@@ -116,6 +121,11 @@ export function serviceIn(line: string, services: readonly ServiceName[]): Servi
 function sayIn(line: string, channel: ChannelId): ConnectorCommand | null {
   const name = CHANNEL_NAMES[channel];
   const forms = [
+    // "send hi to Ravi on telegram": the words stand before the name.
+    new RegExp(
+      `^(?:please\\s+)?(?:send|text|message|say)\\s+(?!a message to|(?:the |my )?(?:reminders?|approvals?|orders?)\\b)(?<text>.+?)\\s+to\\s+(?<who>[\\p{L}][\\p{L}\\p{M} .'-]{0,39}?)\\s+(?:on|by|through|via|in)\\s+(?:${name})[.!]?$`,
+      "iu",
+    ),
     new RegExp(
       `^(?:please\\s+)?(?:tell|message|text|write to|send)\\s+(?:a message to\\s+)?(\\S[^:]*?)\\s+(?:a message\\s+)?(?:on|by|through|via|in)\\s+(?:${name})\\s*(?:[:,]|that|saying)\\s*(\\S[\\s\\S]*)$`,
       "iu",
@@ -131,7 +141,13 @@ function sayIn(line: string, channel: ChannelId): ConnectorCommand | null {
   ];
   for (const form of forms) {
     const found = form.exec(line);
-    if (found) return { kind: "say", person: found[1]!.trim(), channel, text: found[2]!.trim() };
+    if (found)
+      return {
+        kind: "say",
+        person: (found.groups?.["who"] ?? found[1]!).trim(),
+        channel,
+        text: (found.groups?.["text"] ?? found[2]!).trim(),
+      };
   }
   return null;
 }
@@ -161,6 +177,15 @@ export function parseConnectorCommand(
     edge("pairing|pair code|पेयरिंग").test(line)
   )
     return { kind: "pair-cancel" };
+
+  if (
+    PHONE.test(line) &&
+    edge("who|kaun|कौन").test(line) &&
+    edge(
+      "orders?|commands?|write to you|message you|talk to you|hukum|order de|baat kar|बात कर",
+    ).test(line)
+  )
+    return { kind: "paired" };
 
   // Approvals, reminders and orders on the phone.
   if (channel || (PHONE.test(line) && edge("phone|mobile|फ़ोन|फोन|मोबाइल").test(line))) {
@@ -204,6 +229,32 @@ export function parseConnectorCommand(
     const guest = rest.length > 1 && rest.length < 40 && !edge("i|mine|apna|अपना").test(rest);
     return { kind: "pair", role: guest ? "guest" : "me", ...(guest ? { name: rest } : {}), ...at };
   }
+
+  if (
+    !SERVICE.test(line) &&
+    !SERVER.test(line) &&
+    !edge("bluetooth|headphones?|earbuds|ब्लूटूथ").test(line) &&
+    ((edge("who|which phones?|kaun|kis ?ka|kiska|कौन|किसका").test(line) &&
+      edge("paired|pair hai|jud[aei]|connected (?:to|with) you|जुड़ा|जुड़े|पेयर").test(line)) ||
+      /^(?:is|are) (?:my phone|anyone|anybody|any phones?) paired/iu.test(line)) &&
+    !channel
+  )
+    return { kind: "paired" };
+  if (
+    PHONE.test(line) &&
+    edge(
+      "talk to you|chat with you|message you|write to you|reach you|use you|tumse baat|aapse baat|baat kar sakt[ae]|तुमसे बात|आपसे बात|बात कर सकता",
+    ).test(line)
+  )
+    return { kind: "from-phone" };
+
+  // "My phone" alone: the ways a phone reaches FRIDAY are said, a Bluetooth phone is the Devices page's.
+  if (
+    /^(?:(?:mera|mere|my|apna|मेरा|मेरे|अपना) (?:phone|mobile|फ़ोन|फोन|मोबाइल) (?:ko |को )?(?:jodo|jod do|connect karo|link karo|जोड़ो|जोड़ दो|कनेक्ट करो)|(?:pair|connect|link) my (?:phone|mobile))[\s.!।]*$/iu.test(
+      line.normalize("NFC"),
+    )
+  )
+    return { kind: "from-phone" };
 
   // MCP servers.
   if (SERVER.test(line)) {
@@ -254,6 +305,19 @@ export function parseConnectorCommand(
     return null;
   }
 
+  // "Turn on telegram", "stop answering on telegram": the channel, nothing beside it.
+  if (channel && !CHANNEL.test(line)) {
+    const rest = cut(
+      line,
+      ON,
+      OFF,
+      edge(CHANNEL_NAMES[channel]),
+      edge("answer(?:ing)?|reply(?:ing)?|listening|reading|messages?|there|jawab|dena|जवाब|देना"),
+    );
+    if (rest.length < 2 && (OFF.test(line) || ON.test(line)))
+      return { kind: "channel", channel, on: !OFF.test(line) };
+  }
+
   // Channels.
   if (channel && CHANNEL.test(line)) {
     if (CHECK.test(line) && !OFF.test(line)) return { kind: "test", channel };
@@ -294,7 +358,11 @@ export function parseConnectorCommand(
     if (CHECK.test(line) && (about || edge("connected|connection|कनेक्शन").test(line)))
       return { kind: "check", service };
     if (ABILITY.test(line) && about) return { kind: "about", service };
-    if (edge("connected|juda|जुड़ा").test(line) && ALIVE.test(line))
+    if (
+      edge("connected|juda|जुड़ा|status|haal|स्थिति|हाल").test(line) &&
+      (ALIVE.test(line) || edge("ka|का|status").test(line)) &&
+      line.length < 60
+    )
       return { kind: "about", service };
     const rest = cut(
       line,
@@ -302,14 +370,26 @@ export function parseConnectorCommand(
       CONNECT,
       edge(literal(service.name)),
       edge(HINDI_NAMES[service.id] ?? "(?!)"),
+      edge(
+        "how (?:do|can|to)|i|with you|friday|kaise|kese|main|mai|hai|hoga|hota|chahiye|so|can|write|talk|chat|you|there|कैसे|मैं|है|होगा",
+      ),
     );
     // "connect telegram", nothing else beside it.
     if (CONNECT.test(line) && rest.length < 4 && !edge("add").test(line))
       return { kind: "connect", service };
     if (about && (ALIVE.test(line) || LIST.test(line))) return { kind: "about", service };
+    // "Slack se message padho": work for the service itself, which first has to be connected.
+    if (
+      line.length < 90 &&
+      edge("messages?|mails?|emails?|posts?|dms?|मैसेज|मेल|ईमेल").test(line) &&
+      edge("padho|padh|read|show|dikhao|check|get|latest|new|naye|पढ़ो|दिखाओ").test(line)
+    )
+      return { kind: "needs", service };
     return null;
   }
 
+  if (/^(?:(?:what|which) are|show(?: me)?|list) (?:my|your|the) services[\s?.!]*$/iu.test(line))
+    return { kind: "list", what: "services" };
   if (SERVICE.test(line) && !edge("internet|network|wifi|wi-fi|वाईफाई").test(line)) {
     if (HISTORY.test(line)) return { kind: "history" };
     if (OPEN.test(line)) return { kind: "open", section: "services" };

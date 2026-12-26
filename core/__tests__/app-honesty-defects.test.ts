@@ -148,7 +148,9 @@ describe("Status shows when a part was checked, not a made-up uptime", () => {
     expect(checkedText(null)).toBe("—");
     expect(checkedText(undefined)).toBe("—");
     expect(checkedText(1_700_000_000_000)).toMatch(/\d{2}:\d{2}:\d{2}/);
-    const page = read("src/routes/status.tsx");
+    const page =
+      read("src/components/friday/status/OverviewSection.tsx") +
+      read("src/components/friday/status/status-rows.ts");
     expect(page).toContain('"Last checked"');
     expect(page).not.toMatch(/uptime/i);
   });

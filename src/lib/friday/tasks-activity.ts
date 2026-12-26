@@ -1,7 +1,8 @@
 /**
  * FRIDAY · one timeline of everything that ran
  *
- * The rows of the one run log (every tool, plugin, skill, agent, workflow and module, with who started it), the work
+ * The rows of the one run log (every tool, plugin, skill, agent, workflow, module and connected service,
+ * with who started it), the work
  * FRIDAY kept in her task ledger, and what the owner finished himself. Read only: nothing is recorded for it, and the
  * run log holds no input and no output. Pure.
  */
@@ -11,6 +12,7 @@ import {
   treeOf,
   type CapabilityKindTree,
 } from "./brain/capability-words";
+import { CONNECTORS_ADDRESS } from "./connectors-sections";
 import type { DeskTask } from "./personal-desk";
 import { shownTitle } from "./self/activity-timeline";
 import type { TaskRecord } from "./self/task-ledger";
@@ -30,7 +32,7 @@ export type RunLine = {
   summary?: string;
 };
 
-export type ActivityKind = CapabilityKindTree | "work" | "todo";
+export type ActivityKind = CapabilityKindTree | "connectors" | "work" | "todo";
 export type ActivityResult = "ok" | "failed" | "refused" | "stopped";
 
 export type ActivityRow = {
@@ -55,6 +57,7 @@ export const ACTIVITY_KINDS: { key: ActivityKind; label: string }[] = [
     key,
     label: CAPABILITY_WORDS[key].page.replace(/ page$/, ""),
   })),
+  { key: "connectors", label: "Connectors & MCP" },
   { key: "work", label: "FRIDAY's work" },
   { key: "todo", label: "Your to-dos" },
 ];
@@ -69,6 +72,7 @@ export const STARTERS: { key: string; label: string }[] = [
   { key: "workflow", label: "A workflow" },
   { key: "model", label: "The model" },
   { key: "mcp", label: "An outside app" },
+  { key: "channel", label: "A phone" },
   { key: "owner", label: "You" },
 ];
 export const starterLabel = (key: string): string =>
@@ -82,6 +86,13 @@ const ENDED: Partial<Record<TaskRecord["status"], ActivityResult>> = {
   interrupted: "stopped",
 };
 
+const SERVICE = "connectors/";
+/** The page of a service or of an outside server ("mcp:<its id>"), opened at it. */
+const serviceRoute = (id: string): string =>
+  id.startsWith("mcp:")
+    ? CONNECTORS_ADDRESS.route({ section: "servers", item: id.slice(4) })
+    : CONNECTORS_ADDRESS.route({ section: "services", item: id });
+
 /** Everything, newest first. */
 export function activityRows(input: {
   runs: readonly RunLine[];
@@ -89,11 +100,12 @@ export function activityRows(input: {
   todos: readonly DeskTask[];
 }): ActivityRow[] {
   const rows: ActivityRow[] = input.runs.map((run, index) => {
+    const service = run.id.startsWith(SERVICE) ? run.id.slice(SERVICE.length) : "";
     const refused = run.decision === "deny" || run.failure === "denied";
     return {
       key: `run:${run.at}:${run.id}:${run.action ?? ""}:${index}`,
       at: run.at,
-      kind: treeOf(run.id),
+      kind: service ? "connectors" : treeOf(run.id),
       name: run.id,
       id: run.id,
       detail: [run.action, run.summary].filter(Boolean).join(" · "),
@@ -107,7 +119,7 @@ export function activityRows(input: {
       why: run.ok ? "" : (run.error ?? ""),
       ms: run.ms ?? null,
       starter: run.trigger ?? "",
-      route: capabilityRoute(run.id),
+      route: service ? serviceRoute(service) : capabilityRoute(run.id),
     };
   });
   for (const task of input.tasks) {

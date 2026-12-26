@@ -13,6 +13,7 @@ import {
   parseRouteSource,
   routeFileFor,
 } from "../../src/lib/friday/brain/app-guide";
+import { PAGE_ADDRESSES } from "../../src/lib/friday/page-addresses";
 import { baselineRespond } from "../../src/lib/friday/brain/baseline-responder";
 
 const require_ = createRequire(import.meta.url);
@@ -26,12 +27,17 @@ describe("FRIDAY explains her own interface", () => {
   });
 
   it("reads the explanation out of the real route file, not a hardcoded blurb", () => {
-    const file = routeFileFor("/sandbox");
-    expect(file).toBe("src/routes/sandbox.tsx");
-    const parsed = parseRouteSource(readFileSync(file, "utf8"));
+    const route = routeFileFor("/sandbox");
+    expect(route).toBe("src/routes/sandbox.tsx");
+    const page = pageFileOf(readFileSync(route, "utf8"));
+    expect(page).toBe("src/components/friday/sandbox/SandboxPage.tsx");
+    const parsed = parseRouteSource(readFileSync(page!, "utf8"));
     expect(parsed.headline).toBe("Sandbox");
     expect(parsed.subtitle).toMatch(/isolated development/i);
-    expect(parsed.panels.map((p) => p.title)).toContain("Isolation engines");
+    // Its tabs come from its address, which the guide names first.
+    expect(
+      PAGE_ADDRESSES.find((row) => row.path === "/sandbox")?.sections.map((s) => s.label),
+    ).toContain("Isolation");
   });
 
   it.each([
@@ -42,7 +48,7 @@ describe("FRIDAY explains her own interface", () => {
     const parsed = parseRouteSource(readFileSync(page!, "utf8"));
     expect(parsed.headline).toBe(title);
     expect(parsed.subtitle).toMatch(says);
-    expect(pageFileOf(readFileSync(routeFileFor("/sandbox"), "utf8"))).toBeNull();
+    expect(pageFileOf("component: () => null")).toBeNull();
   });
 
   it("lists sections from the navigation registry so it can never go stale", () => {

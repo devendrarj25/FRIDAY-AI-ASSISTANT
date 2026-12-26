@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { notifications, routeTarget, type Notification } from "@/lib/friday/notifications";
 import { groupNotices, matchesNotice, type NoticeFilter } from "@/lib/friday/notice-view";
+import { navLabel } from "@/lib/friday/navigation";
 import { stage } from "@/lib/friday/stage";
 import { useNotifications } from "@/lib/friday/use-notifications";
 import { useSecondsTick } from "@/lib/friday/use-clock-tick";
@@ -54,11 +55,8 @@ function Ago({ at }: { at: number }) {
   return <span>{ago(at)} ago</span>;
 }
 
-/** Human label for where an alert takes you, shown on the entry itself. */
-function whereLabel(route: string): string {
-  const name = routeTarget(route).to.replace(/^\//, "").replace(/-/g, " ") || "main screen";
-  return name;
-}
+/** The page an alert opens, by the name it has in the side bar. */
+const whereLabel = (route: string): string => navLabel(routeTarget(route).to);
 
 function omitKey(map: Record<string, string>, key: string): Record<string, string> {
   const { [key]: _dropped, ...rest } = map;
@@ -430,8 +428,8 @@ export function NotificationCenter() {
                               <>
                                 <span>·</span>
                                 <span className="truncate">
-                                  {whereLabel(item.route)}{" "}
-                                  <span className="text-primary">open</span>
+                                  <span className="text-primary">Open</span>{" "}
+                                  {whereLabel(item.route)}
                                 </span>
                               </>
                             ) : null}

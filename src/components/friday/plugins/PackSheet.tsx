@@ -231,7 +231,7 @@ export function PackSheet({
                 size="sm"
                 className={SMALL_BUTTON}
                 disabled={busy || !pack.total}
-                onClick={() => void (pack.on ? live.turnOff(pack) : live.turnOn(pack))}
+                onClick={() => (pack.on ? live.turnOff(pack) : live.turnOn(pack))}
               >
                 {busy ? <Loader2 className="size-3 animate-spin" /> : null}
                 {pack.on ? "Turn off" : "Turn on"}
@@ -242,7 +242,7 @@ export function PackSheet({
                   variant="outline"
                   className={SMALL_BUTTON}
                   disabled={busy}
-                  onClick={() => void live.turnOn(pack)}
+                  onClick={() => live.turnOn(pack)}
                 >
                   Turn on the other {off}
                 </Button>
@@ -254,7 +254,7 @@ export function PackSheet({
                 disabled={busy}
                 title="A copy of your own, to change"
                 onClick={() =>
-                  void live.copy(pack).then((id) => {
+                  live.copy(pack).then((id) => {
                     if (id) onOpen(id, "edit");
                   })
                 }
@@ -268,7 +268,7 @@ export function PackSheet({
                 className={SMALL_BUTTON}
                 disabled={busy}
                 title="One file with the pack, your own things in it and their prompts"
-                onClick={() => void live.exportFile(pack)}
+                onClick={() => live.exportFile(pack)}
               >
                 <FileUp className="size-3.5" />
                 Export
@@ -283,7 +283,7 @@ export function PackSheet({
                     pack.on ? "Turn it off first, so your switches go back" : "Only the pack goes"
                   }
                   onClick={() =>
-                    void live.remove(pack).then((gone) => {
+                    live.remove(pack).then((gone) => {
                       if (gone) onClose();
                     })
                   }

@@ -165,7 +165,6 @@ type Bridge = {
   finetuneRemove?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   onFinetuneRun?: (fn: (run: FinetuneRun) => void) => () => void;
   onFinetuneActive?: (fn: (payload: { activeAdapter: string | null }) => void) => () => void;
-  onFinetuneDue?: (fn: (payload: FinetuneDue) => void) => () => void;
 };
 
 /**
@@ -195,9 +194,6 @@ export type EmbedJob = {
   k?: number;
   seed?: number;
 };
-
-/** The main process says the night schedule is open. It proposes; it never starts a run. */
-export type FinetuneDue = { at: number; autonomy: string };
 
 const bridge = (): Bridge | undefined =>
   typeof window === "undefined" ? undefined : (window.friday as unknown as Bridge | undefined);
@@ -234,8 +230,6 @@ export const onFinetuneActive = (fn: (payload: { activeAdapter: string | null })
   bridge()?.onFinetuneActive?.(fn);
 
 /** The night schedule opened (electron/finetune.cjs scheduleTick). The page answers by proposing, through governance. */
-export const onFinetuneDue = (fn: (payload: FinetuneDue) => void) => bridge()?.onFinetuneDue?.(fn);
-
 /** Minimum verified examples before training is worth doing at all. */
 export const MIN_EXAMPLES = 8;
 

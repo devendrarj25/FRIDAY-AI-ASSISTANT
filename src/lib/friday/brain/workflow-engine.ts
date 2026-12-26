@@ -22,6 +22,7 @@ import {
   knownConnectors,
   listConnectors,
   runConnectorAction,
+  type ConnectorCaller,
   type ConnectorTool,
 } from "../connectors";
 import { notifications } from "../notifications";
@@ -100,11 +101,22 @@ export type RunTrigger = {
   /** What set it off, in words ("daily 9am", "new file in Downloads"). */
   label?: string;
   at?: number;
+  /** Set for a workflow inside another one that nobody pressed: the owner is not there for it either. */
+  alone?: boolean;
   /** The workflows before this one, when a workflow started it. */
   chain?: string[];
   /** What `{{trigger.x}}` reads. */
   data?: Record<string, unknown>;
 };
+
+/** Started by the clock, by something that happened or by Windows: nobody pressed it. */
+const WITHOUT_OWNER: ReadonlySet<RunTrigger["kind"]> = new Set([
+  "schedule",
+  "event",
+  "windows-task",
+]);
+const ranAlone = (trigger: RunTrigger): boolean =>
+  trigger.alone === true || WITHOUT_OWNER.has(trigger.kind);
 
 /** One change a real run is about to make, as the owner reads it. */
 export type WorkflowChange = {
@@ -250,6 +262,7 @@ export type WorkflowRunHost = {
     tool: ConnectorTool,
     params?: Record<string, unknown>,
     approved?: boolean,
+    by?: ConnectorCaller,
   ) => Promise<CallAnswer & { data?: unknown; lines?: string[] }>;
   think?: (request: { prompt: string; localOnly: boolean; signal: AbortSignal }) => Promise<string>;
   /** What the collections given to a workflow say about a question. Data, and nothing private. */
@@ -455,12 +468,12 @@ function fullHost(given_: WorkflowRunHost): FullHost {
     listConnectors: listConnectors,
     connectorTools: () => connectorTools(),
     // The owner's yes for the listed plan covers a write to a service; without it the service asks through governance.
-    invokeConnector: async (tool, params, approved) => {
+    invokeConnector: async (tool, params, approved, by) => {
       if (approved || tool.action.risk === "safe")
-        return invokeApprovedConnectorAction(tool, params);
+        return invokeApprovedConnectorAction(tool, params, by);
       const connector = knownConnectors().find((item) => item.id === tool.connectorId);
       return connector
-        ? runConnectorAction(connector, tool.action, params)
+        ? runConnectorAction(connector, tool.action, params, by)
         : { ok: false, error: `${tool.connectorName} is not connected.` };
     },
     given: async (workflow, question) =>
@@ -1517,6 +1530,13 @@ class Walk {
         tool,
         args,
         this.hooks.approved?.get(key) === JSON.stringify(args),
+        {
+          kind: "workflow",
+          id: this.record.id,
+          name: this.record.name,
+          // Nobody pressed it: the owner's rule for this service decides in the main process.
+          unattended: ranAlone(this.record.trigger),
+        },
       );
       return { ...result, value: result.value ?? serviceValue(result) };
     };
@@ -1772,7 +1792,12 @@ class Walk {
         inputs,
         prompt: this.record.prompt,
         host: this.host,
-        trigger: { kind: "workflow", label: this.record.name, chain },
+        trigger: {
+          kind: "workflow",
+          label: this.record.name,
+          chain,
+          ...(ranAlone(this.record.trigger) ? { alone: true } : {}),
+        },
         looking: this.hooks.looking === true || this.mode === "preview",
         ...(this.record.allowDisabled ? { allowDisabled: true } : {}),
         signal: this.signal,

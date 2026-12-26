@@ -45,8 +45,11 @@ const PARTS: [from: string, to: string][] = [
   ['ipcMain.handle("library:list"', "const COLLECTION_FILES = "],
   ['ipcMain.handle("collections:list"', 'ipcMain.handle("collections:pick"'],
   ['ipcMain.handle("collections:export"', 'ipcMain.handle("projects:pick-folder"'],
+  ['ipcMain.handle("projects:list"', "// ---- Screen awareness"],
   // Skills, tools and the life cycle of every kind, workflows, agents and modules: one stretch of main.cjs.
   ['ipcMain.handle("skills:list"', "// ---- Sandbox ---"],
+  // The owner's services and the phones paired with them; none is connected in a fresh workspace.
+  ['ipcMain.handle("connectors:list"', 'ipcMain.handle("connectors:oauth-start"'],
 ];
 
 function mainParts(): string {
@@ -304,7 +307,7 @@ export function openDesktop(workspace: string): OwnerDesktop {
     toolPack: require_("./tool-pack.cjs"),
     skillPack: require_("./skill-pack.cjs"),
     importer: require_("./importer.cjs"),
-    connectors: { CONNECTORS: {}, callConnector: async () => ({ ok: false, error: "offline" }) },
+    connectors: require_("./connectors.cjs"),
     capabilityIndex: require_("./capabilities.cjs"),
     capabilityVerify: require_("./capability-verify.cjs"),
     fridayTools: require_("./tools.cjs"),
@@ -335,6 +338,7 @@ export function openDesktop(workspace: string): OwnerDesktop {
     toolCatalogHealthSource: null,
     toolSync: {},
     fridayLibrary: require_("./library.cjs"),
+    fridayProjects: require_("./project-workspaces.cjs"),
     loadNamed: (_name: string, load: () => unknown) => load(),
     stopCapabilityWatch: null,
     startupTasks: { register: () => undefined },

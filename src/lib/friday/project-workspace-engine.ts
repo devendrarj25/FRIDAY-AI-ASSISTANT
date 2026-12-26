@@ -11,6 +11,7 @@ import { library } from "./library-engine";
 import { notifications } from "./notifications";
 import { memory } from "./self/memory-engine";
 import { actionMode } from "./brain/action-risk";
+import { nameSection } from "./brain/section-managers";
 import {
   blankProject,
   defaultRuntimesFor,
@@ -594,3 +595,5 @@ export function handleProjectWorkspaceChat(prompt: string): { text: string } | n
   }
   return null;
 }
+
+nameSection("projects", () => projectWorkspaces.all().map((row) => row.name));

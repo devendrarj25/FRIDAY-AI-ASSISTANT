@@ -19,8 +19,11 @@ import {
   type ToolkitHealth,
 } from "../capability-trees";
 import { pluginInsights, type PluginInsight } from "../desktop";
+import { agentItems } from "../agent-runtime";
+import { agentMemory } from "../self/agent-memory";
 import { agentRuns, isOpen, type AgentRunRecord } from "../self/agent-run-store";
 import { readRequest } from "../self/agent-words";
+import { parseRecurrence } from "../speech-parse";
 import type { CapabilityRunFacts } from "./capability-results";
 import { CAPABILITY_WORDS, treeOf, type CapabilityKindTree } from "./capability-words";
 import { invokeModulePack, listModulePacks } from "./module-forge";
@@ -569,11 +572,6 @@ async function setAgentSchedule(
   tool: ManagedTool,
   when: string,
 ): Promise<{ ok: boolean; id?: string; error?: string }> {
-  const [{ agentMemory }, { parseRecurrence }, { agentItems }] = await Promise.all([
-    import("../self/agent-memory"),
-    import("../speech-parse"),
-    import("../agent-runtime"),
-  ]);
   const agent = (await agentItems()).find((row) => row.id === tool.id);
   if (!agent?.spec)
     return { ok: false, error: "it has no work of its own to do at a time; the caretaker runs it" };

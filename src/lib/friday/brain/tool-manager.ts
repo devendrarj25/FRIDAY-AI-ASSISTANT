@@ -43,6 +43,7 @@ import {
 } from "../capability-trees";
 import { routeTarget } from "../notifications";
 import { toolRoute } from "../tool-sections";
+import { personalDesk } from "../personal-desk";
 import { pinnedOf, preferences, togglePinned } from "../preferences";
 import { autonomy } from "../self/autonomy";
 import { scrubSecrets } from "../self/run-receipt";
@@ -111,7 +112,7 @@ import {
 } from "./tool-router";
 
 import { ownerView } from "./tool-turn";
-import { manageSection } from "./section-managers";
+import { manageSection, type SectionResult } from "./section-managers";
 
 export {
   parseCapabilityCommand,
@@ -404,6 +405,8 @@ export function soundOf(name: string): string {
     .replace(/ज़/g, "ज")
     .replace(/[\u0900-\u097F]/g, (letter) => DEVANAGARI_SOUND[letter] ?? "")
     .replace(/tion/g, "sn")
+    // "heights", "light": written, not heard.
+    .replace(/gh(?=t|s|$|\s)/g, "")
     .replace(/ph|f/g, "p")
     .replace(/sh/g, "s")
     .replace(/t?ch/g, "C")
@@ -2207,7 +2210,7 @@ async function toolState(
         `The last failure was ${ranAt(failed)}: ${failureWords(actionOf(failed.action), failed.error).replace(/\.+$/, "")}.`,
       );
   } else if (runs === null) lines.push("Its run history could not be read.");
-  else if (full) lines.push("It has no recorded run yet.");
+  else if (full || tool.tree) lines.push("It has no recorded run yet.");
   if (full) {
     const check = condition.facts?.[tool.id]?.verification;
     if (check?.ok) lines.push(`It passed its sandbox test${check.at ? ` ${ago(check.at)}` : ""}.`);
@@ -4129,7 +4132,6 @@ export async function dayReport(
   const from = midnight();
   const rows = (await runs().catch(() => [])).filter((row) => row.at >= from);
   const nameOf = new Map(((await names())?.items ?? []).map((item) => [item.id, item.name]));
-  const { personalDesk } = await import("../personal-desk");
   const desk = personalDesk.summarise("day").trim();
   const by = new Map<string, { count: number; failed: number; tree: CapabilityKindTree }>();
   // What plugins note on every turn is not work done for him.
@@ -4144,7 +4146,7 @@ export async function dayReport(
     .slice(0, 10)
     .map(
       ([id, row]) =>
-        `${nameOf.get(id) ?? tailOf(id)} (${CAPABILITY_WORDS[row.tree].one}): ${row.count} time${row.count === 1 ? "" : "s"}${row.failed ? `, ${row.failed} did not work` : ""}`,
+        `${nameOf.get(id) ?? tailOf(id)} (${id.startsWith("connectors/") ? "service" : CAPABILITY_WORDS[row.tree].one}): ${row.count} time${row.count === 1 ? "" : "s"}${row.failed ? `, ${row.failed} did not work` : ""}`,
     );
   return answered(
     [
@@ -4167,6 +4169,16 @@ export async function dayReport(
   );
 }
 
+/** "Rule book kholo": an answer of a section that a place is open is true only when it is. */
+export async function openWhatIsNamed(line: string, result: SectionResult | null): Promise<void> {
+  // "How do I connect Telegram" is answered where it was asked.
+  const route =
+    OPENS_PAGE.test(line) && result?.kind === "open" && result.ok
+      ? result.links?.[0]?.route
+      : undefined;
+  if (route) await defaultHost.open?.(route).catch(() => false);
+}
+
 /** The chat and voice turn's entry: a handled command answers from `text`; anything else goes to the routers. */
 export async function manageCapabilitiesFromPrompt(
   prompt: string,
@@ -4175,6 +4187,7 @@ export async function manageCapabilitiesFromPrompt(
   try {
     const section = await manageSection([prompt], options);
     if (section?.undo) noteChange(section.undo);
+    await openWhatIsNamed(prompt, section);
     // A section that wants the turn to go on with a request of its own is for the turn itself, not for an answer here.
     if (section && !section.turn) return section;
     if (OPENS_PAGE.test(prompt)) {

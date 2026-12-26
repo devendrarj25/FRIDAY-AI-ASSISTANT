@@ -6,12 +6,16 @@
  * here (project-workspace-engine.ts).
  */
 import { namedIn, type CollectionNamed } from "./collection-commands";
+import { saysName } from "./section-managers";
 import type { ProjectKind } from "../project-workspace-logic";
 
 export type ProjectCommand =
   | { op: "list" }
   | { op: "create"; name: string; kind?: ProjectKind }
-  | { op: "leave" }
+  | { op: "leave"; id?: string }
+  | { op: "archived" }
+  /** An order about a project that does not exist. */
+  | { op: "unknown"; name: string }
   | { op: "show" | "use" | "archive" | "unarchive" | "remove"; id: string }
   | { op: "hands-off"; id: string; on: boolean }
   | { op: "rename"; id: string; name: string }
@@ -36,6 +40,10 @@ const clean = (text: string) =>
     .trim();
 const has = (text: string, ...patterns: RegExp[]) => patterns.some((pattern) => pattern.test(text));
 
+/** A project by its whole name, however it is written. */
+const resolveWhole = (said: string, items: readonly CollectionNamed[]) =>
+  items.find((row) => clean(row.name).toLowerCase() === clean(said).toLowerCase());
+
 export function parseProjectCommand(
   prompt: string,
   items: readonly CollectionNamed[],
@@ -46,7 +54,24 @@ export function parseProjectCommand(
     // The Ask box of a page names the page in front of the line.
     .replace(/^(?:library|folders)\s*:\s*/iu, "")
     .replace(POLITE, "");
-  if (!line || line.length > 1200 || !new RegExp(WORD, "iu").test(line)) return null;
+  // "Add a note to Green Heights: …": the name of a project of his is enough.
+  const aside =
+    /^(?:(?:add|write|save)\s+)?(?:a\s+)?note\s+(?:to|in|for)\s+(.{2,80}?)\s*[:,-]\s*(.+)$/iu.exec(
+      line,
+    );
+  const noted =
+    aside && !new RegExp(WORD, "iu").test(aside[1]!) ? resolveWhole(aside[1]!, items) : null;
+  if (noted) return { op: "note", id: noted.id, text: aside![2]!.trim() };
+  if (!line || line.length > 1200) return null;
+  if (!new RegExp(WORD, "iu").test(line)) {
+    // "Switch to Green Heights": as if the word stood beside the name.
+    const row = items.find((item) => saysName(line, item.name));
+    const at = row ? line.toLowerCase().indexOf(row.name.toLowerCase()) : -1;
+    if (!row || at < 0) return null;
+    const end = at + row.name.length;
+    const read = parseProjectCommand(`${line.slice(0, end)} project${line.slice(end)}`, items);
+    return read && "id" in read ? read : null;
+  }
   const plain = line.replace(/[?.!।]+$/u, "").trim();
 
   if (
@@ -57,6 +82,24 @@ export function parseProjectCommand(
     )
   )
     return { op: "list" };
+
+  if (
+    has(
+      plain,
+      /^(?:which|what) project (?:is (?:active|in use|open|running)|am i (?:in|on|using))(?: now)?$/iu,
+      /^(?:abhi )?(?:kaunsa|kaun sa|konsa|kaun ?se) projects? (?:chal raha hai|chalu hai|khula hai|active hai|on hai)$/iu,
+      /^(?:अभी )?कौन सा प्रोजेक्ट (?:चल रहा है|चालू है|खुला है)$/u,
+    )
+  )
+    return { op: "list" };
+  if (
+    has(
+      plain,
+      /^(?:show(?: me)?|list|which|what)(?: are)?(?: my| the)? archived projects(?: are there)?$/iu,
+      /^(?:mere )?archived? (?:kiye hue )?projects? (?:dikhao|batao|kaun ?se hain)$/iu,
+    )
+  )
+    return { op: "archived" };
 
   const made =
     plain.match(
@@ -83,7 +126,20 @@ export function parseProjectCommand(
     return { op: "leave" };
 
   const found = namedIn(line, items, WORD);
-  if (!found?.item) return null;
+  if (!found?.item) {
+    const said =
+      /^(?:open|archive|delete|remove|rename|use|switch to|work on|show(?: me)?|status of)\s+(?:the\s+|my\s+)?(.{2,60}?)\s+project$/iu.exec(
+        plain,
+      ) ??
+      new RegExp(
+        `^(.{2,60}?)\\s+${WORD}\\s+(?:(?:ko|को)\\s+)?(?:kholo|khol do|dikhao|hatao|hata do|archive (?:karo|kar do)|use karo|par kaam karo|(?:ka|का) (?:status|haal|स्टेटस|हाल)(?: (?:batao|kya hai|बताओ|क्या है))?|खोलो|खोल दो|दिखाओ|हटाओ|हटा दो|आर्काइव (?:करो|कर दो))$`,
+        "iu",
+      ).exec(plain);
+    const name = clean(said?.[1] ?? "");
+    return name && !/^(?:the|my|this|a|an|new|is|ye|mera|mere|मेरा|इस|नया)$/iu.test(name)
+      ? { op: "unknown", name }
+      : null;
+  }
   const { id } = found.item;
   const rest = found.rest.replace(/\s+/g, " ").trim();
   const bare = rest.replace(/[?.!।]+$/u, "").trim();
@@ -129,6 +185,14 @@ export function parseProjectCommand(
   if (
     has(
       bare,
+      /^(?:close|leave|stop using|exit|stop)\s+⟦⟧$/iu,
+      /^⟦⟧\s+(?:ko\s+|को\s+)?(?:band karo|band kar do|chhodo|chhod do|close karo|बंद करो|बंद कर दो|छोड़ो|छोड़ दो)$/iu,
+    )
+  )
+    return { op: "leave", id };
+  if (
+    has(
+      bare,
       /^(?:archive|hide)\s+⟦⟧$/iu,
       /^⟦⟧\s+(?:ko\s+|को\s+)?(?:archive|आर्काइव)\s+(?:karo|kar do|करो|कर दो)$/iu,
     )
@@ -155,8 +219,10 @@ export function parseProjectCommand(
   if (
     has(
       bare,
-      /^(?:what(?:'s| is)? (?:in|the status of|happening in)|show(?: me)?|describe|tell me about|status of)?\s*⟦⟧(?:\s+(?:status|details))?$/iu,
-      /^⟦⟧\s+(?:me kya hai|mein kya hai|ka status(?: batao)?|dikhao|ke bare me batao|ke baare mein batao)$/iu,
+      /^(?:what(?:'s| is)? (?:in|the status of|happening in)|show(?: me)?|describe|tell me about|status of|what do you know about|how is)?\s*⟦⟧(?:\s+(?:status|details))?$/iu,
+      /^⟦⟧\s+(?:ka|ke|का|के)\s+(?:kaam|काम)\s+(?:kya(?:\s+kya)?\s+|क्या\s+)?(?:bach[ae]|baa?ki|बचा|बाकी)\s+(?:hai|hain|है|हैं)$/iu,
+      /^what(?:'s| is) left in\s+⟦⟧$/iu,
+      /^⟦⟧\s+(?:me kya hai|mein kya hai|ka (?:status|haal)(?: (?:batao|kya hai))?|dikhao|ke bare me batao|ke baare mein batao)$/iu,
       /^⟦⟧\s+(?:में क्या है|का स्टेटस(?: बताओ)?|दिखाओ|के बारे में बताओ)$/u,
     )
   )

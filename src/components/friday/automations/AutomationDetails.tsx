@@ -103,7 +103,7 @@ export function AutomationDetails({
                     size="sm"
                     variant="outline"
                     className={SMALL_BUTTON}
-                    onClick={() => void state.flip(row, true)}
+                    onClick={() => state.flip(row, true)}
                   >
                     Let it start again
                   </Button>
@@ -114,7 +114,7 @@ export function AutomationDetails({
                     variant="outline"
                     className={SMALL_BUTTON}
                     disabled={state.busyOf(row.id) !== ""}
-                    onClick={() => void state.allow(row)}
+                    onClick={() => state.allow(row)}
                   >
                     See what it asks for
                   </Button>
@@ -149,7 +149,7 @@ export function AutomationDetails({
                 variant="ghost"
                 className={SMALL_BUTTON}
                 disabled={state.busyOf(row.id) !== ""}
-                onClick={() => void state.remove(row).then((gone) => gone && onClose())}
+                onClick={() => state.remove(row).then((gone) => gone && onClose())}
               >
                 <Trash2 className="size-3" />
                 {row.source === "agent" ? "Take its time away" : "Remove"}

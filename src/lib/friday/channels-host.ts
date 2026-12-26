@@ -9,9 +9,11 @@
  * It also carries the other way: an approval that starts to wait, and a reminder that falls due, are handed to main,
  * which sends them to the phones that want them.
  */
+import { sanitizeQuotedRow } from "./brain/quoted-data";
 import type { ChannelEvent } from "./channels";
 import { askChannels } from "./channels";
 import { notifications } from "./notifications";
+import { askBrain } from "./self/ask-brain";
 import { autonomy } from "./self/autonomy";
 import { governance, type GovItem } from "./self/governance";
 
@@ -31,10 +33,7 @@ const phoneNote = (event: { service: string; name: string }) =>
 async function ownTurn(
   event: Extract<ChannelEvent, { type: "message" | "order" }>,
 ): Promise<{ text: string; private: boolean }> {
-  const [{ brain }, { askBrain }] = await Promise.all([
-    import("./brain-engine"),
-    import("./self/ask-brain"),
-  ]);
+  const { brain } = await import("./brain-engine");
   const order = event.type === "order";
   const started = Date.now();
   let runId = "";
@@ -63,10 +62,7 @@ async function ownTurn(
 async function guestTurn(
   event: Extract<ChannelEvent, { type: "message" | "order" }>,
 ): Promise<{ text: string; private: boolean }> {
-  const [{ askFriday, canAsk }, { sanitizeQuotedRow }] = await Promise.all([
-    import("./ask"),
-    import("./brain/quoted-data"),
-  ]);
+  const { askFriday, canAsk } = await import("./ask");
   if (!canAsk()) throw new Error("No model is connected.");
   const text = await askFriday(
     `Message from ${event.name}:\n<<<\n${sanitizeQuotedRow(event.text, 4000)}\n>>>`,

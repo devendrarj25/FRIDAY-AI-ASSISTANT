@@ -1,5 +1,6 @@
 import { Check, Circle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { FirstRunSetupButton } from "@/components/friday/FirstRunSetup";
 import { HudPanel } from "@/components/friday/ui";
 import { packMembers, voicePacks } from "@/lib/friday/model-catalog";
 import { models as engine } from "@/lib/friday/models-engine";
@@ -53,7 +54,11 @@ export function GetStarted() {
   // The fourth step is optional, so the panel is done when the first three are.
   if (steps.slice(0, 3).every((step) => step.done)) return null;
   return (
-    <HudPanel title="Get started" hint="four steps, in any order">
+    <HudPanel
+      title="Get started"
+      hint="four steps, in any order, or all in one go"
+      actions={<FirstRunSetupButton />}
+    >
       <ol aria-label="Get started steps" className="space-y-2" data-get-started="">
         {steps.map((step, index) => (
           <li key={step.id} className="flex flex-wrap items-center gap-2 text-sm">

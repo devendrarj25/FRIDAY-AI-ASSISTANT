@@ -55,7 +55,9 @@ function load(root) {
   if (!file) return [];
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Array.isArray(raw.items) ? raw.items : [];
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    // Rows an older version kept when it stored the unanswered read instead of the copied text.
+    return items.filter((item) => item?.text !== "[object Promise]");
   } catch {
     return [];
   }
@@ -69,17 +71,19 @@ function save(root, items) {
   return { ok: true, file, count: Math.min(items.length, MAX) };
 }
 
-function readClipboard() {
+/** Electron answers with a promise since version 45. */
+async function readClipboard() {
   try {
     const { clipboard } = require("electron");
-    if (clipboard && typeof clipboard.readText === "function") return clipboard.readText();
+    if (clipboard && typeof clipboard.readText === "function")
+      return String((await clipboard.readText()) ?? "");
   } catch {
     /* not in Electron */
   }
   return "";
 }
 
-function run(input = {}) {
+async function run(input = {}) {
   const root = input.root;
   const action = String(input.action || "list").toLowerCase();
   const items = load(root);
@@ -90,7 +94,7 @@ function run(input = {}) {
     return { ok: true, count: 0, items: [] };
   }
   if (action === "capture") {
-    const text = String(input.text || readClipboard() || "").trim();
+    const text = String(input.text || (await readClipboard()) || "").trim();
     if (!text) {
       return {
         ok: false,

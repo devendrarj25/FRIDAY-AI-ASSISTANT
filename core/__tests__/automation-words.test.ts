@@ -152,6 +152,9 @@ describe("commands about automations", () => {
     ["मॉर्निंग ब्रीफ ऑटोमेशन चालू करो", { kind: "switch", target: "मॉर्निंग ब्रीफ", on: true }],
     ["resume the morning brief automation", { kind: "switch", target: "morning brief", on: true }],
     ["pause all my automations", { kind: "switch-all", on: false }],
+    ["pause all scheduled workflows", { kind: "switch-all", on: false, source: "workflow" }],
+    ["resume all my scheduled agents", { kind: "switch-all", on: true, source: "agent" }],
+    ["saare scheduled workflows band karo", { kind: "switch-all", on: false, source: "workflow" }],
     ["run the morning brief automation now", { kind: "run", target: "morning brief" }],
     ["morning brief automation chalao", { kind: "run", target: "morning brief" }],
     [

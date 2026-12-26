@@ -378,6 +378,7 @@ const UNREGISTERED_OK = [
   /^\.lovable\//,
   /^dist/,
   /^\.pytest_cache\//,
+  /^skills\/(?:core|custom)\/[^/]+\/(?:SKILL|references\/[^/]+)\.md$/, // what a skill reads at work: part of its pack, listed in docs/FRIDAY_SKILLS.md
   /^CLAUDE\.md$/, // one-line `@AGENTS.md` import, never a second copy of AGENTS.md
   /^recovery\/[^/]+\.md$/, // Main Safety Recovery preservation records, not product documentation
 ];

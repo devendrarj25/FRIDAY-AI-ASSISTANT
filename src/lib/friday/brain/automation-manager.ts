@@ -21,7 +21,7 @@ import { isDesktopApp } from "../desktop";
 import { modelRegistry } from "../model-registry";
 import { autonomy } from "../self/autonomy";
 import { READY_SETUPS, listSetups, partWords, setupAction } from "../work-setups";
-import { clockOf, dayName } from "../workflow-agenda";
+import { clockOf, dayName, whenOf } from "../workflow-agenda";
 import { parseAutomationCommand, type AutomationCommand } from "./automation-commands";
 import type { SectionOptions, SectionResult } from "./section-managers";
 import { meaningWords } from "./tool-phrases";
@@ -264,6 +264,25 @@ async function carryOut(command: AutomationCommand): Promise<SectionResult> {
           : "No automation like that.",
       });
     }
+    case "next": {
+      const { rows } = await loadAutomations();
+      const turn = rows
+        .flatMap((row) => {
+          const at = row.on ? row.nextAfter(now) : null;
+          return at ? [{ row, at }] : [];
+        })
+        .sort((a, b) => a.at - b.at);
+      // What runs every few minutes is always next; the one that comes once in a while is what is asked about.
+      const often = turn.filter(({ row, at }) => (row.nextAfter(at) ?? Infinity) - at < 3_600_000);
+      const rest = turn.filter((one) => !often.includes(one));
+      return say({
+        kind: "list",
+        ok: true,
+        text: rest.length
+          ? `Next: ${rest[0]!.row.name}, ${whenOf(rest[0]!.at, now)}.${rest[1] ? ` Then ${rest[1].row.name}, ${whenOf(rest[1].at, now)}.` : ""}${often.length ? ` ${often.map((one) => one.row.name).join(" and ")} ${often.length === 1 ? "looks" : "look"} every few minutes.` : ""}`
+          : "Nothing starts by the clock now.",
+      });
+    }
     case "week": {
       const { rows } = await loadAutomations();
       const days = weekOf(
@@ -346,18 +365,26 @@ async function carryOut(command: AutomationCommand): Promise<SectionResult> {
       return withOne(command.target, (row) => flip([row], command.on));
     case "switch-all": {
       const { rows } = await loadAutomations();
-      const some = rows.filter((row) => (command.on ? row.state === "paused" : row.on));
+      const of = command.source;
+      const some = rows.filter(
+        (row) => (!of || row.source === of) && (command.on ? row.state === "paused" : row.on),
+      );
+      const what = of ? `${SOURCES[of].many.toLowerCase()} that start by themselves` : "";
       if (!some.length)
         return say({
           kind: "disable",
           ok: true,
-          text: command.on ? "No automation is paused." : "No automation is on.",
+          text: what
+            ? `None of your ${what} is ${command.on ? "paused" : "on"}.`
+            : command.on
+              ? "No automation is paused."
+              : "No automation is on.",
         });
       waiting = { do: () => flip(some, command.on) };
       return say({
         kind: command.on ? "enable" : "disable",
         ok: true,
-        text: `${command.on ? "Turn on" : "Pause"} all ${some.length}: ${some
+        text: `${command.on ? "Turn on" : "Pause"} ${some.length === 1 ? `the one ${of ? `${SOURCES[of].one.toLowerCase()} that starts by itself` : "automation"}` : `all ${some.length}${what ? ` ${what}` : ""}`}: ${some
           .slice(0, 6)
           .map((row) => row.name)
           .join(", ")}${some.length > 6 ? ` and ${some.length - 6} more` : ""}?`,

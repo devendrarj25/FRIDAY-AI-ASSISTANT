@@ -624,6 +624,54 @@ describe("the kinds of steps", () => {
     expect(asked[1]).toContain("m-1");
   });
 
+  it("tells a service who asks, and that nobody is there when the clock or an event started it", async () => {
+    const asked: unknown[] = [];
+    const { run, packs } = desk(
+      {},
+      {
+        listConnectors: async () => [{ id: "mail", name: "Mail", connected: true }],
+        connectorTools: () => [
+          {
+            tool: "connector.mail.search",
+            connectorId: "mail",
+            connectorName: "Mail",
+            connected: true,
+            action: { id: "search", label: "search", risk: "safe", inputs: [] },
+          },
+        ],
+        invokeConnector: async (_tool, _params, _approved, by) => {
+          asked.push(by);
+          return by?.unattended
+            ? { ok: false, denied: true, error: "Mail is closed to runs without you." }
+            : { ok: true, lines: ["one"] };
+        },
+      },
+    );
+    const step = { id: "mail", kind: "connector", ref: "mail", action: "search" };
+    const inner = packOf([step], { id: "workflows/saved/inner", name: "Inner" });
+    packs.push(inner);
+    const by = { kind: "workflow", id: "workflows/saved/demo", name: "Demo" };
+    expect((await run([step], { trigger: { kind: "page" } })).ok).toBe(true);
+    for (const kind of ["schedule", "event", "windows-task"] as const) {
+      const result = await run([step], { trigger: { kind } });
+      expect(JSON.stringify(result)).toContain("closed to runs without you");
+      expect(result.ok).toBe(false);
+    }
+    expect(asked).toEqual([
+      { ...by, unattended: false },
+      ...Array.from({ length: 3 }, () => ({ ...by, unattended: true })),
+    ]);
+    // A workflow inside a scheduled one is no way around the rule, and one the owner pressed is.
+    asked.length = 0;
+    const nested = [{ id: "in", kind: "workflow", ref: inner.id }];
+    await run(nested, { trigger: { kind: "schedule" } });
+    await run(nested, { trigger: { kind: "page" } });
+    expect(asked).toMatchObject([
+      { id: inner.id, unattended: true },
+      { id: inner.id, unattended: false },
+    ]);
+  });
+
   it("the brain gives the fields it was asked for, is asked twice, and without a model lists the data", async () => {
     const said = [
       "sorry, here you go",

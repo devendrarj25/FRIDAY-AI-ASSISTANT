@@ -293,7 +293,7 @@ export function PromptUse({ prompt, onUsed }: { prompt: SavedPrompt; onUsed: () 
               variant="outline"
               disabled={missing.length > 0 || busy}
               title="The filled request, to use somewhere else"
-              onClick={() => void copyFilled()}
+              onClick={() => copyFilled()}
             >
               <Copy className="size-4" />
               Copy the request
@@ -338,7 +338,7 @@ export function PromptUse({ prompt, onUsed }: { prompt: SavedPrompt; onUsed: () 
               className={SMALL_BUTTON}
               disabled={!answer.length || running}
               onClick={() =>
-                void copy(answer.map((line) => line.text).join("\n\n"), "The answer is copied.")
+                copy(answer.map((line) => line.text).join("\n\n"), "The answer is copied.")
               }
             >
               <Copy className="size-3.5" />
@@ -349,7 +349,7 @@ export function PromptUse({ prompt, onUsed }: { prompt: SavedPrompt; onUsed: () 
               size="sm"
               variant="ghost"
               className={SMALL_BUTTON}
-              onClick={() => void navigate({ to: "/" })}
+              onClick={() => navigate({ to: "/" })}
             >
               <MessageSquare className="size-3.5" />
               Go on in chat

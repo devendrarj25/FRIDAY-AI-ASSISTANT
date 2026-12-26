@@ -1,3 +1,5 @@
+import { askConfirm } from "@/lib/friday/ask-owner";
+import { APPROVAL_WORDS } from "@/components/friday/settings/approval-words";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -5,7 +7,7 @@ import { Bot, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
-import { HudPanel, StatusPill, ToggleRow } from "@/components/friday/ui";
+import { HudPanel, SegmentedControl, StatusPill, ToggleRow } from "@/components/friday/ui";
 import { autonomy, type ApprovalLevel, type UpdatePolicy } from "@/lib/friday/self/autonomy";
 import { backgroundTasks } from "@/lib/friday/self/background-tasks";
 import { doctor } from "@/lib/friday/doctor-engine";
@@ -47,6 +49,7 @@ export function AutonomySettings() {
     <div className="space-y-4">
       <HudPanel
         title="Autonomy"
+        icon={Bot}
         hint={`${gov.pending.length} action(s) waiting for approval`}
         actions={
           <div className="flex flex-wrap gap-2">
@@ -54,10 +57,13 @@ export function AutonomySettings() {
               size="sm"
               variant="outline"
               onClick={() => {
-                void backgroundTasks.runNow("health").then((run) => {
-                  toast.success(run?.note ?? "Health scan finished");
-                });
-                void doctor.scan();
+                void Promise.all([backgroundTasks.runNow("health"), doctor.scan()])
+                  .then(([run]) => toast.success(run?.note ?? "Health scan finished"))
+                  .catch((error: unknown) =>
+                    toast.error(
+                      `The health scan did not finish: ${String((error as Error)?.message ?? error)}`,
+                    ),
+                  );
               }}
             >
               Run health now
@@ -72,7 +78,14 @@ export function AutonomySettings() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => {
+              onClick={async () => {
+                const yes = await askConfirm({
+                  title: "Reset the autonomy settings?",
+                  lines: ["Approval, research, learning and safety go back to what FRIDAY ships."],
+                  confirmLabel: "Reset",
+                  destructive: true,
+                });
+                if (!yes) return;
                 autonomy.reset();
                 toast.success("Autonomy settings restored to defaults");
               }}
@@ -90,15 +103,11 @@ export function AutonomySettings() {
         <Choice
           label="Approval level"
           value={settings.approvalLevel}
-          options={
-            [
-              ["strict", "Strict"],
-              ["balanced", "Balanced"],
-              ["trusted", "Trusted"],
-            ] as [ApprovalLevel, string][]
-          }
+          options={(["strict", "balanced", "trusted", "full"] as const).map(
+            (level): [ApprovalLevel, string] => [level, APPROVAL_WORDS[level]],
+          )}
           onPick={(approvalLevel) => patch({ approvalLevel })}
-          note="Strict asks for everything. Balanced auto-runs safe, reversible actions. Trusted also auto-runs reviewed ones; risky actions always ask."
+          note="The same dial as in Auto mode and Flow Studio. Strict asks for everything. Balanced auto-runs safe, reversible actions. Trusted also auto-runs reviewed ones; risky actions always ask. Full autonomy runs without asking; Stop everything still halts her."
         />
         <NumberRow
           label="Max concurrent tasks"
@@ -154,6 +163,7 @@ export function AutonomySettings() {
         <div className="mt-3 flex gap-2">
           <Input
             value={source}
+            aria-label="Allowed source to add"
             placeholder="add host, e.g. arxiv.org"
             onChange={(e) => setSource(e.target.value)}
             onKeyDown={(e) => {
@@ -161,7 +171,7 @@ export function AutonomySettings() {
             }}
             className="h-8 border-primary/25 bg-surface font-mono text-xs"
           />
-          <Button size="sm" variant="outline" onClick={addSource}>
+          <Button size="sm" variant="outline" disabled={!source.trim()} onClick={addSource}>
             Add
           </Button>
         </div>
@@ -284,19 +294,13 @@ function Choice<T extends string>({
   return (
     <div className="mt-4">
       <p className="label-xs text-muted-foreground">{label}</p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        {options.map(([id, text]) => (
-          <Button
-            key={id}
-            size="sm"
-            variant={value === id ? "default" : "outline"}
-            className="h-7 px-3 text-xs"
-            onClick={() => onPick(id)}
-          >
-            {text}
-          </Button>
-        ))}
-      </div>
+      <SegmentedControl
+        label={label}
+        value={value}
+        options={options.map(([id, text]) => ({ id, label: text }))}
+        onChange={onPick}
+        className="friday-seg-wrap mt-2 w-fit max-w-full flex-wrap"
+      />
       {note ? <p className="mt-2 text-note text-muted-foreground">{note}</p> : null}
     </div>
   );
@@ -329,6 +333,7 @@ function NumberRow({
         </span>
       </div>
       <Slider
+        aria-label={label}
         min={min}
         max={max}
         step={step}

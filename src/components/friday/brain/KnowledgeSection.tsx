@@ -212,7 +212,7 @@ export function KnowledgeSection() {
                     variant="ghost"
                     className={`${SMALL_BUTTON} text-destructive`}
                     aria-label={`Forget ${entry.title}`}
-                    onClick={() => void forget(entry)}
+                    onClick={() => forget(entry)}
                   >
                     Forget
                   </Button>

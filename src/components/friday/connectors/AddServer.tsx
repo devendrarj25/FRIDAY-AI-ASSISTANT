@@ -144,7 +144,7 @@ export function ReadyServers({ onAdded }: { onAdded: (id: string) => void }) {
                       ? `${preset.asks?.label} is needed`
                       : undefined
                   }
-                  onClick={() => void add(preset)}
+                  onClick={() => add(preset)}
                 >
                   <Busy on={busy === preset.id}>
                     <PlusCircle className="size-3" />
@@ -455,7 +455,7 @@ export function FindServers({ onUse }: { onUse: (server: { name: string; url: st
           </ul>
           {cursor ? (
             <div className="pt-2 text-center">
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void search(true)}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => search(true)}>
                 Show more
               </Button>
             </div>

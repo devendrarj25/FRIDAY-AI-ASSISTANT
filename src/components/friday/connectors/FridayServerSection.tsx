@@ -54,9 +54,7 @@ export function ApprovalRow({ row, desk }: { row: McpApproval; desk: McpDesk }) 
           size="sm"
           className={SMALL_BUTTON}
           disabled={working}
-          onClick={() =>
-            void desk.run("decide", "Allowed once.", { approvalId: row.id, allow: true })
-          }
+          onClick={() => desk.run("decide", "Allowed once.", { approvalId: row.id, allow: true })}
         >
           Allow
         </Button>
@@ -65,7 +63,7 @@ export function ApprovalRow({ row, desk }: { row: McpApproval; desk: McpDesk }) 
           variant="outline"
           className={SMALL_BUTTON}
           disabled={working}
-          onClick={() => void desk.run("decide", "Refused.", { approvalId: row.id, allow: false })}
+          onClick={() => desk.run("decide", "Refused.", { approvalId: row.id, allow: false })}
         >
           Deny
         </Button>
@@ -76,7 +74,7 @@ export function ApprovalRow({ row, desk }: { row: McpApproval; desk: McpDesk }) 
             className={SMALL_BUTTON}
             disabled={working}
             onClick={() =>
-              void desk.run("always", `${row.clientId} may always run ${row.tool}.`, {
+              desk.run("always", `${row.clientId} may always run ${row.tool}.`, {
                 clientId: row.clientId,
                 tool: row.tool,
               })
@@ -144,7 +142,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
             className={SMALL_BUTTON}
             disabled={working || (!on && !status?.clients?.length)}
             title="Off, and nobody stays paired"
-            onClick={() => void cutOff()}
+            onClick={() => cutOff()}
           >
             <PowerOff className="size-3" /> Turn off and unpair all
           </Button>
@@ -178,7 +176,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
             variant="outline"
             className={`${SMALL_BUTTON} mt-2`}
             disabled={working}
-            onClick={() => void act("resume", "Calls can run again.")}
+            onClick={() => act("resume", "Calls can run again.")}
           >
             <RotateCcw className="size-3" /> Let calls run again
           </Button>
@@ -217,7 +215,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
                     size="sm"
                     variant="outline"
                     className={SMALL_BUTTON}
-                    onClick={() => void copy(snippet?.text ?? "", "The text is")}
+                    onClick={() => copy(snippet?.text ?? "", "The text is")}
                   >
                     <Copy className="size-3" /> Copy
                   </Button>
@@ -228,7 +226,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
                       className={SMALL_BUTTON}
                       disabled={working}
                       onClick={() =>
-                        void act(
+                        act(
                           "write-config",
                           "Written. A file that was there before is kept as a backup beside it.",
                           { id: snippet.id },
@@ -277,7 +275,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
                 className={SMALL_BUTTON}
                 disabled={!on || working}
                 title={on ? undefined : "Turn the server on first"}
-                onClick={() => void act("pair", "")}
+                onClick={() => act("pair", "")}
               >
                 New code
               </Button>
@@ -300,7 +298,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
                       : "Tick what it may do first"
                 }
                 onClick={() =>
-                  void act("approve", "Paired. Give the program its token now.", { code, scopes })
+                  act("approve", "Paired. Give the program its token now.", { code, scopes })
                 }
               >
                 {busy?.startsWith("approve") ? <Loader2 className="size-3 animate-spin" /> : null}
@@ -328,7 +326,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
             className={SMALL_BUTTON}
             disabled={working || !status?.clients?.length}
             title="Takes back the last file a program changed through FRIDAY"
-            onClick={() => void act("undo", "The last change was taken back.")}
+            onClick={() => act("undo", "The last change was taken back.")}
           >
             <Undo2 className="size-3" /> Undo last change
           </Button>
@@ -360,7 +358,7 @@ export function FridayServerSection({ desk }: { desk: McpDesk }) {
                     aria-label={`Revoke ${client.label || client.id}`}
                     disabled={working}
                     onClick={() =>
-                      void askConfirm({
+                      askConfirm({
                         title: `Unpair ${client.label || client.id}?`,
                         lines: ["It cannot use FRIDAY any more until you pair it again."],
                         confirmLabel: "Unpair",
@@ -397,7 +395,7 @@ function OnceShown({ label, value }: { label: string; value: string }) {
         size="sm"
         variant="outline"
         className={SMALL_BUTTON}
-        onClick={() => void copy(value, "The key is")}
+        onClick={() => copy(value, "The key is")}
       >
         <Copy className="size-3" /> Copy
       </Button>

@@ -323,9 +323,19 @@ class SelfManager {
 
   /** Turn a real impact verdict into a proposal the user can act on. */
   private trackImpact(entry: ImpactEntry, emit: boolean) {
-    this.state.impacts = [entry, ...this.state.impacts.filter((i) => i.id !== entry.id)].slice(
-      0,
-      30,
+    // The same files changed again: the new look covers the older one, so it is not proposed twice.
+    const now = new Set(entry.files.map((file) => file.path));
+    const covered = new Set(
+      this.state.impacts
+        .filter((older) => older.id !== entry.id && older.files.every((file) => now.has(file.path)))
+        .map((older) => older.id),
+    );
+    this.state.impacts = [
+      entry,
+      ...this.state.impacts.filter((i) => i.id !== entry.id && !covered.has(i.id)),
+    ].slice(0, 30);
+    this.state.proposals = this.state.proposals.filter(
+      (p) => p.state !== "open" || !covered.has(p.id.replace(/^maintenance:/, "")),
     );
     const id = `maintenance:${entry.id}`;
     if (!this.state.proposals.some((p) => p.id === id)) {

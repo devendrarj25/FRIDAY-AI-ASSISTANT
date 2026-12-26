@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
@@ -68,9 +69,10 @@ async function readDevices(): Promise<DeviceState> {
  * Settings > Voice: the microphone, the speaker, the noise-suppression switch, the speech model and the voice engine.
  * Every row reads a stored key and every change is honoured: the input is reopened, the speaker is moved, the speech
  * size and the engine are read the next time a clause is heard or spoken. Device lists refresh from the system
- * (the browser's own devicechange event and the Refresh button), never from a timer.
+ * (the browser's own devicechange event and the Refresh button), never from a timer. Settings shows each part in the tab
+ * of its job; the Auto window shows them all.
  */
-export function VoiceAudioPickers() {
+export function VoiceAudioPickers({ part }: { part?: "mode" | "devices" | "ears" | "voice" }) {
   const prefs = usePreferences();
   const modelState = useModels();
   const router = useRouter({ warn: false });
@@ -82,7 +84,16 @@ export function VoiceAudioPickers() {
 
   const refresh = useCallback(() => {
     setDevices({ phase: "loading" });
-    void readDevices().then(setDevices);
+    void readDevices().then((next) => {
+      setDevices(next);
+      if (next.phase !== "ready") return;
+      if (!next.permitted)
+        toast.warning("Windows has not allowed the microphone yet, so the devices have no names.");
+      else
+        toast.info(
+          `Found ${next.inputs.length} microphone(s) and ${next.outputs.length} speaker(s)`,
+        );
+    });
   }, []);
 
   useEffect(() => {
@@ -183,30 +194,126 @@ export function VoiceAudioPickers() {
     void assistantMode.applyInputChoice();
   };
 
-  return (
-    <div className="space-y-3 sm:col-span-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="min-w-0 text-xs text-muted-foreground">
-          Voice mode, microphone, speaker, speech model and voice engine. Changes apply at once.
-        </p>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={devices.phase === "loading"}
-          title="Read the microphones and speakers plugged in now"
-          onClick={refresh}
-        >
-          <RefreshCw className="mr-1.5 size-3.5" aria-hidden="true" />
-          Refresh devices
-        </Button>
-      </div>
-
-      <VoiceModePicker
-        state={modeState}
-        onRetry={refreshMode}
-        onChanged={() => void preferences.flush().then(refreshMode)}
-      />
-
+  const modeRow = (
+    <VoiceModePicker
+      state={modeState}
+      onRetry={refreshMode}
+      onChanged={() => void preferences.flush().then(refreshMode)}
+    />
+  );
+  const engine = (
+    <label className="block">
+      <span className="label-xs text-muted-foreground">Voice engine</span>
+      <select
+        value={prefs.voice.ttsEngine}
+        onChange={(e) =>
+          preferences.setVoice({
+            ttsEngine: sanitizeTtsEngine(e.target.value),
+            // This older picker and the manual speaking engine are one choice: a pick here hands the turn back to it.
+            speakingEngine: "auto",
+          })
+        }
+        className={SELECT_CLASS}
+      >
+        {tts.map((row) => (
+          <option key={row.value} value={row.value} className="bg-background">
+            {row.label}
+          </option>
+        ))}
+      </select>
+      <span className="mt-1 block text-meta-sm text-muted-foreground">
+        {ttsNow?.installed === false
+          ? "Not installed on this PC yet, so FRIDAY will use the next voice until it is. "
+          : ""}
+        {prefs.voice.ttsEngine === "kokoro" && kokoroReady === false
+          ? "Kokoro is not ready on this PC, so FRIDAY voice speaks and the status says why. "
+          : ""}
+        Privacy mode and private lines always keep the voice on this PC, whatever is picked.
+      </span>
+    </label>
+  );
+  const ears = (
+    <VoiceEarList
+      installed={scanned ? modelState.installed : null}
+      modeState={modeState}
+      jobs={modelState.jobs}
+    />
+  );
+  const size = (
+    <label className="block">
+      <span className="label-xs text-muted-foreground">Speech model size</span>
+      <select
+        value={prefs.voice.sttSize || "auto"}
+        onChange={(e) => preferences.setVoice({ sttSize: sanitizeSttSize(e.target.value) })}
+        className={SELECT_CLASS}
+      >
+        {stt.map((row) => (
+          <option key={row.value} value={row.value} className="bg-background">
+            {row.label}
+          </option>
+        ))}
+      </select>
+      <span className="mt-1 block text-meta-sm text-muted-foreground">
+        {budget === "offline"
+          ? "This PC's memory is read by the FRIDAY desktop app; sizes are listed without a fit until then."
+          : "Memory counts the voice and helpers loaded beside it. Auto picks what this PC can carry."}
+        {sttNow?.installed === false ? " This size is not downloaded yet." : ""}
+      </span>
+      {sttAuto && useSize ? (
+        <span role="status" className="mt-1 block text-meta-sm text-muted-foreground">
+          Auto uses: {useSize}{" "}
+          {useRow?.installed === true
+            ? "(on disk)"
+            : useRow?.installed === false
+              ? "(not downloaded yet)"
+              : "(not checked yet)"}
+        </span>
+      ) : null}
+      {earDownload ? (
+        <span role="status" className="mt-1 block text-meta-sm text-muted-foreground">
+          Downloading the speech model: {earDownload.stage}
+          {earDownload.percent === null ? "" : ` ${Math.round(earDownload.percent)}%`}
+        </span>
+      ) : null}
+      {useRow?.installed === false || sttNow?.installed === false ? (
+        <span className="mt-1 flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={earRepairing || desktopApi()?.voiceBudget === undefined}
+            aria-label={`Download the ${useSize || "speech"} model here`}
+            onClick={() => assistantMode.retryEar(useSize || undefined)}
+          >
+            {earRepairing ? "Working…" : "Download or repair here"}
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => router?.navigate({ to: "/models" })}>
+            Open Models to download it
+          </Button>
+        </span>
+      ) : null}
+    </label>
+  );
+  const header = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="min-w-0 text-xs text-muted-foreground">
+        {part
+          ? "What is plugged in now. Changes apply at once."
+          : "Voice mode, microphone, speaker, speech model and voice engine. Changes apply at once."}
+      </p>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={devices.phase === "loading"}
+        title="Read the microphones and speakers plugged in now"
+        onClick={refresh}
+      >
+        <RefreshCw className="mr-1.5 size-3.5" aria-hidden="true" />
+        Refresh devices
+      </Button>
+    </div>
+  );
+  const deviceRows = (
+    <>
       {devices.phase === "loading" ? (
         <LoadingState label="Reading the microphones and speakers…" rows={2} />
       ) : null}
@@ -272,106 +379,44 @@ export function VoiceAudioPickers() {
           </span>
         </label>
       </div>
+    </>
+  );
+  const noise = (
+    <ToggleRow
+      label="Noise suppression on the microphone"
+      hint="The browser's own filter, on as FRIDAY has always opened the microphone. Switch it off for a studio or headset mic that is already clean. Hearing checks keep their own separate clean-up."
+      on={prefs.voice.noiseSuppression !== false}
+      onToggle={toggleNoise}
+    />
+  );
 
-      <VoiceEarList
-        installed={scanned ? modelState.installed : null}
-        modeState={modeState}
-        jobs={modelState.jobs}
-      />
-
-      <ToggleRow
-        label="Noise suppression on the microphone"
-        hint="The browser's own filter, on as FRIDAY has always opened the microphone. Switch it off for a studio or headset mic that is already clean. Hearing checks keep their own separate clean-up."
-        on={prefs.voice.noiseSuppression !== false}
-        onToggle={toggleNoise}
-      />
-
+  if (part === "mode") return modeRow;
+  if (part === "voice") return engine;
+  if (part === "ears")
+    return (
+      <div className="space-y-3">
+        {ears}
+        {size}
+      </div>
+    );
+  if (part === "devices")
+    return (
+      <div className="space-y-3">
+        {header}
+        {deviceRows}
+        {noise}
+      </div>
+    );
+  return (
+    <div className="space-y-3 sm:col-span-2">
+      {header}
+      {modeRow}
+      {deviceRows}
+      {ears}
+      {noise}
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block">
-          <span className="label-xs text-muted-foreground">Speech model size</span>
-          <select
-            value={prefs.voice.sttSize || "auto"}
-            onChange={(e) => preferences.setVoice({ sttSize: sanitizeSttSize(e.target.value) })}
-            className={SELECT_CLASS}
-          >
-            {stt.map((row) => (
-              <option key={row.value} value={row.value} className="bg-background">
-                {row.label}
-              </option>
-            ))}
-          </select>
-          <span className="mt-1 block text-meta-sm text-muted-foreground">
-            {budget === "offline"
-              ? "This PC's memory is read by the FRIDAY desktop app; sizes are listed without a fit until then."
-              : "Memory counts the voice and helpers loaded beside it. Auto picks what this PC can carry."}
-            {sttNow?.installed === false ? " This size is not downloaded yet." : ""}
-          </span>
-          {sttAuto && useSize ? (
-            <span role="status" className="mt-1 block text-meta-sm text-muted-foreground">
-              Auto uses: {useSize}{" "}
-              {useRow?.installed === true
-                ? "(on disk)"
-                : useRow?.installed === false
-                  ? "(not downloaded yet)"
-                  : "(not checked yet)"}
-            </span>
-          ) : null}
-          {earDownload ? (
-            <span role="status" className="mt-1 block text-meta-sm text-muted-foreground">
-              Downloading the speech model: {earDownload.stage}
-              {earDownload.percent === null ? "" : ` ${Math.round(earDownload.percent)}%`}
-            </span>
-          ) : null}
-          {useRow?.installed === false || sttNow?.installed === false ? (
-            <span className="mt-1 flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={earRepairing || desktopApi()?.voiceBudget === undefined}
-                aria-label={`Download the ${useSize || "speech"} model here`}
-                onClick={() => assistantMode.retryEar(useSize || undefined)}
-              >
-                {earRepairing ? "Working…" : "Download or repair here"}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => router?.navigate({ to: "/models" })}
-              >
-                Open Models to download it
-              </Button>
-            </span>
-          ) : null}
-        </label>
-        <label className="block">
-          <span className="label-xs text-muted-foreground">Voice engine</span>
-          <select
-            value={prefs.voice.ttsEngine}
-            onChange={(e) =>
-              preferences.setVoice({
-                ttsEngine: sanitizeTtsEngine(e.target.value),
-                // This older picker and the manual speaking engine are one choice: a pick here hands the turn back to it.
-                speakingEngine: "auto",
-              })
-            }
-            className={SELECT_CLASS}
-          >
-            {tts.map((row) => (
-              <option key={row.value} value={row.value} className="bg-background">
-                {row.label}
-              </option>
-            ))}
-          </select>
-          <span className="mt-1 block text-meta-sm text-muted-foreground">
-            {ttsNow?.installed === false
-              ? "Not installed on this PC yet, so FRIDAY will use the next voice until it is. "
-              : ""}
-            {prefs.voice.ttsEngine === "kokoro" && kokoroReady === false
-              ? "Kokoro is not ready on this PC, so FRIDAY voice speaks and the status says why. "
-              : ""}
-            Privacy mode and private lines always keep the voice on this PC, whatever is picked.
-          </span>
-        </label>
+        {size}
+        {engine}
       </div>
     </div>
   );

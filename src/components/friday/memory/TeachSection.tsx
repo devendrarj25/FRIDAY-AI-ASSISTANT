@@ -143,7 +143,7 @@ export function TeachSection() {
                     variant="ghost"
                     className="h-6 px-2 text-note"
                     aria-label={`Forget ${row.title}`}
-                    onClick={() => void forgetOne(row)}
+                    onClick={() => forgetOne(row)}
                   >
                     Forget
                   </Button>

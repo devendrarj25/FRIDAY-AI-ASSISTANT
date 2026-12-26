@@ -27,7 +27,10 @@ export function SecuritySettings() {
   useEffect(() => {
     const api = desktopApi() as EncryptionBridge | null;
     if (!api?.encryptionStatus) return;
-    void api.encryptionStatus().then((state) => setEncryption(state ?? { available: false }));
+    void api
+      .encryptionStatus()
+      .then((state) => setEncryption(state ?? { available: false }))
+      .catch(() => setEncryption({ available: false }));
   }, []);
 
   return (
@@ -60,13 +63,10 @@ export function SecuritySettings() {
         </p>
         <ToggleRow
           label="Windows Hello / biometric unlock"
-          on={isOn("biometric")}
-          onToggle={() => {
-            toast.info(
-              "Windows Hello is not wired on this build. Use session lock below to cover the console when idle.",
-            );
-            flip("biometric");
-          }}
+          hint="Not in this build yet, so it cannot be switched on. The session lock below covers FRIDAY while you are away."
+          on={false}
+          disabled
+          onToggle={() => undefined}
         />
         <ToggleRow
           label="Lock FRIDAY after the session timeout"

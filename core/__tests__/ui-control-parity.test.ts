@@ -21,6 +21,36 @@ const ROOT = process.cwd();
 
 /** Reviewed renames: old label → new label with the same meaning. */
 export const RENAMES: Record<string, string> = {
+  // Setup & Doctor, Logs (2026-12): two pairs of buttons that did the same thing are one button each, the filters have
+  // the shared search field, and the stream is the Live section.
+  "Scan Now": "Quick Doctor",
+  "Safe Auto Fix": "Fix All Safe Issues",
+  "Install Manager →": "Open Install Manager",
+  Stream: "Live log",
+  // Settings: each switch has one home and the other places link to it (owner's request, 2026-12). The update switches
+  // of General are the ones of Updates, the phone switches are on Devices, the snapshot and export buttons in Backup.
+  "Allow phone companion on this WiFi network": "FRIDAY on your phone",
+  "Auto-update": "Let FRIDAY apply updates herself",
+  "Check for updates on startup": "Check this repository automatically",
+  "Check for updates now": "Check for updates",
+  "Desktop notifications": "Desktop notifications (Windows toasts)",
+  "Sound effects": "Sound on alerts",
+  "Export JSON": "Export memory",
+  "Export settings JSON": "Export preferences",
+  "Memory Tiers": "Memory tiers",
+  "Restore snapshot": "Restore memory snapshot",
+  "Snapshot & Transfer": "Backup & Restore",
+  "Snapshot now": "Back up memory now",
+  // Install Manager: the summary panel is the row of tiles every page has.
+  "Environment Summary": "Install Manager at a glance",
+  // Hardware says each fact once: the second list of the same numbers went into Machine and This PC.
+  "Detailed Information": "Machine",
+  Platform: "Architecture",
+  "OS uptime": "Uptime",
+  "Storage free": "Storage",
+  Interfaces: "Network Interfaces",
+  Graphics: "Graphics cards",
+  Workers: "Worker threads",
   // Brain and Memory became pages with one job per tab (2026-12): one rule book, one list of memories out of the two
   // stores, and what another page owns is a link to it. Sentence case, and no arrow in a link.
   "Active — pause": "Pause",
@@ -70,7 +100,7 @@ export const RENAMES: Record<string, string> = {
   "Import a local model": "Add your own model",
   "C:\\FRIDAY\\models\\my-model.gguf": "C:\\Models\\my-model.gguf",
   // The first-run folder example follows the default root name (owner's message, 2026-12-13).
-  "D:\\FRIDAY": "D:\\FRIDAY-AI-ASSISTANT",
+  "D:\\FRIDAY": "Example: D:\\FRIDAY-AI-ASSISTANT",
   // The search box now also searches online on Enter.
   "Search models…": "Search models… (Enter searches online)",
   // Settings → Updates takes a read-only fine-grained token (Contents: Read-only),
@@ -202,6 +232,34 @@ export const RENAMES: Record<string, string> = {
   "Search name, category, or summary…": "Search services",
   Bookmark: "Bookmark this page",
   Go: "Search or enter address",
+  // Sandbox, Friday Hub and Import & Build got tabs, one repository choice in the header and a question in the app's own
+  // dialog instead of a confirm box per form (owner's request, 2026-12). The tab and tile names come from their address
+  // files; a repository and a change set are named by a row, and what a package may set is on its own Settings tab.
+  "Development & repo control": "Source checkout",
+  "Change sets from Import & Build": "Change sets",
+  "Selected repo · Actions &amp; releases": "Actions",
+  "FRIDAY · this repo": "Ask FRIDAY",
+  "FRIDAY · this import": "Ask FRIDAY",
+  "FRIDAY (this app)": "Repository to work on",
+  "FRIDAY's own repo": "Repository to work on",
+  "linked repo": "Repository to work on",
+  self: "Repository to work on",
+  source: "Source checkout",
+  public: "private",
+  "visibility: test": "Test connection",
+  Load: "Edit a file of the checkout",
+  "relative/path.txt": "Filter files",
+  "Save file": "Save",
+  Workbench: "Parts & files",
+  Editor: "Files",
+  "Save setting": "Settings",
+  setting: "Settings",
+  value: "Settings",
+  "Package zip → push": "Package zip and push",
+  "Package folder → push": "Package folder and push",
+  "Proposed changes → FRIDAY source": "Proposed changes",
+  "Build EXE": "Build EXE of this version",
+  "ZIP this version": "ZIP archive",
   // Library, Folders and Projects became one list with a details sheet (owner's request, 2026-12): the side column and the
   // scan box are gone, what they said stands in the tiles, the list and How it works.
   "· archived": "archived",
@@ -222,7 +280,60 @@ export const RENAMES: Record<string, string> = {
  * (core/__tests__/tools-page.test.ts presses them by these words); here each one names the source that writes it.
  */
 const KIT = "src/components/friday/capability";
+const LANGS = "src/components/friday/settings/voice/recognition-langs.ts";
+const DOCTOR = "src/components/friday/doctor";
 const FROM_WORDS: Record<string, { file: string; writes: string }> = {
+  // The word inside the Resume button of a background job: a job that was interrupted is one that can go on.
+  interrupted: {
+    file: "src/components/friday/tasks/GraphRow.tsx",
+    writes: 'graph.state === "paused" || graph.state === "interrupted"',
+  },
+  owner: {
+    file: "src/components/friday/imports/ImportHistory.tsx",
+    writes: 'line.actor === "owner" ? "You" : "FRIDAY"',
+  },
+  "Self-upgrade": { file: "src/lib/friday/import-sections.ts", writes: 'label: "Self-upgrade"' },
+  "Build & package": {
+    file: "src/lib/friday/import-sections.ts",
+    writes: 'label: "Build & package"',
+  },
+  "Approve &amp; install": {
+    file: "src/components/friday/hub/ResourceDetails.tsx",
+    writes: '"Approve & install"',
+  },
+  "Verify packs": {
+    file: "src/components/friday/imports/SourcesSection.tsx",
+    writes: "/> Verify packs",
+  },
+  "Remove import": {
+    file: "src/components/friday/imports/SourcesSection.tsx",
+    writes: "/> Remove import",
+  },
+  "Filter live checks by name, group, cause": {
+    file: `${DOCTOR}/ChecksSection.tsx`,
+    writes: 'placeholder: "Search by name, area or cause…"',
+  },
+  "Fix Selected ()": {
+    file: `${DOCTOR}/ChecksSection.tsx`,
+    writes: "`Fix Selected (${picked.length})`",
+  },
+  "Verify all packs": { file: `${DOCTOR}/DoctorPage.tsx`, writes: "Verify all packs" },
+  "Filter the live buffer": {
+    file: "src/components/friday/log-view/LiveSection.tsx",
+    writes: 'placeholder: "Search the live log…"',
+  },
+  // A log file's size: it was the bare number of bytes with a "b".
+  "· b": {
+    file: "src/components/friday/log-view/FilesSection.tsx",
+    writes: "{formatBytes(file.size)} ·",
+  },
+  "AI Settings": { file: "src/lib/friday/settings-sections.ts", writes: 'label: "AI Settings"' },
+  Companion: { file: "src/lib/friday/settings-sections.ts", writes: 'label: "Companion"' },
+  General: { file: "src/lib/friday/settings-sections.ts", writes: 'label: "General"' },
+  Security: { file: "src/lib/friday/settings-sections.ts", writes: 'label: "Security"' },
+  "English (India)": { file: LANGS, writes: 'label: "English (India)"' },
+  "English (US)": { file: LANGS, writes: 'label: "English (US)"' },
+  "Hindi (India)": { file: LANGS, writes: 'label: "Hindi (India)"' },
   "Create missing": {
     file: "src/components/friday/folders/FoldersPage.tsx",
     writes: "`Create ${missing.length} missing`",
@@ -235,7 +346,10 @@ const FROM_WORDS: Record<string, { file: string; writes: string }> = {
   name: { file: "src/components/friday/library/library-view.ts", writes: 'label: "Name"' },
   size: { file: "src/components/friday/library/library-view.ts", writes: 'label: "Size"' },
   "Show archived": { file: "src/lib/friday/project-sections.ts", writes: 'label: "Archived"' },
-  "Hiding archived off": { file: "src/lib/friday/project-sections.ts", writes: 'label: "Projects"' },
+  "Hiding archived off": {
+    file: "src/lib/friday/project-sections.ts",
+    writes: 'label: "Projects"',
+  },
   "Select a project": {
     file: "src/components/friday/projects/ProjectsPage.tsx",
     writes: "aria-label={`Open ${row.name}`}",
@@ -322,6 +436,24 @@ const FROM_WORDS: Record<string, { file: string; writes: string }> = {
   },
   all: { file: "src/components/friday/memory/MemoriesSection.tsx", writes: 'all: "All"' },
   "Search tools": { file: `${KIT}/CapabilityPage.tsx`, writes: "`Search ${words.many}`" },
+  RAM: { file: "src/components/friday/hardware/gauges.ts", writes: 'label: "RAM"' },
+  VRAM: { file: "src/components/friday/hardware/gauges.ts", writes: 'label: "VRAM"' },
+  "Disk used": { file: "src/components/friday/hardware/gauges.ts", writes: 'label: "Disk"' },
+  Processor: { file: "src/lib/friday/pc-status.ts", writes: 'label: "Processor"' },
+  Cores: { file: "src/lib/friday/pc-status.ts", writes: 'label: "Cores"' },
+  Battery: { file: "src/lib/friday/pc-status.ts", writes: 'label: "Battery"' },
+  "Memory free": {
+    file: "src/lib/friday/pc-status.ts",
+    writes: 'label: "Memory (total · used · free)"',
+  },
+  "Problems only": {
+    file: "src/components/friday/status/parts-model.ts",
+    writes: 'key: "problems", label: "Needs attention"',
+  },
+  Degraded: {
+    file: "src/components/friday/status/parts-model.ts",
+    writes: 'degraded: "Degraded"',
+  },
   "Tool permissions": { file: "src/routes/tools.tsx", writes: 'listTitle: "Tool permissions"' },
   "https://github.com/owner/tools-repo": {
     file: "src/routes/tools.tsx",

@@ -121,7 +121,7 @@ export function LibraryPage() {
             variant="outline"
             disabled={!files.desktop}
             title={files.desktop ? undefined : "Runs in the desktop app"}
-            onClick={() => void files.revealFolder()}
+            onClick={() => files.revealFolder()}
           >
             <FolderOpen className="size-4" /> Reveal folder
           </Button>
@@ -130,7 +130,7 @@ export function LibraryPage() {
             variant="outline"
             disabled={files.busy !== null || sets.busy !== null}
             title="Refresh / Scan"
-            onClick={() => void Promise.all([files.reload(), sets.reload()])}
+            onClick={() => Promise.all([files.reload(), sets.reload()])}
           >
             {files.busy === "reload" ? (
               <Loader2 className="size-4 animate-spin" />

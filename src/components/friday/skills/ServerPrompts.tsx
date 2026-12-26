@@ -139,7 +139,7 @@ export function ServerPrompts({
                 className={SMALL_BUTTON}
                 disabled={got?.state === "reading"}
                 title="Starts the server when it is not running"
-                onClick={() => void read(server)}
+                onClick={() => read(server)}
               >
                 {got?.state === "reading" ? <Loader2 className="size-3.5 animate-spin" /> : null}
                 {got?.state === "read" ? "Read again" : "Read its prompts"}
@@ -181,7 +181,7 @@ export function ServerPrompts({
                         className={SMALL_BUTTON}
                         disabled={Boolean(busy)}
                         aria-label={`Read ${prompt.title || prompt.name} and keep it`}
-                        onClick={() => void take(server, prompt)}
+                        onClick={() => take(server, prompt)}
                       >
                         {busy === `${server.id}/${prompt.name}` ? (
                           <Loader2 className="size-3.5 animate-spin" />

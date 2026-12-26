@@ -132,7 +132,7 @@ export function ServiceDetails({
                 variant="outline"
                 className={SMALL_BUTTON}
                 disabled={busy !== null}
-                onClick={() => void remove()}
+                onClick={() => remove()}
               >
                 {busy === "remove" ? (
                   <Loader2 className="size-3 animate-spin" />
@@ -298,7 +298,7 @@ function ConnectForm({
               disabled={busy !== null || !smsCode.trim()}
               title={smsCode.trim() ? undefined : "Type the code from the SMS first"}
               onClick={() =>
-                void run(
+                run(
                   "phone-confirm",
                   () => confirmConnectorPhoneCode(service.id, { ...values, code: smsCode }),
                   "That code was not approved.",
@@ -389,7 +389,7 @@ function ActionsList({
                 disabled={busy !== null || !service.connected}
                 title={service.connected ? undefined : `Connect ${service.name} first`}
                 aria-label={`Run ${action.label}`}
-                onClick={() => void run(action)}
+                onClick={() => run(action)}
               >
                 {busy === action.id ? (
                   <Loader2 className="size-3 animate-spin" />

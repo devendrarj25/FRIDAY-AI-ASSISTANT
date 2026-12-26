@@ -17,7 +17,6 @@ import {
   memoryTile,
   paidTile,
   privacyTile,
-  splitAttention,
   voiceTile,
   type AttentionInput,
 } from "../../src/lib/friday/models-strip";
@@ -98,6 +97,30 @@ describe("strip tiles", () => {
     });
     expect(earNameOf("faster-whisper", "small")).toBe("Whisper small");
     expect(earNameOf("vosk", "en-small")).toBe("en-small");
+  });
+
+  it("names the Windows voice in words, whichever id the worker reports it by", () => {
+    for (const id of ["sapi", "windows-sapi"]) {
+      const status = voiceStatus({
+        local: { stt: null, tts: { ok: true, chain: [{ id, state: "ready", role: "last" }] } },
+      });
+      const tile = voiceTile({ phase: "ready", status, privacyMode: false });
+      expect(tile.value).toBe("System voice");
+      expect(tile.sub).toContain("system speech");
+    }
+  });
+
+  it("names the voice the Voice tab names, when one is known", () => {
+    const status = voiceStatus();
+    const now = { name: "Online voice", place: "Hosted by Microsoft" };
+    expect(voiceTile({ phase: "ready", status, privacyMode: false, now })).toMatchObject({
+      value: "Online voice",
+      sub: "Hosted by Microsoft - Speaking: Hybrid",
+    });
+    // Before the state is read the tile still says so.
+    expect(voiceTile({ phase: "loading", status: null, privacyMode: false, now }).unknown).toBe(
+      true,
+    );
   });
 
   it("never says 'This PC' for a voice that may send text away", () => {
@@ -211,7 +234,7 @@ describe("needs attention", () => {
     expect(Object.keys(byId)).toEqual([
       "no-chat-model",
       "no-cloud",
-      "runner-ollama",
+      "runners",
       "key-openai",
       "quarantined",
       "cooling",
@@ -245,11 +268,17 @@ describe("needs attention", () => {
     expect(attentionItems({ ...calm, pricingAgeMs: PRICING_STALE_MS })).toEqual([]);
   });
 
-  it("shows four and counts the rest", () => {
-    const { shown, hidden } = splitAttention([1, 2, 3, 4, 5, 6], 4);
-    expect(shown).toEqual([1, 2, 3, 4]);
-    expect(hidden).toBe(2);
-    expect(splitAttention([1, 2]).hidden).toBe(0);
+  it("names the stopped engines in one line, however many there are", () => {
+    const stopped = (names: string[]) =>
+      attentionItems({
+        ...calm,
+        runnersStopped: names.map((name) => ({ id: name.toLowerCase(), name })),
+      });
+    expect(stopped(["Ollama"])).toMatchObject([{ id: "runners", text: "Ollama is stopped" }]);
+    const many = stopped(["Ollama", "LM Studio", "vLLM"]);
+    expect(many).toHaveLength(1);
+    expect(many[0]!.text).toBe("3 engines are stopped");
+    expect(many[0]!.detail).toContain("Ollama, LM Studio, vLLM");
   });
 
   it("counts cooling models without counting the quarantined ones twice", () => {

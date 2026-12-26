@@ -5,6 +5,7 @@
  * word collection is an everyday word ("tax collection", "a collection of jokes"), so a line is only read as a command
  * when it names a collection of his, or orders one to be made, listed or explained.
  */
+import { saysName } from "./section-managers";
 import { soundOf } from "./tool-manager";
 
 export type CollectionNamed = { id: string; name: string };
@@ -133,7 +134,7 @@ const cutArticle = (text: string) =>
 export function placesIn(text: string): { places: string[]; rest: string } {
   const places: string[] = [];
   const rest = text.replace(
-    /"([^"]+)"|“([^”]+)”|'([^']{3,})'|(https?:\/\/[^\s"'<>]+)|((?:[a-z]:[\\/]|~[\\/]|\\\\|\/(?=[^\s/]+\/?))[^\s,;"“”]*(?: (?![^\s]*[\\/]?(?:to|ko|in|me|mein|se|from|and|aur|में|को|से|और)(?:\s|$))[^\s,;"“”]*[\\/.][^\s,;"“”]*)*)/giu,
+    /"([^"]+)"|“([^”]+)”|'([^']{3,})'|(https?:\/\/[^\s"'<>]+)|(?<![\p{L}\p{M}\p{N}_.-])((?:[a-z]:[\\/]|~[\\/]|\\\\|\/(?=[^\s/]+\/?))[^\s,;"“”]*(?: (?![^\s]*[\\/]?(?:to|ko|in|me|mein|se|from|and|aur|में|को|से|और)(?:\s|$))[^\s,;"“”]*[\\/.][^\s,;"“”]*)*)/giu,
     (_all, a?: string, b?: string, c?: string, url?: string, path?: string) => {
       const found = (a ?? b ?? c ?? url ?? path ?? "").replace(/[.,;!?।)]+$/u, "").trim();
       if (found) places.push(found);
@@ -163,6 +164,7 @@ export function targetIn(text: string): CollectionTargetWord | null {
       text
         .slice(0, hit.index)
         .replace(/^.*;/u, "")
+        .replace(/^\s*(?:wapas|vapas|वापस)\s+(?:le\s+lo|lo|ले\s+लो|लो)\s+/iu, " ")
         .replace(/^.*(?:^|\s)(?:to|for|from|in|with|se|ko|में|को|से)\s+(?=\S)/iu, "")
         .replace(/(?:^|\s)(?:the|my|this|active|current|is|apne|इस|मेरे)(?=\s|$)/giu, " "),
     );
@@ -197,7 +199,8 @@ export function parseCollectionCommand(
     .replace(/^(?:library|folders)\s*:\s*/iu, "")
     .replace(POLITE, "")
     .trim();
-  if (!line || line.length > 1200 || !COLLECTION_WORDS.test(line)) return null;
+  if (!line || line.length > 1200) return null;
+  if (!COLLECTION_WORDS.test(line)) return namedOnly(line, items);
   const plain = line.replace(/[?.!।]+$/u, "").trim();
 
   // Made, brought back, listed, explained: no existing one has to be named.
@@ -243,7 +246,7 @@ export function parseCollectionCommand(
       has(
         plain,
         new RegExp(
-          `^(?:(?:what|which|show(?: me)?|list|see|tell me|open|how many|all)\\s+)?(?:all\\s+)?(?:are\\s+)?(?:the |my |your |of my |me |mere |meri |sab(?:hi)? |मेरे |सभी |सारे )*${WORD}(?:\\s+(?:do i have|have i got|are there|i have|i made|dikhao|batao|dikha do|kya hain|kya kya hain|kaun ?se hain|kitne hain|hain|list|दिखाओ|बताओ|दिखा दो|कौन से हैं|कितने हैं|हैं|क्या हैं))*$`,
+          `^(?:(?:what|which|show(?: me)?|list|see|tell me|open|how many|all)\\s+)?(?:all\\s+)?(?:are\\s+)?(?:the |my |your |of my |me |mere |meri |sab(?:hi)? |मेरे |सभी |सारे )*${WORD}(?:\\s+(?:do i have|do you have|have i got|are there|i have|i made|dikhao|batao|dikha do|kya hain|kya kya hain|kaun ?se hain|kitne hain|hain|list|दिखाओ|बताओ|दिखा दो|कौन से हैं|कितने हैं|हैं|क्या हैं))*$`,
           "iu",
         ),
         new RegExp(
@@ -292,6 +295,13 @@ export function parseCollectionCommand(
           "",
         ),
       };
+    // "Mere kagaz wale collection me …": a name of his, and a question or an order after it.
+    const hindi = new RegExp(
+      `^(?:mere|meri|apne|मेरे|मेरी|अपने)\\s+(.{2,40}?)\\s+(?:wal[aei]\\s+|वाल[ाेी]\\s+)?${WORD}\\s+(?:me|mein|se|ko|में|से|को)\\s+\\S`,
+      "iu",
+    ).exec(plain);
+    if (hindi && !/^(?:sab|sabhi|saare|सभी|सारे|सब)$/iu.test(hindi[1]!))
+      return { op: "unknown", name: unquote(hindi[1]!) };
     return null;
   }
 
@@ -416,6 +426,7 @@ export function parseCollectionCommand(
     has(
       rest,
       /^(?:what(?:'s| is| are| all is| do you have)?(?: there)? (?:in|inside)|show(?: me)?(?: what is in)?|describe|list|tell me about|what does|who (?:has|uses|can use))\s+⟦⟧(?:\s+(?:hold|contain|have|has|about))?[\s?]*$/iu,
+      /^(?:what|which)\s+(?:files?|papers?|documents?)\s+(?:are in|(?:does|do)(?:\s+the)?)\s+⟦⟧(?:\s+(?:have|hold|contain))?[\s?]*$/iu,
       /^⟦⟧\s+(?:me|mein|main|mai)\s+(?:kya|kya kya|kaun ?si files?|kitni files?)\s+(?:hai|hain|rakha hai)[\s?]*$/iu,
       /^⟦⟧\s+(?:dikhao|dikha do|ke bare me batao|ke baare mein batao)$/iu,
       /^⟦⟧\s+(?:में\s+(?:क्या|क्या क्या|कौन सी फ़ाइलें|कौन सी फाइलें)\s+(?:है|हैं)|दिखाओ|दिखा दो|के बारे में बताओ)[\s?]*$/u,
@@ -427,12 +438,76 @@ export function parseCollectionCommand(
   return question ? { op: "ask", id, question } : { op: "show", id };
 }
 
+/**
+ * "What does House papers say about the warranty", "House papers me bijli ka bill kitna hai", "add bill.pdf to House
+ * papers": the whole name of one of his collections, without the word.
+ */
+function namedOnly(line: string, items: readonly CollectionNamed[]): CollectionCommand | null {
+  const plain = line.replace(/[?.!।\s]+$/u, "");
+  const whole = (said: string) => {
+    const key = wordsOf(said)
+      .filter((word) => !ARTICLE.test(word))
+      .join(" ");
+    return key ? items.find((row) => wordsOf(row.name).join(" ") === key) : undefined;
+  };
+  const says =
+    /^what (?:do|does) (.{2,80}?) (?:say|says|tell(?: me| us)?) (?:about|on|of) (.+)$/iu.exec(
+      plain,
+    );
+  const said = says && whole(says[1]!);
+  if (said) return { op: "ask", id: said.id, question: says[2]! };
+  const put = /^(?:add|put) (.+) (?:to|in|into) (.{2,80})$/iu.exec(plain);
+  const into = put && whole(put[2]!);
+  if (into) return { op: "add", id: into.id, what: listed(put[1]!) };
+  // "House papers ko refresh karo", "use House papers in chat": as if the word stood beside the name.
+  for (const row of items) {
+    if (!saysName(plain, row.name)) continue;
+    const at = plain.toLowerCase().indexOf(row.name.toLowerCase());
+    if (at < 0) continue;
+    const end = at + row.name.length;
+    const read = parseCollectionCommand(
+      `${plain.slice(0, end)} collection${plain.slice(end)}`,
+      items,
+    );
+    if (read && !["ask", "show", "unknown", "create", "list"].includes(read.op)) return read;
+    if (
+      read?.op === "show" &&
+      /^(?:what(?:'s| is| are)?(?: there)? (?:in|inside)|show(?: me)?|open)\s|(?:me|mein|में)\s+(?:kya|क्या)|(?:dikhao|kholo|दिखाओ|खोलो)$/iu.test(
+        plain,
+      )
+    )
+      return read;
+  }
+  const low = plain.toLowerCase();
+  for (const row of items) {
+    const name = row.name.toLowerCase();
+    const lead = /^(?:according to|as per|mere|meri|मेरे|मेरी)\s+/iu.exec(low)?.[0].length ?? 0;
+    if (name.length < 3 || !low.startsWith(name, lead)) continue;
+    const rest = plain.slice(lead + name.length);
+    const asks = /^(?:\s*,)?\s+(?:(?:me|mein|se|ke his[ae]+b se|में|से|के हिसाब से)\s+)?(.{3,})$/iu.exec(
+      rest,
+    );
+    // "Bills kab bharna hai" is about bills; "Bills me …" and "according to Bills …" look into it.
+    if (
+      asks &&
+      (/^(?:according|as per)/iu.test(low) ||
+        /^\s+(?:me|mein|में|ke his)/iu.test(rest) ||
+        (saysName(row.name, row.name) &&
+          /^\s+(?:se|से)\s.*(?:batao|poocho|pucho|dhundo|बताओ|पूछो|ढूंढो)$/iu.test(rest)))
+    )
+      return { op: "ask", id: row.id, question: asks[1]! };
+  }
+  return null;
+}
+
 /** "D:\a and D:\b", "bill.pdf, note.txt". */
 function listed(text: string): string[] {
   const { places, rest } = placesIn(text);
   if (places.length) return places;
   return rest
     .replace(/^(?:the |my )?(?:files?|folders?|page|website)\s+/iu, "")
+    .replace(/^(?:the|my|mere|mera)\s+(?=\S+(?:\s\S+)?\s+(?:folder|directory)$)/iu, "")
+    .replace(/\s+(?:folder|directory)$/iu, "")
     .split(/\s*,\s*|\s+(?:and|aur|और)\s+/iu)
     .map(unquote)
     .filter(Boolean);
@@ -464,6 +539,19 @@ const unquoteQuestion = (text: string) =>
     .trim();
 
 function createIn(plain: string): CollectionCommand | null {
+  const filled = plain.match(
+    new RegExp(
+      `^(?:create|make|start|set up|build)\\s+(?:me\\s+)?(?:a|an|one|the)?\\s*(?:new\\s+)?(private\\s+)?(?:library\\s+)?${WORD}\\s+(?:of|from|out of|with)\\s+(.+?)\\s+(?:called|named|and (?:call|name) it)\\s+(.+)$`,
+      "iu",
+    ),
+  );
+  if (filled)
+    return {
+      op: "create",
+      name: unquote(filled[3]!).slice(0, 80),
+      sources: listed(filled[2]!),
+      ...(filled[1] ? { private: true } : {}),
+    };
   const order = plain.match(
     new RegExp(
       `^(?:create|make|start|set up|add|build|i want)\\s+(?:me\\s+)?(?:a|an|one|the)?\\s*(new\\s+)?(private\\s+)?(?:library\\s+)?${WORD}\\s+(called|named|with the name|for|about)\\s+(.+)$`,
@@ -516,6 +604,11 @@ function createdAs(text: string, mark: boolean): CollectionCommand | null {
     rest.match(
       /^(.+?)\s+(?:with|from|using|and (?:add|put)|containing|jisme|jismein|जिसमें)\b/iu,
     )?.[1] ?? rest;
+  const filled =
+    /\s(?:with|from)\s+((?:(?:my|the)\s+)?.+?\s+(?:folder|directory)|\S+\.\w{1,6})$/iu.exec(
+      rest,
+    )?.[1];
+  if (filled && !places.length) places.push(...listed(filled));
   const name = unquote(from.replace(/\s+(?:with|from|and|aur|jisme|in it)$/iu, "")).slice(0, 80);
   return name ? { op: "create", name, sources: places, ...(mark ? { private: true } : {}) } : null;
 }

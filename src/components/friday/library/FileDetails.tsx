@@ -90,7 +90,7 @@ export function FileDetails({
             variant="outline"
             disabled={files.busy === `teach:${item.id}`}
             title="Put its words into memory"
-            onClick={() => void files.teach(item)}
+            onClick={() => files.teach(item)}
           >
             <BookOpen className="size-4" /> Teach
           </Button>
@@ -104,13 +104,13 @@ export function FileDetails({
           <Button size="sm" variant="outline" onClick={() => files.generate(item)}>
             <Pencil className="size-4" /> Generate / Edit in Chat
           </Button>
-          <Button size="sm" variant="outline" onClick={() => void files.reveal(item)}>
+          <Button size="sm" variant="outline" onClick={() => files.reveal(item)}>
             <FolderOpen className="size-4" /> Reveal
           </Button>
           <Button
             size="sm"
             variant="outline"
-            onClick={() => void files.remove([item]).then((done) => done && onClose())}
+            onClick={() => files.remove([item]).then((done) => done && onClose())}
           >
             <Trash2 className="size-4" /> Delete
           </Button>
@@ -194,7 +194,7 @@ export function FileDetails({
                   size="sm"
                   variant="outline"
                   onClick={() =>
-                    void copyText(words).then((ok) =>
+                    copyText(words).then((ok) =>
                       ok ? toast.success("Its words are copied.") : toast.error("Not copied."),
                     )
                   }

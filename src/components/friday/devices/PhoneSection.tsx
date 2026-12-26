@@ -88,7 +88,7 @@ function Phone({ device, guard: { busy, guard } }: { device: AndroidDevice; guar
             variant="outline"
             disabled={busy !== null}
             onClick={() =>
-              void guard(
+              guard(
                 `mirror:${device.serial}`,
                 `The screen of ${device.model} opens in its own window.`,
                 () => store.mirror(device.serial),

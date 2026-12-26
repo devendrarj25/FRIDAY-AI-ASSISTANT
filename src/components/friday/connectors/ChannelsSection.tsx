@@ -124,7 +124,7 @@ export function ChannelsSection({
                     className={SMALL_BUTTON}
                     disabled={busy !== null}
                     onClick={() =>
-                      void run(
+                      run(
                         row.code,
                         () => releaseWaiting(row.code, true),
                         row.kind === "order" ? "FRIDAY starts it." : "Sent.",
@@ -140,7 +140,7 @@ export function ChannelsSection({
                     className={SMALL_BUTTON}
                     disabled={busy !== null}
                     onClick={() =>
-                      void run(
+                      run(
                         `${row.code}-no`,
                         () => releaseWaiting(row.code, false),
                         row.kind === "order" ? "Left as it is." : "It stays here.",
@@ -292,7 +292,7 @@ function ChannelCard({
                 variant="outline"
                 className={SMALL_BUTTON}
                 onClick={() =>
-                  void copyText(pairing.code).then((ok) =>
+                  copyText(pairing.code).then((ok) =>
                     ok ? toast.success("Code copied.") : toast.error("It could not be copied."),
                   )
                 }
@@ -304,9 +304,7 @@ function ChannelCard({
                 variant="outline"
                 className={SMALL_BUTTON}
                 disabled={working}
-                onClick={() =>
-                  void run(`${row.id}:cancel`, cancelPairing, "The code no longer works.")
-                }
+                onClick={() => run(`${row.id}:cancel`, cancelPairing, "The code no longer works.")}
               >
                 Cancel
               </Button>
@@ -364,7 +362,7 @@ function ChannelCard({
                     : "Pair your own phone first"
                 }
                 onClick={() =>
-                  void run(`${row.id}:test`, () => testChannel(row.id), "Sent. Look at your phone.")
+                  run(`${row.id}:test`, () => testChannel(row.id), "Sent. Look at your phone.")
                 }
               >
                 <Send className="size-4" /> Send a test
@@ -484,7 +482,7 @@ function PersonRow({
             className={SMALL_BUTTON}
             disabled={busy}
             aria-label={`Remove ${person.name}`}
-            onClick={() => void remove()}
+            onClick={() => remove()}
           >
             <UserMinus className="size-3" /> Remove
           </Button>

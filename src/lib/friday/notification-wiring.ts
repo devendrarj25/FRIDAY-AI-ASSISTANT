@@ -337,7 +337,7 @@ function startSources(): void {
           title: `Task failed — ${task.title}`,
           detail: task.error ?? `${task.kind} ended as ${task.status}.`,
           source: "Tasks",
-          route: "/tasks",
+          route: "/tasks?section=queue",
         });
       }
     }
@@ -348,7 +348,7 @@ function startSources(): void {
         title: "A task is waiting for your decision",
         detail: approval.question,
         source: "Tasks",
-        route: "/tasks",
+        route: "/tasks?section=waiting",
       });
     }
   });

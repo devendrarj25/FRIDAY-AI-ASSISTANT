@@ -17,6 +17,8 @@ export type SettleItem = {
   action: { label: string; busy?: boolean; disabled?: boolean; run: () => void };
   /** Opens the place that says why. */
   why?: () => void;
+  /** The second button when it is not "Why": an approval answered in place has its "Deny" here. */
+  whyLabel?: string;
 };
 
 /** Up to this many lines are simply shown; a longer list starts with the first few and "Show all N". */
@@ -79,10 +81,10 @@ export function SettleStrip({ items }: { items: readonly SettleItem[] }) {
                   size="sm"
                   variant="ghost"
                   className="h-6 shrink-0 px-2 text-note"
-                  aria-label={`Why: ${item.text}`}
+                  aria-label={`${item.whyLabel ?? "Why"}: ${item.text}`}
                   onClick={item.why}
                 >
-                  Why
+                  {item.whyLabel ?? "Why"}
                 </Button>
               ) : null}
             </li>

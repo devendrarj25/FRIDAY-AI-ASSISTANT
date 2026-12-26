@@ -182,7 +182,7 @@ export function BrowserSettingsPanel({ browser }: { browser: Browser }) {
             variant="outline"
             className={SMALL_BUTTON}
             disabled={busy || !browser.desktop}
-            onClick={() => void clearAll()}
+            onClick={() => clearAll()}
           >
             Clear cookies & cache
           </Button>
@@ -193,7 +193,7 @@ export function BrowserSettingsPanel({ browser }: { browser: Browser }) {
             disabled={busy || !site || !browser.desktop}
             title={site ? `Forgets the sign-in at ${site}` : "Open a site first"}
             onClick={() =>
-              void clean(async () => {
+              clean(async () => {
                 const answer = await clearOriginCookies(active!.url);
                 browser.reload();
                 return answer;

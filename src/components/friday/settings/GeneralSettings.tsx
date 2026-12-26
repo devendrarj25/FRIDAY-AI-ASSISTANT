@@ -5,11 +5,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { HudPanel, ToggleRow } from "@/components/friday/ui";
 import { preferences } from "@/lib/friday/preferences";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { usePreferences } from "@/lib/friday/use-preferences";
-import { BrainSettings } from "@/components/friday/settings/BrainSettings";
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
+import { Input } from "@/components/ui/input";
 import { EditField, SelectField } from "@/components/friday/settings/fields";
 import { landingDestinations, resolveLandingPath } from "@/lib/friday/navigation";
-import { githubConfig, githubSetConfig, githubCheck } from "@/lib/friday/github-updates";
+import { githubConfig, githubSetConfig } from "@/lib/friday/github-updates";
 import { desktopApi } from "@/lib/friday/desktop";
 import { DATE_FORMATS, LANGUAGES, TIME_FORMATS, TIMEZONES } from "@/lib/friday/settings-runtime";
 
@@ -19,7 +21,7 @@ type StartupBridge = {
 };
 
 /**
- * General settings — startup, locale, tray, updates, imports.
+ * General settings: how FRIDAY starts and closes, language and time, imports and builds.
  */
 export function GeneralSettings() {
   const navigate = useNavigate();
@@ -29,6 +31,8 @@ export function GeneralSettings() {
   const field = (k: string) => prefs.fields[k] ?? "";
   const setField = (k: string) => (value: string) => preferences.setField(k, value);
   const [githubTokenDraft, setGithubTokenDraft] = useState("");
+  const [hasToken, setHasToken] = useState(false);
+  const [savingToken, setSavingToken] = useState(false);
   // The portable EXE is a program you run, not an installation: it never starts at sign-in and never stays in the tray
   // or the background after its window is closed. Those switches show off and say why; the saved preferences, which
   // an installed FRIDAY in the same folder reads, are not touched.
@@ -58,29 +62,37 @@ export function GeneralSettings() {
         })
         .catch(read);
     } else read();
-    // A failed read keeps the saved choices as they are.
     void githubConfig()
-      .then((cfg) => {
-        preferences.setToggle("updateCheck", Boolean(cfg.autoCheck));
-        preferences.setToggle("autoUpdate", Boolean(cfg.autoApply));
-        if (cfg.updateChannel) {
-          preferences.setField("updateChannel", cfg.updateChannel === "test" ? "Test" : "Stable");
-        }
-      })
+      .then((cfg) => setHasToken(Boolean(cfg.hasToken)))
       .catch(() => undefined);
   }, []);
 
-  const saveGithubToken = () => {
-    const token = githubTokenDraft.trim();
-    if (!token) return;
-    void githubSetConfig({ token }).then((result) => {
-      if (result.ok) {
-        setGithubTokenDraft("");
-        toast.success("GitHub token saved to the credential store");
+  /** An empty token removes the saved one. */
+  const saveGithubToken = async (token: string) => {
+    setSavingToken(true);
+    try {
+      const result = await githubSetConfig({ token });
+      if (!result.ok) {
+        toast.error(result.error || "Could not save GitHub token");
         return;
       }
-      toast.error(result.error || "Could not save GitHub token");
+      setGithubTokenDraft("");
+      setHasToken(Boolean(token));
+      toast.success(token ? "GitHub token saved to the credential store" : "GitHub token removed");
+    } catch (error) {
+      toast.error(`Could not save GitHub token: ${String((error as Error)?.message ?? error)}`);
+    } finally {
+      setSavingToken(false);
+    }
+  };
+  const removeGithubToken = async () => {
+    const yes = await askConfirm({
+      title: "Remove the GitHub token?",
+      lines: ["Friday Hub can no longer push or open pull requests until you save another one."],
+      confirmLabel: "Remove",
+      destructive: true,
     });
+    if (yes) await saveGithubToken("");
   };
 
   const flipStartup = () => {
@@ -97,30 +109,18 @@ export function GeneralSettings() {
       toast.info("Start with Windows is applied by the FRIDAY desktop app");
       return;
     }
-    void api.setStartWithWindows(next).then((on) => {
-      if (typeof on === "boolean") preferences.setToggle("startup", on);
-    });
-  };
-
-  const flipUpdateCheck = () => {
-    const next = !isOn("updateCheck");
-    preferences.setToggle("updateCheck", next);
-    void githubSetConfig({ autoCheck: next }).then((result) => {
-      if (!result.ok) toast.error(result.error || "Could not save update check");
-    });
-  };
-
-  const flipAutoUpdate = () => {
-    const next = !isOn("autoUpdate");
-    preferences.setToggle("autoUpdate", next);
-    void githubSetConfig({ autoApply: next }).then((result) => {
-      if (!result.ok) toast.error(result.error || "Could not save auto-update");
-      else if (next) {
-        toast.info(
-          "Packaged EXE still never silent-installs — auto-apply is for source updates only",
-        );
-      }
-    });
+    void api
+      .setStartWithWindows(next)
+      .then((on) => {
+        if (typeof on !== "boolean") return;
+        preferences.setToggle("startup", on);
+        if (on !== next)
+          toast.error("Windows did not change it. Look at Windows Settings, Apps, Startup.");
+      })
+      .catch((error: unknown) => {
+        preferences.setToggle("startup", !next);
+        toast.error(`Start-up was not changed: ${String((error as Error)?.message ?? error)}`);
+      });
   };
 
   const timezoneValue = (() => {
@@ -165,23 +165,11 @@ export function GeneralSettings() {
           on={isOn("background")}
           onToggle={() => flip("background")}
         />
-        <ToggleRow label="Auto-update" on={isOn("autoUpdate")} onToggle={flipAutoUpdate} />
-        <ToggleRow
-          label="Check for updates on startup"
-          on={isOn("updateCheck")}
-          onToggle={flipUpdateCheck}
-        />
         <ToggleRow
           label="Confirm before closing while tasks run"
           on={isOn("confirmExit")}
           onToggle={() => flip("confirmExit")}
         />
-        <ToggleRow
-          label="Desktop notifications"
-          on={isOn("notifications")}
-          onToggle={() => flip("notifications")}
-        />
-        <ToggleRow label="Sound effects" on={isOn("sounds")} onToggle={() => flip("sounds")} />
         <ToggleRow
           label="Write extra diagnostic breadcrumbs locally"
           on={isOn("telemetry")}
@@ -224,25 +212,29 @@ export function GeneralSettings() {
             onChange={setField("timeFormat")}
           />
           <SelectField
-            label="Update channel"
-            value={field("updateChannel") === "Test" ? "Test" : "Stable"}
-            options={["Stable", "Test"].map((name) => ({ value: name, label: name }))}
-            onChange={(value) => {
-              preferences.setField("updateChannel", value);
-              void githubSetConfig({ updateChannel: value === "Test" ? "test" : "stable" }).then(
-                (result) => {
-                  if (!result.ok) toast.error(result.error || "Could not save update channel");
-                },
-              );
-            }}
-          />
-          <SelectField
             label="Default landing page"
             value={resolveLandingPath(field("landingPage"))}
             options={landingDestinations().map((item) => ({ value: item.to, label: item.label }))}
             onChange={setField("landingPage")}
           />
         </div>
+        <SettingLinks
+          lead="In their own place:"
+          items={[
+            {
+              label: "Desktop notifications and sounds",
+              section: "notifications",
+              setting: "Desktop notifications (Windows toasts)",
+            },
+            {
+              label: "Automatic updates and the update channel",
+              section: "updates",
+              tab: "check",
+              setting: "Update channel",
+            },
+            { label: "Brain and chat engine", section: "brain" },
+          ]}
+        />
       </HudPanel>
 
       <HudPanel title="Imports, GitHub & Builds">
@@ -286,34 +278,63 @@ export function GeneralSettings() {
             options={["ZIP (all files)", "TAR.GZ"].map((name) => ({ value: name, label: name }))}
             onChange={setField("archiveFormat")}
           />
-          <EditField
-            label="GitHub token"
-            value={githubTokenDraft}
-            onChange={setGithubTokenDraft}
-            onBlur={saveGithubToken}
-          />
         </div>
+        <form
+          className="mt-3 grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (githubTokenDraft.trim()) void saveGithubToken(githubTokenDraft.trim());
+          }}
+        >
+          <label className="block">
+            <span className="label-xs text-muted-foreground">GitHub token</span>
+            <Input
+              type="password"
+              autoComplete="off"
+              value={githubTokenDraft}
+              placeholder={hasToken ? "Saved. Paste a new one to replace it" : "github_pat_…"}
+              onChange={(event) => setGithubTokenDraft(event.target.value)}
+              className="hud-tile mt-1 h-auto rounded-ctl border-primary/25 px-2.5 py-1.5 font-mono text-xs text-foreground"
+            />
+          </label>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              type="submit"
+              disabled={!githubTokenDraft.trim() || savingToken}
+            >
+              Save token
+            </Button>
+            {hasToken ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={savingToken}
+                onClick={() => removeGithubToken()}
+              >
+                Remove token
+              </Button>
+            ) : null}
+          </div>
+        </form>
+        <p className="mt-1 text-note text-muted-foreground">
+          The write token of Friday Hub, for commits, branches and pull requests. It is kept
+          encrypted on this PC and never shown again. Updates have a read-only token of their own.
+        </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={() => navigate({ to: "/workspace" })}>
             <FolderOpen className="size-4" /> Manage folders →
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              void githubCheck().then((result) => {
-                if (result.ok) toast.success(result.label || "Update check finished");
-                else toast.error(result.error || "Update check needs the desktop app");
-              });
-              void navigate({ to: "/settings", search: { section: "updates" } as never });
-            }}
-          >
-            Check for updates now
-          </Button>
         </div>
+        <SettingLinks
+          lead="Also:"
+          items={[
+            { label: "Check for updates", section: "updates", tab: "check" },
+            { label: "Update repository and its token", section: "updates", tab: "repository" },
+          ]}
+        />
       </HudPanel>
-
-      <BrainSettings />
     </>
   );
 }

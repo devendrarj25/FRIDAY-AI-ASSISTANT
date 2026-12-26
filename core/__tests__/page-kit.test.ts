@@ -203,22 +203,7 @@ describe("questions to the owner", () => {
   it("window.prompt and window.confirm reach no new file", () => {
     // The desktop app throws on prompt() and stops the window on confirm(). These files still wait for their page's
     // own change; the list only gets shorter.
-    const waiting = new Set([
-      "src/components/friday/FinetunePanel.tsx",
-      "src/components/friday/SelfAutonomyPanels.tsx",
-      "src/components/friday/settings/AdvancedSettings.tsx",
-      "src/components/friday/settings/MemorySettings.tsx",
-      "src/components/friday/settings/ReleaseBrowser.tsx",
-      "src/components/friday/settings/VoiceSettings.tsx",
-      "src/components/friday/settings/updates/HistoryTab.tsx",
-      "src/components/friday/settings/updates/useUpdateInstalls.ts",
-      "src/components/friday/settings/updates/useUpdatesController.ts",
-      "src/lib/friday/use-chat-history.ts",
-      "src/routes/doctor.tsx",
-      "src/routes/logs.tsx",
-      "src/routes/sandbox.tsx",
-      "src/routes/self-management.tsx",
-    ]);
+    const waiting = new Set(["src/lib/friday/use-chat-history.ts", "src/routes/sandbox.tsx"]);
     const found = sources("src").filter((file) => /window\.(?:prompt|confirm)\(/.test(read(file)));
     expect(found.filter((file) => !waiting.has(file))).toEqual([]);
     expect(read("src/components/friday/AppShell.tsx")).toContain("<OwnerQuestionHost />");

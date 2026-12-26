@@ -140,7 +140,7 @@ export function ProjectDetails({
           >
             Auto Mode hands-off this project
           </Button>
-          <Button size="sm" variant="outline" onClick={() => void projects.rename(row)}>
+          <Button size="sm" variant="outline" onClick={() => projects.rename(row)}>
             Rename
           </Button>
           <Button
@@ -160,7 +160,7 @@ export function ProjectDetails({
             size="sm"
             variant="outline"
             disabled={projects.busy !== null}
-            onClick={() => void projects.remove(row).then((gone) => gone && onClose())}
+            onClick={() => projects.remove(row).then((gone) => gone && onClose())}
           >
             <Trash2 className="size-4" /> Delete
           </Button>

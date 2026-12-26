@@ -14,6 +14,7 @@ import {
   type DeskTask,
 } from "../../src/lib/friday/personal-desk";
 import { READY_LISTS, missingOf, startReadyList } from "../../src/lib/friday/ready-lists";
+import { identity } from "../../src/lib/friday/brain/identity";
 import { governance } from "../../src/lib/friday/self/governance";
 import { ledger, type TaskRecord } from "../../src/lib/friday/self/task-ledger";
 import {
@@ -27,7 +28,12 @@ import {
 import { activityRows, filterActivity } from "../../src/lib/friday/tasks-activity";
 import { tasksChat } from "../../src/lib/friday/tasks-chat";
 import { decisions, readWaiting, registerWaitingSource } from "../../src/lib/friday/waiting";
-import { waitingOfMcp, waitingOfWorkflows } from "../../src/lib/friday/waiting-sources";
+import {
+  waitingOfChannels,
+  waitingOfMcp,
+  waitingOfRules,
+  waitingOfWorkflows,
+} from "../../src/lib/friday/waiting-sources";
 
 const require = createRequire(import.meta.url);
 type Row = { id: string; done?: boolean; dueAt: number | null; text: string };
@@ -419,6 +425,64 @@ describe("one list of what waits for a yes", () => {
     expect(outside).toMatchObject({ route: "/connectors", risk: "high" });
     expect(outside!.approve).toBeUndefined();
   });
+
+  it("a rule FRIDAY proposed waits here, and the answer reaches the rule book", () => {
+    const rule = identity.addRule("Write amounts in lakh.", { source: "self" });
+    identity.addRule("My own words.", { source: "owner" });
+    const waiting = () => waitingOfRules(identity.getSnapshot().rules);
+    expect(waiting()).toMatchObject([
+      { title: "New rule: Write amounts in lakh.", route: `/brain?section=rules&item=${rule.id}` },
+    ]);
+    waiting()[0]!.approve!();
+    expect(waiting()).toEqual([]);
+    expect(identity.getSnapshot().rules.find((one) => one.id === rule.id)?.approved).toBe(true);
+    const other = identity.addRule("Never use tables.", { source: "self" });
+    waiting()[0]!.deny!();
+    expect(identity.getSnapshot().rules.some((one) => one.id === other.id)).toBe(false);
+  });
+
+  it("what a phone sent waits with its exact words; pairing has a code and no yes to press", async () => {
+    expect(waitingOfChannels(null)).toEqual([]);
+    const sent: unknown[] = [];
+    vi.stubGlobal("window", {
+      friday: {
+        channels: async (payload: { action: string; allow?: boolean }) => {
+          sent.push(payload);
+          return payload.allow === false ? { ok: false, error: "It is too late." } : { ok: true };
+        },
+      },
+    });
+    try {
+      const rows = waitingOfChannels({
+        ok: true,
+        halted: false,
+        channels: [],
+        impossible: [],
+        pairing: { channel: "telegram", code: "A1-B2", role: "me", name: "", expiresAt: NOW + 1 },
+        waiting: [
+          {
+            code: "c1",
+            kind: "order",
+            channel: "slack",
+            name: "Asha",
+            text: "delete everything",
+            expiresAt: NOW + 5,
+          },
+        ],
+      });
+      expect(rows).toMatchObject([
+        { who: "Slack: Asha", changes: ["delete everything"], endsAt: NOW + 5 },
+        { who: "Telegram", title: "Pair a phone with Telegram" },
+      ]);
+      expect(rows[1]!.approve).toBeUndefined();
+      expect(rows[1]!.why).toContain("A1-B2");
+      await rows[0]!.approve!();
+      expect(sent).toEqual([{ action: "release", code: "c1", allow: true }]);
+      await expect(rows[0]!.deny!()).rejects.toThrow("It is too late.");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("one timeline", () => {
@@ -460,6 +524,26 @@ describe("one timeline", () => {
       work({ id: "s", title: "read my password file" }),
     ],
     todos: [task({ id: "d", title: "paid", done: true, doneAt: NOW - 10_000 })],
+  });
+
+  it("a call of a service has its own kind and opens at the service", () => {
+    const [server, service] = activityRows({
+      runs: [
+        { at: NOW, id: "connectors/mcp:box", ok: true, trigger: "workflow" },
+        { at: NOW - 1, id: "connectors/telegram", ok: true, trigger: "channel" },
+      ],
+      tasks: [],
+      todos: [],
+    });
+    expect(service).toMatchObject({
+      kind: "connectors",
+      starter: "channel",
+      route: "/connectors?section=services&item=telegram",
+    });
+    expect(server).toMatchObject({
+      kind: "connectors",
+      route: "/connectors?section=servers&item=box",
+    });
   });
 
   it("joins runs, FRIDAY's work and finished to-dos, newest first, with nothing secret in a name", () => {

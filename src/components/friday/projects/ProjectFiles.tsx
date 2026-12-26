@@ -74,11 +74,11 @@ export function ProjectFiles({ row, projects }: { row: ProjectWorkspace; project
           placeholder="Search files"
           className="h-8 min-w-[12rem] flex-1 text-meta"
         />
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void load()}>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => load()}>
           {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           Refresh listing
         </Button>
-        <Button size="sm" variant="outline" onClick={() => void projects.reveal(row)}>
+        <Button size="sm" variant="outline" onClick={() => projects.reveal(row)}>
           Open its folder
         </Button>
       </div>
@@ -134,7 +134,7 @@ export function ProjectFiles({ row, projects }: { row: ProjectWorkspace; project
                 variant="outline"
                 className={SMALL_BUTTON}
                 onClick={() =>
-                  void copyText(shown.content).then((ok) =>
+                  copyText(shown.content).then((ok) =>
                     ok ? toast.success("Copied.") : toast.error("Not copied."),
                   )
                 }

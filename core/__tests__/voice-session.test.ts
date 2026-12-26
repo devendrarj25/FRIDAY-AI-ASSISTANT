@@ -28,6 +28,7 @@ import {
   clarifyPrompt,
   takeSpeakable,
 } from "../../src/lib/friday/voice-session";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
 
@@ -192,7 +193,7 @@ describe("the existing voice owners enforce that policy", () => {
   });
 
   it("keeps the settings microphone control on the real pause path", () => {
-    const settings = source("src/components/friday/settings/VoiceSettings.tsx");
+    const settings = voiceSettingsSource();
     expect(settings).toContain('label="Pause listening"');
     expect(settings).toContain("assistantMode.setPaused(!voice.paused)");
     // The test voice buttons name the real cause (mode or Mute) through one helper, not a broken engine.

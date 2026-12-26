@@ -76,8 +76,6 @@ function setPage(over: Record<string, unknown> = {}, state: Record<string, unkno
     },
     registry: registry(),
     counts: { cloud: 0, updates: 0 },
-    isOpenById: () => false,
-    setBlockOpen: vi.fn(),
     ...over,
   };
 }
@@ -197,21 +195,21 @@ describe("ModelsAttention", () => {
     );
     const view = await mount(createElement(ModelsAttention));
     await settle(3);
-    expect(view.container.querySelector("[data-models-attention]")).toBeNull();
+    expect(view.container.querySelector('[aria-label="Needs attention"]')).toBeNull();
     await view.unmount();
   });
 
   it("offline offers one Check again button that re-reads, and no zero counts", async () => {
     const view = await mount(createElement(ModelsAttention));
     await settle(3);
-    const row = view.container.querySelector("[data-models-attention]");
+    const row = view.container.querySelector('[aria-label="Needs attention"]');
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain("Desktop not connected");
     expect(row?.textContent).toContain("Check again");
     await view.unmount();
   });
 
-  it("shows four problems and 'Show all N' for the rest, each fix jumping to its block", async () => {
+  it("shows the first problems and 'Show all N' for the rest, each fix jumping to its block", async () => {
     setPage(
       {
         registry: registry({
@@ -232,14 +230,15 @@ describe("ModelsAttention", () => {
     };
     const view = await mount(createElement(ModelsAttention));
     await settle(5);
-    const items = view.container.querySelectorAll("[data-attention]");
-    expect(items.length).toBe(4);
+    const lines = () => view.container.querySelectorAll('[aria-label="Needs attention"] li').length;
+    expect(lines()).toBe(2);
+    expect(view.container.textContent).toContain("To settle5");
     const showAll = Array.from(view.container.querySelectorAll("button")).find((b) =>
       b.textContent?.startsWith("Show all"),
     )!;
-    expect(showAll).toBeDefined();
     await click(showAll);
-    expect(view.container.querySelectorAll("[data-attention]").length).toBeGreaterThan(4);
+    expect(lines()).toBe(5);
+    expect(view.container.textContent).toContain("2 engines are stopped");
     const getModels = Array.from(view.container.querySelectorAll("button")).find(
       (b) => b.textContent === "Get models",
     )!;

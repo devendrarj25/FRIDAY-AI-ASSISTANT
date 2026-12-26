@@ -1,5 +1,5 @@
 /** The connection: how it stands, and the way to set it up. The key is typed in Connectors and never enters this page. */
-import { ExternalLink, Loader2, Plug, Unplug } from "lucide-react";
+import { ExternalLink, Loader2, Plug, Unplug, ListChecks } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HudPanel, StatusPill } from "@/components/friday/ui";
 import type { N8nState } from "./use-n8n";
@@ -93,7 +93,7 @@ export function ConnectionPanel({ n8n, oldSite }: { n8n: N8nState; oldSite: stri
           )}
         </div>
       </HudPanel>
-      <HudPanel title="How to set it up" hint="about five minutes">
+      <HudPanel title="How to set it up" icon={ListChecks} hint="about five minutes">
         <ol className="space-y-2.5">
           {STEPS.map((step, index) => (
             <li key={step.title} className="flex gap-2 text-meta">

@@ -20,7 +20,7 @@ import { CONNECTORS_ADDRESS, type ConnectorsSection } from "@/lib/friday/connect
 import { onVisibleSecond } from "@/lib/friday/frame-clock";
 import { SettleStrip, type SettleItem } from "../capability/SettleStrip";
 import { SummaryTiles } from "../capability/SummaryTiles";
-import { ActivitySection } from "./ActivitySection";
+import { ConnectorActivity } from "./ConnectorActivity";
 import { ChannelsSection } from "./ChannelsSection";
 import { needsAttention, type ServiceStatus } from "./connector-model";
 import { FridayServerSection } from "./FridayServerSection";
@@ -181,7 +181,7 @@ export function ConnectorsPage() {
           size="sm"
           variant="outline"
           disabled={!supported || reading}
-          onClick={() => void reload()}
+          onClick={() => reload()}
         >
           {reading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           Refresh
@@ -310,7 +310,7 @@ export function ConnectorsPage() {
               onService={openService}
             />
           ) : (
-            <ActivitySection
+            <ConnectorActivity
               runs={log.runs}
               error={log.error}
               now={now}

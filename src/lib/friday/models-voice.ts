@@ -1234,12 +1234,12 @@ export function wakeSpeakerView(input: {
     : `The transcript matcher listens for "${input.wakeWord}"${wake.reason ? `: ${wake.reason}` : ""}`;
   const speakerLine =
     input.enrolled === null
-      ? "Voiceprint: not read yet"
+      ? "not read yet"
       : input.enrolled
         ? input.recogniseMyVoice
-          ? "Speaker match: enrolled. It only adds care and never approves an action."
-          : "Speaker match: enrolled but switched off"
-        : "Speaker match: no voiceprint saved. It never approves an action.";
+          ? "Enrolled. It only adds care and never approves an action."
+          : "Enrolled but switched off"
+        : "No voiceprint saved. It never approves an action.";
   return {
     wake: {
       engine: wake.engine,

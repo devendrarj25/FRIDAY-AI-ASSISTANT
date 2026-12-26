@@ -4,12 +4,10 @@ import { Button } from "@/components/ui/button";
 import { ToggleRow } from "@/components/friday/ui";
 import { PickRow, TuneRow } from "@/components/friday/settings/fields";
 import { desktopApi } from "@/lib/friday/desktop";
-import { eagerTurnPatch } from "@/lib/friday/voice-duplicates";
 import {
   DEFAULT_VOICE_EARS,
   EARS_AGC_PICKS,
   EARS_DENOISE_PICKS,
-  EARS_EAGERNESS_PICKS,
   EARS_OTHER_VOICE_PICKS,
   EARS_SCENE_PICKS,
   EARS_VAD_PICKS,
@@ -37,11 +35,6 @@ const VAD_LABELS: Record<VoiceEarsPrefs["vad"], string> = {
   auto: "Automatic (FRIDAY Listen Gate when it is installed)",
   silero: "FRIDAY Listen Gate",
   energy: "Loudness only",
-};
-const EAGERNESS_LABELS: Record<VoiceEarsPrefs["eagerness"], string> = {
-  eager: "Quick: takes the turn after a short pause",
-  normal: "Normal",
-  patient: "Patient: waits through long pauses",
 };
 const DENOISE_LABELS: Record<VoiceEarsPrefs["denoise"], string> = {
   off: "Off (hear the plain sound)",
@@ -118,7 +111,6 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
     <div className="space-y-3 sm:col-span-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-sm text-foreground">Listening front end</p>
           <p className="text-meta-sm text-muted-foreground">
             How FRIDAY cleans up and listens to the microphone. Changes are saved at once. Not yet
             tried on a real microphone, so nothing here promises better hearing.
@@ -155,18 +147,6 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
           hint="Experimental, off until tried on this PC."
           on={ears.pcAudioRef}
           onToggle={() => set({ pcAudioRef: !ears.pcAudioRef })}
-        />
-        <ToggleRow
-          label="Start the answer at a likely end of turn"
-          hint="Streaming ear only. Drafts early, dropped if you keep talking."
-          on={ears.eagerTurn}
-          onToggle={() => {
-            const patch = eagerTurnPatch(!ears.eagerTurn, ears);
-            preferences.setVoice({
-              eagerTurn: patch.eagerTurn,
-              ears: sanitizeVoiceEars(patch.ears),
-            });
-          }}
         />
         <ToggleRow
           label="Duck, then stop, when you talk over FRIDAY"
@@ -216,7 +196,7 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
         />
       </div>
 
-      <p className="label-xs text-muted-foreground">Turn taking</p>
+      <p className="label-xs text-muted-foreground">Detection</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <PickRow
           label="Speech detector"
@@ -225,14 +205,6 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
           picks={EARS_VAD_PICKS}
           words={VAD_LABELS}
           onPick={(vad) => set({ vad })}
-        />
-        <PickRow
-          label="Turn taking"
-          hint="How long she waits after a pause before she takes the turn. Quick may cut you off; patient answers later."
-          value={ears.eagerness}
-          picks={EARS_EAGERNESS_PICKS}
-          words={EAGERNESS_LABELS}
-          onPick={(eagerness) => set({ eagerness })}
         />
         <PickRow
           label="Room score"

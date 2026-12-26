@@ -10,7 +10,6 @@ import {
   Wallet,
   type LucideProps,
 } from "lucide-react";
-import { HudPanel } from "@/components/friday/ui";
 import { modelById } from "@/lib/friday/model-catalog";
 import { modeContextFrom, resolveSelection } from "@/lib/friday/model-modes";
 import {
@@ -28,10 +27,12 @@ import {
   type StripTileId,
   type StripTone,
 } from "@/lib/friday/models-strip";
+import { voiceCard } from "@/lib/friday/models-voice";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useBilling } from "@/lib/friday/use-billing";
 import { useSharedVoiceStatus } from "@/lib/friday/use-shared-voice-status";
+import { useVoiceFacts } from "./voice/use-voice-facts";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 
@@ -110,6 +111,8 @@ export function useStripTiles(): StripTile[] {
     status: voice.state.phase === "ready" ? voice.state.status : null,
     privacyMode: prefs.voice.privacyMode,
   } as const;
+  const { facts } = useVoiceFacts();
+  const speaking = useMemo(() => voiceCard(facts), [facts]);
   const runtimes = useMemo(() => Object.values(state.runtimes), [state.runtimes]);
   const tiles: Record<StripTileId, StripTile> = {
     brain: brainTile({
@@ -120,7 +123,12 @@ export function useStripTiles(): StripTile[] {
       models: registry.models,
     }),
     ear: earTile(voiceInput),
-    voice: voiceTile(voiceInput),
+    voice: voiceTile({
+      ...voiceInput,
+      now: speaking.engineKey
+        ? { name: speaking.name, place: speaking.chips[0]?.label ?? "This PC" }
+        : null,
+    }),
     privacy: privacyTile({
       qualityTarget: registry.qualityTarget,
       voicePrivacy: prefs.voice.privacyMode,
@@ -166,7 +174,7 @@ function Tile({
       aria-label={tileLabel(tile)}
       {...(isActivity ? { "aria-haspopup": "dialog" as const, "aria-expanded": expanded } : {})}
       onClick={onPress}
-      className="hud-tile friday-btn flex min-w-[9rem] flex-1 shrink-0 flex-col gap-0.5 rounded-surface px-3 py-2 text-left transition-colors hover:border-primary/45 aria-expanded:border-primary/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="hud-tile friday-btn flex min-w-[7.5rem] flex-1 shrink-0 flex-col rounded-surface px-3 py-1.5 text-left transition-colors hover:border-primary/45 aria-expanded:border-primary/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       <span className="flex items-center justify-between gap-2 text-primary">
         <span className="label-xs flex items-center gap-1.5">
@@ -219,25 +227,23 @@ export function ModelsStrip() {
     () => false,
   );
   return (
-    <HudPanel title="In use now" hint="what FRIDAY uses right now" bodyClassName="p-3">
-      <div
-        role="group"
-        aria-label="In use now"
-        className="flex gap-2 overflow-x-auto pb-1"
-        data-models-strip=""
-      >
-        {tiles.map((tile) => (
-          <Tile
-            key={tile.id}
-            tile={tile}
-            expanded={tile.id === "activity" && popoverOpen}
-            onPress={() => {
-              if (tile.id === "activity") activityPopover.toggle();
-              else jump(tile.target);
-            }}
-          />
-        ))}
-      </div>
-    </HudPanel>
+    <div
+      role="group"
+      aria-label="In use now"
+      className="flex gap-2 overflow-x-auto"
+      data-models-strip=""
+    >
+      {tiles.map((tile) => (
+        <Tile
+          key={tile.id}
+          tile={tile}
+          expanded={tile.id === "activity" && popoverOpen}
+          onPress={() => {
+            if (tile.id === "activity") activityPopover.toggle();
+            else jump(tile.target);
+          }}
+        />
+      ))}
+    </div>
   );
 }

@@ -6,6 +6,7 @@
  * their runners are the Models page's, one row per real component, and one section list. Fake bridge, no network, no
  * installer, no Windows, no clock.
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -613,7 +614,7 @@ describe("the services list says loading, failed or empty, never reads forever",
   });
 
   it("the Services panel has its error with Retry, loading and empty states", () => {
-    const page = readFileSync(path.join(root, "src/routes/install-manager.tsx"), "utf8");
+    const page = installPageSource();
     const panel = page.slice(page.indexOf("function ServicesPanel"));
     expect(panel).toContain("state.servicesError ? (");
     expect(panel).toContain("onRetry={() => void installer.refreshServices()}");

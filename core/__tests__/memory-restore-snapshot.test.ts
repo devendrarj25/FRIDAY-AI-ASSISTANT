@@ -76,7 +76,7 @@ describe("restore snapshot flow", () => {
     const dir = resolve(__dirname, "../../src/components/friday");
     for (const [file, engine] of [
       ["memory/BackupPanels.tsx", "memoryEngine"],
-      ["settings/MemorySettings.tsx", "memory"],
+      ["settings/BackupSettings.tsx", "memory"],
     ] as const) {
       const source = readFileSync(resolve(dir, file), "utf8");
       expect(source).toContain(`${engine}.restoreSnapshot()`);
@@ -84,7 +84,11 @@ describe("restore snapshot flow", () => {
       expect(source).toContain("Nothing to restore");
       expect(source).toContain("No backup found");
     }
-    const settings = readFileSync(resolve(dir, "settings/MemorySettings.tsx"), "utf8");
-    expect(settings).toContain("lastBackupAtAnywhere()");
+    expect(readFileSync(resolve(dir, "settings/BackupSettings.tsx"), "utf8")).toContain(
+      "useBackupDate()",
+    );
+    expect(readFileSync(resolve(dir, "settings/use-backup-date.ts"), "utf8")).toMatch(
+      /memory\s*\.lastBackupAtAnywhere\(\)/,
+    );
   });
 });

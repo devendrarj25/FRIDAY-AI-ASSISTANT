@@ -64,9 +64,7 @@ it("says the summary once, in the chat that asked", async () => {
   const second = await defaultHost.create({ goal: "count lines" }, { runId: "run-1" });
   expect(second.ok).toBe(false);
   expect(second.detail).toMatch(/still being written/);
-  expect(forge.specs).toEqual([
-    { tree: "tools", goal: "count words", origin: "chat:run-1" },
-  ]);
+  expect(forge.specs).toEqual([{ tree: "tools", goal: "count words", origin: "chat:run-1" }]);
   forge.finish(run({ summary: "Word Counter is installed. On: count." }));
   await vi.waitFor(() => expect(said()).toEqual(["Word Counter is installed. On: count."]));
 });

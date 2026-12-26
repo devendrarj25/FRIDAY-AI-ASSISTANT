@@ -1,9 +1,8 @@
 import { Button } from "@/components/ui/button";
-import { DataTable, LoadingState, StatusPill } from "@/components/friday/ui";
+import { DataTable, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { GATE_LABELS, gateSummary, laneRows, type GateState } from "@/lib/friday/models-voice";
 import { ModelChipPill } from "./ModelChipPill";
-import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
 
@@ -20,7 +19,7 @@ const GATE_PILL: Record<
 };
 
 /**
- * Voice > Manage > Cloud voice lanes: the seven checks every online ear or voice must pass, in the order the router asks
+ * Voice > Cloud voice lanes: the seven checks every online ear or voice must pass, in the order the router asks
  * them, and what each hosted lane would answer today. Read-only: the switches, allowlist, keys and quotas are set in
  * Settings > Voice, and a key alone never enables a paid lane. The lanes come from the voice registry, so a lane added
  * there is a row here.
@@ -31,7 +30,7 @@ export function CloudVoiceLanes() {
   const rows = laneRows(lane);
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Cloud voice lanes"
       hint="The seven checks, in order. Nothing leaves this PC unless every one passes"
     >
@@ -105,6 +104,6 @@ export function CloudVoiceLanes() {
           </Button>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

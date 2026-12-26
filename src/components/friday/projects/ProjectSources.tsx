@@ -178,7 +178,7 @@ export function ProjectSources({ row, projects }: { row: ProjectWorkspace; proje
                   className={SMALL_BUTTON}
                   disabled={busy}
                   aria-label={`Take back ${set.name}`}
-                  onClick={() => void give(set.id, false)}
+                  onClick={() => give(set.id, false)}
                 >
                   Take back
                 </Button>
@@ -207,7 +207,7 @@ export function ProjectSources({ row, projects }: { row: ProjectWorkspace; proje
               className={`${SMALL_BUTTON} ml-auto`}
               disabled={busy}
               title="So their words are read and searched, not only named"
-              onClick={() => void collect()}
+              onClick={() => collect()}
             >
               Make a collection of them
             </Button>
@@ -237,7 +237,7 @@ export function ProjectSources({ row, projects }: { row: ProjectWorkspace; proje
           <Button size="sm" variant="outline" type="submit" disabled={!place.trim()}>
             Add source
           </Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void addFolder()}>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => addFolder()}>
             Add folder from disk
           </Button>
           <select

@@ -25,7 +25,7 @@ export function WifiSection({ state, guard }: { state: DevicesState; guard: Guar
           size="sm"
           variant="outline"
           disabled={state.busy || !state.supported}
-          onClick={() => void store.discoverNetwork()}
+          onClick={() => store.discoverNetwork()}
         >
           {looking ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
           Discover devices
@@ -75,7 +75,7 @@ export function WifiSection({ state, guard }: { state: DevicesState; guard: Guar
                 disabled={!playable || guard.busy !== null}
                 title={playable ? undefined : "Give a media address that starts with http first"}
                 onClick={() =>
-                  void guard.guard(`cast:${device.address}`, `${device.name} plays it.`, () =>
+                  guard.guard(`cast:${device.address}`, `${device.name} plays it.`, () =>
                     store.cast(device.controlUrl!, media),
                   )
                 }

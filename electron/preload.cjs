@@ -484,6 +484,8 @@ contextBridge.exposeInMainWorld("friday", {
   downloadImport: (url, name, token) => ipcRenderer.invoke("import:download", url, name, token),
   scanImport: (source) => ipcRenderer.invoke("import:scan", source),
   verifyImport: (scan) => ipcRenderer.invoke("import:verify", scan),
+  inspectImport: (scan) => ipcRenderer.invoke("import:inspect", scan),
+  repairImport: (scan, wanted) => ipcRenderer.invoke("import:repair", scan, wanted),
   verifyImportPacks: (scan) => ipcRenderer.invoke("import:verify-packs", scan),
   applyImport: (scan, options) => ipcRenderer.invoke("import:apply", scan, options),
   rollbackImport: (backup) => ipcRenderer.invoke("import:rollback", backup),

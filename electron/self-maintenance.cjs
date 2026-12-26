@@ -219,9 +219,10 @@ async function assessBatch(batch) {
     current,
     fresh.map((c) => c.path),
   );
-  const changes = [...applied, ...read];
-  if (!changes.length) return null;
+  // The copy a safe write leaves beside its file is no change of FRIDAY: the file itself is.
+  const changes = [...applied, ...read].filter((change) => !/\.(?:bak|tmp)$/i.test(change.path));
   if (read.length) await archIndex.saveIndex(current);
+  if (!changes.length) return null;
 
   const assessment = impact.assess({ index: current, changes, root: ctx.root });
   const entry = {
@@ -229,6 +230,11 @@ async function assessBatch(batch) {
     ...assessment,
     state: assessment.verdict === "blocked" ? "blocked" : "pending",
   };
+  // The same files changed again: this look covers the older one, so it is not asked for twice.
+  const now = new Set(entry.files.map((file) => file.path));
+  for (const [id, older] of pending)
+    if (older.state === "pending" && older.files.every((file) => now.has(file.path)))
+      pending.delete(id);
   pending.set(entry.id, entry);
   emit("self:impact", entry);
   emit("self:index", indexSummary(false));

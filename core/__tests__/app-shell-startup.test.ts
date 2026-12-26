@@ -18,7 +18,13 @@ describe("startup does not force the first-run model-connect screen", () => {
     expect(shell).not.toContain("needsFirstRun");
     expect(shell).not.toContain("firstRunState");
     expect(shell).toContain("WorkspaceSetup");
-    expect(read("src/components/friday/FirstRunSetup.tsx")).toContain("Setting FRIDAY up");
+    // A dialog behind a button on the Models page, never a screen in front of the app.
+    expect(read("src/components/friday/FirstRunSetup.tsx")).toContain(
+      "<DialogTitle>Set FRIDAY up</DialogTitle>",
+    );
+    expect(read("src/components/friday/models/blocks/GetStarted.tsx")).toContain(
+      "<FirstRunSetupButton />",
+    );
     expect(read("src/lib/friday/first-run.ts")).toContain("runFirstRunBootstrap");
   });
 

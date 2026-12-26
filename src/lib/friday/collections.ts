@@ -5,6 +5,7 @@
  * read from their files live in the main process (electron/library-collections.cjs); nothing is kept here but the last
  * list it answered. In a browser there is no desktop to keep them, so the store says so instead of pretending.
  */
+import { nameSection } from "./brain/section-managers";
 import { isDesktopApp } from "./desktop";
 
 export type CollectionSourceKind = "library" | "file" | "folder" | "web";
@@ -394,3 +395,5 @@ class CollectionStore {
 }
 
 export const collections = new CollectionStore();
+
+nameSection("collections", () => collections.getSnapshot().items.map((row) => row.name));

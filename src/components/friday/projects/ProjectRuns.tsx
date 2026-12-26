@@ -31,7 +31,7 @@ export function ProjectPreview({ row, projects }: { row: ProjectWorkspace; proje
           size="sm"
           disabled={!url}
           title={url ? undefined : "Add a web address under Sources first"}
-          onClick={() => void projects.previewUrl(row)}
+          onClick={() => projects.previewUrl(row)}
         >
           Preview URL in Browser
         </Button>
@@ -50,11 +50,11 @@ export function ProjectRuns({ row, projects }: { row: ProjectWorkspace; projects
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={working} onClick={() => void projects.detect(row, [])}>
+        <Button size="sm" disabled={working} onClick={() => projects.detect(row, [])}>
           {working ? <Loader2 className="size-4 animate-spin" /> : null}
           Detect this folder
         </Button>
-        <Button size="sm" variant="outline" onClick={() => void projects.terminalHere(row)}>
+        <Button size="sm" variant="outline" onClick={() => projects.terminalHere(row)}>
           Open Terminal here
         </Button>
         <Button size="sm" variant="outline" onClick={() => projects.go("/terminal")}>

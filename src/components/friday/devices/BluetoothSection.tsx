@@ -42,7 +42,7 @@ export function BluetoothSection({ state, guard }: { state: DevicesState; guard:
             size="sm"
             variant="outline"
             disabled={state.busy || !state.supported}
-            onClick={() => void store.scanBluetooth()}
+            onClick={() => store.scanBluetooth()}
           >
             {looking ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
             Scan nearby
@@ -89,9 +89,7 @@ export function BluetoothSection({ state, guard }: { state: DevicesState; guard:
               variant="outline"
               disabled={guard.busy !== null || !state.supported}
               onClick={() =>
-                void guard.guard(`media:${command}`, `${label} was pressed.`, () =>
-                  store.media(command),
-                )
+                guard.guard(`media:${command}`, `${label} was pressed.`, () => store.media(command))
               }
             >
               {guard.busy === `media:${command}` ? (

@@ -18,6 +18,7 @@ import type { SttProgressPayload } from "./voice-download";
 import type { TrayVoiceCommand } from "./tray-commands";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { deferEffect } from "./defer-effect";
 import { visibleInterval } from "./visibility-store";
 import { isBlockingRestartReason, reasonsHash, restartNoticeDecision } from "./notification-policy";
 import type { ModelSource as ModelDownloadSource } from "./model-sources";
@@ -2896,30 +2897,40 @@ type SecurityApi = {
  */
 export function useWindowsSecurity() {
   const [security, setSecurity] = useState<WindowsSecurity | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  /** Reads Windows again. A failed read keeps what was shown and says why. */
+  const refresh = useCallback(async (): Promise<void> => {
+    try {
+      const data = await (api() as unknown as SecurityApi | null)?.detectSecurity?.();
+      if (data) setSecurity(data);
+      setError(null);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    const read = () =>
-      void (api() as unknown as SecurityApi | null)
-        ?.detectSecurity?.()
-        .then((data) => {
-          if (active && data) setSecurity(data);
-        })
-        .catch(() => {});
-    read();
+    const stop = deferEffect(refresh);
     // Security posture changes rarely; a slow refresh keeps PowerShell idle.
-    const stopTimer = visibleInterval(read, 300_000);
+    const stopTimer = visibleInterval(() => void refresh(), 300_000);
     return () => {
-      active = false;
+      stop();
       stopTimer();
     };
+  }, [refresh]);
+
+  /** Opens the Windows Security window. False: this PC could not open it. */
+  const open = useCallback(async (): Promise<boolean> => {
+    try {
+      const out = await (api() as unknown as SecurityApi | null)?.openWindowsSecurity?.();
+      return out?.ok === true;
+    } catch {
+      return false;
+    }
   }, []);
 
-  const open = useCallback(() => {
-    void (api() as unknown as SecurityApi | null)?.openWindowsSecurity?.();
-  }, []);
-
-  return { security, open, supported: isDesktopApp() };
+  return { security, error, refresh, open, supported: isDesktopApp() };
 }
 
 /**

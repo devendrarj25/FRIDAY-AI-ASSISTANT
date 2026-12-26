@@ -70,7 +70,7 @@ export function PacksPanel({ page }: { page: Page<PluginsLive> }) {
             disabled={!packs || live.working("import")}
             title="A pack file from another FRIDAY"
             onClick={() =>
-              void live.importFile().then((id) => {
+              live.importFile().then((id) => {
                 if (id) setOpen({ id, tab: "inside" });
               })
             }
@@ -144,7 +144,7 @@ export function PacksPanel({ page }: { page: Page<PluginsLive> }) {
                     className={SMALL_BUTTON}
                     disabled={busy || !pack.total}
                     aria-label={`${pack.on ? "Turn off" : "Turn on"} ${pack.name}`}
-                    onClick={() => void (pack.on ? live.turnOff(pack) : live.turnOn(pack))}
+                    onClick={() => (pack.on ? live.turnOff(pack) : live.turnOn(pack))}
                   >
                     {busy ? <Loader2 className="size-3 animate-spin" /> : null}
                     {pack.on ? "Turn off" : "Turn on"}

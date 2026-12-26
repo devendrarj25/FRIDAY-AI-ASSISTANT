@@ -112,7 +112,7 @@ function Sources({
     <div className="space-y-3">
       {row.builtIn ? null : (
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" disabled={working} onClick={() => void sets.addPicked(row, "files")}>
+          <Button size="sm" disabled={working} onClick={() => sets.addPicked(row, "files")}>
             {sets.busy === `add:${row.id}` ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (
@@ -124,16 +124,11 @@ function Sources({
             size="sm"
             variant="outline"
             disabled={working}
-            onClick={() => void sets.addPicked(row, "folder")}
+            onClick={() => sets.addPicked(row, "folder")}
           >
             <FolderPlus className="size-4" /> Add a folder
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={working}
-            onClick={() => void sets.addPage(row)}
-          >
+          <Button size="sm" variant="outline" disabled={working} onClick={() => sets.addPage(row)}>
             <Globe className="size-4" /> Add a web page
           </Button>
           <select
@@ -160,7 +155,7 @@ function Sources({
               variant="outline"
               className="ml-auto"
               disabled={working}
-              onClick={() => void sets.readAgain(row)}
+              onClick={() => sets.readAgain(row)}
             >
               {sets.busy === `read:${row.id}` ? (
                 <Loader2 className="size-4 animate-spin" />
@@ -213,7 +208,7 @@ function Sources({
                 className={`friday-btn friday-switch relative h-5 w-9 shrink-0 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 ${source.private || row.private ? "border-accent/60 bg-accent/30" : "border-border bg-muted"}`}
               >
                 <span
-                  className={`friday-switch-thumb absolute top-0.5 size-3.5 rounded-full transition-all ${source.private || row.private ? "left-[1.15rem] bg-accent" : "left-0.5 bg-muted-foreground"}`}
+                  className={`friday-switch-thumb absolute left-0.5 top-0.5 size-3.5 rounded-full transition-transform ${source.private || row.private ? "translate-x-[1.025rem] bg-accent" : "bg-muted-foreground"}`}
                 />
               </button>
             ),
@@ -223,7 +218,7 @@ function Sources({
                 variant="outline"
                 className={SMALL_BUTTON}
                 aria-label={`Open ${source.title}`}
-                onClick={() => void sets.open(source.ref)}
+                onClick={() => sets.open(source.ref)}
               >
                 Open
               </Button>
@@ -234,7 +229,7 @@ function Sources({
                 disabled={working}
                 aria-label={`Read ${source.title} again`}
                 title="Read it again"
-                onClick={() => void sets.readAgain(row, [source.id])}
+                onClick={() => sets.readAgain(row, [source.id])}
               >
                 {sets.busy === `read:${source.id}` ? (
                   <Loader2 className="size-3.5 animate-spin" />
@@ -249,7 +244,7 @@ function Sources({
                   className={SMALL_BUTTON}
                   disabled={working}
                   aria-label={`Take ${source.title} out`}
-                  onClick={() => void sets.drop(row, source)}
+                  onClick={() => sets.drop(row, source)}
                 >
                   Take out
                 </Button>
@@ -350,7 +345,7 @@ function Settings({
           size="sm"
           variant="outline"
           disabled={sets.busy !== null}
-          onClick={() => void sets.saveFile([row.id])}
+          onClick={() => sets.saveFile([row.id])}
         >
           Save to a file
         </Button>
@@ -358,7 +353,7 @@ function Settings({
           size="sm"
           variant="outline"
           disabled={sets.busy !== null}
-          onClick={() => void sets.remove(row).then((done) => done && onClose())}
+          onClick={() => sets.remove(row).then((done) => done && onClose())}
         >
           Remove
         </Button>

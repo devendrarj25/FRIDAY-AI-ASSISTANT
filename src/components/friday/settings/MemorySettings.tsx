@@ -1,54 +1,29 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  exportMemoryBackup,
-  importMemoryBackup,
-  projectLifecycle,
-  rebuildProjection,
-  tidyFabric,
-} from "@/lib/friday/brain/memory-fabric";
-import { useNavigate } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { Wrench } from "lucide-react";
 import { toast } from "sonner";
-import { Download, RefreshCw, Save, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { HudPanel, MetricBar, ToggleRow } from "@/components/friday/ui";
-import { MemoryControls } from "@/components/friday/MemoryControls";
-import { memory, memoryTiers } from "@/lib/friday/self/memory-engine";
-import { clearTierEverywhere } from "@/lib/friday/brain/memory-fabric";
-import { useMemory } from "@/lib/friday/self/use-self";
-import { preferences } from "@/lib/friday/preferences";
-import { usePreferences } from "@/lib/friday/use-preferences";
-import { formatOwnerDate, shouldRememberChats } from "@/lib/friday/settings-runtime";
-import { forgetOwner, ownerSnapshot } from "@/lib/friday/owner-model";
+import { HudPanel, ToggleRow } from "@/components/friday/ui";
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
+import { askConfirm } from "@/lib/friday/ask-owner";
+import { projectLifecycle, rebuildProjection, tidyFabric } from "@/lib/friday/brain/memory-fabric";
 import { peopleMemory } from "@/lib/friday/brain/people-memory";
+import { MEMORY_ADDRESS } from "@/lib/friday/memory-sections";
+import { forgetOwner, ownerSnapshot } from "@/lib/friday/owner-model";
+import { preferences } from "@/lib/friday/preferences";
+import { memory } from "@/lib/friday/self/memory-engine";
+import { useMemory } from "@/lib/friday/self/use-self";
+import { shouldRememberChats } from "@/lib/friday/settings-runtime";
+import { usePreferences } from "@/lib/friday/use-preferences";
+
+const page = (section: string) => ({ to: MEMORY_ADDRESS.path, search: { section } });
 
 /**
- * Memory *settings* — toggles, caps overview, and snapshot/transfer.
- * Search, teach, pin and per-tier clear live on the Memory page.
+ * How memory behaves, its upkeep, and what FRIDAY noticed. The memories themselves, their tiers, the private switches,
+ * the snapshots and the files are on the Memory page, which this links to.
  */
 export function MemorySettings() {
-  const navigate = useNavigate();
   const state = useMemory();
   const prefs = usePreferences();
-  const [backupAt, setBackupAt] = useState<number | null>(() => memory.lastBackupAt());
-  const [restoring, setRestoring] = useState(false);
-
-  const restoreNow = async (): Promise<void> => {
-    if (restoring) return;
-    setRestoring(true);
-    try {
-      const { found, restored } = await memory.restoreSnapshot();
-      if (restored) toast.success(`${restored} record(s) restored`);
-      else if (found)
-        toast.info("Nothing to restore: the snapshot is empty or holds only forgotten records");
-      else toast.error("No backup found");
-    } catch (error) {
-      toast.error(`Restore failed: ${error instanceof Error ? error.message : String(error)}`, {
-        action: { label: "Retry", onClick: () => void restoreNow() },
-      });
-    } finally {
-      setRestoring(false);
-    }
-  };
   const [noticedTick, setNoticedTick] = useState(0);
   // Goals he states in chat or by voice land while this page is open, and the saved copy can arrive after it opens.
   useEffect(() => {
@@ -56,67 +31,12 @@ export function MemorySettings() {
     void people.sync().catch(() => undefined);
     return people.subscribe(() => setNoticedTick((tick) => tick + 1));
   }, []);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [seenWrite, setSeenWrite] = useState(state.lastWriteAt);
-  if (seenWrite !== state.lastWriteAt) {
-    setSeenWrite(state.lastWriteAt);
-    setBackupAt(memory.lastBackupAt());
-  }
-  // The browser keys can be cleared (new root, reinstall) while the desktop copy of the snapshot is still there.
-  useEffect(() => {
-    let live = true;
-    void memory.lastBackupAtAnywhere().then((at) => {
-      if (live && at) setBackupAt((current) => current ?? at);
-    });
-    return () => {
-      live = false;
-    };
-  }, [seenWrite]);
-
   const isOn = (k: string) => prefs.toggles[k] === true;
   const flip = (k: string) => preferences.setToggle(k, !isOn(k));
-  const total = state.items.length;
-
-  const onImport = async (files: FileList | null) => {
-    const file = files?.[0];
-    if (!file) return;
-    try {
-      const added = importMemoryBackup(await file.text());
-      toast.success(`Imported ${added} memory item(s)`);
-    } catch (error) {
-      toast.error(`Import failed — ${String((error as Error).message ?? error)}`);
-    }
-  };
+  const goals = noticedTick >= 0 ? ownerSnapshot().goals : [];
 
   return (
     <div className="space-y-4">
-      <HudPanel
-        title="Memory Tiers"
-        hint={`${total} item(s) stored`}
-        actions={
-          <Button size="sm" variant="outline" onClick={() => navigate({ to: "/memory" })}>
-            Open Memory →
-          </Button>
-        }
-      >
-        <div className="space-y-2">
-          {memoryTiers.map((tier) => {
-            const count = state.counts[tier.id] ?? 0;
-            return (
-              <div key={tier.id}>
-                <MetricBar
-                  label={tier.label}
-                  value={tier.cap ? Math.min(100, Math.round((count / tier.cap) * 100)) : 0}
-                  detail={`${count} of ${tier.cap} items`}
-                  tone={count >= tier.cap ? "warning" : "primary"}
-                />
-                <p className="mt-1 truncate text-note text-muted-foreground">{tier.note}</p>
-              </div>
-            );
-          })}
-        </div>
-      </HudPanel>
-
       <HudPanel title="Memory Behaviour">
         <ToggleRow
           label="Memory optimization (compact and de-duplicate)"
@@ -148,50 +68,18 @@ export function MemorySettings() {
           on={isOn("clearWorkingOnQuit")}
           onToggle={() => flip("clearWorkingOnQuit")}
         />
+        <SettingLinks
+          lead="On the Memory page:"
+          items={[
+            { label: "Memories and tiers", ...page("memories") },
+            { label: "Off the record, forget and sources", ...page("privacy") },
+            { label: "Backup, export, import and mirror files", ...page("files") },
+          ]}
+        />
       </HudPanel>
 
-      <HudPanel
-        title="Snapshot & Transfer"
-        hint={backupAt ? `last snapshot ${formatOwnerDate(backupAt)}` : "no snapshot yet"}
-      >
+      <HudPanel title="Upkeep" icon={Wrench} hint={`${state.items.length} item(s) stored`}>
         <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            onClick={() => {
-              const count = memory.backup();
-              setBackupAt(memory.lastBackupAt());
-              toast.success(`Snapshot taken — ${count} item(s)`);
-            }}
-          >
-            <Save className="size-4" /> Snapshot now
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!backupAt || restoring}
-            onClick={() => restoreNow()}
-          >
-            <RefreshCw className="size-4" /> {restoring ? "Restoring…" : "Restore snapshot"}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              const blob = new Blob([exportMemoryBackup()], { type: "application/json" });
-              const url = URL.createObjectURL(blob);
-              const link = document.createElement("a");
-              link.href = url;
-              link.download = `friday-memory-${new Date().toISOString().slice(0, 10)}.json`;
-              link.click();
-              URL.revokeObjectURL(url);
-              toast.success("Memory exported");
-            }}
-          >
-            <Download className="size-4" /> Export JSON
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
-            <Upload className="size-4" /> Import JSON
-          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -199,13 +87,14 @@ export function MemorySettings() {
             onClick={() => {
               const out = tidyFabric();
               const links = projectLifecycle(memory.getSnapshot().items);
-              const kinds = ["supersession", "contradiction", "coexistence", "merge"] as const;
-              const counts = kinds
-                .map((kind) => `${links.filter((row) => row.link === kind).length} ${kind}`)
-                .join(", ");
-              toast.success(
-                `${out.contradictions} new contradiction(s), ${out.promoted} promoted. Links: ${counts}`,
-              );
+              const many = (kind: string) => links.filter((row) => row.link === kind).length;
+              const disagree = many("contradiction");
+              const parts = [
+                disagree ? `${disagree} pair(s) disagree` : "nothing disagrees",
+                `${many("supersession")} replaced by a newer one`,
+                `${out.promoted} settled as knowledge`,
+              ];
+              toast.success(`Memory checked: ${parts.join(", ")}.`);
             }}
           >
             Check memory health
@@ -217,67 +106,45 @@ export function MemorySettings() {
             onClick={() => {
               const rebuilt = rebuildProjection(memory.getSnapshot().items, Date.now());
               toast.success(
-                `Index rebuilt from ${rebuilt.records.length} record(s); ${rebuilt.omitted.length} left out (forgotten, replaced or archived)`,
+                `Index rebuilt from ${rebuilt.records.length} record(s), ${rebuilt.omitted.length} left out (forgotten, replaced or archived)`,
               );
             }}
           >
             Rebuild index
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              const dropped = memory.optimize();
-              toast.success(
-                dropped ? `Compacted — ${dropped} record(s) dropped` : "Already within caps",
-              );
-            }}
-          >
-            Compact now
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              if (!window.confirm("Clear unpinned working memory?")) return;
-              clearTierEverywhere("working");
-              toast.success("Working memory cleared");
-            }}
-          >
-            Clear working
-          </Button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json,.json"
-            className="hidden"
-            onChange={(e) => {
-              void onImport(e.target.files);
-              e.target.value = "";
-            }}
-          />
         </div>
+        <SettingLinks
+          lead="Compact and clear:"
+          items={[{ label: "Memory, Backup & files", ...page("files") }]}
+        />
       </HudPanel>
       <HudPanel title="What FRIDAY noticed">
         <p className="text-xs text-muted-foreground">
           Goals, habits, and names from this session. Local only.
         </p>
         <p className="mt-2 font-mono text-xs text-foreground">
-          {noticedTick >= 0 ? ownerSnapshot().goals.join(", ") || "No goals yet." : ""}
+          {goals.join(", ") || "No goals yet."}
         </p>
         <Button
           size="sm"
           variant="outline"
           className="mt-2"
-          onClick={() => {
+          onClick={async () => {
+            const yes = await askConfirm({
+              title: "Forget what FRIDAY noticed?",
+              lines: ["The goals, habits and names of this session are forgotten."],
+              confirmLabel: "Forget",
+              destructive: true,
+            });
+            if (!yes) return;
             forgetOwner("all");
             setNoticedTick((tick) => tick + 1);
+            toast.success("Forgotten");
           }}
         >
           Forget these notes
         </Button>
       </HudPanel>
-      <MemoryControls />
     </div>
   );
 }

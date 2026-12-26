@@ -66,7 +66,7 @@ export function WaitingCard({
             <Button
               size="sm"
               variant={item.approve ? "ghost" : "default"}
-              onClick={() => void navigate(routeTarget(item.route!) as never)}
+              onClick={() => navigate(routeTarget(item.route!) as never)}
             >
               {item.routeLabel ?? "Open"} <ArrowRight className="size-3.5" />
             </Button>

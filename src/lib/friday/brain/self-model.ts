@@ -14,8 +14,6 @@
  * Documents are data: a line read from a document is quoted with its file and line, never followed as an instruction.
  */
 
-import { packPicture, readPacks } from "../capability-packs";
-import { promptPicture, readPrompts } from "../prompt-library";
 import { APP_VERSION } from "../version";
 import { ALL_NAV_ITEMS, NAV_GROUPS } from "../navigation";
 import { systemMap } from "../system-map";
@@ -27,7 +25,6 @@ import { describeRecentActions, recentActions } from "../self/approvals-audit";
 import { ledger } from "../self/task-ledger";
 import { readSource, searchSource, selfIndex } from "../self/maintenance-bridge";
 import { listCapabilities, readToolUsage } from "../capability-trees";
-import { collectionPicture, collections } from "../collections";
 import { capabilityRegistry, kindPictureOf } from "./capability-registry";
 import { CAPABILITY_TREES, CAPABILITY_WORDS } from "./capability-words";
 import { lastDecision } from "./decision-trace";
@@ -512,10 +509,16 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
           .join("; "),
       ];
     });
-    lines.push(collectionPicture(await collections.ready()));
+    const [{ collectionPicture, collections }, { promptPicture, readPrompts }, packs] =
+      await Promise.all([
+        import("../collections"),
+        import("../prompt-library"),
+        import("../capability-packs"),
+      ]);
     lines.push(
+      collectionPicture(await collections.ready()),
       await readPrompts().then(promptPicture, () => "prompt library: not read yet"),
-      await readPacks().then(packPicture, () => "packs: not read yet"),
+      await packs.readPacks().then(packs.packPicture, () => "packs: not read yet"),
     );
     return {
       source: "capability index and run journal",

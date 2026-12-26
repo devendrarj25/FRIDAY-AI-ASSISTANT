@@ -96,8 +96,29 @@ async function carryOut(command: ProjectCommand): Promise<SectionResult> {
       },
     );
   }
+  if (command.op === "archived") {
+    const put = all.filter((row) => row.archived);
+    return say(
+      "list",
+      true,
+      put.length
+        ? `${count(put.length, "archived project")}: ${names(put.slice(0, 20))}. Say “bring back the ${put[0]!.name} project” to use one again.`
+        : "No project is archived.",
+      { links: [PAGE] },
+    );
+  }
+  if (command.op === "unknown")
+    return say(
+      "describe",
+      false,
+      `You have no project called ${command.name}.${all.length ? ` There ${all.length === 1 ? "is" : "are"}: ${names(all.slice(0, 12))}.` : ` Say "create a project called ${command.name}" to start it.`}`,
+      { links: [PAGE] },
+    );
   if (command.op === "leave") {
     const active = projectWorkspaces.active();
+    const named = command.id ? all.find((row) => row.id === command.id) : undefined;
+    if (named && named.id !== active?.id)
+      return say("disable", true, `${named.name} is not in use.`, { links: [open(named)] });
     if (!active) return say("disable", true, "No project is in use.", { links: [PAGE] });
     projectWorkspaces.setActive(null);
     return say(
