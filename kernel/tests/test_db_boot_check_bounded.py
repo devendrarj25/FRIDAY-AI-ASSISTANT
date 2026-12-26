@@ -106,7 +106,7 @@ def test_a_backup_that_cannot_be_copied_counts_as_no_backup(monkeypatch, tmp_pat
     assert failure_guard.restore_database_file(path) is False
 
 
-def test_a_corrupt_file_with_an_unreadable_backup_still_starts_fresh(monkeypatch, tmp_path):
+def test_a_corrupt_file_with_a_full_disk_starts_and_comes_back_later(monkeypatch, tmp_path):
     path = tmp_path / "friday.sqlite3"
     _seed(path)
     source = sqlite3.connect(path)
@@ -119,10 +119,15 @@ def test_a_corrupt_file_with_an_unreadable_backup_still_starts_fresh(monkeypatch
     def refuse(*args, **kwargs):
         raise OSError(28, "no space left on device")
 
-    monkeypatch.setattr(shutil, "copyfile", refuse)
-    storage = Storage(path)  # must not raise at import
-    storage.migrate()
-    assert storage.health()["state"] == "recreated"
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", refuse)
+        storage = Storage(path)  # must not raise at import
+        storage.migrate()
+        # A new, empty file here would hide the sound backup for good.
+        assert storage.health()["state"] == "unavailable" and not path.exists()
+        storage.close()
+    storage = Storage(path)
+    assert storage.health()["state"] == "restored"
     storage.close()
 
 

@@ -142,6 +142,73 @@ describe("the repair in setup (clearSharedCudaFiles)", () => {
   });
 });
 
+describe("the repair fetches only what was written over", () => {
+  const at = (name: string) => {
+    const from = setup.indexOf(`function ${name}(`);
+    return setup.slice(from, setup.indexOf("\n}\n", from) + 3);
+  };
+  const inPlace = new Function(`${at("bundlePartsInPlace")}; return bundlePartsInPlace;`)() as (
+    name: string,
+    deps: unknown,
+  ) => Record<string, string>;
+  const of = (site: string) =>
+    inPlace("cuda-libs", {
+      engines,
+      sitePackagesDir: () => site,
+      installedVersions: () => ({
+        "nvidia-cublas-cu12": "12.9.2.10",
+        nvidia_cudnn_cu12: "9.29.0.40",
+      }),
+    });
+  it("whole cuBLAS is in place; cuDNN is not while the other family's wheel is there, whatever its files are", () => {
+    for (const size of [9, 20])
+      expect(of(env({ ...PAIR, ...CU13 }, { [CUBLAS]: 30, [CUDNN]: size }).site)).toEqual({
+        "nvidia-cublas-cu12": "12.9.2.10",
+      });
+    expect(of(env(PAIR, { [CUBLAS]: 30, [CUDNN]: 20 }).site)).toEqual({
+      "nvidia-cublas-cu12": "12.9.2.10",
+      "nvidia-cudnn-cu12": "9.29.0.40",
+    });
+    expect(of(env(PAIR, { [CUBLAS]: 3, [CUDNN]: 20 }).site)).toEqual({
+      "nvidia-cudnn-cu12": "9.29.0.40",
+    });
+  });
+  it("the pool fetches the rest, and that folder is complete", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-pool-"));
+    dirs.push(dir);
+    const fetched: { label: string }[][] = [];
+    const pool = new Function(
+      "fs",
+      "path",
+      "root",
+      "__dirname",
+      `${at("prefetchBundleWheels")}; return prefetchBundleWheels;`,
+    )(req("node:fs"), path, dir, repo) as (names: string[], deps: unknown) => { complete: boolean };
+    const wheel = (dist: string, version: string) => ({
+      dist,
+      version,
+      name: `${dist}.whl`,
+      sha256: "a".repeat(64),
+      url: `https://files.pythonhosted.org/${dist}.whl`,
+    });
+    const house = pool(["cuda-libs"], {
+      env: {},
+      inPlace: { "nvidia-cublas-cu12": "12.9.2.10" },
+      planOf: () => ({
+        wheels: [wheel("nvidia-cublas-cu12", "12.9.2.10"), wheel("nvidia-cudnn-cu12", "9.29.0.40")],
+      }),
+      spawn: (_exe: string, args: string[]) => {
+        fetched.push(JSON.parse(readFileSync(args[2]!, "utf8")));
+        return { status: 0 };
+      },
+    });
+    expect(fetched.map((rows) => rows.map((row) => row.label))).toEqual([
+      ["nvidia-cudnn-cu12.whl"],
+    ]);
+    expect(house.complete).toBe(true);
+  });
+});
+
 describe("the repair in the app (installPinnedWheels)", () => {
   const plan = {
     ok: true,

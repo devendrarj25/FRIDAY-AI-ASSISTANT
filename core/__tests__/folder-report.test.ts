@@ -311,6 +311,61 @@ describe("the owner's folder", () => {
     expect(fs.existsSync(path.join(root, "skills"))).toBe(true);
   });
 
+  it("never takes a part out of a voice or an unpacked archive, nor the only copy behind a link", () => {
+    const same = "s".repeat(3000);
+    for (const file of ["voices/hindi/config.json", "voices/english/config.json"])
+      write(root, file, same);
+    for (const file of ["downloads/a/LICENSE", "downloads/b/LICENSE"]) write(root, file, same);
+    write(root, "assets/one.png", "o".repeat(3000));
+    fs.symlinkSync(path.join(root, "assets"), path.join(root, "resources"), "junction");
+    expect(look().rows.filter((row: Any) => row.state === "duplicate")).toEqual([]);
+  });
+
+  it("a tidying whose copies he deleted himself does not hold up the Undo of the one before", () => {
+    write(root, "library/imported/images/a.png", "p".repeat(4000), 9 * DAY);
+    write(root, "downloads/a.png", "p".repeat(4000));
+    write(root, "downloads/old.zip.partial", "cut", 30 * DAY);
+    const at = Date.now();
+    const first = folder.tidy({ root, paths: ["downloads/a.png"], now: at });
+    const second = folder.tidy({ root, paths: ["downloads/old.zip.partial"], now: at + 5000 });
+    fs.rmSync(path.join(root, "backup", second.id, "files"), { recursive: true });
+    expect(folder.undoTidy({ root })).toMatchObject({ ok: false, id: second.id, back: [] });
+    expect(folder.undoTidy({ root })).toMatchObject({
+      ok: true,
+      id: first.id,
+      back: ["downloads/a.png"],
+    });
+  });
+
+  it("a move onto another drive that is cut leaves nothing half in its place", () => {
+    write(root, "skills/core/mera/skill.json", skill("Mera"));
+    write(root, "electron/main.cjs", "source");
+    write(root, "electron/legacy-items.json", '{"shipped":{"skills/core":{}}}');
+    const nodeFs = load("node:fs");
+    const real = { renameSync: nodeFs.renameSync, cpSync: nodeFs.cpSync };
+    const from = path.join(root, "skills/core/mera");
+    nodeFs.renameSync = (a: string, b: string) => {
+      if (a === from) throw Object.assign(new Error("another drive"), { code: "EXDEV" });
+      return real.renameSync(a, b);
+    };
+    nodeFs.cpSync = (_a: string, b: string) => {
+      fs.mkdirSync(b, { recursive: true });
+      fs.writeFileSync(path.join(b, "half"), "x");
+      throw new Error("the power went");
+    };
+    try {
+      expect(folder.tidy({ root })).toMatchObject({ ok: false, moved: [] });
+      expect(fs.existsSync(path.join(root, "skills/custom/mera"))).toBe(false);
+      expect(folder.undoTidy({ root })).toMatchObject({ ok: true });
+      nodeFs.cpSync = real.cpSync;
+      expect(folder.tidy({ root, now: Date.now() + 5000 })).toMatchObject({ ok: true });
+    } finally {
+      Object.assign(nodeFs, real);
+    }
+    expect(fs.existsSync(from)).toBe(false);
+    expect(fs.readdirSync(path.join(root, "skills/custom"))).toEqual(["mera"]);
+  });
+
   it("says of one path whose it is and what happens to it", () => {
     mess();
     const whose = (name: string) => folder.whoseIs({ root, appRoot: app }, name);

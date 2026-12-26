@@ -16,7 +16,7 @@
  *   node scripts/workflow-lock.cjs                          check the workflows (exit 1 on any difference)
  *   node scripts/workflow-lock.cjs --cmd-chain              check the CMD chain (exit 1 on any difference)
  *
- * The CMD chain list is the one AGENTS.md names in its "The Windows CMD chain" section. Every command takes an
+ * The CMD chain list is the one docs/FRIDAY_BUILD_AND_RELEASE.md names in "The Windows CMD chain". Every command takes an
  * optional `--root <dir>` to work on another checkout (the tests use a temporary copy).
  *
  * The update flow (npm run update:root, npm run update:app) has its own record and its own switch,
@@ -26,9 +26,9 @@
  *   node scripts/workflow-lock.cjs --update-flow            check the update flow (exit 1 on any difference)
  *   node scripts/workflow-lock.cjs --update-flow --write    record it after a deliberate change
  *
- * The fourth lock has no switch: `config/agents-lock.json` records AGENTS.md and is always on (no switch). The hash
- * ignores line endings and the two version numbers the release engine rewrites ("current public line **FRIDAY x**"
- * and "Next public revision is **x**"), so a release never trips it. Only the owner asks for a change to AGENTS.md:
+ * The fourth lock has no switch: `config/agents-lock.json` records AGENTS.md and is always on. The hash ignores line
+ * endings only. AGENTS.md holds no version and no count, so no release and no automation ever writes it. Only the
+ * owner asks for a change to it:
  *
  *   node scripts/workflow-lock.cjs --agents                 check AGENTS.md (exit 1 when it differs)
  *   node scripts/workflow-lock.cjs --agents --write         record AGENTS.md after the owner's change
@@ -57,7 +57,7 @@ const KINDS = {
 /**
  * The update flow (npm run update:root, npm run update:app): the files each command runs directly, the shared helper
  * they print through, the two runtime safety modules, this lock script, and the tests that pin them. The list is
- * explicit (AGENTS.md is locked and its CMD chain list stays at 15 files), so adding or removing a file is caught by
+ * explicit (the CMD chain list stays at 15 files), so adding or removing a file is caught by
  * the lock itself. Only the direct files are listed, never the files the app loads lazily from them.
  */
 const UPDATE_FLOW_FILES = [
@@ -105,9 +105,9 @@ const NOTES = {
   workflows:
     "SHA-256 of every workflow and composite action, line endings normalised. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --write.",
   "cmd-chain":
-    "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --cmd-chain --write.",
+    "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one docs/FRIDAY_BUILD_AND_RELEASE.md names in its section The Windows CMD chain. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --cmd-chain --write.",
   agents:
-    "SHA-256 of AGENTS.md, line endings normalised and the two version numbers the release engine rewrites ignored. Always on: there is no switch. Only the owner asks for a change to AGENTS.md; after it, record the file with: node scripts/workflow-lock.cjs --agents --write.",
+    "SHA-256 of AGENTS.md, line endings normalised. Always on: there is no switch. Only the owner asks for a change to AGENTS.md; after it, record the file with: node scripts/workflow-lock.cjs --agents --write.",
   "update-flow":
     "SHA-256 of the update flow (npm run update:root, npm run update:app): its scripts, the shared console table and process helpers, the update record and safety modules, this lock script and the tests that pin them, plus the command string of ten package.json scripts (package.json#scripts.<name>). Own switch: enforced true means any later edit fails npm test. To re-lock after a deliberate change, run: node scripts/workflow-lock.cjs --update-flow --write.",
 };
@@ -192,15 +192,15 @@ function writeLock(base = root) {
 }
 
 /**
- * The CMD chain files, exactly as AGENTS.md lists them: the section whose heading starts
+ * The CMD chain files, exactly as docs/FRIDAY_BUILD_AND_RELEASE.md lists them: the section whose heading starts
  * "### The Windows CMD chain" (the earlier "... is finished and locked" heading matches too), up to the next
  * heading of level 2 or 3.
  */
 function chainFiles(base = root) {
-  const agents = fs.readFileSync(path.join(base, "AGENTS.md"), "utf8");
-  const start = /^### The Windows CMD chain[^\n]*\n/m.exec(agents);
+  const guide = fs.readFileSync(path.join(base, "docs", "FRIDAY_BUILD_AND_RELEASE.md"), "utf8");
+  const start = /^### The Windows CMD chain[^\n]*\n/m.exec(guide);
   if (!start) return [];
-  const rest = agents.slice(start.index + start[0].length);
+  const rest = guide.slice(start.index + start[0].length);
   const next = /^#{2,3} /m.exec(rest);
   const block = next ? rest.slice(0, next.index) : rest;
   const names = [...block.matchAll(/`(scripts\/[a-z0-9-]+\.(?:cjs|ps1|cmd))`/g)].map((m) => m[1]);
@@ -217,12 +217,12 @@ function readChainLock(base = root) {
   return (readBody("cmd-chain", base) || {}).files || {};
 }
 
-/** Records the CMD chain files. Throws when AGENTS.md yields none, so a renamed heading never writes an empty lock. */
+/** Records the CMD chain files. Throws when the document yields none, so a renamed heading never writes an empty lock. */
 function writeChainLock(base = root) {
   const files = currentChain(base);
   if (Object.keys(files).length === 0) {
     throw new Error(
-      "AGENTS.md lists no CMD chain files (the section 'The Windows CMD chain' is missing or empty); lock not written",
+      "docs/FRIDAY_BUILD_AND_RELEASE.md lists no CMD chain files (the section 'The Windows CMD chain' is missing or empty); lock not written",
     );
   }
   writeKind("cmd-chain", files, base);
@@ -260,20 +260,8 @@ function writeUpdateFlowLock(base = root) {
   writeKind("update-flow", files, base);
 }
 
-const AGENTS_VERSION_SENTENCES = [
-  /(current public line\s*\*\*FRIDAY\s+)\d+\.\d+\.\d+(?:\.\d+)?(\*\*)/g,
-  /(Next public revision is\s*\*\*)\d+\.\d+\.\d+(?:\.\d+)?(\*\*)/g,
-];
-
-/** SHA-256 of AGENTS.md without the two version numbers the release engine rewrites, line endings normalised. */
-function agentsDigest(base = root) {
-  let text = fs.readFileSync(path.join(base, "AGENTS.md"), "utf8").replace(/\r\n/g, "\n");
-  for (const pattern of AGENTS_VERSION_SENTENCES) text = text.replace(pattern, "$1VERSION$2");
-  return crypto.createHash("sha256").update(text).digest("hex");
-}
-
 function currentAgents(base = root) {
-  return { "AGENTS.md": agentsDigest(base) };
+  return { "AGENTS.md": digest("AGENTS.md", base) };
 }
 
 function readAgentsLock(base = root) {
@@ -323,7 +311,6 @@ module.exports = {
   CHAIN_LOCK_FILE,
   isEnforced,
   verify,
-  agentsDigest,
   currentAgents,
   readAgentsLock,
   writeAgentsLock,

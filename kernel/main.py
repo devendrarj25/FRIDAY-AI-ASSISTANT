@@ -1355,6 +1355,11 @@ async def dispatch(method: str, params: dict, send) -> dict:
         if not count:
             # The owner emptied or deleted the conversation: it leaves the daily copies too, after the reply.
             _spawn_boot_task(asyncio.to_thread(storage.forget_chat_in_copies, session_id), "forget-chat-copies")
+        elif isinstance(params.get("forget"), list):
+            # A saved chat he deleted while another one is open: its lines, but none of the open chat's.
+            stay = {str(item.get("text") or "").strip() for item in messages if isinstance(item, dict)}
+            gone = [str(text) for text in params["forget"] if str(text).strip() not in stay]
+            _spawn_boot_task(asyncio.to_thread(storage.forget_chat_in_copies, session_id, gone), "forget-chat-copies")
         history = await asyncio.to_thread(storage.chat_history, session_id, 50)
         await phone_broadcast({"type": "history", "messages": history})
         return {"ok": True, "sessionId": session_id, "count": count}

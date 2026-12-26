@@ -151,18 +151,54 @@ describe("canonical FRIDAY folder", () => {
     rmSync(folder, { recursive: true, force: true });
   });
 
-  it("still migrates a data kernel/ folder that is not the FastAPI source tree", () => {
-    const folder = mkdtempSync(join(tmpdir(), "friday-data-kernel-"));
-    mkdirSync(join(folder, "kernel", "api"), { recursive: true });
-    writeFileSync(join(folder, "kernel", "api", "note.txt"), "user data");
-    const result = paths.ensureStructure(folder);
-    expect(
-      result.migrated.some(
-        (row: { from: string; to: string }) => row.from === "kernel" && row.to === "backend",
-      ),
-    ).toBe(true);
-    expect(existsSync(join(folder, "backend", "api", "note.txt"))).toBe(true);
-    expect(existsSync(join(folder, "kernel", "api"))).toBe(false);
+  it("leaves his own folders with everyday names alone, in a new folder and in one FRIDAY already uses", () => {
+    const his = [
+      "kernel/api/note.txt",
+      "src/main.js",
+      "server/index.js",
+      "ui/page.html",
+      "tests/a.js",
+      "documentation/x.md",
+      "tmp/draft.txt",
+      "temp/film.mkv",
+      "db/dump.sql",
+    ];
+    for (const used of [false, true]) {
+      const folder = mkdtempSync(join(tmpdir(), "friday-his-names-"));
+      if (used) {
+        paths.ensureStructure(folder);
+        writeFileSync(join(folder, "workspace.json"), "{}");
+      }
+      for (const rel of his) {
+        mkdirSync(join(folder, rel, ".."), { recursive: true });
+        writeFileSync(join(folder, rel), rel);
+      }
+      const result = paths.ensureStructure(folder);
+      expect(result.migrated).toEqual([]);
+      for (const rel of his) expect(readFileSync(join(folder, rel), "utf8"), rel).toBe(rel);
+      // FRIDAY's own stand beside them: nothing of hers is put into his, and his is not swept as her scratch.
+      for (const rel of ["temporary/downloads", "database/backups"])
+        expect(existsSync(join(folder, rel)), rel).toBe(true);
+      expect(readdirSync(join(folder, "tmp"))).toEqual(["draft.txt"]);
+      expect(readdirSync(join(folder, "db"))).toEqual(["dump.sql"]);
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("still brings the database and the scratch folder of an older FRIDAY to their names", () => {
+    const folder = mkdtempSync(join(tmpdir(), "friday-old-names-"));
+    writeFileSync(join(folder, "workspace.json"), "{}");
+    for (const rel of ["db/friday.sqlite3", "temp/old.bin"]) {
+      mkdirSync(join(folder, rel, ".."), { recursive: true });
+      writeFileSync(join(folder, rel), rel);
+    }
+    expect(paths.ensureStructure(folder).migrated).toEqual([
+      { from: "db", to: "database" },
+      { from: "temp", to: "temporary" },
+    ]);
+    expect(readFileSync(join(folder, "database", "friday.sqlite3"), "utf8")).toBe(
+      "db/friday.sqlite3",
+    );
     rmSync(folder, { recursive: true, force: true });
   });
 
@@ -441,7 +477,7 @@ describe("path service: one scan, alias order, links and checkout roots", () => 
     }
   });
 
-  it("renames nothing of his in a source folder: a new place is made beside his folder or uses it as it is", () => {
+  it("renames nothing of his in a source folder: a new place is made beside his folder", () => {
     const folder = sourceFolder("source", "\uFEFF");
     const his = {
       "tmp/note.txt": "t",
@@ -458,9 +494,9 @@ describe("path service: one scan, alias order, links and checkout roots", () => 
     expect(result.migrated).toEqual([]);
     for (const [rel, body] of Object.entries(his))
       expect(readFileSync(join(folder, rel), "utf8"), rel).toBe(body);
-    // An older name that lives is used in place, never doubled.
-    expect(existsSync(join(folder, "tmp", "downloads"))).toBe(true);
-    expect(existsSync(join(folder, "temporary"))).toBe(false);
+    // His `tmp` is no scratch of FRIDAY's: hers is made beside it, under the name the service and the sweep use too.
+    expect(existsSync(join(folder, "tmp", "downloads"))).toBe(false);
+    expect(existsSync(join(folder, "temporary", "downloads"))).toBe(true);
     expect(readdirSync(folder).filter((name) => name.toLowerCase() === "projects")).toHaveLength(1);
     rmSync(join(folder, ".."), { recursive: true, force: true });
   });

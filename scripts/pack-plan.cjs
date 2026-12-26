@@ -7,7 +7,8 @@
  * packed folders against the list of files FRIDAY brings (the Git index, or in a folder without .git what the last update
  * laid down) and leaves every other file out, by name:
  *
- *   planOf({ root })   { how, sets, left, edited }: what is packed, what is left out, which shipped file he changed
+ *   planOf({ root })   { how, sets, left, old, edited }: what is packed, what is left out (`old`: the part of it an older
+ *                      FRIDAY brought and this one does not), which shipped file he changed
  *   configOf(plan)     the electron-builder configuration with one exclusion for each of them (scripts/electron-pack.cjs)
  *   packTable()        one line for each place in the installed program: { to, from, about }
  *
@@ -38,6 +39,8 @@ const BUILD_OUTPUT = [
 /** Written again while electron-builder runs, and checked by their own record: not in the hashes of builtins.json. */
 const OWN_RECORD =
   /^resources\/(?:toolchain|speech)\/|^resources\/(?:build-channel|build-info|builtins)\.json$/;
+/** Setup and the build write it on this PC (the newest Python packages), so a change of it is no edit of his. */
+const BY_THE_MACHINE = "config/wheelhouse.lock.json";
 /** Caches, droppings of Windows and what electron-builder never copies: left out without a word. */
 const isSilent = (rel) => rel.split("/").some(isIgnored);
 
@@ -60,10 +63,13 @@ const lines = (run) =>
 
 /**
  * The files FRIDAY brings: { how: "git" | "update" | "none", has(rel), changed(rel) }. Names are compared without case, as
- * Windows does. "none" (an unzipped folder that was never updated): nobody can say, so only PATHS decides.
+ * Windows does. "none" (an unzipped folder that was never updated, a Git folder without a working Git, a record of another
+ * version than the one that lies here): nobody can say, so only PATHS decides. A list that is too old would leave the new
+ * files of FRIDAY out of the EXE.
  */
 function sourceList(root = ROOT, { run = git } = {}) {
   const fold = (name) => String(name).toLowerCase();
+  const nobodyKnows = { how: "none", has: () => true, changed: () => false };
   if (fs.existsSync(path.join(root, ".git"))) {
     const files = lines(run(root, ["ls-files", "-z"]));
     if (files?.length) {
@@ -77,11 +83,20 @@ function sourceList(root = ROOT, { run = git } = {}) {
         changed: (rel) => edited.has(fold(rel)),
       };
     }
+    const at = path.join(root, ".git");
+    if (fs.statSync(at).isFile() || fs.existsSync(path.join(at, "HEAD"))) return nobodyKnows;
   }
   try {
-    const record = JSON.parse(
-      fs.readFileSync(path.join(root, "system", "update-archive.json"), "utf8"),
-    );
+    const read = (name) => JSON.parse(fs.readFileSync(path.join(root, "system", name), "utf8"));
+    const record = read("update-archive.json");
+    const isCommit = (id) => /^[0-9a-f]{40}$/i.test(String(id || ""));
+    let now = "";
+    try {
+      now = read("update-record.json").sourceCommit;
+    } catch {
+      /* no shared record: the list alone counts */
+    }
+    if (isCommit(now) && isCommit(record.commit) && now !== record.commit) return nobodyKnows;
     const known = new Map(
       Object.entries(record.files || {}).map(([rel, hash]) => [fold(rel), hash]),
     );
@@ -97,7 +112,7 @@ function sourceList(root = ROOT, { run = git } = {}) {
   } catch {
     /* no list: this folder was unzipped and never updated */
   }
-  return { how: "none", has: () => true, changed: () => false };
+  return nobodyKnows;
 }
 
 /** SHA-256 of a file as its bytes are on the disk. */
@@ -160,6 +175,25 @@ function walkSet(root, from, filter, isForeign) {
   return found;
 }
 
+/** Of what is left out, the items and files an older FRIDAY brought, unchanged: they are not the owner's. */
+function broughtOnce(root, left) {
+  const { wasShipped } = require("../electron/legacy-items.cjs");
+  const { readRetired, isRetired } = require("./retired-files.cjs");
+  const retired = readRetired(root);
+  const isOld = (name) => {
+    const rel = name.replace(/\/$/, "");
+    const full = path.join(root, rel);
+    if (rel === name) return isRetired(retired, rel, full);
+    if (wasShipped(rel, full)) return true;
+    const inside = fs.readdirSync(full, { withFileTypes: true });
+    return (
+      inside.length > 0 &&
+      inside.every((entry) => isOld(`${rel}/${entry.name}${entry.isDirectory() ? "/" : ""}`))
+    );
+  };
+  return left.filter(isOld);
+}
+
 /** What this folder packs: see the head of the file. */
 function planOf({ root = ROOT, config = readConfig(root), list = sourceList(root) } = {}) {
   const named = new Set(
@@ -193,15 +227,17 @@ function planOf({ root = ROOT, config = readConfig(root), list = sourceList(root
   const packed = sets.flatMap((set) =>
     set.files.map((name) => (name ? `${set.from}/${name}` : set.from)),
   );
+  const out = [...new Set(left)].sort();
   return {
     root,
     config,
     how: list.how,
     sets,
     programSkip: program.skip.map((one) => `!electron/${one.slice(1)}`),
-    left: [...new Set(left)].sort(),
+    left: out,
+    old: broughtOnce(root, out),
     edited: [...packed, ...program.files.map((name) => `electron/${name}`)]
-      .filter(list.changed)
+      .filter((name) => name !== BY_THE_MACHINE && list.changed(name))
       .sort(),
   };
 }
@@ -358,6 +394,8 @@ if (require.main === module) {
     console.log(`beside app.asar  : ${count} files`);
     console.log(`changed by you   : ${plan.edited.length}`);
     console.log(`left out         : ${plan.left.length}`);
-    for (const name of plan.left) console.log(`  not packed      ${name}`);
+    const old = new Set(plan.old);
+    for (const name of plan.left)
+      console.log(`  ${old.has(name) ? "of an older one" : "not packed     "} ${name}`);
   }
 }

@@ -2054,7 +2054,30 @@ describe("files of the owner between FRIDAY's own are named and left out at buil
       expect(out.action).toBe("none");
       expect(lines).toHaveLength(2);
       expect(lines[0]).toContain("Changed by you: config/kernel.yaml");
-      expect(lines[1]).toContain("no list of FRIDAY's files yet");
+      expect(lines[1]).toContain("no list of FRIDAY's files could be read here");
+    } finally {
+      fs.rmSync(notices, { recursive: true, force: true });
+    }
+  });
+
+  it("an item an older FRIDAY brought is named as that, never as a file of his", () => {
+    const notices = tmpDir("custom-notices-old");
+    try {
+      const lines: string[] = [];
+      const plan = { how: "update", left: [...left, "tools/text/url-encode/"], edited: [] };
+      const run = (env: Record<string, string>) =>
+        build.checkCustomItems({
+          plan: { ...plan, old: ["tools/text/url-encode/"] },
+          env,
+          noticeRoot: notices,
+          log: (line: string) => lines.push(line),
+        });
+      expect(run({}).items).toEqual(left);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain("From an older FRIDAY: tools/text/url-encode/");
+      expect(lines[1]).toContain("Your own files");
+      expect(lines[1]).not.toContain("url-encode");
+      expect(() => run({ CI: "true" })).toThrow(/url-encode/);
     } finally {
       fs.rmSync(notices, { recursive: true, force: true });
     }

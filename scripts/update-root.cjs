@@ -73,7 +73,9 @@ function putBackCutFiles(root) {
       if (!existed || names.includes("..")) continue;
       const target = path.join(root, ...names);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.copyFileSync(path.join(root, ...backup, "files", ...names), target);
+      // Whole or untouched: this very file is one of them, and a second cut must not leave half of it.
+      fs.copyFileSync(path.join(root, ...backup, "files", ...names), `${target}.partial`);
+      fs.renameSync(`${target}.partial`, target);
       count += 1;
     }
     return count;

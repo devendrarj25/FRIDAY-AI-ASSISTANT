@@ -262,6 +262,30 @@ describe("npm run update:root from an archive", () => {
     }
   });
 
+  it("an Undo that meets a file another program holds says so, is not over, and goes on when it is free", async () => {
+    const root = await atOne();
+    const was = tree(root);
+    expect((await update(root, TWO)).code).toBe(0);
+    const real = fs.renameSync;
+    fs.renameSync = ((from: string, to: string) => {
+      if (String(to) === at(root, "src/app.txt"))
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      return real(from, to);
+    }) as typeof fs.renameSync;
+    let r: Result;
+    try {
+      r = await undo(root);
+    } finally {
+      fs.renameSync = real;
+    }
+    expect(r.code).not.toBe(0);
+    expect(row(r, "files in use")).toContain("src/app.txt");
+    expect(row(r, "your edits")).toBe("");
+    r = await undo(root);
+    expect(r.code, r.message).toBe(0);
+    expect(tree(root)).toEqual(was);
+  });
+
   it("a cut that leaves files of two versions side by side is put right before any of them is loaded", async () => {
     const root = await atOne();
     write(root, {
@@ -368,6 +392,39 @@ describe("npm run update:root from an archive", () => {
     expect(read(root, "config/ai/.gitkeep")).toBeNull();
     expect(missingOrChanged(root, { ...his, ...mine })).toEqual([]);
     expect(row(r, "not FRIDAY's")).toMatch(/files FRIDAY does not know stay where they are/);
+  });
+
+  it("files of his that the updater of 1.3.5.7 had moved out come back with the next update, once", async () => {
+    const root = await atOne();
+    const snapshot = `backup/${snapshots.listSnapshots(root)[0].name}`;
+    const moved = {
+      "notes.md": "mine",
+      "kernel/मेरा.py": "mine",
+      "src/app.txt": "mine, older",
+      "src/gone.txt": "gone later\n",
+    };
+    for (const [rel, text] of Object.entries(moved))
+      write(root, { [`${snapshot}/removed/${rel}`]: text });
+    // The record of that updater: a first run, without a word about what it knew.
+    const manifest = JSON.parse(read(root, `${snapshot}/manifest.json`) as string);
+    expect(manifest).toMatchObject({ firstRun: true, knowsRetired: true });
+    delete manifest.knowsRetired;
+    write(root, { [`${snapshot}/manifest.json`]: JSON.stringify(manifest) });
+    const print = `~${retired.printOf(Buffer.from("gone later\n"))}`;
+    const list = { [retired.FILE]: JSON.stringify({ folders: { "src/": { "gone.txt": print } } }) };
+    const r = await update(root, { ...TWO, ...list });
+    expect(r.code, r.message).toBe(0);
+    expect(read(root, "notes.md")).toBe("mine");
+    expect(read(root, "kernel/मेरा.py")).toBe("mine");
+    // What lies there now stays, and what was FRIDAY's stays away.
+    expect(read(root, "src/app.txt")).toBe(TWO["src/app.txt"]);
+    expect(read(root, "src/gone.txt")).toBeNull();
+    expect(row(r, "yours again")).toContain("notes.md");
+    // One he takes away himself does not come again.
+    fs.rmSync(at(root, "notes.md"));
+    expect((await update(root, { ...TWO, ...list, "src/app.txt": "app 3\n" })).code).toBe(0);
+    expect(read(root, "notes.md")).toBeNull();
+    expect(read(root, "kernel/मेरा.py")).toBe("mine");
   });
 
   it("a file of his that has the name of a new one of FRIDAY's is saved first and he is told", async () => {

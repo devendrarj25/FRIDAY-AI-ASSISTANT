@@ -36,9 +36,9 @@ describe("the Snapshot table states the version the version file holds", () => {
     expect(row?.[2]).toBe(current);
   });
 
-  it("the next public revision, which AGENTS.md also states", () => {
+  it("the next public revision, which AGENTS.md leaves to this file", () => {
     expect(/\| Next public revision\s*\| `([\d.]+)`/.exec(state)?.[1]).toBe(next);
-    expect(read("AGENTS.md")).toContain(`Next public revision is **${next}**`);
+    expect(read("AGENTS.md")).not.toContain(next);
   });
 
   it("the worked bump example starts from the current version and moves one place each", () => {

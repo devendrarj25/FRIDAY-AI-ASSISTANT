@@ -17,6 +17,7 @@ import {
   kindSaid,
   kindsNamed,
   offOrder,
+  refuses,
   type CapabilityKindTree,
 } from "./capability-words";
 
@@ -1487,7 +1488,14 @@ function commandOfId(line: string): CapabilityCommand | null {
  */
 export function parseCapabilityCommand(prompt: string): CapabilityCommand | null {
   const line = String(prompt ?? "").trim();
-  if (!line) return null;
+  const read = line ? readCapabilityCommand(line) : null;
+  // "Run code safely skill mat chalao": the first word is of the name, the last ones forbid or stop it.
+  return read?.command.kind === "run" && (offOrder(line) || refuses(line, read.command.target))
+    ? null
+    : read;
+}
+
+function readCapabilityCommand(line: string): CapabilityCommand | null {
   const byId = commandOfId(line);
   if (byId) return byId;
   const kinds = orderedKinds(line);

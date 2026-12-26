@@ -31,6 +31,7 @@ const contract = require_("../../electron/friday-contract.cjs") as {
 type Names = { own: string[]; source: string[]; apart: string[] };
 const uninstall = require_("../../electron/app-uninstall.cjs") as {
   uninstallNames: () => Names;
+  emptyNames: () => { always: string[]; data: string[] };
   foreignNames: (root: string, options?: Record<string, unknown>) => string[];
   describe: (deps: Record<string, unknown>) => Record<string, unknown>;
   run: (mode: string, deps: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -95,6 +96,35 @@ describe("the lists of Setup and the uninstaller are the contract's", () => {
     ).toMatchObject([{ path: "*" }]);
   });
 
+  it("a folder an older FRIDAY only made is hers while nothing is in it; with a file in it, it is named to him", () => {
+    const empty = uninstall.emptyNames();
+    expect(listOf(macro("FridayUnEmptyNames"))).toEqual(sorted(empty.always));
+    expect(listOf(macro("FridayUnEmptyDataNames"))).toEqual(sorted(empty.data));
+    // Asked after the name was found on a list, and the project's own folders only where there is no source.
+    const own = fn("un.FridayIsOwnName");
+    expect(own.lastIndexOf("Call un.FridayIsListed")).toBeLessThan(
+      own.indexOf("FridayUnEmptyNames"),
+    );
+    expect(own.slice(0, own.indexOf("FridayUnEmptyDataNames"))).toMatch(
+      /\$\{If\} \$FridayUnSource != "1"\s+!insertmacro $/,
+    );
+    const root = makeTemp("friday-names-");
+    try {
+      const put = (at: string) => {
+        mkdirSync(path.dirname(path.join(root, at)), { recursive: true });
+        writeFileSync(path.join(root, at), at);
+      };
+      for (const at of ["memory/a", "core/.gitkeep", "ai/x/.gitkeep", "docs/tax.txt"]) put(at);
+      for (const at of ["backend/src/server.js", "releases/song.mp3"]) put(at);
+      mkdirSync(path.join(root, "experimental", "old"), { recursive: true });
+      const names = (source: boolean) => sorted(uninstall.foreignNames(root, { source }));
+      expect(names(false)).toEqual(["backend", "docs", "releases"]);
+      expect(names(true)).toEqual(["backend"]);
+    } finally {
+      removeTemp(root);
+    }
+  });
+
   it("a keep clears exactly the rows the table clears, and leaves the rows inside them that stay", () => {
     const rows = contract.phaseTable("uninstall-keep");
     const clear = rows.filter((row) => row.action === "clear").map((row) => row.path);
@@ -108,9 +138,12 @@ describe("the lists of Setup and the uninstaller are the contract's", () => {
     for (const row of rows.filter((r) => r.action === "clear")) expect(row.kind).toBe("generated");
   });
 
-  it("start-up entries are looked for in FRIDAY's own folders, all of them", () => {
-    const folders = names.own.filter((name) =>
-      contract.PATHS.some((row) => row.path === `${name}/`),
+  it("start-up entries are looked for in FRIDAY's own folders, all of them, and in none that holds only his files", () => {
+    const { always, data } = uninstall.emptyNames();
+    const folders = names.own.filter(
+      (name) =>
+        contract.PATHS.some((row) => row.path === `${name}/`) &&
+        ![...always, ...data].includes(name),
     );
     expect(sorted(psList("ownFolders"))).toEqual(sorted(folders));
   });
@@ -222,6 +255,16 @@ describe("the order of an uninstall", () => {
     );
   });
 
+  it("never hands the sweeper a path NSIS cut short: a shortened path names another folder", () => {
+    const left = fn("un.FridayRootLeftovers");
+    const guard = left.indexOf('StrLen $FridayUnPath "$FridayUnMoreLines"');
+    expect(guard).toBeGreaterThan(-1);
+    expect(left.slice(guard)).toMatch(/^StrLen .*\n\s*\$\{If\} \$FridayUnPath < 6000\n/);
+    // Both lists grow only behind it.
+    expect(left.indexOf("StrCpy $FridayUnMore ")).toBeGreaterThan(guard);
+    expect(left.indexOf("StrCpy $FridayUnMoreLines ")).toBeGreaterThan(guard);
+  });
+
   it("the caches are emptied only by a keep, only in a folder that is provably FRIDAY's", () => {
     const at = body.indexOf("-Step clear");
     const before = body.slice(body.lastIndexOf('RMDir "$FridayUnRoot\\backup"', at), at);
@@ -276,6 +319,24 @@ describe("the in-app uninstall asks what the page asks", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]!.detail).toContain(root);
     expect(args).toBe("/S /DELETEDATA");
+  });
+
+  it("says that the data lies in the folder he moved it to, and that an erase does not reach it", async () => {
+    const moved = "E:\\New FRIDAY";
+    const readRegistry = (_key: string, name: string) => (name === "WorkspacePath" ? moved : root);
+    const { asked, args } = await erase([true], { readRegistry });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.detail).toContain(moved);
+    expect(asked[0]!.detail).toContain("erases neither of them");
+    expect(asked[0]!.detail).not.toContain("FRIDAY's own data folders in");
+    // Nothing is claimed as hers there, so no switch takes a whole folder.
+    expect(args).toBe("/S /DELETEDATA");
+    let kept = "";
+    await uninstall.run("keep", {
+      ...deps({ readRegistry }),
+      confirm: async (question: { detail: string }) => ((kept = question.detail), false),
+    });
+    expect(kept).toContain(`installations in ${moved} stay`);
   });
 
   it("files nobody listed are named and need their own yes; without it the switch is not passed", async () => {

@@ -482,6 +482,10 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
     emit({ type: "step", step: 1, steps: 2, text: "Putting back the files this update replaced" });
     let restored = 0;
     const edited = [];
+    // In use by another program (an editor, a virus scan, FRIDAY herself): not his edit, and the folder is not back yet.
+    const held = [];
+    const sort = (rel, error) =>
+      (/^(EPERM|EBUSY|EACCES)$/.test(String(error?.code)) ? held : edited).push(rel);
     const manifest = E.readJson(path.join(dir, "manifest.json")) || {};
     const before = path.join(dir, "baseline-before.json");
     const replaced = listTree(path.join(dir, "replaced"));
@@ -504,8 +508,9 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
         }
         layBack(old, dest);
         restored += 1;
-      } catch {
-        edited.push(rel);
+      } catch (error) {
+        fs.rmSync(`${dest}.partial`, { force: true });
+        sort(rel, error);
       }
     }
     let movedBack = 0;
@@ -515,8 +520,8 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
       try {
         layBack(path.join(dir, "removed", ...rel.split("/")), dest);
         movedBack += 1;
-      } catch {
-        /* reported by the count */
+      } catch (error) {
+        sort(rel, error);
       }
     }
     const takeOut = [];
@@ -527,9 +532,20 @@ async function undoArchive({ root, row, options, deps, rows, done, emit }) {
         if (!fs.existsSync(file)) continue;
         if (hashOf(file) === hash || archive.isMachineLock(rel)) takeOut.push(rel);
         else edited.push(rel);
-      } catch {
-        edited.push(rel);
+      } catch (error) {
+        sort(rel, error);
       }
+    }
+    if (held.length) {
+      rows.push({
+        state: "NEEDS YOU",
+        what: "files in use",
+        detail: `${held.length} file(s) are held by another program: ${held.slice(0, 4).join(", ")}`,
+      });
+      return done(
+        E.EXIT.FAILED,
+        "The update is only partly taken back, because another program holds some files. Close FRIDAY and any editor, then take it back again: it goes on where it stopped. Do not build before that. Your data was not touched.",
+      );
     }
     const takenOut = archive.moveIntoSnapshot({
       root,

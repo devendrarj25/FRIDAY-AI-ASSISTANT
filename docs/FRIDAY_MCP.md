@@ -149,7 +149,7 @@ This document is the one the server hands to a paired client as `friday://docs/F
 
 ## Tools, resources and prompts (generated)
 
-Tool, resource, and prompt names below are generated. Edit the catalog, then run `npm run docs:sync`.
+Tool, resource, and prompt names below are generated. A tool is declared in `electron/mcp-catalog.cjs` (`FRIDAY_TOOLS`: risk, scopes, input) and answered in `electron/mcp-server.cjs`; then run `npm run docs:sync`. `electron/mcp-protocol.cjs` is the shared wire only, and a toolkit action needs no tool of its own ([FRIDAY's toolkits over MCP](#fridays-toolkits-over-mcp)).
 
 <!-- docs-engine: generated mcp surface. Edit scripts/docs-engine.cjs, not this. -->
 

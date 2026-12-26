@@ -1084,6 +1084,26 @@ describe("backup, health check and rollback", () => {
       expect(fs.readdirSync(dir).filter((name) => name.endsWith(".restoring"))).toEqual([]);
   });
 
+  it("half a copy that a cut rollback left never stands for the whole one of the backup", async () => {
+    const chats = path.join(root, "state", "notes.txt");
+    fs.mkdirSync(path.dirname(chats), { recursive: true });
+    fs.writeFileSync(chats, "all of it");
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    for (const run of [safety.rollback, safety.rollbackAsync]) {
+      safety.beginInstall({
+        root,
+        version: "2.0.0",
+        currentVersion: "1.9.0",
+        backup: backup.backup,
+      });
+      fs.rmSync(chats);
+      fs.writeFileSync(`${chats}.restoring`, "all");
+      expect((await run({ root, backup: backup.backup })).ok).toBe(true);
+      expect(fs.readFileSync(chats, "utf8")).toBe("all of it");
+      expect(fs.existsSync(`${chats}.restoring`)).toBe(false);
+    }
+  });
+
   it("keeps what the owner made after the update: the replaced folder is moved aside, not deleted", () => {
     fs.mkdirSync(path.join(root, "database"), { recursive: true });
     fs.writeFileSync(path.join(root, "database", "db"), "old");

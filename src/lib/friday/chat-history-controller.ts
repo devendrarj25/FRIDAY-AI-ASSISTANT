@@ -31,6 +31,8 @@ export type ChatHistoryDeps = {
     getMessages: () => Message[];
     clear: () => void;
     load: (messages: Message[]) => boolean;
+    /** A saved chat was deleted: it leaves the other places that hold a copy of it. */
+    forget?: (messages: Message[]) => void;
   };
 };
 
@@ -170,6 +172,7 @@ export function createChatHistory(deps: ChatHistoryDeps) {
       if (!target) return false;
       if (!deps.confirm(`Delete the saved chat "${target.title}"?`)) return false;
       storeSessions(view.sessions.filter((s) => s.id !== id));
+      deps.brain.forget?.(target.messages);
       if (view.currentId === id) {
         const open = deps.brain.getMessages();
         quietAfter = open.length ? open[open.length - 1]!.id : null;

@@ -50,6 +50,7 @@ function harness(initial: Session[] = [], answers: boolean[] = []) {
         messages = list;
         return true;
       },
+      forget: (list) => void calls.push(`forget ${list.map((m) => m.text).join(" ")}`),
     },
   });
   return {
@@ -60,6 +61,18 @@ function harness(initial: Session[] = [], answers: boolean[] = []) {
     stored: () => store.get("friday.chat.sessions.v1") as Session[],
   };
 }
+
+it("a saved chat that is deleted leaves the copies of the database too", () => {
+  const { history, calls, setMessages } = harness();
+  setMessages([msg("1", "user", "secret")]);
+  history.autosave();
+  history.newChat();
+  setMessages([msg("2", "user", "open")]);
+  history.autosave();
+  const old = history.getView().sessions.find((s) => s.messages[0]!.text === "secret")!;
+  history.deleteSaved(old.id);
+  expect(calls.at(-1)).toBe("forget secret");
+});
 
 describe("saved chats are updated, not duplicated", () => {
   it("upserts by id and keeps the owner's title", () => {

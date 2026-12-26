@@ -69,6 +69,31 @@ const isNewer = (a, b) => {
   return at >= 0 && a[at] > b[at];
 };
 
+/**
+ * The files of this kind the owner changed in `<root>/config` ("kernel.yaml"): no version FRIDAY shipped, wrote or laid down.
+ * A change of the FRIDAY folder takes them along (root-move.cjs); the new folder would begin with the defaults otherwise.
+ */
+function editedSeeds(root, prints = readJson(path.join(__dirname, PRINTS_FILE))) {
+  const dir = path.join(root, "config");
+  const state = readJson(path.join(dir, STATE));
+  const laid = readJson(path.join(root, "system", "update-archive.json")).files || {};
+  return Object.keys(prints).filter((name) => {
+    try {
+      const own = fs.readFileSync(path.join(dir, name));
+      const hash = sha256(own);
+      return (
+        !String(prints[name])
+          .split("~")
+          .includes(printOf(withLf(own))) &&
+        state[name] !== hash &&
+        laid[`config/${name}`] !== hash
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** Returns [{ name, action }] with action copied | current | updated | newer | kept. */
 function syncSeedConfig({ dir, names, resolve, prints = null }) {
   const results = [];
@@ -151,4 +176,4 @@ function syncSeedConfig({ dir, names, resolve, prints = null }) {
   return results;
 }
 
-module.exports = { syncSeedConfig, STATE, PRINTS_FILE, PRINT_LENGTH, printOf, withLf };
+module.exports = { syncSeedConfig, editedSeeds, STATE, PRINTS_FILE, PRINT_LENGTH, printOf, withLf };

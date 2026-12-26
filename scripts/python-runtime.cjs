@@ -433,6 +433,15 @@ function repairMovedVenv(
   });
 }
 
+/** `repairMovedVenv` for every environment of the FRIDAY folder `base` (the service's, the tools' and the training kits'). */
+function repairMovedEnvironments(base, options = {}) {
+  for (const envDir of places.environmentsOf(base))
+    places.repairEnvironmentSync(envDir, path.join(base, "runtime"), {
+      log: options.log || ((l) => console.log(`[FRIDAY] ${l}`)),
+      prove: options.prove || ((exe) => interpreterRuns(exe, { log: () => {} })),
+    });
+}
+
 /**
  * Create the target venv when missing, using an already-discovered CPython.
  * Returns the venv interpreter path, or null if `python -m venv` failed.
@@ -1768,6 +1777,7 @@ module.exports = {
   ensurePython,
   fridayOwnedPythons,
   repairMovedVenv,
+  repairMovedEnvironments,
   uvPythonEnv,
   baseDirOf,
   pythonInventory,

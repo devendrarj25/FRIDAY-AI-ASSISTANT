@@ -7,7 +7,7 @@
  * captcha or secure-desktop prompt is handed to the owner.
  */
 
-import { OWN_PART_START } from "../brain/capability-words";
+import { OWN_PART_START, saysNotTo } from "../brain/capability-words";
 import { codeContextFor, type CodeMapPort } from "./code-context";
 import { pickControl } from "./ui-target";
 import { aliasesFor, launchPostcondition } from "./app-profiles";
@@ -228,7 +228,8 @@ export function screenTextIsData(text: string): {
 
 export function desktopAsk(text: string): boolean {
   const line = String(text || "");
-  return DESKTOP_ASK.test(line) && !switchesOwnTool(line);
+  // "Notepad mat chalao" starts no program called "notepad mat".
+  return DESKTOP_ASK.test(line) && !switchesOwnTool(line) && !saysNotTo(line);
 }
 
 /** Owner words become a short plan. Screen text is never an input here. */

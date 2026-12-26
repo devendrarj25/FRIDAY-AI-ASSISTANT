@@ -52,12 +52,14 @@ const HIS = [
   "models/local/mine.gguf",
   "runtime/.venv/pyvenv.cfg",
 ];
+const SHIPPED = require_("../../electron/legacy-items.json").shipped as Record<string, Any>;
+const HERS = Object.keys(SHIPPED["plugins/core"])[0]!;
 const NOT_COPIED = [
   "logs/main.log",
   "cache/x.bin",
   "installer/installers/FRIDAY-Setup.exe",
   "App/FRIDAY.exe",
-  "plugins/core/hers/index.cjs",
+  `plugins/core/${HERS}/index.cjs`,
   "backup/releases/1/x.json",
   "temporary/y",
 ];
@@ -98,10 +100,80 @@ describe("copyOwn", () => {
     for (const row of rows) {
       const fits = contract.classOf(`${row.path}zz-probe.bin`);
       expect(has(to, `${row.path}zz-probe.bin`), row.path).toBe(
-        fits.move ?? contract.KINDS[fits.kind].move,
+        // What lies between the built-in items and is none of them is his.
+        (fits.move ?? contract.KINDS[fits.kind].move) || row.path.slice(0, -1) in SHIPPED,
       );
     }
   });
+
+  it("carries his item from between FRIDAY's own, his edited settings file and any name of his; names what it leaves", async () => {
+    const released = Object.keys(SHIPPED["skills/core"])[0]!;
+    const his = [
+      "skills/core/mera-skill/SKILL.md",
+      "skills/core/mera-skill/data/list.json",
+      "tools/developer/mytool/manifest.json",
+      "workflows/core/note.txt",
+      "library/items/notes-shm",
+      "backend/server.js",
+    ];
+    for (const rel of his) put(from, rel);
+    put(from, "config/kernel.yaml", "automation:\n  mine: true\n");
+    const same = fs.readFileSync(path.join(__dirname, "../../config/models.yaml"));
+    put(from, "config/models.yaml", same);
+    // Hers, and changed by hand: not carried as his, but he is told.
+    put(from, `skills/core/${released}/SKILL.md`, "---\nname: x\ndescription: y\n---\nmine");
+    const left = [
+      "docs/tax.txt",
+      "core/mine.ts",
+      "releases/song.mp3",
+      "package.json",
+      "holiday.txt",
+    ];
+    for (const rel of left) put(from, rel);
+    fs.symlinkSync(path.join(base, "elsewhere"), path.join(from, "training"), "junction");
+    const report = await move.copyOwn(from, to, quick);
+    expect(report.ok).toBe(true);
+    for (const rel of his) expect(read(to, rel), rel).toBe(rel);
+    expect(read(to, "config/kernel.yaml")).toContain("mine: true");
+    // One he never touched comes new with the program.
+    expect(has(to, "config/models.yaml")).toBe(false);
+    expect(has(to, `skills/core/${released}`)).toBe(false);
+    expect([...report.stays].sort()).toEqual(
+      [
+        "backup/",
+        "core/mine.ts",
+        "docs/",
+        "holiday.txt",
+        "package.json",
+        `plugins/core/${HERS}`,
+        "releases/",
+        `skills/core/${released}`,
+        "training",
+      ].sort(),
+    );
+    // The page names it: he removes the old folder himself after this.
+    const page = fs.readFileSync(path.join(__dirname, "../../src/lib/friday/desktop.ts"), "utf8");
+    expect(page).toContain("Not copied, only in the old folder:");
+    expect(fs.readFileSync(path.join(__dirname, "../../electron/main.cjs"), "utf8")).toContain(
+      "...copied });",
+    );
+  });
+
+  const REPO = path.resolve(__dirname, "../..");
+  it.skipIf(!fs.existsSync(path.join(REPO, ".git")))(
+    "calls no tracked item or setting of FRIDAY's source folder his",
+    async () => {
+      const own = await move.listOwn(REPO);
+      const tree = /^(?:agents|skills|tools|modules|plugins|workflows|config)\//;
+      const { execFileSync } = require_("node:child_process");
+      const tracked = new Set(
+        String(execFileSync("git", ["ls-files"], { cwd: REPO, maxBuffer: 1 << 26 })).split("\n"),
+      );
+      expect(own.files.filter((file: Any) => tree.test(file.rel) && tracked.has(file.rel))).toEqual(
+        [],
+      );
+    },
+  );
 
   it("asks a database whether it is whole, with what still waits in its -wal, and lets nothing of another one lie beside it", async () => {
     const file = path.join(from, "database", "friday.sqlite3");

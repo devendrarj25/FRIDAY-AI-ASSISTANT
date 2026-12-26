@@ -112,6 +112,45 @@ describe("an environment that points to an old place is repaired, not built agai
     ).toMatchObject({ state: "repaired", to: path.dirname(newer) });
   });
 
+  it("another environment is never taken as a base: a home that names itself would start itself for ever", () => {
+    const root = temp();
+    const env = windowsEnv(root, "D:\\gone\\Python314");
+    const own = path.join(env, "Scripts", "python.exe");
+    const before = cfgOf(env);
+    expect(repair(env, () => true, { others: [{ exe: own, version: "3.14.2" }] })).toEqual({
+      state: "same",
+    });
+    expect(cfgOf(env)).toBe(before);
+  });
+
+  it("setup repairs every environment of a moved folder before it judges one or sets one aside", () => {
+    const root = temp();
+    const runtime = req(path.join(repo, "scripts/python-runtime.cjs"));
+    const home = "D:\\old name\\runtime\\FRIDAY_Python\\python";
+    const kernel = path.join(root, "runtime", ".venv");
+    const kit = path.join(root, "training", "envs", "friday-train-lite");
+    for (const env of [kernel, kit])
+      write(path.join(env, "pyvenv.cfg"), `home = ${home}\nversion = 3.14.2\n`);
+    if (process.platform !== "win32") for (const env of [kernel, kit]) fs.mkdirSync(`${env}/bin`);
+    const exe = process.platform === "win32" ? "python.exe" : "python3";
+    write(path.join(root, "runtime", "FRIDAY_Python", "python", exe));
+    runtime.repairMovedEnvironments(root, { prove: () => true, log: () => {} });
+    for (const env of [kernel, kit])
+      expect(places.environmentFacts(env).home).toBe(
+        path.join(root, "runtime", "FRIDAY_Python", "python"),
+      );
+    // The order in the script itself: it used to set the environment aside first, so nothing was left to repair.
+    const setup = fs.readFileSync(path.join(repo, "scripts/setup-python.cjs"), "utf8");
+    const at = (text: string) => {
+      expect(setup.indexOf(text), text).toBeGreaterThan(-1);
+      return setup.indexOf(text);
+    };
+    expect(at("runtime.repairMovedEnvironments(")).toBeLessThan(at("= runtimesStillVerified();"));
+    expect(at("runtime.repairMovedVenv(venv, python)")).toBeLessThan(
+      at("runtime.setAsideBrokenVenv("),
+    );
+  });
+
   it("an environment whose base Python is gone does not count as one, though python.exe is there", () => {
     const root = temp();
     const env = path.join(root, "runtime", ".venv");

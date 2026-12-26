@@ -23,6 +23,7 @@ import { brainKnowledge } from "./knowledge-base";
 import { capabilityRegistry } from "./capability-registry";
 import { readSystemContext } from "../system-context";
 import { diagnoseError, formatEntry, searchExpertise } from "./expertise";
+import { saysNotTo } from "./capability-words";
 import { answerSelf, selfTopic } from "./self-questions";
 import { comfortReply, correctMoodReading } from "./comfort";
 import {
@@ -1401,6 +1402,8 @@ function matchAction(
     };
   }
 
+  // "Focus block mat chalao": the first word is of a name, the last ones forbid it.
+  if (saysNotTo(text)) return null;
   const open = text.match(OPEN_APP);
   // "Run karne se vajan kam hota hai kya" is talk about running: no program has a sentence for a name.
   if (

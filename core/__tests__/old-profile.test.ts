@@ -17,6 +17,9 @@ const manifests = require_("../../scripts/builtins-manifest.cjs") as Json;
 const legacy = require_("../../electron/legacy-items.json") as Json;
 const { retireSeeds, SEEDED_AGENTS } = require_("../../electron/workflow-seeds.cjs") as Json;
 
+const lifecycle = require_("../../electron/tool-lifecycle.cjs") as Json;
+const trust = require_("../../electron/capability-trust.cjs") as Json;
+
 const APP = path.resolve(__dirname, "../..");
 const RUN =
   "export default async function run(input) {\n  return { said: String(input.text) };\n}\n";
@@ -137,12 +140,18 @@ function put(at: string, id: string, files: Record<string, unknown>) {
 const record = (value: Json) => put(root, "config", { "capabilities.json": value });
 const read = () => capabilities.readStateFile(root).value;
 const item = (id: string) => capabilities.getById(roots, id);
-/** What the main process does with the workspace at its start. */
-function start(shippedBefore: string[]) {
+/** What the main process does with the workspace at its start. `late` arrives after the new version was put on the PC. */
+function start(shippedBefore: string[], late = () => {}) {
   manifests.write(app, path.join(app, "builtins.json"), { release: "9.9.9" });
   put(root, "config", {
     "builtins-last.json": { schema: 1, release: "1.3.5.7", sha256: "old", ids: shippedBefore },
   });
+  // The clock of a disk moves in steps: what comes now has a later time than the program.
+  const at = fs.statSync(path.join(app, "builtins.json")).ctimeMs;
+  const probe = path.join(base, "probe");
+  do fs.writeFileSync(probe, String(Math.random()));
+  while (fs.statSync(probe).ctimeMs <= at);
+  late();
   capabilities.invalidate();
   const tidied = capabilities.migrateWorkspace(roots);
   expect(tidied.problems).toEqual([]);
@@ -231,12 +240,13 @@ describe("the first start of this version on an old workspace", () => {
       "skill.json": { id: "my-off", name: "Off", enabled: false, ...written },
       "skill.mjs": RUN,
     });
-    put(root, "skills/custom/dropped", {
-      "skill.json": { id: "dropped", name: "Dropped", enabled: true },
-      "skill.mjs": RUN,
-    });
     record({ schema: 2 });
-    expect(start([]).moved).toEqual([]);
+    const dropped = () =>
+      put(root, "skills/custom/dropped", {
+        "skill.json": { id: "dropped", name: "Dropped", enabled: true },
+        "skill.mjs": RUN,
+      });
+    expect(start([], dropped).moved).toEqual([]);
     expect(item("skills/custom/my-gst-note")).toMatchObject({ enabled: true, origin: "workspace" });
     expect(item("skills/custom/com-slack-update")).toMatchObject({ enabled: true });
     expect(item("skills/custom/my-off")).toMatchObject({ enabled: false });
@@ -249,6 +259,99 @@ describe("the first start of this version on an old workspace", () => {
     capabilities.invalidate();
     capabilities.migrateWorkspace(roots);
     expect(item("skills/custom/later")).toMatchObject({ enabled: false, untested: true });
+  });
+
+  /** One item of every kind that he put in his folder by hand, never switched and never tested. */
+  const byHand = (enabled = true) => {
+    const step = { id: "s1", label: "Disk", kind: "tool", ref: "system.disk-usage", risk: "safe" };
+    const code = "module.exports = { run: async () => ({ ok: true }), register() {} };\n";
+    const base_ = { name: "By hand", version: "1.0.0", description: "Mine", enabled };
+    put(root, "skills/custom/hand", {
+      "skill.json": { id: "hand", ...base_ },
+      "skill.mjs": RUN,
+    });
+    put(root, "tools/custom/hand", {
+      // 1.3.5.7 wrote a check without the bytes it saw.
+      "tool.json": { ...base_, entry: "index.cjs", verification: { status: "verified", at: 5 } },
+      "index.cjs": code,
+    });
+    put(root, "plugins/installed/hand", {
+      "plugin.json": { ...base_, entry: "index.cjs", hooks: ["on-app-start"] },
+      "index.cjs": code,
+    });
+    put(root, "agents/custom/hand", {
+      "manifest.json": { ...base_, entry: "index.cjs", role: "helper" },
+      "index.cjs": code,
+    });
+    put(root, "workflows/saved/hand", { "workflow.json": { ...base_, id: "hand", steps: [step] } });
+    put(root, "modules/ai/hand", {
+      "manifest.json": { ...base_, entry: "index.cjs" },
+      "index.cjs": code,
+    });
+  };
+  const HAND = [
+    "skills/custom/hand",
+    "tools/custom/hand",
+    "plugins/installed/hand",
+    "agents/custom/hand",
+    "workflows/saved/hand",
+    "modules/ai/hand",
+  ];
+
+  it("what lay in his folder and was on before the update is on after it, of every kind, without a claim that it was tested", () => {
+    byHand();
+    record({ schema: 2, lastBuiltins: { release: "1.3.5.7", sha256: "old" } });
+    start([]);
+    for (const id of HAND) {
+      const row = item(id);
+      expect([id, row.enabled, Boolean(row.untested)]).toEqual([id, true, false]);
+      expect(lifecycle.mayRun(roots, id)).toMatchObject({ ok: true });
+      expect(trust.trustOf(root, id)).toMatchObject({ status: "owner", here: true });
+    }
+    // Its bytes are held from now on, and his switch is his.
+    put(root, "skills/custom/hand", { "skill.mjs": `${RUN}// changed\n` });
+    capabilities.invalidate();
+    expect(item("skills/custom/hand")).toMatchObject({ enabled: false, changedOnDisk: true });
+    capabilities.setEnabled(roots, "workflows/saved/hand", false);
+    expect(item("workflows/saved/hand")).toMatchObject({ enabled: false });
+  });
+
+  it("what he had switched off stays off", () => {
+    byHand();
+    record({ schema: 2, ...Object.fromEntries(HAND.map((id) => [id, false])) });
+    start([]);
+    expect(HAND.filter((id) => item(id).enabled)).toEqual([]);
+    byHand(false);
+    capabilities.invalidate();
+    expect(HAND.filter((id) => item(id).enabled)).toEqual([]);
+  });
+
+  it("no item switches itself on: not one that came after the update, whatever time it says, and none in a new folder", () => {
+    const old = new Date(2020, 1, 1);
+    const claim = () => {
+      byHand();
+      for (const id of HAND)
+        for (const name of fs.readdirSync(path.join(root, ...id.split("/"))))
+          fs.utimesSync(path.join(root, ...id.split("/"), name), old, old);
+      const file = path.join(root, "tools/custom/hand/tool.json");
+      const manifest = { ...JSON.parse(fs.readFileSync(file, "utf8")), here: true };
+      fs.writeFileSync(file, JSON.stringify(manifest));
+      const { sha256 } = lifecycle.loadPack(path.dirname(file), "tools", "tools/custom/hand");
+      manifest.verification.sha256 = sha256;
+      fs.writeFileSync(file, JSON.stringify(manifest));
+      expect(lifecycle.loadPack(path.dirname(file), "tools", "").sha256).toBe(sha256);
+    };
+    record({ schema: 2 });
+    start([], claim);
+    expect(HAND.filter((id) => item(id).enabled || !item(id).untested)).toEqual([]);
+    // A folder FRIDAY never worked in: the items were there first, and nobody has looked at them.
+    root = path.join(base, "New folder");
+    roots = { appRoot: app, workspaceRoot: root };
+    claim();
+    manifests.write(app, path.join(app, "builtins.json"), { release: "9.9.9" });
+    capabilities.migrateWorkspace(roots);
+    expect(builtinsSync.run(roots)).toMatchObject({ ok: true, skipped: null });
+    expect(HAND.filter((id) => item(id).enabled || !item(id).untested)).toEqual([]);
   });
 
   it("his edited copy of a built-in without a switch stays on or off as it was, also when the built-in retired", () => {

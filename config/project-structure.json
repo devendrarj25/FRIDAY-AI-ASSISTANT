@@ -1508,7 +1508,8 @@
       "path": "models/ollama/",
       "kind": "download",
       "about": "models of Ollama that FRIDAY downloads",
-      "env": "OLLAMA_MODELS"
+      "env": "OLLAMA_MODELS",
+      "by": "electron/tool-places.cjs"
     },
     {
       "path": "modules/",
@@ -1852,7 +1853,7 @@
     {
       "path": "resources/wake/",
       "kind": "shipped",
-      "about": "the wake word of FRIDAY"
+      "about": "place of a wake word model; none ships yet"
     },
     {
       "path": "Restored/",

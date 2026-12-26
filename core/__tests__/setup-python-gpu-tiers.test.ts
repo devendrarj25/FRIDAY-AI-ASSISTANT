@@ -242,7 +242,10 @@ describe("installTierLibraries installs the library bundles of the tier, in orde
 });
 
 describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health session", () => {
-  function swap(driver: string, opts: { libsFail?: boolean } = {}) {
+  function swap(
+    driver: string,
+    opts: { libsFail?: boolean; rows?: { id: string; action: string }[]; have?: object } = {},
+  ) {
     const text = (() => {
       const start = setup.indexOf("function installGpuOnnxRuntime()");
       return setup.slice(start, setup.indexOf("\n}\n", start) + 3);
@@ -298,11 +301,13 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
       `${text}\nreturn installGpuOnnxRuntime();`,
     )(
       true,
-      () => ({ required: [{ id: "onnxruntime", variant: "gpu", action: "install" }] }),
+      () => ({
+        required: [{ id: "onnxruntime", variant: "gpu", action: "install" }, ...(opts.rows ?? [])],
+      }),
       // The health check after the swap sees a working CUDA build.
       () => true,
       // No GPU build is installed before the swap (the reuse check does not return early).
-      () => ({ usable: false, dist: "", version: "", tier: "" }),
+      () => opts.have ?? { usable: false, dist: "", version: "", tier: "" },
       () => false,
       () => "",
       () => {},
@@ -351,6 +356,15 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
     expect(out.tiers).toEqual(["directml"]);
     expect(out.probes).not.toContain(engine.GPU_HEALTH_PROBE);
     expect(out.probes).toContain("import onnxruntime");
+  });
+  it("a metered line or battery: a working build of the other family stays, nothing is fetched and nothing is a notice", () => {
+    const have = { usable: true, dist: "onnxruntime-gpu", version: "1.32.0", tier: "cuda" };
+    for (const id of ["cuda-libs", "cuda12-ort-libs"]) {
+      const out = swap("581.15", { have, rows: [{ id, action: "defer" }] });
+      expect(out).toMatchObject({ libs: [], pips: [], notices: [] });
+    }
+    const now = swap("581.15", { have, rows: [{ id: "cuda-libs", action: "install" }] });
+    expect(now.libs).toEqual(["cuda12"]);
   });
   it("a library bundle that fails records one notice and swaps nothing", () => {
     const out = swap("581.15", { libsFail: true });

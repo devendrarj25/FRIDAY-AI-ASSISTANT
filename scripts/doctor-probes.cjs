@@ -1268,6 +1268,28 @@ function installedVersionOf(name, versions = {}) {
   return null;
 }
 
+/** The wheel that tells the CUDA 12 build of onnxruntime-gpu from PyPI's CUDA 13 build (kernel-deps.cjs gpuVariantOf reads the same). */
+const CUDA12_RUNTIME = "nvidia-cuda-runtime-cu12";
+
+/**
+ * True when `onnxruntime` is absent and a build with a version line of its own holds its module: the CUDA 12 build of the
+ * official feed (newest final 1.29.0) or DirectML (newest 1.24.4) while the plain wheel and PyPI's CUDA 13 build are at
+ * 1.32.0 (read 2026-12-26). No install could ever lift those two to the floor of the plain wheel, so it is not held against
+ * them; whether they are the newest of their own line is the check of the gpu-libs phase. PyPI's build keeps the floor.
+ */
+function heldByOwnLine(name, versions = {}) {
+  if (pipName(name) !== "onnxruntime") return false;
+  const have = new Set(
+    Object.entries(versions || {})
+      .filter(([, version]) => version)
+      .map(([dist]) => pipName(dist)),
+  );
+  if (have.has("onnxruntime")) return false;
+  return (
+    have.has("onnxruntime-directml") || (have.has("onnxruntime-gpu") && have.has(CUDA12_RUNTIME))
+  );
+}
+
 /**
  * The requirement lines of a requirements file that the installed set already satisfies (the version of every applying
  * line is inside its range). `{ missing: [line], satisfied: [line], skipped: [line] }`: `skipped` lines carry a marker
@@ -1282,10 +1304,10 @@ function checkRequirements(lines, installed, { platform = "", pythonVersion = ""
       out.skipped.push(pin.name);
       continue;
     }
-    (requirementSatisfied(installedVersionOf(pin.name, installed), pin.clauses)
-      ? out.satisfied
-      : out.missing
-    ).push(pin.name);
+    const met =
+      heldByOwnLine(pin.name, installed) ||
+      requirementSatisfied(installedVersionOf(pin.name, installed), pin.clauses);
+    (met ? out.satisfied : out.missing).push(pin.name);
   }
   return out;
 }
@@ -3308,6 +3330,8 @@ module.exports = {
   DIST_ALIASES,
   distNamesFor,
   installedVersionOf,
+  heldByOwnLine,
+  CUDA12_RUNTIME,
   checkRequirements,
 };
 

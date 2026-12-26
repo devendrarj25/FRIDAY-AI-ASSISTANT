@@ -10,6 +10,8 @@
 //   check    the last check as FRIDAY saw it: `applied` (the switches she wrote, so a different one now is his own choice),
 //            `choices` (what he set himself, kept across updates), `trusted` (the hash and tiers his "on" holds for),
 //            `previous` (the kept version a failed check goes back to), `warningsCleared`
+//   here     true: it was in his folder and on before this record began (capabilities.cjs adoptTrust), so it is on without
+//            a switch of its own
 //   source   where it came from, as the main process saw it; shadowedSwitches  the switches of the shipped item it covers
 const fs = require("node:fs");
 const path = require("node:path");

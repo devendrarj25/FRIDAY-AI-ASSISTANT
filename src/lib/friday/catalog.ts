@@ -46,6 +46,12 @@ export const CATALOG_SECTIONS = [
 
 export type CatalogCategory = (typeof CATALOG_SECTIONS)[number];
 
+/**
+ * `required` is what setup, Doctor or the build themselves ask for on a PC: the languages and packages the service starts on,
+ * the tools setup installs everywhere (`prefetch` of config/agent-toolkit.json) and what Windows or Python brings along. A tool
+ * FRIDAY fetches only for a task (`onDemand` there), a developer program and a copy the EXE carries anyway are never a gap
+ * (core/__tests__/catalog-required.test.ts).
+ */
 export type Requirement = "required" | "recommended" | "optional";
 
 export type CatalogEntry = {
@@ -151,7 +157,7 @@ export const catalog: CatalogEntry[] = [
     null,
     FLOOR.python,
     "11 MB",
-    "required",
+    "recommended",
     "Embeddable CPython. PSF-2.0. py and WinGet stay the second path.",
   ),
   E(
@@ -163,7 +169,7 @@ export const catalog: CatalogEntry[] = [
     null,
     "2026-11-03",
     "2 MB",
-    "required",
+    "recommended",
     "The get-pip script, resolved at build time from its official repository. MIT.",
   ),
   E(
@@ -359,7 +365,7 @@ export const catalog: CatalogEntry[] = [
     "17.10",
     "17.11",
     "1.6 GB",
-    "required",
+    "optional",
     "Needed to compile native Python/Node modules",
   ),
   E(
@@ -629,7 +635,7 @@ export const catalog: CatalogEntry[] = [
     "45.0.0",
     "45.0.0",
     "220 MB",
-    "required",
+    "optional",
     "Bundled with FRIDAY — install globally only for development",
   ),
 
@@ -778,7 +784,7 @@ export const catalog: CatalogEntry[] = [
     "2.4.0+cu124",
     "2.4.0+cu124",
     "2.8 GB",
-    "required",
+    "optional",
   ),
   E(
     "TensorFlow",
@@ -813,7 +819,7 @@ export const catalog: CatalogEntry[] = [
     "12.4",
     "12.4",
     "3.1 GB",
-    "required",
+    "optional",
   ),
   E(
     "cuDNN",
@@ -1008,7 +1014,7 @@ export const catalog: CatalogEntry[] = [
     "3.0.1",
     "3.0.1",
     "9 MB",
-    "required",
+    "optional",
   ),
   E(
     "Diffusers",
@@ -1184,7 +1190,7 @@ export const catalog: CatalogEntry[] = [
     "0.5.5",
     "0.5.5",
     "48 MB",
-    "required",
+    "recommended",
   ),
   E(
     "FAISS",
@@ -1381,7 +1387,7 @@ export const catalog: CatalogEntry[] = [
     "1.87.0",
     "1.88.1",
     "96 MB",
-    "required",
+    "optional",
   ),
   E(
     "Visual Studio",
@@ -1808,7 +1814,7 @@ export const catalog: CatalogEntry[] = [
     null,
     "bundled with Edge",
     "8 MB",
-    "required",
+    "optional",
     "Electron shell on Windows",
   ),
   E(

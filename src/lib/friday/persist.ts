@@ -403,7 +403,12 @@ export function mirroredStorage(): StorageLike | null {
   if (typeof localStorage === "undefined") return null;
   const storage = localStorage;
   return {
-    getItem: (key) => storage.getItem(key),
+    // What waits to be written, or had no room there, is newer than the browser storage: a store that adds to an old
+    // or missing list would write that over the folder's.
+    getItem: (key) => {
+      const held = unsaved.has(key) ? unsaved.get(key) : beyondBrowser.get(key);
+      return held === undefined ? storage.getItem(key) : JSON.stringify(held);
+    },
     setItem: (key, text) => {
       // First the folder: a full browser storage must not cost the copy that counts.
       writeState(key, JSON.parse(text));
@@ -438,11 +443,7 @@ export function keepOnDisk<T>(
     if (text === theirs) return noteOnDisk(namespace, theirs);
     const unchanged = text === start && (start === null || last === printOf(start));
     if (browser === null || unchanged) {
-      try {
-        window.localStorage.setItem(namespace, theirs);
-      } catch {
-        /* the folder's copy is applied below all the same */
-      }
+      cacheInBrowser(namespace, folder);
       noteOnDisk(namespace, theirs);
       return apply(folder);
     }

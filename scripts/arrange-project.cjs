@@ -14,7 +14,8 @@
  *
  * It judges tracked files only: those of the Git index, or in a folder without .git those the last update laid down
  * (system/update-archive.json). In the owner's FRIDAY folder everything else is his, so it is never a fault, never moved and
- * never deleted.
+ * never deleted. One thing beside them is told: a file in config/ or resources/ that code of FRIDAY's names and Git ignores
+ * because it has no row (`unlisted`).
  */
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -40,16 +41,13 @@ const loadManifest = () => contract.SOURCE_LAYOUT;
 
 const MARK = (word) =>
   `# ${word} generated from PATHS (electron/friday-contract.cjs): npm run arrange`;
-const FOLDERS_PACKED = [
-  "agents",
-  "config",
-  "installer",
-  "modules",
-  "plugins",
-  "resources",
-  "skills",
-  "tools",
-  "workflows",
+/** The top folders with a place that goes into the EXE: each has a block in electron-builder.yml. */
+const packedFolders = () => [
+  ...new Set(
+    contract.PATHS.filter((one) => one.path.includes("/") && (one.kind === "shipped" || one.pack))
+      .map((one) => one.path.split("/")[0])
+      .sort(),
+  ),
 ];
 
 /** `text` with what stands between the two marks replaced; null when a mark is missing. */
@@ -75,7 +73,7 @@ function itemPrints() {
   return { file, now, want: require("./item-prints.cjs").withItemsOfToday(now, { root, files }) };
 }
 
-/** Every generated part: { file, now, want }. `want` null = its marks are gone. */
+/** Every generated part: { file, now, want, lost? }. `want` null = its marks are gone (`lost`: of which folder). */
 function generated() {
   const mirror = {
     $generated:
@@ -85,15 +83,17 @@ function generated() {
   const ignore = text(".gitignore") ?? "";
   const builder = text("electron-builder.yml") ?? "";
   let packed = builder;
-  for (const folder of FOLDERS_PACKED)
-    packed =
-      packed &&
-      withBlock(
-        packed,
-        "      ",
-        contract.packList(folder).map((line) => `- ${JSON.stringify(line)}`),
-        ` ${folder}`,
-      );
+  const lost = [];
+  for (const folder of packedFolders()) {
+    const next = withBlock(
+      packed,
+      "      ",
+      contract.packList(folder).map((line) => `- ${JSON.stringify(line)}`),
+      ` ${folder}`,
+    );
+    if (next === null) lost.push(folder);
+    else packed = next;
+  }
   return [
     {
       file: "config/project-structure.json",
@@ -101,7 +101,7 @@ function generated() {
       want: `${JSON.stringify(mirror, null, 2)}\n`,
     },
     { file: ".gitignore", now: ignore, want: withBlock(ignore, "", contract.ignoreList()) },
-    { file: "electron-builder.yml", now: builder, want: packed },
+    { file: "electron-builder.yml", now: builder, want: lost.length ? null : packed, lost },
     itemPrints(),
   ];
 }
@@ -256,6 +256,52 @@ function unused(files) {
   });
 }
 
+/** What to do with a new file of FRIDAY's that has no row of its own. */
+const HOW_TO_ADD =
+  "a file or folder FRIDAY brings gets its row in PATHS (electron/friday-contract.cjs) first, then npm run arrange";
+/** The record of a push to main that nobody expected (main-safety-recovery.yml): the workflow writes it, it is no source. */
+const RECOVERY_RECORD = /^recovery\/[^/]+\.md$/;
+
+/**
+ * Files Git ignores although code of FRIDAY's names them: a new name in config/ or resources/ without a row. Nothing else
+ * would tell, because `git add` passes them by. In the owner's folder such a file may be his; there the build names it and goes on.
+ */
+function unlisted(files = trackedFiles()) {
+  if (!files || !fs.existsSync(path.join(root, ".git"))) return [];
+  const tops = ["config", "resources"];
+  const run = spawnSync("git", ["ls-files", "-z", "-o", "--", ...tops], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (run.error || run.status !== 0) return [];
+  const open = run.stdout
+    .split("\0")
+    .filter((file) => file && tops.some((top) => contract.classOf(file).path === `${top}/`));
+  if (!open.length) return [];
+  const code = files.filter((file) => CODE.test(file) && !NO_USE.test(file)).map(text);
+  // As a program writes a file name: at the end of a quoted text.
+  return open.filter((file) => {
+    const name = path.posix.basename(file);
+    return code.some((body) => ['"', "'", "`"].some((end) => body?.includes(name + end)));
+  });
+}
+
+/**
+ * Are the lists an update reads complete (scripts/retired-files.cjs)? A file that left the tree is known by the history only,
+ * so this asks where the whole history lies, and never on a hosted run: a pull request the repository's own automation
+ * opens (one that restores an older state) must not fail on it.
+ */
+function retiredBehind(env = process.env) {
+  if (env.CI || env.GITHUB_ACTIONS || !fs.existsSync(path.join(root, ".git"))) return 0;
+  try {
+    return require("./retired-files.cjs").listOf(root).added;
+  } catch {
+    return 0;
+  }
+}
+
 /** Everything that is wrong with the tracked files: [{ rule, path, say }]. */
 function faults(files = trackedFiles()) {
   const out = [];
@@ -264,10 +310,16 @@ function faults(files = trackedFiles()) {
     const lower = new Map();
     const folders = new Set();
     for (const file of files) {
+      if (RECOVERY_RECORD.test(file)) continue;
       const { kind, path: rule, about } = contract.classOf(file);
-      if (kind === "unknown") add("class", file, "no row of PATHS says what it is");
+      if (kind === "unknown")
+        add("class", file, `no row of PATHS says what it is: ${HOW_TO_ADD}, or take the file out`);
       else if (!contract.isHers(file))
-        add("place", file, `lies in a place that is not FRIDAY's (${rule}: ${about})`);
+        add(
+          "place",
+          file,
+          `lies in a place that is not FRIDAY's (${rule}: ${about}): ${HOW_TO_ADD}, or move it to a place that is hers`,
+        );
       if (STRAY_NAME.test(file)) add("name", file, "the name of a left-over or a copy");
       if (path.posix.basename(file) === ".gitkeep" && !PLACEHOLDERS.has(file))
         add("stray", file, "setup makes the folders; an empty one needs no file");
@@ -301,15 +353,27 @@ function faults(files = trackedFiles()) {
     if (by && !fs.existsSync(path.join(root, by)))
       add("table", at, `is used by ${by}, which is gone`);
   }
-  for (const { file, now, want } of generated())
-    if (want === null) add("generated", file, "the marks of its generated block are gone");
+  for (const { file, now, want, lost } of generated())
+    if (want === null)
+      add(
+        "generated",
+        file,
+        `the marks of its generated block are gone${lost?.length ? ` (${lost.join(", ")}: a folder that goes into the EXE needs its entry under extraResources with both marks)` : ""}`,
+      );
     else if (now !== want) add("generated", file, "is not up to date: run npm run arrange");
+  // The two default files an update copies into config/: a new version of one has to be known, or it passes for his edit.
+  if (
+    files &&
+    fs.existsSync(path.join(root, ".git")) &&
+    require("./retired-files.cjs").seedState(root).differs
+  )
+    add("generated", "electron/seed-prints.json", "is not up to date: run npm run arrange");
   // A folder the rulebook's map names has to be one PATHS knows.
-  const map = (text("AGENTS.md") || "").split("## Repo map")[1]?.split("\n## ")[0] || "";
+  const map = (text("ARCHITECTURE.md") || "").split("Repo map\n")[1]?.split("\n## ")[0] || "";
   for (const line of map.split("\n").filter((one) => one.startsWith("|")))
     for (const [, name] of (line.split("|")[1] || "").matchAll(/`([^`]+\/)`/g))
       if (contract.classOf(name).kind === "unknown")
-        add("map", name, "is named in the Repo map of AGENTS.md, but PATHS does not know it");
+        add("map", name, "is named in the Repo map of ARCHITECTURE.md, but PATHS does not know it");
   return out;
 }
 
@@ -384,12 +448,14 @@ function main() {
       if (writePart(part)) console.log(`written from the contract: ${part.file}`);
     for (const item of junk(loadManifest()))
       fs.rmSync(path.join(root, item), { recursive: true, force: true });
-    // A file that left the tree is entered in the list the update reads; only a clone with its whole history can tell.
-    try {
-      require("./retired-files.cjs").main(["--write"], root);
-    } catch {
-      /* a downloaded or shallow copy: the list it came with stands */
-    }
+    // A file that left the tree is entered in the list the update reads; only a clone with its whole history can tell. The
+    // hosted repair of the documents (pr-validation.yml) may change documents only, so it leaves the list to the author.
+    if (!process.env.GITHUB_ACTIONS)
+      try {
+        require("./retired-files.cjs").main(["--write"], root);
+      } catch {
+        /* a downloaded or shallow copy: the list it came with stands */
+      }
   }
   if (clean) {
     let removed = 0;
@@ -398,6 +464,19 @@ function main() {
   }
 
   const report = inspect();
+  for (const file of unlisted())
+    report.faults.push({
+      rule: "ignored",
+      path: file,
+      say: `code of FRIDAY's names it, but Git ignores it and it is not packed: ${HOW_TO_ADD}`,
+    });
+  const behind = retiredBehind();
+  if (behind)
+    report.faults.push({
+      rule: "generated",
+      path: "scripts/retired-files.json",
+      say: `lacks ${behind} version(s) of files that left the tree: run npm run arrange`,
+    });
   console.log(`folders declared : ${declaredFolders(report.manifest).length}`);
   console.log(`missing          : ${report.missing.length}`);
   console.log(`duplicates       : ${report.duplicates.length}`);
@@ -433,6 +512,7 @@ module.exports = {
   declaredFolders,
   trackedFiles,
   faults,
+  unlisted,
   generated,
   inspect,
   SAME_ON_PURPOSE,

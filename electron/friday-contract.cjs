@@ -440,7 +440,7 @@ function buildPaths() {
     row("resources/samples/", "shipped", "files for the Try buttons"),
     row("resources/toolchain/", "shipped", "programs packed into the EXE"),
     row("resources/speech/", "shipped", "speech parts packed into the EXE"),
-    row("resources/wake/", "shipped", "the wake word of FRIDAY"),
+    row("resources/wake/", "shipped", "place of a wake word model; none ships yet"),
     row("resources/voices/", "custom", "recorded voices (old place)", { sub: true }),
     row("resources/assets/", "custom", "pictures you imported (old place)", { sub: true }),
     row("resources/fonts/", "custom", "fonts you imported (old place)", { sub: true }),
@@ -654,6 +654,7 @@ function buildPaths() {
     }),
     row("models/ollama/", "download", "models of Ollama that FRIDAY downloads", {
       env: "OLLAMA_MODELS",
+      by: "electron/tool-places.cjs",
     }),
     ...["adapters", "embedders", "candidates"].map((name) =>
       row(`models/${name}/`, "data", "trained on your data", {
@@ -1288,6 +1289,9 @@ const RUNTIMES = Object.freeze([
   { id: "npm-tools", name: "Tools installed with npm", outside: ["%APPDATA%\\npm"] },
 ]);
 
+/** A folder an older FRIDAY made and never put anything in: with a file in it, it is the owner's. */
+const isOnlyMade = (one) => Boolean(one.retired) && one.about.startsWith("empty folder");
+
 /**
  * What one phase does, one line for each place: { path, kind, about, action, words }. The one table behind Setup, the
  * uninstaller's texts, the documents and FRIDAY herself.
@@ -1321,6 +1325,8 @@ function phaseTable(phase, { source = false } = {}) {
     // The program and the data of FRIDAY Test stay as long as it is installed in this folder.
     if (action === "remove" && (one.other || one.path === "profiles/"))
       rows[rows.length - 1].words = "is removed, unless FRIDAY Test is still installed there";
+    if (action === "remove" && isOnlyMade(one))
+      rows[rows.length - 1].words = "is removed while it is empty; a file in it is yours";
   }
   rows.push(
     line(
@@ -1627,6 +1633,7 @@ module.exports = {
   COPY_SUFFIX,
   classOf,
   isHers,
+  isOnlyMade,
   mayPlace,
   foldersToMake,
   folderMap,

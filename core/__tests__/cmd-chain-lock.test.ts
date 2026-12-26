@@ -43,15 +43,15 @@ describe("the chain keeps its shape", () => {
 });
 
 describe("the rulebook and the install guide match the chain", () => {
-  const agents = read("AGENTS.md");
+  const guide = read("docs/FRIDAY_BUILD_AND_RELEASE.md");
   const install = read("INSTALL.md");
 
-  it("AGENTS.md names the CMD chain and every file it lists exists", () => {
+  it("the build guide names the CMD chain and every file it lists exists", () => {
     // The section heading starts "### The Windows CMD chain" (the older heading "... is finished and locked" too)
     // and runs to the next heading of level 2 or 3.
-    const start = /^### The Windows CMD chain[^\n]*\n/m.exec(agents);
+    const start = /^### The Windows CMD chain[^\n]*\n/m.exec(guide);
     expect(start).not.toBeNull();
-    const rest = agents.slice(start!.index);
+    const rest = guide.slice(start!.index);
     const next = /^#{2,3} /m.exec(rest.slice(start![0].length));
     const block = next ? rest.slice(0, start![0].length + next.index) : rest;
     const files = [...block.matchAll(/`(scripts\/[a-z0-9-]+\.(?:cjs|ps1|cmd))`/g)].map(
@@ -103,7 +103,7 @@ describe("the chain's content lock (record in config/cmd-chain-lock.json, switch
   const script = path.join(root, "scripts", "workflow-lock.cjs");
   const lockRel = path.join("config", "cmd-chain-lock.json");
 
-  it("the live chain list is the one AGENTS.md names, and the live lock holds while off or on", () => {
+  it("the live chain list is the one the build guide names, and the live lock holds while off or on", () => {
     const listed = lock.chainFiles();
     expect(listed).toHaveLength(15);
     expect(listed).toContain("scripts/setup-windows.ps1");
@@ -149,11 +149,12 @@ describe("the chain's content lock (record in config/cmd-chain-lock.json, switch
     const fixture = (heading: string) => {
       fs.mkdirSync(path.join(tmp, "scripts"), { recursive: true });
       fs.mkdirSync(path.join(tmp, "config"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "docs"), { recursive: true });
       for (const name of ["one.cjs", "two.ps1", "three.cmd", "other.cjs"]) {
         fs.writeFileSync(path.join(tmp, "scripts", name), `// ${name}\n`);
       }
       fs.writeFileSync(
-        path.join(tmp, "AGENTS.md"),
+        path.join(tmp, "docs", "FRIDAY_BUILD_AND_RELEASE.md"),
         `${section(heading)}\n### GitHub workflows\n\nSee \`scripts/other.cjs\`.\n`,
       );
     };

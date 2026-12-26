@@ -83,6 +83,7 @@
     "arrange": "node scripts/arrange-project.cjs --fix",
     "arrange:check": "node scripts/arrange-project.cjs",
     "arrange:clean": "node scripts/arrange-project.cjs --clean",
+    "where": "node scripts/where.cjs",
     "verify:build": "node scripts/arrange-project.cjs --build && node scripts/verify-deps.cjs && node scripts/verify-build.cjs",
     "verify:deps": "node scripts/verify-deps.cjs",
     "verify:version": "node scripts/release-engine.cjs verify",

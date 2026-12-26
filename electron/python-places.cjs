@@ -229,7 +229,10 @@ function baseForEnvironment(envDir, runtimeDir, { platform = process.platform, o
   } else if (basePythonIn(facts.home, win)) return "";
   const series = facts.version.split(".").slice(0, 2).join(".");
   if (!series) return "";
-  const known = [...ownBases(runtimeDir, { platform }), ...others];
+  // An environment is no base: `home` written to its own Scripts folder would make the starter start itself for ever.
+  const known = [...ownBases(runtimeDir, { platform }), ...others].filter(
+    (base) => !isEnvironmentPython(base.exe),
+  );
   const fits = known.find((base) => {
     const version = base.version || versionBeside(base.exe, win);
     return version.split(".").slice(0, 2).join(".") === series;
@@ -237,6 +240,12 @@ function baseForEnvironment(envDir, runtimeDir, { platform = process.platform, o
   if (fits) return path.dirname(fits.exe);
   // The Python of another folder still answers: the environment works, and there is nothing better here.
   return "";
+}
+
+/** True for an interpreter that lies in a virtual environment (`<env>/Scripts/python.exe` beside `<env>/pyvenv.cfg`). */
+function isEnvironmentPython(exe) {
+  const dir = path.dirname(exe);
+  return [dir, path.dirname(dir)].some((at) => fs.existsSync(path.join(at, "pyvenv.cfg")));
 }
 
 /** `3.14` of a standalone copy, read from the files beside it (`python314.dll`, `lib/python3.14`); "" when they do not say. */

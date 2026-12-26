@@ -22,30 +22,10 @@ Folder and subsystem pins the architecture audit enforces, plus the run-time con
 
 What lies where is decided once, by `PATHS` in `electron/friday-contract.cjs`: each place has one class (FRIDAY's, the owner's settings, data and items, downloads and installations, what can be made again). From it `npm run arrange` writes `config/project-structure.json` (version 3, read by the service and the updater), the marked blocks of `.gitignore` and `electron-builder.yml`, and `npm run docs:sync` the maps in the documents. The map of every place in the FRIDAY folder, the rules and what each phase does: [FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md), sections 2, 4a and 4b.
 
-`npm run arrange:check` judges the tracked files only, so nothing of the owner's is ever a fault. It fails on a file without a class or in a place of the owner's, two files with the same content, code that nothing names, a left-over or a copy, a name that differs from another only by capitals, a folder name that is not lower case with hyphens, a row whose file is gone, and a generated part that is not up to date. The exceptions stand with their reasons in `scripts/arrange-project.cjs` (`SAME_ON_PURPOSE`, `USED_BY_HAND`), and the check fails when one of them is no longer true. A new file: the owning folder below; a new name in `config/` or `resources/` needs its row in `PATHS` first.
+`npm run arrange:check` judges the tracked files, and one thing beside them: a file in `config/` or `resources/` that FRIDAY's code names and Git ignores because it has no row. Nothing else of the owner's is ever a fault. It fails on a file without a class or in a place of the owner's, two files with the same content, code that nothing names, a left-over or a copy, a name that differs from another only by capitals, a folder name that is not lower case with hyphens, a row whose file is gone, and a generated part that is not up to date (the prints of the two default settings among them; the list of files that left the tree only on a machine with the whole history, never on a hosted run). A folder with something for the EXE and no block in `electron-builder.yml` is named. The record of an unexpected push (`recovery/*.md`) is no fault. Each line says what to do. The exceptions stand with their reasons in `scripts/arrange-project.cjs` (`SAME_ON_PURPOSE`, `USED_BY_HAND`), and the check fails when one of them is no longer true. A new file: the owning folder below; a new name in `config/` or `resources/` needs its row in `PATHS` first.
 
-The source folders:
+The source folders: [ARCHITECTURE.md](../ARCHITECTURE.md), section 7.
 
-<!-- docs-engine: generated source map. Edit scripts/docs-engine.cjs, not this. -->
-
-| Folder | What | Folders in it |
-| --- | --- | --- |
-| `.github/` | workflows, actions and templates of the repository | `ISSUE_TEMPLATE/`, `actions/`, `workflows/` |
-| `builder/` | build commands |  |
-| `core/` | contracts and tests of the whole project | `__tests__/`, `ai/`, `brain/`, `context/`, `event-bus/`, `fixtures/`, `lifecycle/`, `orchestration/`, `permissions/`, `synchronization/` |
-| `docs/` | documents | `research/` |
-| `electron/` | the Windows program: windows, files, updates, keys | `character/`, `collections-guide/`, `handlers/`, `module-kit/` |
-| `installer/` | sources of Setup | `build/` |
-| `installer/build/` | Setup itself and its helpers |  |
-| `kernel/` | the service in Python: tools, memory, database, voice | `tests/` |
-| `public/` | static files of the window | `character/` |
-| `releases/notes/` | published release notes |  |
-| `scripts/` | setup, build, update, Doctor and documents | `git-hooks/` |
-| `src/` | the window: pages, components and the part of the brain in it | `assets/`, `components/`, `components/friday/`, `components/friday/agents/`, `components/friday/automations/`, `components/friday/brain/`, `components/friday/browser/`, `components/friday/capability/`, `components/friday/character/`, `components/friday/connectors/`, `components/friday/devices/`, `components/friday/doctor/`, `components/friday/files/`, `components/friday/folders/`, `components/friday/hardware/`, `components/friday/hub/`, `components/friday/icons/`, `components/friday/imports/`, `components/friday/install/`, `components/friday/library/`, `components/friday/log-view/`, `components/friday/memory/`, `components/friday/models/`, `components/friday/modules/`, `components/friday/n8n/`, `components/friday/plugins/`, `components/friday/projects/`, `components/friday/sandbox/`, `components/friday/self/`, `components/friday/settings/`, `components/friday/skills/`, `components/friday/status/`, `components/friday/tasks/`, `components/friday/terminal/`, `components/friday/tools/`, `components/friday/workflows/`, `components/ui/`, `lib/`, `lib/friday/`, `lib/friday/__tests__/`, `lib/friday/brain/`, `lib/friday/character/`, `lib/friday/data/`, `lib/friday/fonts/`, `lib/friday/self/`, `lib/friday/voice-engine/`, `renderer/`, `routes/` |
-| `testing/` | material the tests and measurements read | `evals/`, `memory-bench/`, `replay/`, `voice-hardware/`, `wake-fixture/` |
-| `updater/` | update commands |  |
-
-<!-- docs-engine: end generated source map -->
 
 ## 2. Drift detectors
 
@@ -376,7 +356,7 @@ The registry reads one snapshot file; no plugin, tool, module, MCP server or mod
 
 ### 7.6 Safety, unchanged and pinned
 
-Stop everything ends every plugin worker, MCP child, start in flight, prewarm and race leg; the app quit does the same. Output of any plugin, tool or MCP server is untrusted data (isolated, capped). `automation.auto_approve_exec` stays false, keys stay in safeStorage, model choice stays in `kernel/router.py` after both firewalls, and the approval path in `brain/action-risk.ts` is the only gate.
+Stop everything ends every plugin worker, MCP child, start in flight, prewarm and race leg; the app quit does the same. Output of any plugin, tool or MCP server is untrusted data (isolated, capped). `automation.auto_approve_exec` stays false, keys stay in safeStorage, model choice stays in `electron/model-router.cjs`, held to both firewalls again by `kernel/router.py`, and the approval path in `brain/action-risk.ts` is the only gate.
 
 ### 7.7 Not built or unverified
 

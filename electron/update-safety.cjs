@@ -1467,12 +1467,14 @@ function* rollbackSteps({ root, source, aside, restored }) {
     const to = path.join(root, rel);
     const staged = `${to}.restoring`;
     // A '.restoring' copy left by an interrupted rollback: put it in place when the folder is gone, else drop it.
-    if (fs.existsSync(staged) && !fs.existsSync(to)) yield ["rename", staged, to];
+    // It may be half a copy, so it is no reason to leave the whole one of the backup out below.
+    const cut = fs.existsSync(staged) && !fs.existsSync(to);
+    if (cut) yield ["rename", staged, to];
     const sidecar = SIDECARS.find((end) => rel.endsWith(end));
     if (mode === "missing") {
       // The working file of a database belongs to its database and to one moment: it comes with it, never alone.
       if (sidecar && isDatabase(rel.slice(0, -sidecar.length))) continue;
-      if (fs.existsSync(to) && !isDamaged(to, from)) continue;
+      if (!cut && fs.existsSync(to) && !isDamaged(to, from)) continue;
       if (isDatabase(rel))
         for (const end of SIDECARS)
           if (fs.existsSync(`${to}${end}`)) yield* moveAside(`${rel}${end}`);

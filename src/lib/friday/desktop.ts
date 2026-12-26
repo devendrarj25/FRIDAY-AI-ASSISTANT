@@ -1037,6 +1037,8 @@ type DesktopApi = {
       from?: string;
       to?: string;
       copied?: string[];
+      /** What lies only in the old folder: names FRIDAY does not know, links, safety copies. */
+      stays?: string[];
       failed?: { folder: string; error: string }[];
     }) => void,
   ) => () => void;
@@ -3395,10 +3397,15 @@ export function useDesktopRuntime() {
           description: `${event.from} -> ${event.to}`,
         });
       } else if (event.phase === "done") {
+        const stays = event.stays ?? [];
+        // He may remove the old folder after this: what is only there is named first.
+        const only = stays.length
+          ? ` Not copied, only in the old folder: ${stays.slice(0, 8).join(", ")}${stays.length > 8 ? ` and ${stays.length - 8} more (all are in FRIDAY's log)` : ""}. Take what you need from it first.`
+          : "";
         toast.success("Your FRIDAY data was copied to the new folder", {
           id: "workspace-migrate",
-          duration: 12000,
-          description: `Copied ${(event.copied || []).join(", ")}. The old folder ${event.from} was left in place — delete it yourself once the new one looks right.`,
+          duration: only ? 60000 : 12000,
+          description: `Copied ${(event.copied || []).join(", ")}. The old folder ${event.from} was left in place — delete it yourself once the new one looks right.${only}`,
         });
       } else {
         toast.error("Some data could not be copied", {

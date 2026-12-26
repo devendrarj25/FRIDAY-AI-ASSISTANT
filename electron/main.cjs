@@ -9797,10 +9797,7 @@ async function migrateWorkspaceData(from, to) {
   if (report.ok) {
     const more = [
       report.setAside ? `what lay there under the same names is in ${report.setAside}` : "",
-      report.unknown?.length
-        ? `not copied, FRIDAY does not know it: ${report.unknown.join(", ")}`
-        : "",
-      report.links?.length ? `links, not copied: ${report.links.join(", ")}` : "",
+      report.stays?.length ? `not copied, only in the old folder: ${report.stays.join(", ")}` : "",
       ...(report.notes || []),
     ].filter(Boolean);
     log(
@@ -13271,7 +13268,11 @@ ipcMain.handle("import:verify-packs", async (_e, scanOrId) => {
 });
 
 ipcMain.handle("import:rollback", (_e, backup) =>
-  importer.rollbackImport({ root: getWorkspaceRoot(), backup: String(backup || "") }),
+  importer.rollbackImport({
+    root: getWorkspaceRoot(),
+    backup: String(backup || ""),
+    keepCurrent: true,
+  }),
 );
 
 // ---- GitHub update source --------------------------------------------------
@@ -14693,7 +14694,7 @@ ipcMain.handle("github:rollback", async (_e, backup) => {
   // A source update's backup (backups/import-<stamp>) puts back only the files that update replaced.
   const importBackup = typeof backup === "string" && /[\\/]backups[\\/]import-\d+$/.test(backup);
   const result = importBackup
-    ? importer.rollbackImport({ root: getWorkspaceRoot(), backup })
+    ? importer.rollbackImport({ root: getWorkspaceRoot(), backup, keepCurrent: true })
     : await updateSafety.rollbackAsync({
         root: updateHome(getWorkspaceRoot()),
         product: updateProduct(),

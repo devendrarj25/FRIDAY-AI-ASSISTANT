@@ -183,7 +183,9 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
   ];
 
   it("names every other place of his in the table, so keeping the code keeps no data, key or item", () => {
-    const folders = listIn("otherFolders").map((name) => `${name.replace(/\\/g, "/")}/`);
+    const folders = [...listIn("otherFolders"), ...listIn("emptyFolders")].map(
+      (name) => `${name.replace(/\\/g, "/")}/`,
+    );
     const data = listIn("dataFolders").map((name) => `${name}/`);
     const files = [
       ...listIn("configState").map((name) => `config/${name}`),
@@ -204,6 +206,16 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
     const known = new Set(his.map((one) => one.path));
     expect([...folders, ...files].filter((at) => !known.has(at))).toEqual([]);
     expect(folders.filter((at) => mixed(at))).toEqual([]);
+  });
+
+  it("takes a folder an older FRIDAY only made while nothing is in it, never his files in one", () => {
+    const { emptyNames } = require_("../../electron/app-uninstall.cjs") as {
+      emptyNames: () => { always: string[]; data: string[] };
+    };
+    expect(listIn("emptyFolders").sort()).toEqual([...emptyNames().always].sort());
+    expect(ps1).toMatch(
+      /foreach \(\$name in \$emptyFolders\) \{\r?\n {2}if \(@\(Get-LeftIn .*\$false\)\.Count -eq 0\)/,
+    );
   });
 
   it("leaves the tracked .gitkeep files so the checkout keeps the layout it commits", () => {
@@ -413,11 +425,15 @@ describe("the source-checkout helper, run for real in PowerShell 7", () => {
           "system/update-archive.json",
           "node_modules/a/index.js",
           "package.json",
+          // An older FRIDAY made this folder and left it empty: what is in it is his.
+          "backend/server.js",
         ];
         for (const file of [...gone, ...kept]) put(file);
+        mkdirSync(path.join(base, "ai", "old"), { recursive: true });
         expect(helper(base)).toBe(0);
         expect(gone.filter((file) => existsSync(path.join(base, file)))).toEqual([]);
         expect(kept.filter((file) => !existsSync(path.join(base, file)))).toEqual([]);
+        expect(existsSync(path.join(base, "ai"))).toBe(false);
         // FRIDAY Test is installed here too: its data is not this uninstall's.
         put("TestApp/FRIDAY.exe");
         put("profiles/test/database/friday.sqlite3");

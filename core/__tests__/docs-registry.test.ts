@@ -55,7 +55,8 @@ type DocsEngine = {
 
 const docs = require("../../scripts/docs-engine.cjs") as DocsEngine;
 const contract = require("../../electron/friday-contract.cjs") as {
-  PATHS: { path: string; by?: string }[];
+  PATHS: { path: string; kind: string; by?: string; floor?: boolean; retired?: boolean }[];
+  classOf: (at: string) => { kind: string };
   PHASES: Record<string, string>;
   phaseTable: (
     phase: string,
@@ -204,9 +205,9 @@ describe("the maps of the folders", () => {
 
   it("stand in their documents as the contract says it", () => {
     expect(docs.inspect().staleMaps, "run `npm run docs:sync`").toEqual([]);
-    expect(read("docs/FRIDAY_STORAGE_CONTRACT.md")).toContain(docs.folderMapBlock());
+    expect(read("ARCHITECTURE.md")).toContain(docs.folderMapBlock());
     expect(read("docs/FRIDAY_STORAGE_CONTRACT.md")).toContain(docs.phaseBlock());
-    expect(read("docs/FRIDAY_ARCHITECTURE_BASELINE.md")).toContain(docs.sourceMapBlock());
+    expect(read("ARCHITECTURE.md")).toContain(docs.sourceMapBlock());
   });
 
   it("name every place of the table once, with the file that makes or uses it", () => {
@@ -221,6 +222,43 @@ describe("the maps of the folders", () => {
     const files = Object.fromEntries(rows.map((cells) => [cells[0], cells[4]]));
     for (const row of contract.PATHS)
       if (row.by) expect(files[`\`${row.path}\``], row.path).toBe(`\`${row.by}\``);
+  });
+
+  /** An AI tool reads the Repo map right after the rulebook: a folder it does not find there it would look for, or make again. */
+  it("name in the Repo map every top folder that ships or that setup makes, and no other", () => {
+    const map = read("ARCHITECTURE.md").split("Repo map\n")[1]?.split("\n## ")[0] ?? "";
+    const rows = map
+      .split("\n")
+      .filter((line) => line.startsWith("| `"))
+      .map(cellsOf)
+      .map(([places = "", owns = ""]) => ({
+        folders: [...places.matchAll(/`([^`/]+)\/`/g)].map((hit) => `${hit[1]}/`),
+        owns,
+      }));
+    const named = rows.flatMap((row) => row.folders);
+    const table = contract.PATHS.filter((row) => row.path.includes("/") && !row.retired);
+    const top = (at: string) => `${at.split("/")[0]}/`;
+    expect(new Set(named).size, "a folder stands twice").toBe(named.length);
+    expect(named.filter((folder) => !table.some((row) => top(row.path) === folder))).toEqual([]);
+    const needed = table.filter(
+      (row) => ["source", "shipped", "program"].includes(row.kind) || row.floor,
+    );
+    expect(
+      [...new Set(needed.map((row) => top(row.path)))].filter((at) => !named.includes(at)),
+    ).toEqual([]);
+    // The first word is the class: what the map calls his, no update may write.
+    for (const { folders, owns } of rows)
+      for (const folder of folders) {
+        const { kind } = contract.classOf(`${folder}x`);
+        const his = ["settings", "data", "custom", "download", "install"].includes(kind);
+        if (owns.startsWith("His")) expect(his, folder).toBe(true);
+        else if (owns.startsWith("Hers.")) expect(his, folder).toBe(false);
+        if (owns.startsWith("Hers"))
+          expect(
+            needed.some((row) => top(row.path) === folder && !row.floor),
+            folder,
+          ).toBe(true);
+      }
   });
 
   /** What the phase table of the document says about a place: its own line, a sort it belongs to, or the place around it. */

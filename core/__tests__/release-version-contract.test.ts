@@ -19,15 +19,15 @@ const engine = require(path.join(ROOT, "scripts/release-engine.cjs")) as {
 
 function anchors(version: string) {
   return {
-    line: `current public line **FRIDAY ${version}**`,
-    next: `Next public revision is **${engine.nextPublicRevision(version)}**`,
+    line: `| Public version | \`${version}\` (\`config/friday-version.json\`), published as GitHub release \`v${version}\``,
+    next: `| Next public revision | \`${engine.nextPublicRevision(version)}\``,
   };
 }
 
 describe("release version contract", () => {
   it("follows the canonical identity instead of a frozen 1.0.1.2", () => {
     const identity = engine.readCanonicalIdentity({ root: ROOT });
-    const text = fs.readFileSync(path.join(ROOT, "AGENTS.md"), "utf8");
+    const text = fs.readFileSync(path.join(ROOT, "FRIDAY_STATE.md"), "utf8").replace(/ +\|/g, " |");
     const expected = anchors(identity.releaseVersion);
     expect(text).toContain(expected.line);
     expect(text).toContain(expected.next);
@@ -48,15 +48,15 @@ describe("release version contract", () => {
     expect(engine.nextPublicRevision("1.1.1.2")).toBe("1.1.1.3");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-version-"));
     const stale = [
-      "# AGENTS.md — instructions for AI tools working on FRIDAY",
-      "current public line **FRIDAY 1.0.1.2**",
-      "Next public revision is **1.0.1.3**",
+      "# FRIDAY — Live State Briefing",
+      `${anchors("1.0.1.2").line} (Setup, Portable) |`,
+      `${anchors("1.0.1.2").next}, not bumped until the owner asks |`,
       "The four-part example stays (`1.0.0.0`).",
     ].join("\n");
-    fs.writeFileSync(path.join(root, "AGENTS.md"), stale);
+    fs.writeFileSync(path.join(root, "FRIDAY_STATE.md"), stale);
     expect(stale).not.toContain(anchors("1.1.1.2").line);
     engine.syncDocs("1.0.1.2", "1.1.1.2", { root });
-    const healed = fs.readFileSync(path.join(root, "AGENTS.md"), "utf8");
+    const healed = fs.readFileSync(path.join(root, "FRIDAY_STATE.md"), "utf8");
     expect(healed).toContain(anchors("1.1.1.2").line);
     expect(healed).toContain(anchors("1.1.1.2").next);
     expect(healed).toContain("(`1.0.0.0`)");

@@ -32,14 +32,14 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
   }
 }
 
-# FRIDAY's own folders at the top of the FRIDAY folder.
+# FRIDAY's own folders at the top of the FRIDAY folder, without those an older FRIDAY only made: what is in them is the owner's.
 $ownFolders = @(
-  '.cache', '.friday-dev', '.friday-trash', 'agents', 'ai', 'assets', 'backend', 'backup', 'backups', 'brain-data',
-  'browser', 'cache', 'Character', 'config', 'conversations', 'core', 'data', 'database', 'debug', 'docs',
-  'downloads', 'engines', 'experimental', 'frontend', 'glossary', 'installer', 'knowledge', 'library', 'logs',
-  'memory', 'models', 'modules', 'plugins', 'preferences', 'projects', 'providers', 'releases', 'reports',
-  'resources', 'Restored', 'runtime', 'samples', 'sandbox', 'security', 'skills', 'state', 'system', 'tasks',
-  'temporary', 'testing', 'tools', 'training', 'updates', 'voice-eval', 'voices', 'workflows', 'workspace'
+  '.cache', '.friday-dev', '.friday-trash', 'agents', 'assets', 'backup', 'backups', 'brain-data', 'browser',
+  'cache', 'Character', 'config', 'conversations', 'data', 'database', 'debug', 'downloads', 'engines',
+  'glossary', 'installer', 'knowledge', 'library', 'logs', 'memory', 'models', 'modules', 'plugins',
+  'preferences', 'projects', 'reports', 'resources', 'Restored', 'runtime', 'samples', 'sandbox', 'security',
+  'skills', 'state', 'system', 'tasks', 'temporary', 'tools', 'training', 'updates', 'voice-eval', 'voices',
+  'workflows', 'workspace'
 )
 # Emptied by a keep, and what stays inside them.
 $clearFolders = @(

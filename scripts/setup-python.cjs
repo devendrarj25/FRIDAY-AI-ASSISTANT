@@ -831,6 +831,9 @@ function tallyVerified(name, hit) {
       { root: noticeRoot() },
     );
 }
+// The FRIDAY folder was moved, renamed or copied with the Python in it: every environment gets the path of the Python that is
+// here, before one of them is judged. Without this the environment reads as broken and all its packages are fetched again.
+runtime.repairMovedEnvironments(runtime.baseDirOf());
 const stillVerified = runtimesStillVerified();
 if (stillVerified.reuse) {
   python = venvPython;
@@ -887,6 +890,8 @@ if (pyVersion.status === 0) {
 }
 
 const venv = path.dirname(path.dirname(venvPython));
+// The Python of this PC it stood on was replaced by one of the same series: only the path is wrong, the packages stay.
+runtime.repairMovedVenv(venv, python);
 const brokenVenv = runtime.setAsideBrokenVenv({ dest: venvPython });
 if (brokenVenv)
   log(
@@ -1450,6 +1455,36 @@ function installWithMethods(extra, options = {}) {
     }
   }
   return false;
+}
+
+/**
+ * The parts of a library bundle that are installed whole, `{ <distribution>: version }`: every library has the size its own
+ * RECORD names and no wheel of the other CUDA family that writes the same files is there. The repair of cuDNN then does not
+ * fetch the 527 MB of cuBLAS again, which nothing wrote over.
+ */
+function bundlePartsInPlace(name, deps = {}) {
+  const tables = deps.engines || engineTables();
+  const bundle = tables?.PIP_BUNDLES?.[name];
+  if (!bundle || typeof tables.installedDists !== "function") return {};
+  const sites = [(deps.sitePackagesDir || sitePackagesDir)()].filter(Boolean);
+  const have = tables.installedDists(sites);
+  const family = (dist) => dist.replace(/-cu\d+$/, "");
+  const shared = (bundle.sharesFiles || []).filter((dist) => have.has(dist)).map(family);
+  const versions = Object.fromEntries(
+    Object.entries((deps.installedVersions || installedVersions)()).map(([dist, version]) => [
+      dist.toLowerCase().replace(/[-_.]+/g, "-"),
+      version,
+    ]),
+  );
+  const out = {};
+  for (const { dist } of bundle.parts)
+    if (
+      have.has(dist) &&
+      !shared.includes(family(dist)) &&
+      !tables.distFilesDamaged(dist, sites).length
+    )
+      out[dist] = String(versions[dist] || "");
+  return out;
 }
 
 /**
@@ -3035,16 +3070,23 @@ function pinnedBundleLines(name, want = "lines") {
 /**
  * The wheels of pinned bundles fetched through the parallel pool of scripts/fetch-file.cjs (16 connections, resumable,
  * each file checked against its SHA-256) into temporary/downloads/wheelhouse, so the pip install that follows only
- * unpacks them. pip alone fetches one wheel at a time over one connection (1.3 GB took 3m16s). Returns the folder, or
- * null when nothing was fetched or the pool did not finish (pip then downloads the wheels itself, as before).
+ * unpacks them. pip alone fetches one wheel at a time over one connection (1.3 GB took 3m16s). A wheel whose version is
+ * already installed whole (`deps.inPlace`) is not fetched again: pip finds it satisfied. Returns the folder, or null when nothing was fetched or the pool did not finish (pip then downloads the wheels itself, as before).
  */
 function prefetchBundleWheels(names, deps = {}) {
+  const inPlace =
+    deps.inPlace ||
+    (typeof bundlePartsInPlace === "function"
+      ? Object.assign({}, ...names.map((name) => bundlePartsInPlace(name)))
+      : {});
+  const here = (wheel) => Boolean(wheel.dist) && inPlace[wheel.dist] === wheel.version;
   if (String((deps.env || process.env).FRIDAY_PIP_ONLY || "") === "1") return null;
   const house = path.join(root, "temporary", "downloads", "wheelhouse");
   const rows = [];
   for (const name of names) {
     for (const wheel of (deps.planOf || ((id) => pinnedBundleLines(id, "plan")))(name)?.wheels ||
       []) {
+      if (here(wheel)) continue;
       if (
         !/^https:\/\//i.test(String(wheel.url || "")) ||
         !/^[a-f0-9]{64}$/.test(wheel.sha256 || "")
@@ -3062,7 +3104,10 @@ function prefetchBundleWheels(names, deps = {}) {
   if (!rows.length) return null;
   const planned = names.reduce(
     (sum, name) =>
-      sum + ((deps.planOf || ((id) => pinnedBundleLines(id, "plan")))(name)?.wheels?.length || 0),
+      sum +
+      ((deps.planOf || ((id) => pinnedBundleLines(id, "plan")))(name)?.wheels || []).filter(
+        (wheel) => !here(wheel),
+      ).length,
     0,
   );
   const list = path.join(root, "temporary", "downloads", "bundle-wheels.json");
@@ -3715,6 +3760,18 @@ function installGpuOnnxRuntime() {
     );
     return;
   }
+  // The swap brings the libraries of the stack with it (about 1.5 GB), so it waits when the plan lets one of them wait. A
+  // build that works stays as it is, without a notice.
+  const waits = (plan.required || []).some(
+    (item) =>
+      ["cuda-libs", "cuda12-ort-libs", "cuda13-libs"].includes(item.id) && item.action === "defer",
+  );
+  if (waits && have.usable) {
+    log(
+      `the new GPU build of ONNX Runtime waits for a better moment (offline, metered line or battery); the installed ${have.dist} ${have.version} stays; npm run doctor installs it later`,
+    );
+    return;
+  }
   if (row.action === "defer") {
     log(
       "the GPU build of ONNX Runtime waits for a better moment (offline, metered line or battery); the CPU build stays; npm run doctor installs it later",
@@ -4181,6 +4238,9 @@ function gpuLibsPhase() {
     log("GPU libraries: not needed (this PC's plan keeps speech and ONNX Runtime on the CPU)");
     return;
   }
+  // A notice an earlier setup left about the CUDA 13 set names libraries this PC no longer gets: no install would ever end it.
+  if (!(plan.required || []).some((row) => row.id === "cuda13-libs"))
+    noticeCleared("package:cuda13-libs");
   const hit = verifiedStamp.fresh(GPU_LIBS, verifiedStamp.verifiedMinutes(process.env), {
     root: noticeRoot(),
     fingerprint: gpuLibsFingerprintNow(),
@@ -4228,7 +4288,8 @@ function gpuLibsPhase() {
       { root: noticeRoot() },
     );
     // A plan that defers the libraries (the line was down, a metered line) verified nothing: the next run tries them.
-    const waiting = [libs, ort].some((row) => row?.action === "defer");
+    const extras = (plan.required || []).find((row) => /^cuda1[23]-(ort-)?libs$/.test(row.id));
+    const waiting = [libs, ort, extras].some((row) => row?.action === "defer");
     if (!gpuNoticeOpen() && !blockers.length && !waiting) {
       verifiedStamp.record(GPU_LIBS, {
         root: noticeRoot(),

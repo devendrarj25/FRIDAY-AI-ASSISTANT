@@ -30,6 +30,7 @@ export function useChatHistory(
           getMessages: () => brain.getSnapshot().messages,
           clear: () => brain.clearChat(),
           load: (list) => brain.loadConversation(list),
+          forget: (list) => brain.forgetConversation(list),
         },
       }),
     [],

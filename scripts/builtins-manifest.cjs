@@ -30,6 +30,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const capabilities = require("../electron/capabilities.cjs");
 const builtinsSync = require("../electron/builtins-sync.cjs");
+const { isHers } = require("../electron/friday-contract.cjs");
 const engine = require("./release-engine.cjs");
 const { filesOf, fileSha } = require("./pack-plan.cjs");
 
@@ -180,6 +181,8 @@ function generate(appRoot, { release = defaultRelease(), plan = null } = {}) {
     if (SKIPPED_TREES.has(item.tree)) continue;
     if (USER_STATE_SEGMENTS[item.tree]?.has(item.segment)) continue;
     if (isUserStateItem(item.tree, path.relative(root, item.path))) continue;
+    // A place FRIDAY left (modules/ui) still holds her old items after an update; the pack leaves it out, so this does too.
+    if (!isHers(posix(path.relative(root, item.path)))) continue;
     if (left.size && isInLeft(item.path)) continue;
     if (item.id !== item.id.toLowerCase())
       throw new Error(`built-in id must be lowercase: ${item.id}`);

@@ -18,12 +18,12 @@ const note = (id: string, line: string, startedAt = 1) => ({
 });
 
 /** A localStorage whose keys are enumerable, as the real one's are. */
-function browser(seed: Record<string, unknown> = {}) {
+function browser(seed: Record<string, unknown> = {}, save?: (key: string, text: string) => void) {
   const store: Record<string, unknown> = {};
   const hidden = (value: unknown) => ({ value, enumerable: false });
   Object.defineProperties(store, {
     getItem: hidden((key: string) => (Object.hasOwn(store, key) ? store[key] : null)),
-    setItem: hidden((key: string, text: string) => void (store[key] = String(text))),
+    setItem: hidden(save ?? ((key: string, text: string) => void (store[key] = String(text)))),
     removeItem: hidden((key: string) => void delete store[key]),
   });
   for (const [key, value] of Object.entries(seed))
@@ -199,6 +199,32 @@ describe("the voice stores live in the FRIDAY folder too", () => {
     await settle();
     expect(folder.get(PREFS)).toEqual(["call me boss"]);
     expect(folder.get(USAGE)).toMatchObject({ sarvam: { day: 1, month: 1, audioMinutes: 1 } });
+  });
+
+  it("adds to what the folder holds when the browser storage has no room", async () => {
+    const storage = browser({}, () => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const folder = folderOf(seed());
+    start(storage, folder, { id: "one", root: "D:/one" });
+    await load();
+    await settle();
+    const { mirroredStorage } = await import("../persist");
+    const { createVoicePreferenceStore } = await import("../brain/voice-preferences");
+    const { loadLedger } = await import("../voice-engine/voice-cloud-settings");
+    createVoicePreferenceStore(mirroredStorage()!).add("call me boss");
+    createVoicePreferenceStore(mirroredStorage()!).add("speak slowly");
+    await settle();
+    createVoicePreferenceStore(mirroredStorage()!).add("no jokes at night");
+    await settle();
+    expect(folder.get(PREFS)).toEqual([
+      "keep answers short",
+      "call me boss",
+      "speak slowly",
+      "no jokes at night",
+    ]);
+    // The count of a cloud voice does not start at zero again.
+    expect(loadLedger(localStorage).snapshot()).toMatchObject({ sarvam: { month: 9 } });
   });
 
   it("joins two counts of one month without setting a quota back", async () => {

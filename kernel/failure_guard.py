@@ -7,11 +7,13 @@ cut-off write, and a corrupt file. The clock is injected.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import shutil
 import sqlite3
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -208,15 +210,29 @@ def database_is_sound(path: Path) -> bool:
     return len(rows) == 1 and str(rows[0][0]).lower() == "ok"
 
 
-def database_copies(folder: Path, prefix: str) -> list[Path]:
-    """The daily copies ``<prefix><YYYY-MM-DD>.sqlite3``, oldest first."""
+def _copy_number(path: Path) -> int:
+    """The running number a copy carries in its header (``PRAGMA user_version``), 0 for one from before the numbers."""
     try:
-        return sorted(folder.glob(f"{prefix}*{COPY_SUFFIX}"))
+        with path.open("rb") as handle:
+            head = handle.read(64)
+    except OSError:
+        return 0
+    number = int.from_bytes(head[60:64], "big") if head.startswith(b"SQLite format 3\0") and len(head) == 64 else 0
+    return number if number < 1_000_000 else 0
+
+
+def database_copies(folder: Path, prefix: str) -> list[Path]:
+    """The daily copies ``<prefix><YYYY-MM-DD>.sqlite3``, oldest first.
+
+    By their running number, then by day: a clock that was wrong for a while (an empty battery on the board) must not
+    make an old copy the newest one, or a new copy the one to throw away."""
+    try:
+        return sorted(folder.glob(f"{prefix}*{COPY_SUFFIX}"), key=lambda copy: (_copy_number(copy), copy.name))
     except OSError:
         return []
 
 
-def copy_database(source: sqlite3.Connection, target: Path) -> bool:
+def copy_database(source: sqlite3.Connection, target: Path, number: int = 0) -> bool:
     """A checked copy through SQLite's online backup: written beside, read back, then renamed over ``target``.
 
     A cut, a full disk or a copy that does not read back leaves the copy that was there. Raises OSError or
@@ -228,6 +244,7 @@ def copy_database(source: sqlite3.Connection, target: Path) -> bool:
         dest = sqlite3.connect(partial)
         try:
             source.backup(dest)
+            dest.execute(f"PRAGMA user_version={int(number)}")
             # One whole file: a copy in WAL mode would grow journal files of its own whenever it is opened.
             dest.execute("PRAGMA journal_mode=DELETE").fetchone()
         finally:
@@ -245,7 +262,8 @@ def copy_database(source: sqlite3.Connection, target: Path) -> bool:
 def daily_database_copy(source: sqlite3.Connection, folder: Path, prefix: str, day: str) -> Path | None:
     """The copy of ``day`` (YYYY-MM-DD, written again when it is there); the newest seven stay."""
     target = folder / f"{prefix}{day}{COPY_SUFFIX}"
-    if not copy_database(source, target):
+    number = max((_copy_number(copy) for copy in database_copies(folder, prefix)), default=0) + 1
+    if not copy_database(source, target, number):
         return None
     copies = database_copies(folder, prefix)
     for stale in copies[: max(0, len(copies) - KEEP_COPIES)]:
@@ -267,19 +285,39 @@ def database_was_lost(path: Path, copies: list[Path]) -> bool:
         return False
 
 
+_HELD_WAITS = (0.1, 0.3, 0.6, 1.0)
+
+
+def _copy_held(copy: Path, fresh: Path) -> None:
+    """``copyfile`` that waits out a virus scan holding the copy for a moment."""
+    for wait in (*_HELD_WAITS, None):
+        try:
+            shutil.copyfile(copy, fresh)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def restore_database(path: Path, copies: list[Path]) -> Path | None:
-    """Put the first sound copy of ``copies`` (best first) at ``path``, or None. A copy is checked before it lands."""
+    """Put the first sound copy of ``copies`` (best first) at ``path``, or None. A copy is checked before it lands.
+
+    Raises OSError when the disk is full: the copies are fine then, so the caller must not start a new, empty database
+    that would stand in their place for good. The next start finds the file still gone and tries again."""
     fresh = Path(f"{path}.partial")
     for copy in copies:
         if not copy.is_file():
             continue
         try:
-            shutil.copyfile(copy, fresh)
+            _copy_held(copy, fresh)
             if database_is_sound(fresh):
                 fresh.replace(path)
                 return copy
-        except OSError:  # noqa: S112 - a scanner holds the copy or the disk is full: the next one, or a fresh start
-            continue
+        except OSError as error:
+            if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            continue  # it cannot be read: the next one, or a fresh start
         finally:
             for leftover in (fresh, *(Path(f"{fresh}{suffix}") for suffix in _JOURNALS)):
                 try:
@@ -291,4 +329,7 @@ def restore_database(path: Path, copies: list[Path]) -> Path | None:
 
 def restore_database_file(path: Path) -> bool:
     """Copy a sound ``<name>.bak`` over a corrupt database file. The backup is not a live connection."""
-    return restore_database(path, [_backup(path)]) is not None
+    try:
+        return restore_database(path, [_backup(path)]) is not None
+    except OSError:
+        return False

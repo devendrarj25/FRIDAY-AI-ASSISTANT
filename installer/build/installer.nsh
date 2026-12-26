@@ -313,6 +313,55 @@
   Pop $R0
 !macroend
 
+; In: ${VAR} a folder. Out: ${VAR} "1" when, at any depth, it holds nothing but folders and the placeholders
+; Git keeps (.gitkeep, .gitignore): FRIDAY's own empty skeleton (up to 1.3.5.7 her source folder held one for every data folder),
+; not data of the owner. A file of any other name, or a junction or symbolic link anywhere in it (never followed), makes it
+; "0". The folders still to look at wait on the NSIS stack above a "|" marker. $R0-$R4 are saved and restored.
+!macro FridayIsSkeletonBody VAR
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $R4 "1"
+  Push "|"
+  Push ${VAR}
+  friday_skel_next:
+    Pop $R0
+    StrCmp $R0 "|" friday_skel_done
+    StrCmp $R4 "0" friday_skel_next
+    FindFirst $R1 $R2 "$R0\*.*"
+    StrCmp $R1 "" friday_skel_next
+  friday_skel_item:
+    StrCmp $R2 "" friday_skel_close
+    StrCmp $R2 "." friday_skel_more
+    StrCmp $R2 ".." friday_skel_more
+    StrCmp $R2 ".gitkeep" friday_skel_more
+    StrCmp $R2 ".gitignore" friday_skel_more
+    ; 16 = a folder; 0x400 (a link) or anything else that is not a plain folder is data.
+    StrCpy $R3 "-1"
+    System::Call 'Kernel32::GetFileAttributesW(w "$R0\$R2")i .R3'
+    IntOp $R3 $R3 & 1040
+    StrCmp $R3 "16" friday_skel_dir
+    StrCpy $R4 "0"
+    Goto friday_skel_close
+  friday_skel_dir:
+    Push "$R0\$R2"
+  friday_skel_more:
+    FindNext $R1 $R2
+    Goto friday_skel_item
+  friday_skel_close:
+    FindClose $R1
+    Goto friday_skel_next
+  friday_skel_done:
+  StrCpy ${VAR} "$R4"
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+!macroend
+
 !ifndef BUILD_UNINSTALLER
 
 Var FridayRoot
@@ -2422,53 +2471,9 @@ Function FridayRootIsEmpty
   Pop $R0
 FunctionEnd
 
-; In: $FridayRootSkel a folder. Out: $FridayRootSkel "1" when, at any depth, it holds nothing but folders and the placeholders
-; Git keeps (.gitkeep, .gitignore): FRIDAY's own empty skeleton (up to 1.3.5.7 her source folder held one for every data folder),
-; not data of the owner. A file of any other name, or a junction or symbolic link anywhere in it (never followed), makes it
-; "0". The folders still to look at wait on the NSIS stack above a "|" marker. $R0-$R4 are saved and restored.
+; In and out: $FridayRootSkel (FridayIsSkeletonBody).
 Function FridayIsSkeleton
-  Push $R0
-  Push $R1
-  Push $R2
-  Push $R3
-  Push $R4
-  StrCpy $R4 "1"
-  Push "|"
-  Push $FridayRootSkel
-  friday_skel_next:
-    Pop $R0
-    StrCmp $R0 "|" friday_skel_done
-    StrCmp $R4 "0" friday_skel_next
-    FindFirst $R1 $R2 "$R0\*.*"
-    StrCmp $R1 "" friday_skel_next
-  friday_skel_item:
-    StrCmp $R2 "" friday_skel_close
-    StrCmp $R2 "." friday_skel_more
-    StrCmp $R2 ".." friday_skel_more
-    StrCmp $R2 ".gitkeep" friday_skel_more
-    StrCmp $R2 ".gitignore" friday_skel_more
-    ; 16 = a folder; 0x400 (a link) or anything else that is not a plain folder is data.
-    StrCpy $R3 "-1"
-    System::Call 'Kernel32::GetFileAttributesW(w "$R0\$R2")i .R3'
-    IntOp $R3 $R3 & 1040
-    StrCmp $R3 "16" friday_skel_dir
-    StrCpy $R4 "0"
-    Goto friday_skel_close
-  friday_skel_dir:
-    Push "$R0\$R2"
-  friday_skel_more:
-    FindNext $R1 $R2
-    Goto friday_skel_item
-  friday_skel_close:
-    FindClose $R1
-    Goto friday_skel_next
-  friday_skel_done:
-  StrCpy $FridayRootSkel "$R4"
-  Pop $R4
-  Pop $R3
-  Pop $R2
-  Pop $R1
-  Pop $R0
+  !insertmacro FridayIsSkeletonBody "$FridayRootSkel"
 FunctionEnd
 
 ; Which of FRIDAY's own data folders were already in the folder when the owner adopted it (",memory,models,"): "Delete all
@@ -3341,6 +3346,8 @@ Var FridayUnList
 Var FridayUnStamp
 ; The line the Delete all confirmation adds when FRIDAY Test is installed in the same folder ("" otherwise).
 Var FridayUnTestNote
+; In and out of un.FridayIsSkeleton: a folder, then "1" when no file and no link is in it.
+Var FridayUnSkel
 ; Out of un.FridayProbeOwned: "1" when the uninstall would refuse to delete the registered folder (a drive, a user folder).
 Var FridayUnProbeRefused
 ; "1" when <root>\profiles holds a FRIDAY Test profile an update set aside (un.FridayHasTestKeep).
@@ -4237,6 +4244,29 @@ FunctionEnd
   !insertmacro ${Action} "vitest.config.ts"
 !macroend
 
+; Of these, the folders an older FRIDAY made and never put anything in (emptyNames() in electron/app-uninstall.cjs, held equal by
+; the same test): FRIDAY's only while no file is in them. The second list holds source of hers where the code is.
+!macro FridayUnEmptyNames Action
+  !insertmacro ${Action} "ai"
+  !insertmacro ${Action} "backend"
+  !insertmacro ${Action} "experimental"
+  !insertmacro ${Action} "frontend"
+  !insertmacro ${Action} "providers"
+!macroend
+
+!macro FridayUnEmptyDataNames Action
+  !insertmacro ${Action} "core"
+  !insertmacro ${Action} "docs"
+  !insertmacro ${Action} "releases"
+  !insertmacro ${Action} "testing"
+!macroend
+
+!macro FridayUnIsEmptyName Name
+  ${If} $R1 == "${Name}"
+    StrCpy $R3 "1"
+  ${EndIf}
+!macroend
+
 !macro FridayUnIsName Name
   ${If} $R1 == "${Name}"
     StrCpy $R2 "1"
@@ -4334,6 +4364,20 @@ Function un.FridayIsOwnName
       ${Else}
         StrCpy $R2 "0"
       ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; Folders an older FRIDAY made and never put anything in: with something in it, such a folder is the owner's.
+  ${If} $R2 == "1"
+    StrCpy $R1 "$FridayUnPath"
+    StrCpy $R3 "0"
+    !insertmacro FridayUnEmptyNames FridayUnIsEmptyName
+    ${If} $FridayUnSource != "1"
+      !insertmacro FridayUnEmptyDataNames FridayUnIsEmptyName
+    ${EndIf}
+    ${If} $R3 == "1"
+      StrCpy $FridayUnSkel "$FridayUnRoot\$R1"
+      Call un.FridayIsSkeleton
+      StrCpy $R2 "$FridayUnSkel"
     ${EndIf}
   ${EndIf}
   StrCpy $FridayUnPath "$R2"
@@ -4526,10 +4570,15 @@ Function un.FridayRootLeftovers
             ; whole folder goes as a whole, and one with a link that could not be removed is never handed on.
             ${If} $FridayUnWhole != "1"
             ${AndIf} $FridayUnLinkSafe == "1"
-              StrCpy $FridayUnMore "$FridayUnMore$FridayUnRoot\$R1|"
-              ; Two steps: "$FridayUnMoreLinestree" would read as one longer variable name.
-              StrCpy $FridayUnPath "tree|$FridayUnRoot\$R1$\r$\n"
-              StrCpy $FridayUnMoreLines "$FridayUnMoreLines$FridayUnPath"
+              ; NSIS cuts a text at 8192 characters, and a path that was cut short names another folder: what would not fit any
+              ; more is only named to the owner, never handed on.
+              StrLen $FridayUnPath "$FridayUnMoreLines"
+              ${If} $FridayUnPath < 6000
+                StrCpy $FridayUnMore "$FridayUnMore$FridayUnRoot\$R1|"
+                ; Two steps: "$FridayUnMoreLinestree" would read as one longer variable name.
+                StrCpy $FridayUnPath "tree|$FridayUnRoot\$R1$\r$\n"
+                StrCpy $FridayUnMoreLines "$FridayUnMoreLines$FridayUnPath"
+              ${EndIf}
             ${EndIf}
           ${EndIf}
         ${Else}
@@ -4554,6 +4603,11 @@ FunctionEnd
 
 Function un.FridayFolderStamp
   !insertmacro FridayFolderStampBody "$FridayUnStamp"
+FunctionEnd
+
+; In and out: $FridayUnSkel (FridayIsSkeletonBody).
+Function un.FridayIsSkeleton
+  !insertmacro FridayIsSkeletonBody "$FridayUnSkel"
 FunctionEnd
 
 ; In: $FridayUnPath a folder. Out: $FridayUnPath "1" when Setup marked that folder as FRIDAY's own: the registry value OwnedRoot

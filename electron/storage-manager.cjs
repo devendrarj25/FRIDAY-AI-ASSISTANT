@@ -289,10 +289,9 @@ function cleanTemporary(root, { now = Date.now() } = {}) {
   };
   for (const area of TEMPORARY_AREAS) sweep(resolveIn(root, area.rel), area.rel, area.maxAgeMs);
 
-  // Half-written atomic writes and aborted downloads at any depth of the
-  // root's own descriptor level.
+  // Half-written copies of FRIDAY's own files at the top of the root. A name the contract does not know ("film.part") is his.
   for (const entry of listSafe(root)) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || contract.classOf(entry.name).kind === "unknown") continue;
     if (/\.(tmp|part|partial|download)$/i.test(entry.name)) remove(path.join(root, entry.name));
   }
 

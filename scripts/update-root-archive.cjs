@@ -712,6 +712,43 @@ function moveIntoSnapshot({
   return moved;
 }
 
+/**
+ * The updater of 1.3.5.7 moved every file it did not know out of a folder without a record (its first run), files of the
+ * owner's among them. What FRIDAY never shipped (`list`, by name and content) goes back to its place, as a copy, once, when
+ * nothing lies there. Returns the names.
+ */
+function returnHis({ root, list, isProtected }) {
+  const E = engine();
+  const back = [];
+  for (const { name, route, undone, finished } of E.snapshotsModule().listSnapshots(root)) {
+    if (route !== "archive" || undone || !finished) continue;
+    const dir = path.join(root, "backup", name);
+    const file = path.join(dir, "manifest.json");
+    const manifest = readJson(file);
+    if (!manifest?.firstRun || manifest.knowsRetired || manifest.returned) continue;
+    const mine = [];
+    for (const { path: rel, full } of E.electronModule("importer.cjs").walk(
+      path.join(dir, "removed"),
+    ))
+      try {
+        const dest = path.join(root, ...rel.split("/"));
+        if (fs.existsSync(dest) || isProtected(rel) || retired.isRetired(list, rel, full)) continue;
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(full, dest, fs.constants.COPYFILE_EXCL);
+        mine.push(rel);
+      } catch {
+        /* it stays in the snapshot */
+      }
+    back.push(...mine);
+    try {
+      require("./atomic-json.cjs").atomicWriteJson(file, { ...manifest, returned: mine });
+    } catch {
+      /* asked again next time; what lies there is passed by */
+    }
+  }
+  return back;
+}
+
 async function run(h) {
   const { options, deps, root, branch, step, rows, finish, info, ctl } = h;
   const E = engine();
@@ -1618,7 +1655,8 @@ async function run(h) {
     areas: {},
     files: [],
     // A first run (no baseline): pruning keeps this snapshot, the only copy of what the first archive replaced.
-    ...(baseline ? {} : { firstRun: true }),
+    // `knowsRetired`: this script took only files of FRIDAY's away (returnHis).
+    ...(baseline ? {} : { firstRun: true, knowsRetired: true }),
   };
   const copiedAreas = E.copyAreas(root, before, filesDir, manifest);
   const failedCopies = Number((copiedAreas && copiedAreas.failed) || 0);
@@ -1773,6 +1811,18 @@ async function run(h) {
       detail: `${movedAway.length} moved to ${posix(path.relative(root, path.join(snapshot, "removed")))}${editedGone.length ? `; ${editedGone.length} you edited stay: ${editedGone.slice(0, 3).join(", ")}` : ""}`,
     });
   }
+  const returned = returnHis({
+    root,
+    list: { ...retired.readRetired(root), ...retired.readRetired(scan.contentRoot) },
+    isProtected: (rel) => isOwnerPath(rel) || sourceUpdate.isProtectedLocal(rel),
+  });
+  if (returned.length) {
+    rows.push({
+      state: "NOTICE",
+      what: "yours again",
+      detail: `${table.countText(returned.length, "file")} of yours that an earlier update had moved to its snapshot ${returned.length === 1 ? "is" : "are"} back in place: ${returned.slice(0, 4).join(", ")}${returned.length > 4 ? ", ..." : ""}`,
+    });
+  }
   for (const rel of machineKept) {
     rows.push({
       state: "KEPT",
@@ -1913,6 +1963,7 @@ module.exports = {
   gitignoreMatcher,
   firstRunExtras,
   retiredHere,
+  returnHis,
   moveIntoSnapshot,
   run,
 };

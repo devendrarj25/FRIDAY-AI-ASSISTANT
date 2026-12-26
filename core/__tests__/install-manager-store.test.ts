@@ -528,7 +528,8 @@ describe("one update truth for both lists", () => {
         .map((e) => e.pkg);
     const nvidia = ["PyTorch (CUDA)", "NVIDIA Driver", "CUDA Toolkit"];
     installer.applyCatalog(realCatalog(NVIDIA_16GB_PC).rows);
-    expect(required()).toEqual(expect.arrayContaining(nvidia));
+    // Setup installs the driver on such a PC; PyTorch and the CUDA Toolkit are fetched only for a task that needs them.
+    expect(required().filter((pkg) => nvidia.includes(pkg))).toEqual(["NVIDIA Driver"]);
     installer.applyCatalog(realCatalog(NO_GPU_PC).rows);
     expect(required().filter((pkg) => nvidia.includes(pkg))).toEqual([]);
     expect(required()).toContain("Python");

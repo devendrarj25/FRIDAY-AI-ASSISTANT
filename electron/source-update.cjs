@@ -23,7 +23,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { isNeverPlaced, mayPlace } = require("./friday-contract.cjs");
+const { isNeverPlaced, mayPlace, isHers } = require("./friday-contract.cjs");
 
 const JOURNAL_VERSION = 1;
 const STEPS = Object.freeze(["download", "verify", "extract", "scan", "backup", "swap", "record"]);
@@ -731,7 +731,8 @@ const newestFirst = (dir, names) =>
  * Retention for the update working area. Keeps the newest `keep` of each kind (and anything in
  * `keepNames`, the backup a rollback would use) and removes the rest: staged import trees
  * (updates/import-*, updates/stage-*), downloaded zips (updates/*.zip), leftover .part files older
- * than a day, and import backups (backups/import-*). Only those names, only those two folders.
+ * than a day, and import backups (backups/import-*) that hold nothing of the owner's. Only those names, only those two
+ * folders.
  */
 function pruneUpdates({
   root,
@@ -759,6 +760,14 @@ function pruneUpdates({
       /* a file the OS still holds is left for next time */
     }
   };
+  // The only copy of something of his: a file an import replaced, or what he took back with his own work in it.
+  const holdsHis = (dir) => {
+    const files = readJson(path.join(dir, "import-manifest.json"))?.files;
+    return (
+      fs.existsSync(path.join(dir, "undone")) ||
+      (Array.isArray(files) && files.some((one) => one?.existed && !isHers(String(one.rel))))
+    );
+  };
   const sweep = (dir, label, pattern, protect) => {
     let names = [];
     try {
@@ -767,7 +776,8 @@ function pruneUpdates({
       return;
     }
     for (const row of newestFirst(dir, names).slice(Math.max(1, keep))) {
-      if (protect.has(row.name)) continue;
+      if (protect.has(row.name) || (dir === backups && holdsHis(path.join(dir, row.name))))
+        continue;
       drop(dir, row.name, label);
     }
   };

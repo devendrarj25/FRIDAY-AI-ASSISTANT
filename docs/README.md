@@ -25,7 +25,7 @@ One topic per file. If you need another topic, open its document. Do not paste i
 
 | Document | Answers | For |
 | --- | --- | --- |
-| [ARCHITECTURE.md](../ARCHITECTURE.md) | Process layers, the allowlisted IPC surface, and how renderer, main, and kernel meet | developers, contributors |
+| [ARCHITECTURE.md](../ARCHITECTURE.md) | The map and tree (which document and file owns what, whose each folder is, what is locked, every folder and file), and how FRIDAY is built: layers, IPC, kernel | owner, developers, contributors |
 | [docs/FRIDAY_ARCHITECTURE_BASELINE.md](FRIDAY_ARCHITECTURE_BASELINE.md) | Where the code lies (generated source map) and the folder and subsystem baseline the architecture audit enforces | developers, contributors |
 | [docs/FRIDAY_MASTER_FLOW.md](FRIDAY_MASTER_FLOW.md) | The owner operating loop and which live module owns each stage | developers, contributors |
 | [docs/FRIDAY_STORAGE_CONTRACT.md](FRIDAY_STORAGE_CONTRACT.md) | Where every folder and file lies, whose it is and which file uses it (generated map), and what install, update, rollback and uninstall do with each | developers, contributors |

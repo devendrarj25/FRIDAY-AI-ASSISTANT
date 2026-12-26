@@ -4,6 +4,7 @@
  * says why not, and what deletes something asks first.
  */
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { act, createElement, type ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ import { projectWorkspaces } from "../../src/lib/friday/project-workspace-engine
 import { fromScanResult } from "../../src/lib/friday/workspace";
 import { byLabel, click, mountInRouter, settle, visibleNames } from "./helpers/dom-mount";
 import { filesDesktop } from "./helpers/files-desktop";
+import { makeTemp, removeTemp } from "./helpers/temp-dir";
 
 let desk: ReturnType<typeof filesDesktop>;
 let page: Awaited<ReturnType<typeof mountInRouter>>;
@@ -141,6 +143,29 @@ describe("Folders", () => {
     desk.state.exists = false;
     await press("Rescan now");
     await until(() => expect(names()).toContain("The FRIDAY folder could not be read"));
+  });
+
+  it("shows every folder that is made, each in words", () => {
+    const load = createRequire(import.meta.url);
+    const { requiredFolders } = load("../../electron/friday-contract.cjs") as {
+      requiredFolders: () => string[];
+    };
+    const { scanWorkspace } = load("../../electron/workspace.cjs") as {
+      scanWorkspace: (root: string) => Parameters<typeof fromScanResult>[0];
+    };
+    const root = makeTemp("friday folders & (1)-");
+    for (const folder of requiredFolders())
+      fs.mkdirSync(path.join(root, folder), { recursive: true });
+    const rows = folderRows(fromScanResult(scanWorkspace(root)));
+    const tops = new Set(requiredFolders().map((folder) => folder.split("/")[0]!));
+    for (const top of [...tops].filter((name) => !name.startsWith("."))) {
+      const row = rows.find((one) => one.name === top);
+      expect(row, top).toBeTruthy();
+      expect(row!.about, top).not.toBe("Your own folder");
+    }
+    // The daily copies are no source of an answer.
+    expect(rows.find((one) => one.name === "backup")!.indexed).toBe(false);
+    removeTemp(root);
   });
 
   it("reads Windows paths, and calls a folder it does not know the owner's own", () => {

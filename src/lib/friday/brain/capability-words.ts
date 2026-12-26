@@ -205,6 +205,41 @@ export function offOrder(line: string): OffOrder | null {
   return null;
 }
 
+const NOT = "(?:don'?t|do\\s+not|never|please\\s+don'?t)\\s+(?:ever\\s+)?";
+const refusals = (clause: string): RegExp[] =>
+  [
+    `${NOT}(?:turn|switch)\\s+(?!(?:on|off)\\s)(${clause}?)\\s+(?:on|off)(?=\\s|$)`,
+    `${NOT}(?:(?:run|start|launch|trigger|use|open|enable|disable|activate|deactivate|stop|cancel|remove|delete|uninstall)(?:ing)?|(?:turn|switch)\\s+(?:on|off))\\s+(${clause})`,
+    `(?:^|[,;!?\\n।])\\s*(${clause}?)\\s+(?:(?:ko|को|abhi|अभी|kabhi|कभी)\\s+)*(?:(?:on|off|band|chalu|shuru|enable|disable|stop|run|start|बंद|चालू|शुरू)\\s+)?(?:mat|मत)\\s+(?:chala|chalu|shuru|run|start|khol|kar|band|rok|hata|use|चला|चालू|शुरू|खोल|कर|बंद|रोक|हटा)`,
+    `(?:^|[,;!?\\n।])\\s*(${clause}?)\\s+(?:(?:ko|को)\\s+)?(?:chala|chalu|shuru|run|start|khol|चला|चालू|शुरू|खोल)\\S*(?:\\s+(?:kar|कर)\\S*)?\\s+(?:mat|nahi|मत|नहीं)(?=[\\s,;.!?।]|$)`,
+  ].map((source) => new RegExp(source, "iu"));
+/** The second reads a name that holds a comma ("Math, Units & Currency"). */
+const REFUSED = [refusals("[^,;!?\\n।]+"), refusals("[^;!?\\n।]+")];
+/** "X mat chalao", "don't run X", "X band mat karo": what the owner says to leave as it is. */
+function refusedIn(line: string): string[] {
+  const said = String(line ?? "").replace(/’/g, "'");
+  if (said.length > 300) return [];
+  return REFUSED.flatMap((patterns) => {
+    const object = patterns.map((pattern) => pattern.exec(said)?.[1]).find(Boolean);
+    return object ? [object] : [];
+  });
+}
+/** The line says not to start what it names so: "Run code safely skill mat chalao" is no order to run it. */
+export const refuses = (line: string, target: string): boolean =>
+  refusedIn(line)
+    .slice(0, 1)
+    .some((object) => ` ${oneSpelling(object)} `.includes(` ${oneSpelling(target)} `));
+/** "Stop running X", "X chalana band karo", "please X", "my X": X alone. */
+const partIn = (object: string): string =>
+  object
+    .replace(
+      /^\s*(?:(?:friday|please|the|my|your|mera|meri|mere|apna|apni|apne|running|using|मेरा|मेरी|मेरे)[\s,]+)+/iu,
+      "",
+    )
+    .replace(/(?:\s+(?:ko|को|chalana|chalane|चलाना|चलाने|now|abhi|yet|please|again|phir))+$/iu, "")
+    .replace(/[\s.]+$/u, "")
+    .trim();
+
 /** One spelling of an id or a name: "Weekly meal plan", "weekly-meal-plan" and "the weekly meal plan workflow" are one. */
 export const oneSpelling = (text: string): string =>
   text
@@ -265,8 +300,8 @@ export const listedIn = (object: string): string[] => [
 ];
 
 /**
- * Which parts a line forbids to start: an order to switch off, stop or remove never runs the part it names, whatever
- * else its words resemble. Quick for every other line. A name of one word is an everyday word too ("stop the radio"),
+ * Which parts a line forbids to start: an order to switch off, stop or remove, or to leave alone ("X mat chalao"), never
+ * runs the part it names, whatever else its words resemble. Quick for every other line. A name of one word is an everyday word too ("stop the radio"),
  * so for a toolkit the caller decides which of its actions may answer.
  */
 export function notToRun(
@@ -274,9 +309,10 @@ export function notToRun(
   { exactly = false }: { exactly?: boolean } = {},
 ): (item: NamedPart) => boolean {
   const order = offOrder(line);
-  if (!order) return () => false;
-  const said = listedIn(order.object);
-  const whole = ` ${oneSpelling(order.object)} `;
+  const named = order ? [order.object] : refusedIn(line);
+  if (!named.length) return () => false;
+  const said = [...new Set(named.flatMap((one) => [...listedIn(one), ...listedIn(partIn(one))]))];
+  const whole = ` ${oneSpelling(named[0]!)} `;
   return (item) =>
     said.some((object) => isNamedBy(object, item)) ||
     (!exactly &&

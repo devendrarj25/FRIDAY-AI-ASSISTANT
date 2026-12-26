@@ -118,13 +118,17 @@ function seedPrints(root, { rows }, recorded = {}) {
   return out;
 }
 
-function main(argv = process.argv.slice(2), root = path.resolve(__dirname, "..")) {
-  const history = historyOf(root);
+/** The prints of the two default files as they should stand: { file, want, differs }. `history` with no rows reads no Git. */
+function seedState(root, history = { rows: [] }) {
+  const file = path.join(root, "electron", PRINTS_FILE);
+  const written = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "{}";
+  const want = `${JSON.stringify(seedPrints(root, history, JSON.parse(written)), null, 2)}\n`;
+  return { file, want, differs: written.replace(/\r\n/g, "\n") !== want };
+}
+
+/** The list with every version the history holds: { listed, added }. Throws in a folder without the whole history. */
+function listOf(root, history = historyOf(root)) {
   const listed = readRetired(root);
-  const seedFile = path.join(root, "electron", PRINTS_FILE);
-  const written = fs.existsSync(seedFile) ? fs.readFileSync(seedFile, "utf8") : "{}";
-  const seeds = `${JSON.stringify(seedPrints(root, history, JSON.parse(written)), null, 2)}\n`;
-  const seedsDiffer = written.replace(/\r\n/g, "\n") !== seeds;
   let added = 0;
   for (const [rel, prints] of Object.entries(retiredIn(history)))
     for (const print of prints)
@@ -132,6 +136,13 @@ function main(argv = process.argv.slice(2), root = path.resolve(__dirname, "..")
         listed[rel].push(print);
         added += 1;
       }
+  return { listed, added };
+}
+
+function main(argv = process.argv.slice(2), root = path.resolve(__dirname, "..")) {
+  const history = historyOf(root);
+  const { file: seedFile, want: seeds, differs: seedsDiffer } = seedState(root, history);
+  const { listed, added } = listOf(root, history);
   if (!argv.includes("--write")) {
     process.stdout.write(
       added || seedsDiffer
@@ -158,6 +169,6 @@ function main(argv = process.argv.slice(2), root = path.resolve(__dirname, "..")
   return 0;
 }
 
-module.exports = { FILE, printOf, readRetired, isRetired, seedPrints, main };
+module.exports = { FILE, printOf, readRetired, isRetired, seedPrints, seedState, listOf, main };
 
 if (require.main === module) process.exitCode = main();

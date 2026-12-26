@@ -60,16 +60,20 @@ $dataFolders = @(
 # What else is the owner's or was put here by FRIDAY, in folders that also hold source or that no data list names. Build output
 # (release, dist-desktop, node_modules, .venv, installer\installers) and the update records (system) stay with the code.
 $otherFolders = @(
-  '.cache', '.friday-trash', 'agents\custom', 'agents\installed', 'agents\manifests', 'ai', 'backend', 'Character',
-  'config\connector-imports', 'config\security', 'config\user', 'debug', 'engines', 'experimental', 'frontend',
+  '.cache', '.friday-trash', 'agents\custom', 'agents\installed', 'agents\manifests', 'Character',
+  'config\connector-imports', 'config\security', 'config\user', 'debug', 'engines',
   'installer\logs', 'installer\packs', 'models', 'modules\ai', 'modules\custom', 'modules\manifests',
   'modules\system\usage-analytics', 'modules\ui', 'plugins\data', 'plugins\disabled', 'plugins\installed',
-  'plugins\manifests', 'plugins\marketplace', 'plugins\sandbox', 'plugins\updates', 'providers', 'reports',
+  'plugins\manifests', 'plugins\marketplace', 'plugins\sandbox', 'plugins\updates', 'reports',
   'resources\assets', 'resources\fonts', 'resources\sounds', 'resources\voices', 'Restored', 'samples',
   'skills\custom', 'skills\experimental', 'skills\installed', 'skills\manifests', 'tools\custom',
   'tools\developer\log-tailer', 'tools\filesystem\fs-archive', 'tools\filesystem\fs-search', 'tools\manifests',
   'tools\network\http-client', 'tools\system\clipboard', 'training', 'voice-eval', 'workflows\active',
   'workflows\history', 'workflows\manifests', 'workflows\saved', 'workflows\schedules', 'workflows\templates'
+)
+# An older FRIDAY made these and never put anything in them: one goes only while no file is in it. A file in one is the owner's.
+$emptyFolders = @(
+  'ai', 'backend', 'experimental', 'frontend', 'providers'
 )
 # The data of FRIDAY Test goes too, unless FRIDAY Test is installed here or an update set its data aside.
 $testData = Join-Path $full 'profiles'
@@ -187,6 +191,9 @@ if ($Folders) {
 }
 
 foreach ($name in ($dataFolders + $otherFolders)) { Remove-Contents (Join-Path $full $name) }
+foreach ($name in $emptyFolders) {
+  if (@(Get-LeftIn (Join-Path $full $name) $false).Count -eq 0) { Remove-Contents (Join-Path $full $name) }
+}
 $config = Join-Path $full 'config'
 # The owner's own list for the memory test, beside FRIDAY's.
 $bench = Join-Path $full 'testing\memory-bench'

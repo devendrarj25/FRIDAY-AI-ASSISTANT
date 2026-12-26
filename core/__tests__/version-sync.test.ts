@@ -394,16 +394,18 @@ describe("documentation governance coverage", () => {
     expect(engine.VERSION_DOCS).not.toContain("FRIDAY_STATE.md");
   });
 
-  it("governs AGENTS.md current public line and next revision, not the four-part example", () => {
-    expect(engine.GOVERNED_DOCS).toContain("AGENTS.md");
+  it("never writes AGENTS.md: the rulebook is locked and names no version", () => {
+    expect(engine.GOVERNED_DOCS).not.toContain("AGENTS.md");
     expect(engine.VERSION_DOCS).not.toContain("AGENTS.md");
     const version = shipping();
     const next = engine.nextPublicRevision(version);
     expect(next).toBe(engine.bumpVersion(version.replace(/-.*$/, ""), "patch"));
     const agents = fs.readFileSync(path.join(ROOT, "AGENTS.md"), "utf8");
-    expect(agents).toContain(`current public line **FRIDAY ${version}**`);
-    expect(agents).toContain(`Next public revision is **${next}**`);
+    expect(agents).not.toContain(version);
     expect(agents).toContain("(`1.0.0.0`)");
+    const state = fs.readFileSync(path.join(ROOT, "FRIDAY_STATE.md"), "utf8");
+    expect(state).toMatch(new RegExp(`\\| Public version\\s*\\| \`${version}\``));
+    expect(state).toMatch(new RegExp(`\\| Next public revision\\s*\\| \`${next}\``));
   });
 
   /**
@@ -451,12 +453,10 @@ describe("documentation governance coverage", () => {
   });
 
   /**
-   * AGENTS.md names the live public line and the next unpublished revision.
-   * Heal must rewrite those two sentences from the canonical identity and
-   * leave the four-part encoding example (`1.0.0.0`) untouched so a bump
-   * cannot turn "next is 1.0.0.3" into the shipping number.
+   * FRIDAY_STATE.md names the public version and the next unpublished revision. Heal rewrites those two from the
+   * canonical identity and leaves the four-part encoding example (`1.0.0.0`) and the rulebook untouched.
    */
-  it("heals AGENTS.md public line and next revision without touching the 1.0.0.0 example", () => {
+  it("heals the public version and the next revision in FRIDAY_STATE.md, and leaves AGENTS.md as it is", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-agents-"));
     fs.mkdirSync(path.join(dir, "config"), { recursive: true });
     const parsed = engine.parseFridayVersion("1.0.0.5");
@@ -465,13 +465,15 @@ describe("documentation governance coverage", () => {
       path.join(dir, "package.json"),
       `${JSON.stringify({ name: "friday", version: "1.0.0" }, null, 2)}\n`,
     );
+    const rules =
+      "Public FRIDAY has four parts (`1.0.0.0`). FRIDAY 1.0.0.2 stands here by mistake.\n";
+    fs.writeFileSync(path.join(dir, "AGENTS.md"), rules);
     fs.writeFileSync(
-      path.join(dir, "AGENTS.md"),
+      path.join(dir, "FRIDAY_STATE.md"),
       [
-        "Public FRIDAY is four-part",
-        "  (`1.0.0.0`); `package.json` `version` is the npm encoding.",
-        "  Next public revision is **1.0.0.3** and may only describe work done after",
-        "  the current public line **FRIDAY 1.0.0.2**.",
+        "Four parts (`1.0.0.0`).",
+        "| Public version | `1.0.0.2` (`config/friday-version.json`), published as GitHub release `v1.0.0.2` |",
+        "| Next public revision | `1.0.0.3`, not bumped until the owner asks |",
       ].join("\n"),
     );
 
@@ -479,16 +481,17 @@ describe("documentation governance coverage", () => {
     expect(before.ok).toBe(false);
     expect(before.stale).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ file: "AGENTS.md", found: "1.0.0.2", expected: "1.0.0.5" }),
-        expect.objectContaining({ file: "AGENTS.md", found: "1.0.0.3", expected: "1.0.0.6" }),
+        expect.objectContaining({ file: "FRIDAY_STATE.md", expected: "1.0.0.5" }),
+        expect.objectContaining({ file: "FRIDAY_STATE.md", found: "1.0.0.3", expected: "1.0.0.6" }),
       ]),
     );
 
     engine.applyVersion("1.0.0.5", { root: dir });
-    const agents = fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8");
-    expect(agents).toContain("current public line **FRIDAY 1.0.0.5**");
-    expect(agents).toContain("Next public revision is **1.0.0.6**");
-    expect(agents).toContain("(`1.0.0.0`)");
+    const state = fs.readFileSync(path.join(dir, "FRIDAY_STATE.md"), "utf8");
+    expect(state).toContain("| Public version | `1.0.0.5`");
+    expect(state).toContain("| Next public revision | `1.0.0.6`");
+    expect(state).toContain("(`1.0.0.0`)");
+    expect(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe(rules);
     expect(engine.versionDrift({ root: dir }).stale).toEqual([]);
 
     fs.rmSync(dir, { recursive: true, force: true });

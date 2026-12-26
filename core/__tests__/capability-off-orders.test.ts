@@ -9,6 +9,7 @@ import {
   CAPABILITY_TREES,
   notToRun,
   offOrder,
+  refuses,
   treeOf,
   type CapabilityKindTree,
 } from "../../src/lib/friday/brain/capability-words";
@@ -16,6 +17,7 @@ import { chooseCapability } from "../../src/lib/friday/brain/capability-choice";
 import { managedItem } from "../../src/lib/friday/brain/capability-hosts";
 import { parseCapabilityCommand } from "../../src/lib/friday/brain/tool-commands";
 import { listToolPacks } from "../../src/lib/friday/brain/tool-forge";
+import { toolkitTakes } from "../../src/lib/friday/brain/tool-turn";
 import {
   managedFrom,
   orderedOff,
@@ -155,6 +157,37 @@ describe("an order to switch off, stop or remove", () => {
           if (best)
             expect(best.action, `${say(name)} -> ${best.id}`).toMatch(/^(?:stop|cancel|close|off)/);
         }
+  });
+
+  it("nor is what he says not to start", { timeout: 120_000 }, () => {
+    const no = [
+      (x: string) => `${x} mat chalao`,
+      (x: string) => `don't run ${x}`,
+      (x: string) => `${x} मत चलाओ`,
+      (x: string) => `${x} band mat karo`,
+      (x: string) => `stop running ${x}`,
+    ];
+    for (const item of items) {
+      for (const say of no) expect(notToRun(say(item.name))(item), say(item.name)).toBe(true);
+      const line = no[0]!(item.name);
+      expect(
+        chooseCapability(line, items as never, tools).map((hit) => hit.id),
+        line,
+      ).not.toContain(item.id);
+      for (const say of no) {
+        const said = say(`${item.name} ${item.tree.slice(0, -1)}`);
+        expect(parseCapabilityCommand(said)?.command.kind, said).not.toBe("run");
+      }
+    }
+    // Only what is named so: the other part of the line is an order.
+    const line = "Ye mat chalao, Focus block chalao";
+    expect(notToRun(line)({ id: "workflows/core/focus-block", name: "Focus block" })).toBe(false);
+    expect(refuses("run the weather tool, don't use Focus block", "weather")).toBe(false);
+  });
+
+  it("and a question about her own update or folder is no order to a toolkit", async () => {
+    for (const line of ["update me kya badla", "mera folder saaf karo", "अपडेट में क्या बदला"])
+      expect(await toolkitTakes(line, true), line).toBe(false);
   });
 
   it("switches exactly the one that is named, and runs nothing", { timeout: 60_000 }, async () => {

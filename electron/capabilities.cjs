@@ -1536,16 +1536,63 @@ function stateToken(appRoot, workspaceRoot, state) {
   return `f:${shipped}:t${trust.token(workspaceRoot)}:${main !== "-" ? main : `b${idx.fileToken(`${file}.bak`)}`}`;
 }
 
+/** When a file or folder came to this place on this disk. An archive, a copy or a manifest cannot say an older time. */
+const placedAt = (stat) => Math.max(Number(stat.ctimeMs) || 0, Number(stat.birthtimeMs) || 0);
+
+/**
+ * When the program that runs now was put on this PC, if an earlier FRIDAY worked in this workspace before it, else 0. The
+ * record she left there names what that one shipped; a new workspace has none, or only the one of this very build.
+ */
+function broughtAt(appRoot, workspaceRoot, record) {
+  const built = builtinsSync.readBuiltins(appRoot);
+  const last = isPlain(record.lastBuiltins) ? record.lastBuiltins.sha256 : "";
+  const before = [last, builtinsSync.readSnapshot(workspaceRoot).sha256].filter(Boolean);
+  if (!before.length || (built.ok && before.includes(built.sha256))) return 0;
+  try {
+    return placedAt(fs.statSync(built.ok ? path.join(appRoot, "builtins.json") : __filename));
+  } catch {
+    return 0;
+  }
+}
+
+/** Did all of this item lie here before `time`? One file that came later makes it an item nobody has looked at. */
+function wasHere(target, time) {
+  if (!time) return false;
+  let left = 5000;
+  const old = (file) => {
+    const stat = fs.lstatSync(file);
+    if ((left -= 1) < 0 || stat.isSymbolicLink() || placedAt(stat) > time) return false;
+    if (!stat.isDirectory()) return true;
+    return fs
+      .readdirSync(file)
+      .every((name) => name === "node_modules" || name === ".git" || old(path.join(file, name)));
+  };
+  try {
+    return old(target);
+  } catch {
+    return false;
+  }
+}
+
+/** Was it on for an earlier FRIDAY: by his switch, or without one by its manifest, as she read it? */
+function wasOn(item, overrides) {
+  const parked = isPlain(overrides.prunedToggles) ? overrides.prunedToggles[item.id] : undefined;
+  const said = typeof overrides[item.id] === "boolean" ? overrides[item.id] : parked;
+  return typeof said === "boolean" ? said : item.enabled !== false;
+}
+
 /**
  * One time per workspace, when FRIDAY starts to keep a trust record: what already came through her and is in use is taken
  * over with the bytes it has now. A tool must hold a passed check of exactly these files, and anything else needs a switch
- * FRIDAY wrote for it (config/capabilities.json). A copy of something that ships is not taken over (migratePrivateCopies
- * clears those), except the owner's recorded fork. Everything else is untested until its check.
+ * FRIDAY wrote for it (config/capabilities.json), or it was here and on before this version came (`wasHere`): an update
+ * never switches off what he used. A copy of something that ships is not taken over (migrateWorkspace clears those), except
+ * the owner's recorded fork. Everything else is untested until its check.
  */
-function adoptTrust(workspaceRoot, workspaceItems, appItems, overrides) {
+function adoptTrust({ appRoot, workspaceRoot }, workspaceItems, appItems, overrides) {
   const current = readStateFile(workspaceRoot);
   if (!current.exists || !current.readable || trust.read(workspaceRoot).exists) return;
   const shipped = new Set(appItems.map((item) => item.id));
+  const time = broughtAt(appRoot, workspaceRoot, current.value);
   trust.edit(workspaceRoot, (rows) => {
     for (const item of workspaceItems) {
       if (!kinds.kindOf(item.tree) || isUnbuilt(workspaceRoot, item)) continue;
@@ -1553,8 +1600,10 @@ function adoptTrust(workspaceRoot, workspaceItems, appItems, overrides) {
       const known = Object.keys(overrides).some(
         (key) => (key === item.id || key.startsWith(`${item.id}#`)) && overrides[key] === true,
       );
-      const checked = item.tree === "tools" && item.verification?.ok === true;
-      if (!fork && !known && !checked) continue;
+      const here = !fork && wasOn(item, overrides) && wasHere(item.path, time);
+      // What a manifest says about a check counts only for an item that is not new here.
+      const checked = item.tree === "tools" && item.verification?.ok === true && (known || here);
+      if (!fork && !known && !checked && !here) continue;
       if (!fork && !checked) {
         if (shipped.has(item.id) || legacy.isLeftBehind(item.id, item.path)) continue;
         if (shipped.has(shippedIdOf(item.id)) && legacy.shippedBefore(item.id)) continue;
@@ -1564,11 +1613,14 @@ function adoptTrust(workspaceRoot, workspaceItems, appItems, overrides) {
       const check = isPlain(pack.manifest.verification) ? pack.manifest.verification : null;
       if (!fork && item.tree === "tools" && check && check.sha256 !== pack.sha256) {
         if (check.sha256) rows[item.id] = rowOfCheck(check, check.sha256, pack);
-        continue;
+        // Up to 1.3.5.7 a check named no bytes: such a tool goes on as it was, by his word.
+        if (check.sha256 || !here) continue;
       }
-      rows[item.id] = check
+      const passed = check && (fork || known || check.sha256 === pack.sha256);
+      rows[item.id] = passed
         ? rowOfCheck(check, pack.sha256, pack)
         : { status: "owner", sha256: pack.sha256, risk: pack.derived, at: Date.now() };
+      if (here) rows[item.id].here = true;
       const source = lifecycle.cleanSource(pack.manifest.source);
       if (source) rows[item.id].source = source;
     }
@@ -1597,7 +1649,7 @@ function liveItem(item, workspaceRoot, overrides) {
   const wanted =
     typeof overrides[item.id] === "boolean"
       ? overrides[item.id]
-      : row?.status === "release" && item.enabled !== false;
+      : (row?.status === "release" || row?.here === true) && item.enabled !== false;
   const known = liveItems.get(item);
   if (known && known.state === state && known.wanted === wanted && known.row === row)
     return known.live;
@@ -1780,7 +1832,12 @@ function byPlace(a, b) {
 
 function* finalSteps(entry, appRoot, workspaceRoot, state) {
   if (workspaceRoot && !trust.read(workspaceRoot).exists)
-    adoptTrust(workspaceRoot, entry.workspace, entry.app, state || readOverrides(workspaceRoot));
+    adoptTrust(
+      { appRoot, workspaceRoot },
+      entry.workspace,
+      entry.app,
+      state || readOverrides(workspaceRoot),
+    );
   const token = stateToken(appRoot, workspaceRoot, state);
   if (entry.final && entry.final.token === token) {
     entry.final.watched = isWatched(rootsKey(appRoot, workspaceRoot));

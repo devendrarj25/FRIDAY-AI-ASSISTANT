@@ -150,31 +150,34 @@ const HER_FOLDER = String.raw`(?:(?:your|the\s+friday|friday(?:'s)?|friday\s+k[a
 const HER_FOLDER_HI =
   "(?:(?:तुम्हार[ाीे]|आपक[ाीे]|अपन[ाीे]|फ्राइडे\\s*क[ाीे]|FRIDAY\\s*क[ाीे])\\s*(?:फ़ोल्डर|फोल्डर|फ़ाइल\\S*|फाइल\\S*))";
 const END = "[\\s?.!।]*$";
+/** The call before an order: "Friday, please", "zara". */
+const CALL = String.raw`^\s*(?:(?:friday|please|can\s+you|could\s+you|zara|ab|now)[,\s]+)*`;
+/** Politeness after it, and the end: "tidy your folder by date for the blog" is another matter. */
+const DONE = String.raw`(?:\s+(?:please|now|for\s+me|up|again|abhi))*${END}`;
 const either = (...sources: string[]) => new RegExp(sources.join("|"), "iu");
 
 const TOPICS: [FolderTopic, RegExp][] = [
   [
     "folder-undo",
     either(
-      String.raw`\b(?:undo|take\s+back|revert)\s+(?:the\s+|that\s+|your\s+)?(?:last\s+)?(?:tidy(?:ing)?(?:[- ]?up)?|clean[- ]?up)\b`,
-      String.raw`\b(?:safai|tidying|tidy)\s+(?:ko\s+)?(?:wapas|undo|ulta)\s*(?:kar\S*|lo|le\s+lo)`,
-      "सफ़ाई\\s*(?:को\\s*)?वापस|सफाई\\s*(?:को\\s*)?वापस",
+      String.raw`${CALL}(?:undo|take\s+back|revert)\s+(?:the\s+|that\s+|your\s+)?(?:last\s+)?(?:tidy(?:ing)?(?:[- ]?up)?|clean[- ]?up)(?:\s+(?:of|in)\s+(?:my\s+folder|${HER_FOLDER}))?${DONE}`,
+      String.raw`${CALL}(?:(?:pichh?li|last|wo|folder\s+k[ei]|${HER_FOLDER}\s+k[ei])\s+)*(?:safai|tidying|tidy)\s+(?:ko\s+)?(?:wapas|undo|ulta)\s*(?:kar\S*|lo|le\s+lo)(?:\s+(?:do|dena|lo))?${DONE}`,
+      `^\\s*(?:(?:FRIDAY|फ्राइडे|पिछली|वह|फ़ोल्डर\\s*की|फोल्डर\\s*की)[,\\s]+)*(?:सफ़ाई|सफाई)\\s*(?:को\\s*)?वापस\\s*(?:\\S+\\s*){0,3}${END}`,
     ),
   ],
   [
     "folder-tidy",
     either(
-      String.raw`^\s*(?:friday[,\s]+|please\s+|can\s+you\s+)*(?:tidy(?:\s+up)?|clean(?:\s+up)?|arrange|organi[sz]e)\s+(?:up\s+)?${HER_FOLDER}\b`,
-      String.raw`^\s*(?:friday[,\s]+|zara\s+)*(?:${HER_FOLDER}|folder)\s+(?:ko\s+)?(?:saaf|saf|tidy|clean|arrange|theek\s+se\s+laga)\s*(?:kar\S*|do|lo)?(?:\s+(?:do|lo|dena))?${END}`,
+      String.raw`${CALL}(?:tidy(?:\s+up)?|clean(?:\s+up)?|arrange|organi[sz]e)\s+(?:up\s+)?(?:${HER_FOLDER}|my\s+(?:friday\s+)?folder)${DONE}`,
+      String.raw`${CALL}(?:${HER_FOLDER}|(?:mer[aei]\s+)?folder)\s+(?:ko\s+)?(?:saaf|saf|tidy|clean|arrange|theek\s+se\s+laga)\s*(?:kar\S*|do|lo)?(?:\s+(?:do|lo|dena))?${END}`,
       String.raw`\b(?:remove|clear|delete)\s+(?:the\s+|all\s+)?(?:duplicates?|left[- ]?overs?|stray\s+files?)\s+(?:files?\s+)?(?:in|from)\s+${HER_FOLDER}\b`,
-      `${HER_FOLDER_HI}\\s*(?:को\\s*)?साफ`,
-      `${HER_FOLDER_HI}\\s*(?:को\\s*)?साफ़`,
+      `(?:${HER_FOLDER_HI}|^\\s*(?:(?:FRIDAY|फ्राइडे|ज़रा)[,\\s]+)*(?:मेर[ाे]\\s*)?(?:फ़ोल्डर|फोल्डर))\\s*(?:को\\s*)?(?:साफ़|साफ)\\s*(?:कर\\S*\\s*)?(?:दो|दीजिए|देना|लो)?${END}`,
     ),
   ],
   [
     "folder-repair",
     either(
-      String.raw`\b(?:repair|restore|fix|put\s+back)\s+(?:${HER_FOLDER}|(?:your|the)\s+(?:own\s+)?(?:missing|damaged|broken|changed)\s+files?)\b`,
+      String.raw`${CALL}(?:repair|restore|fix|put\s+back)\s+(?:${HER_FOLDER}|(?:your|the)\s+(?:own\s+)?(?:missing|damaged|broken|changed)\s+files?)(?:\s+(?:in|of)\s+${HER_FOLDER})?${DONE}`,
       String.raw`\b(?:${HER_FOLDER}|(?:missing|gayab|kharab)\s+files?)\s+(?:ko\s+)?(?:theek|thik|repair|sahi|wapas)\s+(?:kar\S*|la\S*|rakh\S*)`,
       `(?:${HER_FOLDER_HI}|(?:गायब|ग़ायब|ख़राब|खराब)\\s*(?:फ़ाइल\\S*|फाइल\\S*))\\s*(?:को\\s*)?(?:ठीक\\s*कर|वापस\\s*(?:ला|रख)|रिपेयर)`,
     ),
@@ -185,9 +188,9 @@ const TOPICS: [FolderTopic, RegExp][] = [
       String.raw`\bwhat\s+(?:did|has|have)\s+(?:the\s+|your\s+|this\s+)?(?:last\s+|latest\s+|new\s+)?update\s+(?:change|changed|bring|brought|add|added|do|done|replace|replaced)\b`,
       String.raw`\bwhat\s+(?:has\s+)?changed\s+(?:after|in|with|since)\s+(?:the\s+|your\s+)?(?:last\s+|latest\s+)?update\b`,
       String.raw`\bdid\s+(?:all|every)\s+(?:the\s+|your\s+)?files?\s+(?:arrive|update|come)\b`,
-      String.raw`\bupdate\s+(?:ke\s+baad|me|mein|se|ne)\s+(?:mujhme\s+|tumme\s+|tum\s+me\s+)?kya(?:\s+kya)?\s+(?:badl\S*|aaya|naya|change|laya|hua|jud\S*)`,
+      String.raw`(?<!\b(?:windows|office|android|ios|phone|mobile|whatsapp|chrome|driver|nvidia|bios|game)\s+)\bupdate\s+(?:ke\s+baad|me|mein|se|ne)\s+(?:mujhme\s+|tumme\s+|tum\s+me\s+)?kya(?:\s+kya)?\s+(?:badl\S*|aaya|naya|change|laya|hua|jud\S*)`,
       String.raw`\b(?:kya\s+)?(?:sab|saari|sari)\s+files?\s+update\s+(?:hui|ho\s+gayi|hua|hain)`,
-      "अपडेट\\s*(?:के\\s*बाद|में|से|ने)\\s*क्या(?:\\s*क्या)?\\s*(?:बदल|आया|नया|लाया|हुआ)",
+      "(?<!(?:विंडोज़|विंडोज|विंडो|फ़ोन|फोन|एंड्रॉइड)\\s*)अपडेट\\s*(?:के\\s*बाद|में|से|ने)\\s*क्या(?:\\s*क्या)?\\s*(?:बदल|आया|नया|लाया|हुआ)",
       "(?:सब|सारी|सभी)\\s*(?:फ़ाइलें|फाइलें)\\s*अपडेट",
     ),
   ],
@@ -235,10 +238,16 @@ const TOPICS: [FolderTopic, RegExp][] = [
   ],
 ];
 
+/** These do something, so a line that forbids it or asks how it is done is none of them. */
+const CHANGES = new Set<FolderTopic>(["folder-tidy", "folder-undo", "folder-repair"]);
+const NOT_AN_ORDER =
+  /\b(?:don'?t|don’t|do\s+not|never|mat|kaise|kyu\w*|how|why|should)\b|(?:^|\s)(?:मत|कैसे|क्यों)(?=\s|$)/iu;
+
 /** The question about her folder in this line, or null. */
 export function folderTopic(text: string): FolderTopic | null {
   if (placeIn(WHERE_IS, text)) return "where-mine";
   if (placeIn(WHERE_TO_PUT, text)) return "where-to-put";
-  for (const [topic, pattern] of TOPICS) if (pattern.test(text)) return topic;
+  for (const [topic, pattern] of TOPICS)
+    if (pattern.test(text) && !(CHANGES.has(topic) && NOT_AN_ORDER.test(text))) return topic;
   return null;
 }

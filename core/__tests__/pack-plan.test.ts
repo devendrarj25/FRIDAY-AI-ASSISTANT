@@ -2,7 +2,7 @@
  * What goes into the EXE and where it is unpacked (scripts/pack-plan.cjs): the owner's build folder is his FRIDAY folder
  * too, so nothing of his may be packed, whatever it is called and wherever it lies, and nothing of hers may be forgotten.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,6 +18,7 @@ type Config = { files: string[]; extraResources: Resource[] };
 type Plan = {
   how: string;
   left: string[];
+  old: string[];
   edited: string[];
   sets: { from: string; to: string; files: string[] }[];
 };
@@ -295,6 +296,97 @@ describe("a build in the owner's own folder", () => {
       "missing file: kernel/main.py",
       "not in builtins.json: scripts/stray.cjs",
     ]);
+  });
+});
+
+describe("the list of FRIDAY's files a build goes by", () => {
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  let root = "";
+  const put = (rel: string, body: string) => {
+    const file = path.join(root, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  };
+  const plan = () => pack.planOf({ root, config: pack.readConfig(ROOT) });
+  const laidDown = (commit: string, rels: string[]) =>
+    put(
+      "system/update-archive.json",
+      JSON.stringify({ commit, files: Object.fromEntries(rels.map((rel) => [rel, "0"])) }),
+    );
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-list-"));
+    put("electron/main.cjs", "x");
+    put("kernel/main.py", "x");
+    put("kernel/new_in_this_version.py", "x");
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it("a list of an older version never leaves new files of FRIDAY out of the EXE", () => {
+    const old = ["electron/main.cjs", "kernel/main.py"];
+    laidDown(A, old);
+    put("system/update-record.json", JSON.stringify({ sourceCommit: A }));
+    expect(plan().left).toEqual(["kernel/new_in_this_version.py"]);
+    // Another commit was laid down since, and the list could not be written.
+    put("system/update-record.json", JSON.stringify({ sourceCommit: B }));
+    expect(plan()).toMatchObject({ how: "none", left: [], edited: [] });
+    // A Git folder in which Git gives no answer: the list of an update before it says nothing about today.
+    put("system/update-record.json", JSON.stringify({ sourceCommit: A }));
+    put(".git", "gitdir: nowhere");
+    expect(plan()).toMatchObject({ how: "none", left: [], edited: [] });
+  });
+
+  it("the package lock setup writes on this PC is no edit of his", () => {
+    put("config/wheelhouse.lock.json", "{}");
+    put("config/kernel.yaml", "mine");
+    laidDown(A, [
+      "electron/main.cjs",
+      "kernel/main.py",
+      "kernel/new_in_this_version.py",
+      "config/wheelhouse.lock.json",
+      "config/kernel.yaml",
+    ]);
+    expect(plan().edited.filter((name) => name.startsWith("config/"))).toEqual([
+      "config/kernel.yaml",
+    ]);
+  });
+
+  it("items of an older FRIDAY that lie on after an update are in no list of the EXE, and are not called his", () => {
+    // modules/ui was a place of hers; the update from there leaves the items where they are.
+    for (const at of ["modules/ui/svg-title-list", "tools/text/mera"])
+      put(
+        `${at}/${at.startsWith("modules") ? "module" : "tool"}.json`,
+        JSON.stringify({ id: path.posix.basename(at), name: "x", version: "1.0.0" }),
+      );
+    put("tools/text/hers/tool.json", JSON.stringify({ id: "hers", name: "x", version: "1.0.0" }));
+    laidDown(A, [
+      "electron/main.cjs",
+      "kernel/main.py",
+      "kernel/new_in_this_version.py",
+      "tools/text/hers/tool.json",
+    ]);
+    const today = plan();
+    const written = manifest.write(root, path.join(root, "builtins.json"), {
+      release: "1.2.3.4",
+      plan: today,
+    });
+    expect(written.trees.modules).toEqual([]);
+    expect((written.trees.tools || []).map((item) => item.id)).toEqual(["tools/text/hers"]);
+    expect(today.left).toEqual(["tools/text/mera/"]);
+    expect(today.old).toEqual([]);
+    // A file with the bytes FRIDAY once shipped under that name is hers of old.
+    put("tools/text/index.ts", "gone");
+    const { printOf } = require_("../../scripts/retired-files.cjs") as {
+      printOf: (data: Buffer) => string;
+    };
+    put(
+      "scripts/retired-files.json",
+      JSON.stringify({
+        folders: { "tools/text/": { "index.ts": `~${printOf(Buffer.from("gone"))}` } },
+      }),
+    );
+    expect(plan().old).toContain("tools/text/index.ts");
+    expect(plan().old).not.toContain("tools/text/mera/");
   });
 });
 

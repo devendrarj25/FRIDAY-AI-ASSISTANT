@@ -277,6 +277,13 @@ class MemoryStore:
         """The damaged file under another name, or None when it cannot be moved: then nothing changed."""
         return set_database_aside(self.path, time.strftime("%Y%m%d-%H%M%S", time.gmtime(self._clock())))
 
+    def _serve_from_memory(self, aside: Path | None) -> None:
+        """Run on a throw-away database until the next start; Doctor says so."""
+        self._memory_only = True
+        self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._health = {"state": "unavailable", "corruptPath": str(aside) if aside and aside.exists() else None}
+
     def _open(self) -> None:
         copies = self._backup_files()[::-1]  # the newest first
         lost = database_was_lost(self.path, copies)
@@ -285,15 +292,15 @@ class MemoryStore:
             close_damaged(conn)
             aside = self._set_aside()
             if aside is None:
-                # The file cannot be moved: leave it untouched and serve a throw-away in-memory database.
-                self._memory_only = True
-                conn = sqlite3.connect(":memory:", check_same_thread=False)
-                conn.row_factory = sqlite3.Row
-                self._health = {"state": "unavailable", "corruptPath": None}
-                self._conn = conn
+                self._serve_from_memory(None)  # the file cannot be moved: leave it untouched
                 return
             # Forgotten rows were purged from every copy (`purge_ids_from_backups`), so none of them comes back.
-            restored = restore_database(self.path, copies)
+            try:
+                restored = restore_database(self.path, copies)
+            except OSError as error:
+                print(f"[data] the memory could not be put back from its copy yet: {error}", flush=True)
+                self._serve_from_memory(aside)  # nothing stands in its place, so the next start tries again
+                return
             conn = self._connect()
             state = "restored" if restored else "recreated"
             self._health = {"state": state, "corruptPath": str(aside) if aside.exists() else None}

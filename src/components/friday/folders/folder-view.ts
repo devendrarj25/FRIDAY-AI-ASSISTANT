@@ -48,7 +48,7 @@ const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string
   updates: { about: "Updates that were downloaded" },
   workspace: { about: "Where FRIDAY works on files for you" },
   agents: { about: "Workers with a goal of their own", page: { to: "/agents", label: "Agents" } },
-  backup: { about: "Copies made before a change" },
+  backup: { about: "Daily copies, copies made before a change, and what was tidied away" },
   backups: { about: "Copies made before a change" },
   "brain-data": { about: "What FRIDAY learned from runs", page: { to: "/brain", label: "Brain" } },
   cache: { about: "Kept for speed; it is made again when needed" },
@@ -59,6 +59,7 @@ const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string
   debug: { about: "Reports for finding a fault" },
   documents: { about: "Documents you or FRIDAY put here" },
   downloads: { about: "What FRIDAY downloaded for you" },
+  glossary: { about: "Words you corrected" },
   knowledge: { about: "Documents to learn from", page: { to: "/library", label: "Library" } },
   library: {
     about: "Your Library files and collections",
@@ -69,10 +70,12 @@ const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string
   models: { about: "Models on this PC", page: { to: "/models", label: "Models" } },
   modules: { about: "Small apps inside FRIDAY", page: { to: "/modules", label: "Modules" } },
   plugins: { about: "Add-ons that react to events", page: { to: "/plugins", label: "Plugins" } },
+  profiles: { about: "Data of FRIDAY Test" },
   projects: {
     about: "Your project workspaces",
     page: { to: "/projects", label: "Projects & Workspaces" },
   },
+  restored: { about: "Files you brought back from the Recycle Bin" },
   runtime: {
     about: "Programs FRIDAY keeps for herself",
     page: { to: "/install-manager", label: "Install Manager" },
@@ -80,9 +83,14 @@ const KNOWN: Record<string, { about: string; page?: { to: NavPath; label: string
   sandbox: { about: "Experiments kept apart", page: { to: "/sandbox", label: "Sandbox" } },
   security: { about: "Encrypted secrets; never indexed" },
   skills: { about: "Ways of working", page: { to: "/skills", label: "Skills" } },
+  system: { about: "FRIDAY's records of updates" },
   temp: { about: "Short-lived files" },
   temporary: { about: "Short-lived files" },
   tools: { about: "Single actions", page: { to: "/tools", label: "Tools" } },
+  training: {
+    about: "Training kits",
+    page: { to: "/install-manager", label: "Install Manager" },
+  },
   voices: { about: "Voices for speaking", page: { to: "/models", label: "Models" } },
   workflows: { about: "Fixed steps", page: { to: "/workflows", label: "Workflows" } },
 };

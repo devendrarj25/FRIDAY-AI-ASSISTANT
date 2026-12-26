@@ -12,6 +12,7 @@
  */
 import { resultLine } from "./tool-proposals";
 import { listCapabilities } from "../capability-trees";
+import { folderTopic } from "./folder-questions";
 import { listToolPacks } from "./tool-forge";
 
 export { toolRoute } from "../tool-sections";
@@ -29,6 +30,8 @@ const FILE_TO_PLACE =
  * takes an order whose action he switched off: then the answer says so, which "confirm first" would hide.
  */
 export async function toolkitTakes(line: string, off = false): Promise<boolean> {
+  // "Update me kya badla" asks what her update changed: it is no order to upgrade the programs of the PC.
+  if (folderTopic(line)) return false;
   if (FILE_TO_PLACE.test(line)) return true;
   let tools: Awaited<ReturnType<typeof listToolPacks>>;
   try {
@@ -47,6 +50,7 @@ export async function toolkitTakes(line: string, off = false): Promise<boolean> 
  * toolkit does it: then it answers, and the line is no job for the background queue. Runs nothing.
  */
 export async function capabilityTakes(line: string): Promise<boolean> {
+  if (folderTopic(line)) return false;
   try {
     const [index, tools, { chooseCapability }] = await Promise.all([
       listCapabilities(),

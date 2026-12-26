@@ -129,6 +129,33 @@ describe("per-file import backup", () => {
     expect(unknown.ok).toBe(true);
   });
 
+  it("his own Roll back keeps what he changed since in the backup before anything goes", async () => {
+    const root = temp();
+    const stage = temp();
+    const put = (at: string, rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(at, rel)), { recursive: true });
+      fs.writeFileSync(path.join(at, rel), text);
+    };
+    put(root, "kernel/a.py", "old");
+    put(stage, "kernel/a.py", "new");
+    put(stage, "kernel/b.py", "added");
+    const scan = { id: "t", mode: "loose", contentRoot: stage, layout: "repo", githubRef: "v1" };
+    const { backup, ...applied } = await importer.applyImport({ root, scan, builtins: null });
+    expect(applied.ok).toBe(true);
+    put(root, "kernel/a.py", "I wrote in it");
+    put(root, "kernel/b.py", "a week of work");
+    expect(importer.rollbackImport({ root, backup, keepCurrent: true }).ok).toBe(true);
+    const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+    expect(read("kernel/a.py")).toBe("old");
+    expect(fs.existsSync(path.join(root, "kernel", "b.py"))).toBe(false);
+    const undone = path.relative(root, path.join(backup, "undone"));
+    expect(read(`${undone}/kernel/a.py`)).toBe("I wrote in it");
+    expect(read(`${undone}/kernel/b.py`)).toBe("a week of work");
+    // The page asks for it this way.
+    const main = fs.readFileSync(path.resolve(__dirname, "../../electron/main.cjs"), "utf8");
+    expect(main).toMatch(/"import:rollback"[\s\S]{0,220}keepCurrent: true/);
+  });
+
   it("applyImport rolls back per file, and stops on low space before a backup folder is made", async () => {
     const root = temp();
     const stage = temp();

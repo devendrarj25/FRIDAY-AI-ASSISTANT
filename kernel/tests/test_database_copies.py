@@ -190,6 +190,19 @@ def test_a_deleted_conversation_leaves_the_copies_too(tmp_path):
     storage.close()
 
 
+def test_a_saved_chat_deleted_while_another_is_open_leaves_the_copies(tmp_path):
+    storage = _open(tmp_path)
+    storage.append_chat("main", "user", " quokkatoken\n")
+    storage.append_chat("main", "assistant", "stays")
+    storage.daily_copy("2026-01-01")
+    storage.replace_chat("main", [{"role": "user", "text": "another chat"}])
+    assert storage.forget_chat_in_copies("main", ["quokkatoken", " "]) == 1
+    assert storage.forget_chat_in_copies("main", []) == 0
+    body = (tmp_path / "backup" / "database" / "friday-2026-01-01.sqlite3").read_bytes()
+    assert b"quokkatoken" not in body and b"stays" in body
+    storage.close()
+
+
 def _memory(root: Path) -> MemoryStore:
     return MemoryStore(root / "memory" / "memory.sqlite3", root / "backup" / "memory", lambda: 1_800_000_000.0)
 
@@ -222,3 +235,105 @@ def test_a_memory_whose_copies_are_all_damaged_starts_fresh(tmp_path):
     store = _memory(tmp_path)
     assert store.status()["health"]["state"] == "recreated" and store.status()["count"] == 0
     store.close()
+
+
+def test_a_wrong_clock_makes_no_old_copy_the_newest(tmp_path):
+    storage = _open(tmp_path)
+    copies = tmp_path / "backup" / "database"
+    storage.append_chat("s", "user", "when the clock was ahead")
+    storage.daily_copy("2099-01-01")
+    for day in range(1, 8):
+        storage.append_chat("s", "user", f"day {day}")
+        assert storage.daily_copy(f"2026-01-{day:02d}")
+    assert "friday-2099-01-01.sqlite3" not in _names(copies)  # the oldest one went, whatever it is called
+    # An empty battery on the board: the PC says 2005, and the copy of that day is still the newest one.
+    storage.append_chat("s", "user", "the last words")
+    assert storage.daily_copy("2005-01-01") == "friday-2005-01-01.sqlite3"
+    assert "friday-2005-01-01.sqlite3" in _names(copies) and len(_names(copies)) == 7
+    assert storage.daily_copy("2005-01-01") == ""
+    storage.close()
+    (tmp_path / "database" / "friday.sqlite3").write_bytes(DAMAGE)
+    storage = _open(tmp_path)
+    assert storage.health()["restoredFrom"] == "friday-2005-01-01.sqlite3"
+    assert _texts(storage)[-1] == "the last words"
+    storage.close()
+
+
+def test_a_full_disk_never_leaves_an_empty_database_in_place_of_the_copies(monkeypatch, tmp_path):
+    storage = _open(tmp_path)
+    storage.append_chat("s", "user", "kept")
+    storage.daily_copy("2026-01-01")
+    storage.close()
+    store = MemoryStore(tmp_path / "memory" / "memory.sqlite3", tmp_path / "backup" / "memory")
+    store.backup()
+    store.close()
+    for live in ("database/friday.sqlite3", "memory/memory.sqlite3"):
+        (tmp_path / live).write_bytes(DAMAGE)
+
+    def full(*_args):
+        raise OSError(28, "no space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(failure_guard.shutil, "copyfile", full)
+        storage = _open(tmp_path)
+        store = MemoryStore(tmp_path / "memory" / "memory.sqlite3", tmp_path / "backup" / "memory")
+        assert storage.health()["state"] == store._health["state"] == "unavailable"
+        storage.append_chat("s", "user", "not kept")
+        assert storage.daily_copy("2026-01-02") == ""
+        storage.close()
+        store.close()
+    assert not (tmp_path / "database" / "friday.sqlite3").exists()
+    storage = _open(tmp_path)
+    assert storage.health()["state"] == "restored" and _texts(storage) == ["kept"]
+    storage.close()
+
+
+def test_a_scan_that_holds_the_copy_for_a_moment_costs_nothing(monkeypatch, tmp_path):
+    storage = _open(tmp_path)
+    storage.append_chat("s", "user", "kept")
+    storage.daily_copy("2026-01-01")
+    storage.close()
+    (tmp_path / "database" / "friday.sqlite3").write_bytes(DAMAGE)
+    real, tries = failure_guard.shutil.copyfile, []
+
+    def held(*args):
+        tries.append(1)
+        if len(tries) < 3:
+            raise PermissionError(13, "used by another process")
+        return real(*args)
+
+    monkeypatch.setattr(failure_guard.shutil, "copyfile", held)
+    monkeypatch.setattr(failure_guard.time, "sleep", lambda _seconds: None)
+    storage = _open(tmp_path)
+    assert storage.health()["state"] == "restored" and _texts(storage) == ["kept"]
+    storage.close()
+
+
+def test_a_conversation_deleted_while_a_copy_is_written_leaves_that_copy_too(monkeypatch, tmp_path):
+    import threading
+
+    storage = _open(tmp_path)
+    storage.append_chat("gone", "user", "secret")
+    written, go_on = threading.Event(), threading.Event()
+    real = failure_guard.database_is_sound
+
+    def slow(path):
+        written.set()
+        go_on.wait(10)
+        return real(path)
+
+    monkeypatch.setattr(failure_guard, "database_is_sound", slow)
+    copier = threading.Thread(target=storage.daily_copy, args=("2026-01-01",))
+    copier.start()
+    assert written.wait(10)
+    storage.replace_chat("gone", [])
+    forget = threading.Thread(target=storage.forget_chat_in_copies, args=("gone",))
+    forget.start()
+    forget.join(0.3)
+    go_on.set()
+    copier.join(10)
+    forget.join(10)
+    one = sqlite3.connect(tmp_path / "backup" / "database" / "friday-2026-01-01.sqlite3")
+    assert one.execute("SELECT count(*) FROM chats").fetchone()[0] == 0
+    one.close()
+    storage.close()

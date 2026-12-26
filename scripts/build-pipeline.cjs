@@ -558,19 +558,25 @@ function shortList(items) {
  * What the plan of a build (scripts/pack-plan.cjs) leaves out: files in FRIDAY's own folders that she does not bring, so
  * they are the owner's. They stay where they are and are not in the EXE. A local build prints one notice line naming up to
  * ten and records the setup notice `other:custom-items` (cleared when none are left). A hosted or CI build fails with the
- * list: an official release is made from tracked files only. A shipped file he changed is packed as it is, and said.
+ * list: an official release is made from tracked files only. A shipped file he changed is packed as it is, and said; what an
+ * older FRIDAY brought (`plan.old`) is said to be that, not his.
  */
 function checkCustomItems({ plan, env = process.env, noticeRoot, log = console.log } = {}) {
-  const items = plan?.left || [];
-  const edited = plan?.edited || [];
   const hosted = Boolean(env.CI || env.GITHUB_ACTIONS);
+  const old = new Set(hosted ? [] : plan?.old || []);
+  const items = (plan?.left || []).filter((name) => !old.has(name));
+  const edited = plan?.edited || [];
   if (edited.length && !hosted)
     log(
       `${PREFIX} NOTICE Changed by you: ${shortList(edited)}. The EXE carries your version of ${edited.length === 1 ? "this file" : "these files"}.`,
     );
   if (plan?.how === "none" && !hosted)
     log(
-      `${PREFIX} NOTICE Your own files: this folder has no list of FRIDAY's files yet (npm run update:root writes one), so a file of yours inside her folders cannot be told apart and would be in the EXE.`,
+      `${PREFIX} NOTICE Your own files: no list of FRIDAY's files could be read here (npm run update:root writes one; a folder with .git needs Git on this PC), so a file of yours inside her folders cannot be told apart and would be in the EXE.`,
+    );
+  if (old.size)
+    log(
+      `${PREFIX} NOTICE From an older FRIDAY: ${shortList([...old])}. This version has something else in their place, so they are not in the EXE; they stay in this folder.`,
     );
   if (!items.length) {
     setupNotices.clearNotice(CUSTOM_ITEMS_NOTICE, { root: noticeRoot });

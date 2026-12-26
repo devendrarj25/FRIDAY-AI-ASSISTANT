@@ -54,7 +54,7 @@ describe("the live update flow lock", () => {
     expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
   });
 
-  it("the CMD chain list stays the 15 files of AGENTS.md and holds no update file", () => {
+  it("the CMD chain list stays the 15 files of the build guide and holds no update file", () => {
     const chain = lock.chainFiles();
     expect(chain).toHaveLength(15);
     expect(chain.filter((file) => /update-(root|app|console)/.test(file))).toEqual([]);

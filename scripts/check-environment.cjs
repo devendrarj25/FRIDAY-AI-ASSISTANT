@@ -549,7 +549,9 @@ if (win) {
       "-c",
       script,
       // The distribution names of a requirement include the ones that hold the same module (onnxruntime-gpu for onnxruntime).
-      JSON.stringify([...new Set(allPins.flatMap((p) => probes.distNamesFor(p.name)))]),
+      JSON.stringify([
+        ...new Set([...allPins.flatMap((p) => probes.distNamesFor(p.name)), probes.CUDA12_RUNTIME]),
+      ]),
     ]);
     try {
       installed = JSON.parse((raw || "{}").split(/\r?\n/).pop());
@@ -570,7 +572,8 @@ if (win) {
       have && found
         ? capture(found.executable, ["-c", `import ${importName}`], importTimeout) !== null
         : false;
-    const versionOk = probes.requirementSatisfied(have, pin.clauses);
+    const versionOk =
+      probes.requirementSatisfied(have, pin.clauses) || probes.heldByOwnLine(pin.name, installed);
     const ok = !!have && versionOk && importable;
     add({
       name: `Python package: ${pin.name}`,
@@ -2005,7 +2008,15 @@ if (win) {
       "    return bool(s and s.submodule_search_locations and any((pathlib.Path(p) / 'bin' / d).is_file() for p in s.submodule_search_locations))",
       "raise SystemExit(0 if ok('nvidia.cublas', 'cublas64_12.dll') and ok('nvidia.cudnn', 'cudnn64_9.dll') else 1)",
     ].join("\n");
-    const have = python ? capture(python, ["-c", probe]) !== null : false;
+    const found = python ? capture(python, ["-c", probe]) !== null : false;
+    // Found by name is not enough: the cuDNN of CUDA 13 writes the same names (engine-install.cjs cudaPairFault).
+    const { load } = require("./electron-module.cjs");
+    const fault = found
+      ? load("engine-install.cjs").cudaPairFault(
+          load("kernel-deps.cjs").sitePackagesOf({ exe: python }),
+        )
+      : "";
+    const have = found && !fault;
     add({
       name: "CUDA 12 libraries (cuBLAS, cuDNN)",
       // They are pip wheels of the venv: `--fix` repairs them in the gpu-libs phase (step 5), not in a run of every phase.
@@ -2018,9 +2029,13 @@ if (win) {
         ? "present"
         : libs.action === "defer"
           ? "waiting for a better moment (offline, metered line or battery)"
-          : python
-            ? "not installed"
-            : "cannot be checked (no Python runtime yet)",
+          : fault
+            ? fault === "two-families"
+              ? "the CUDA 13 cuDNN wrote over its files; the right ones are put back"
+              : "some of its files are damaged or gone; they are put back"
+            : python
+              ? "not installed"
+              : "cannot be checked (no Python runtime yet)",
       want: "installed by npm run setup:python on an NVIDIA PC whose driver reports CUDA 12",
       fix: "npm run doctor",
       url: "https://developer.nvidia.com/cuda-downloads",

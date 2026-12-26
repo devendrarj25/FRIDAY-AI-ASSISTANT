@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import threading
@@ -113,3 +114,35 @@ def test_two_threads_on_the_task_methods_stay_consistent():
         assert errors == []
         assert len(storage.tasks(limit=1000)) == 300
         storage.close()
+
+
+def test_two_services_that_start_on_one_new_file_both_come_up():
+    code = (
+        "import sys, pathlib; sys.path.insert(0, sys.argv[1]); from db import Storage\n"
+        "print('ready', flush=True); sys.stdin.readline()\n"
+        "s = Storage(pathlib.Path(sys.argv[2])); s.migrate(); s.append_chat('s', 'user', sys.argv[3]); s.close()\n"
+    )
+    kernel = str(Path(__file__).resolve().parents[1])
+    for _round in range(3):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "friday.sqlite3"
+            running = [
+                subprocess.Popen(  # noqa: S603
+                    [sys.executable, "-c", code, kernel, str(path), str(n)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                for n in range(4)
+            ]
+            for one in running:
+                assert one.stdout and one.stdout.readline() == "ready\n"
+            for one in running:
+                assert one.stdin
+                one.stdin.write("go\n")
+                one.stdin.flush()
+            assert [(one.communicate(timeout=60), one.returncode)[1] for one in running] == [0, 0, 0, 0]
+            storage = Storage(path)
+            assert sorted(row["text"] for row in storage.chat_history("s")) == ["0", "1", "2", "3"]
+            storage.close()
+            assert not list(Path(folder).glob("*.tmp"))

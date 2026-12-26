@@ -28,7 +28,7 @@
  */
 const path = require("node:path");
 const fs = require("node:fs");
-const { COPY_SUFFIX, PATHS } = require("./friday-contract.cjs");
+const { COPY_SUFFIX, PATHS, isOnlyMade } = require("./friday-contract.cjs");
 
 const PRODUCT_KEY = "HKCU\\Software\\FRIDAY";
 const MODES = ["keep", "erase"];
@@ -75,6 +75,34 @@ function uninstallNames() {
   return names;
 }
 
+/**
+ * Of these names, the folders an older FRIDAY made and never put anything in: hers only while no file is in them.
+ * `data`: only where the folder holds no source (there they are the project's own). Held equal to installer.nsh by a test.
+ */
+function emptyNames() {
+  return {
+    always: PATHS.filter((one) => isOnlyMade(one) && !one.path.slice(0, -1).includes("/")).map(
+      (one) => one.path.slice(0, -1),
+    ),
+    data: [...MADE_BEFORE.filter((name) => name !== "installer"), "releases"],
+  };
+}
+
+/** Does anything but folders and Git's placeholders lie in it? A folder that cannot be read counts as one that holds something. */
+function holdsSomething(dir) {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .some((entry) =>
+        entry.isDirectory()
+          ? holdsSomething(path.join(dir, entry.name))
+          : ![".gitkeep", ".gitignore"].includes(entry.name),
+      );
+  } catch (error) {
+    return error?.code !== "ENOENT";
+  }
+}
+
 // What FRIDAY herself writes at the root under a name anybody could use: hers only when the first line is hers.
 const FIRST_LINES = {
   "readme.md": "# FRIDAY Workspace",
@@ -83,7 +111,7 @@ const FIRST_LINES = {
 };
 
 /** The names in the root that no class of the contract knows: his, named to him, and gone only after a yes of their own. */
-function foreignNames(root, { source = false, list, firstLine } = {}) {
+function foreignNames(root, { source = false, list, firstLine, holds = holdsSomething } = {}) {
   const read = list || ((dir) => fs.readdirSync(dir));
   const line =
     firstLine ||
@@ -103,6 +131,8 @@ function foreignNames(root, { source = false, list, firstLine } = {}) {
     (source && name.startsWith(".env")) ||
     // A half-written or set-aside copy belongs to the file it is a copy of.
     known.has(name.replace(COPY_SUFFIX, ""));
+  const empty = emptyNames();
+  const onlyMade = new Set([...empty.always, ...(source ? [] : empty.data)]);
   let entries;
   try {
     entries = read(root);
@@ -111,9 +141,10 @@ function foreignNames(root, { source = false, list, firstLine } = {}) {
   }
   return entries.filter((entry) => {
     const name = String(entry).toLowerCase();
+    if (onlyMade.has(name)) return holds(path.join(root, entry));
     if (isKnown(name)) return false;
     const hers = FIRST_LINES[name];
-    return !(hers && line(path.win32.join(root, entry)) === hers);
+    return !(hers && line(path.join(root, entry)) === hers);
   });
 }
 
@@ -187,13 +218,20 @@ function describe(deps = {}) {
     uninstaller,
     appDir,
     root,
+    // He moved his data to another folder in Settings: the program still lies here, and an erase does not reach there.
+    dataFolder: workspace && !same(workspace, root) ? workspace : root,
     owned,
     proven,
     wholeFolder: owned || proven,
     source,
     foreign:
       owned || proven
-        ? foreignNames(root, { source, list: deps.list, firstLine: deps.firstLine })
+        ? foreignNames(root, {
+            source,
+            list: deps.list,
+            firstLine: deps.firstLine,
+            holds: deps.holds,
+          })
         : [],
     eraseAvailable: product === "FRIDAY",
   };
@@ -201,8 +239,11 @@ function describe(deps = {}) {
 
 /** The native confirmation for one mode: what the uninstaller will remove, said as plainly as the uninstaller says it. */
 function confirmation(info, mode) {
+  const isElsewhere = Boolean(info.dataFolder) && !same(info.dataFolder, info.root);
   if (mode === "erase") {
-    let what = `FRIDAY's own data folders in ${info.root} go (only the ones FRIDAY added). The folder and your other files stay.`;
+    let what = isElsewhere
+      ? `Only FRIDAY's program folder ${info.appDir} goes. Your data is in another folder, ${info.dataFolder}, and what you had before is still in ${info.root}: FRIDAY erases neither of them from here, so delete them yourself when you want them gone.`
+      : `FRIDAY's own data folders in ${info.root} go (only the ones FRIDAY added). The folder and your other files stay.`;
     if (info.owned || info.proven)
       what =
         `FRIDAY's folder ${info.root} goes, with everything of FRIDAY's in it: chats, memory, settings, keys, projects, your agents and skills, models, downloads, installations and safety copies.` +
@@ -221,7 +262,7 @@ function confirmation(info, mode) {
   }
   return {
     message: "Uninstall FRIDAY and keep my data?",
-    detail: `FRIDAY's program folder ${info.appDir}, her caches and her start-up entries are removed. Your chats, memory, settings, keys, projects, models, downloads and installations in ${info.root} stay, and FRIDAY installed into this folder again finds them.\n\nFRIDAY closes first.`,
+    detail: `FRIDAY's program folder ${info.appDir}, her caches and her start-up entries are removed. Your chats, memory, settings, keys, projects, models, downloads and installations in ${info.dataFolder || info.root} stay, and FRIDAY installed into this folder again finds them.\n\nFRIDAY closes first.`,
     buttons: ["Uninstall and keep my data", "Cancel"],
   };
 }
@@ -406,6 +447,7 @@ module.exports = {
   foreignConfirmation,
   foreignNames,
   uninstallNames,
+  emptyNames,
   failureMessage,
   launchPlan,
   run,

@@ -1617,7 +1617,7 @@ async function applyImport({
 }
 
 /** Restore a backup produced by applyImport. */
-function rollbackImport({ root, backup }) {
+function rollbackImport({ root, backup, keepCurrent = false }) {
   let before = null;
   try {
     before = JSON.parse(
@@ -1626,7 +1626,7 @@ function rollbackImport({ root, backup }) {
   } catch {
     /* an older backup: what it puts back is tested again */
   }
-  const done = transaction.restoreBackup({ root, backup });
+  const done = transaction.restoreBackup({ root, backup, keepCurrent });
   if (done.ok && before && typeof before === "object")
     require("./capability-trust.cjs").edit(root, (rows) => {
       for (const [id, row] of Object.entries(before)) {

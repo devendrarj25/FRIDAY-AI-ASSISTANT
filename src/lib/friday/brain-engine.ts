@@ -5005,7 +5005,7 @@ class BrainStore {
    * Keep kernel chat history (phone replay) and Auto Mode captions on the
    * same conversation the desktop just cleared or loaded.
    */
-  private syncKernelThread() {
+  private syncKernelThread(forget?: string[]) {
     void kernelApi.chat
       .replace(
         "main",
@@ -5014,8 +5014,14 @@ class BrainStore {
           text: message.text,
           origin: message.via === "phone" ? "phone" : "desktop",
         })),
+        forget,
       )
       .catch(() => null);
+  }
+
+  /** A saved chat he deleted also leaves the kernel's daily copies, which hold what was open that day. */
+  forgetConversation(messages: Message[]) {
+    this.syncKernelThread(messages.map((message) => message.text));
   }
 
   private syncSharedSurfaces(kind: "clear" | "adopt") {

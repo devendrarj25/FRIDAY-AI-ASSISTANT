@@ -12,8 +12,8 @@
  *   npm run update:backups -- --restore <id>     put one back (<id> is the path shown by the list, e.g. backup/releases/1.2.5.8-...)
  *
  * Restoring never deletes the owner's newer data: a release restore moves what it replaces aside (backup/rolled-back), an
- * import restore touches only the files that import replaced, a snapshot undo keeps the owner's edits. Close FRIDAY first;
- * one update runs at a time (system/update.lock).
+ * import restore touches only the files that import brought and keeps what lies there in its undone/ folder, a snapshot
+ * undo keeps the owner's edits. Close FRIDAY first; one update runs at a time (system/update.lock).
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -160,13 +160,17 @@ async function restoreBackup({ root, id, by = "cmd", deps = {} } = {}) {
               message: done.error || "The restore did not finish.",
             };
       }
-      const done = electronModule("import-transaction.cjs").restoreBackup({ root, backup: folder });
+      const done = electronModule("importer.cjs").rollbackImport({
+        root,
+        backup: folder,
+        keepCurrent: true,
+      });
       return done.ok
         ? {
             code: EXIT.OK,
             ok: true,
             kind,
-            message: `The files of ${key} were put back (${(done.restored || []).length}).`,
+            message: `The files of ${key} were put back (${(done.restored || []).length}). What lay there is kept in ${key}/undone.`,
           }
         : {
             code: EXIT.FAILED,

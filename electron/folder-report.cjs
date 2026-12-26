@@ -127,6 +127,14 @@ function isReleased(root, id) {
   return own(releaseList(root)[`${tree}/${segment}`], rest.join("/"));
 }
 
+/** Is this released item as one of its versions was brought? The prints of `root` when it is a source folder, else the app's. */
+function isAsReleased(root, id) {
+  const [tree, segment, ...rest] = String(id).split("/");
+  const known = releaseList(root)[`${tree}/${segment}`]?.[rest.join("/")] || "";
+  const print = require("./legacy-items.cjs").printOf(tree, at(root, id));
+  return Boolean(print) && known.split(" ").includes(`~${print}`);
+}
+
 /** Where an item of his goes that lies in a folder of hers. */
 const HOME = {
   agents: "custom",
@@ -299,17 +307,21 @@ const HER_WORK = [
   "updates",
   "installer/installers",
 ];
-/** Where the same file twice is only in the way. Never inside a project, a model or a safety copy. */
-const TWICE = [
-  "library/items",
-  "library/imported",
-  "assets",
-  "voices",
-  "resources",
-  "downloads",
-  "updates",
-  "installer/installers",
-];
+/**
+ * Where the same file twice is only in the way, and how many folders down a file still stands for itself. Deeper it is a
+ * part of something (an unpacked archive, a voice with its own settings file) that would be broken without it. Never
+ * inside a project, a model or a safety copy.
+ */
+const TWICE = {
+  "library/items": 3,
+  "library/imported": 1,
+  assets: 1,
+  voices: 0,
+  resources: 1,
+  downloads: 0,
+  updates: 1,
+  "installer/installers": 0,
+};
 const MAX_FILES = 20_000;
 
 function checkRoot(root, rows, counts, { now }) {
@@ -385,17 +397,24 @@ function checkRoot(root, rows, counts, { now }) {
         }
 }
 
+const isSameFile = (one, other) => {
+  try {
+    return fs.realpathSync.native(one) === fs.realpathSync.native(other);
+  } catch {
+    return false;
+  }
+};
+
 /** The same file twice, in the places where files come in. The first of a group is the one that stays. */
 function checkTwice(root, rows) {
   const bySize = new Map();
   let seen = 0;
-  const walk = (rel, depth) => {
+  const walk = (rel, rank, down) => {
     for (const one of entries(at(root, rel))) {
       if (seen > MAX_FILES || one.isSymbolicLink() || isIgnored(one.name)) continue;
       const name = `${rel}/${one.name}`;
       if (one.isDirectory()) {
-        // What an unpacked package holds twice is its own matter.
-        if (depth < 3) walk(name, depth + 1);
+        if (down > 0) walk(name, rank, down - 1);
         continue;
       }
       // The text FRIDAY reads out of a Library file lies beside it.
@@ -411,12 +430,12 @@ function checkTwice(root, rows) {
             name,
             size: stat.size,
             time: stat.mtimeMs,
-            rank: TWICE.findIndex((top) => name.startsWith(`${top}/`)),
+            rank,
           },
         ]);
     }
   };
-  for (const top of TWICE) walk(top, 0);
+  Object.entries(TWICE).forEach(([top, down], rank) => walk(top, rank, down));
   for (const same of bySize.values()) {
     if (same.length < 2) continue;
     const groups = new Map();
@@ -432,7 +451,9 @@ function checkTwice(root, rows) {
       const [first, ...others] = group.sort(
         (a, b) => a.rank - b.rank || a.time - b.time || a.name.length - b.name.length,
       );
-      for (const other of others)
+      for (const other of others) {
+        // Two folders can be one (a junction to a bigger drive): then it is the only copy.
+        if (isSameFile(at(root, other.name), at(root, first.name))) continue;
         rows.push({
           path: other.name,
           where: "root",
@@ -446,6 +467,7 @@ function checkTwice(root, rows) {
           same: first.name,
           bytes: other.size,
         });
+      }
     }
   }
 }
@@ -792,6 +814,7 @@ function repair({ root, appRoot, version = "", now = Date.now() }) {
   for (const row of rows) {
     const hash = String(manifest.files[row.path]).split(" ")[1];
     const target = at(appRoot, row.path);
+    const partial = `${target}.partial`;
     try {
       const from = sourceNames(row.path)
         .map((name) => at(root, name))
@@ -811,10 +834,8 @@ function repair({ root, appRoot, version = "", now = Date.now() }) {
         fs.copyFileSync(target, saved);
       }
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      const partial = `${target}.partial`;
       fs.copyFileSync(from, partial);
       if (fileSha(partial) !== hash) {
-        fs.rmSync(partial, { force: true });
         left.push({ path: row.path, why: "the copy did not arrive whole" });
         continue;
       }
@@ -825,6 +846,12 @@ function repair({ root, appRoot, version = "", now = Date.now() }) {
         path: row.path,
         why: `Windows did not let me write it (${error?.code || error?.message})`,
       });
+    } finally {
+      try {
+        fs.rmSync(partial, { force: true });
+      } catch {
+        /* the next repair writes over it */
+      }
     }
   }
   return {
@@ -854,6 +881,10 @@ function lastTidy(root) {
   return null;
 }
 
+const isEqual = (one, other) =>
+  lstat(one).isDirectory() === lstat(other).isDirectory() &&
+  (lstat(one).isDirectory() ? itemHash(one) === itemHash(other) : fileSha(one) === fileSha(other));
+
 /** A plain move inside the root; onto another drive (a folder that is a link) as copy, compare, remove. */
 function moveTo(from, to) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -861,16 +892,13 @@ function moveTo(from, to) {
     renameWithRetry(from, to);
   } catch (error) {
     if (error?.code !== "EXDEV") throw error;
-    fs.cpSync(from, to, {
-      recursive: true,
-      errorOnExist: true,
-      force: false,
-      preserveTimestamps: true,
-    });
-    const same = lstat(from).isDirectory()
-      ? itemHash(from) === itemHash(to)
-      : fileSha(from) === fileSha(to);
-    if (!same) throw new Error("the copy is not the same as the original", { cause: error });
+    // Under another name until it is whole, so a cut never leaves half a copy that Undo takes for something new.
+    const partial = `${to}.partial`;
+    fs.rmSync(partial, { recursive: true, force: true });
+    fs.cpSync(from, partial, { recursive: true, preserveTimestamps: true });
+    if (!isEqual(from, partial))
+      throw new Error("the copy is not the same as the original", { cause: error });
+    renameWithRetry(partial, to);
     fs.rmSync(from, { recursive: true, force: true });
   }
 }
@@ -882,6 +910,7 @@ function stillSo(root, row, now) {
     const [one, other] = [row.path, row.same].map((name) => at(root, name));
     if (!lstat(other)?.isFile())
       return `${row.same} is not there any more, so this is the only one`;
+    if (isSameFile(one, other)) return `it is ${row.same} itself, seen through a link`;
     return fileSha(one) === fileSha(other) ? "" : `it is not the same as ${row.same}`;
   }
   if (row.state === "stale" && UNFINISHED.test(row.path))
@@ -956,6 +985,7 @@ function undoTidy({ root, id = "", onItem = () => {} } = {}) {
     return { ok: false, back: [], left: [], error: "the record of that tidying cannot be read" };
   const back = [];
   const left = [];
+  let waits = false;
   for (const { from, to, state } of [...journal.moves].reverse()) {
     // Only names inside the root, whatever the file says.
     if ([from, to].some((name) => relOf(root, name) !== name || !name)) continue;
@@ -965,15 +995,21 @@ function undoTidy({ root, id = "", onItem = () => {} } = {}) {
       continue;
     }
     try {
-      if (lstat(home)) throw new Error("there is something new in its place");
+      if (lstat(home)) {
+        // A move onto another drive that was cut before the original went: it is where it belongs.
+        if (isEqual(home, now)) continue;
+        throw new Error("there is something new in its place");
+      }
       moveTo(now, home);
       back.push(from);
       if (state === "misplaced") onItem(to, from);
     } catch (error) {
+      waits = true;
       left.push({ path: from, why: `it stayed in ${to} (${error?.code || error?.message})` });
     }
   }
-  if (!left.length) writeJsonSafe(file, { ...journal, undone: Date.now() });
+  // What is gone from backup/ by his own hand never comes back: it must not hold up the tidying before this one.
+  if (!waits) writeJsonSafe(file, { ...journal, undone: Date.now() });
   return { ok: left.length === 0, id: which, back, left };
 }
 
@@ -983,6 +1019,7 @@ module.exports = {
   HOME,
   releaseList,
   isReleased,
+  isAsReleased,
   checkApp,
   changesBetween,
   report,

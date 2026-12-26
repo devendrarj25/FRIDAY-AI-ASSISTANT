@@ -58,6 +58,25 @@ describe("C1: the GPU and DirectML builds of ONNX Runtime satisfy `onnxruntime`"
     ]);
   });
 
+  it("the CUDA 12 and DirectML builds have version lines of their own: the floor of the plain wheel is not held against them", () => {
+    const missing = (have: Record<string, string>) =>
+      probes.checkRequirements(["onnxruntime>=1.32.0"], have).missing;
+    // The newest final releases of both lines on 2026-12-26; no install could lift them to 1.32.0.
+    expect(missing({ "onnxruntime-gpu": "1.29.0", "nvidia-cuda-runtime-cu12": "12.9.79" })).toEqual(
+      [],
+    );
+    expect(missing({ "onnxruntime-directml": "1.24.4" })).toEqual([]);
+    // An old PyPI build, an old plain wheel and none at all are still missing.
+    expect(missing({ "onnxruntime-gpu": "1.29.0" })).toEqual(["onnxruntime"]);
+    expect(missing({ onnxruntime: "1.29.0", "nvidia-cuda-runtime-cu12": "12.9.79" })).toEqual([
+      "onnxruntime",
+    ]);
+    expect(missing({ "nvidia-cuda-runtime-cu12": "12.9.79" })).toEqual(["onnxruntime"]);
+    const doctor = read("scripts/check-environment.cjs");
+    expect(doctor).toContain("probes.heldByOwnLine(pin.name, installed)");
+    expect(doctor).toContain("probes.CUDA12_RUNTIME");
+  });
+
   it("a line whose marker does not hold on this PC is skipped, not missing (C3)", () => {
     const aec = 'aec-audio-processing>=1.0.1; python_version < "3.14" and sys_platform == "win32"';
     const on314 = probes.checkRequirements(

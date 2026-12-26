@@ -290,7 +290,7 @@ Each topic has exactly one document. Open it for the detail and follow its links
 | Feature catalog with implementation and test map | [docs/FRIDAY_FEATURES.md](docs/FRIDAY_FEATURES.md) |
 | Complete skill and agent list, routing and management | [docs/FRIDAY_SKILLS.md](docs/FRIDAY_SKILLS.md) |
 | Capability import JSON format | [docs/FRIDAY_IMPORT_FORMAT.md](docs/FRIDAY_IMPORT_FORMAT.md) |
-| Architecture layers and IPC | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Map and tree of the repository and the root folder; architecture, layers and IPC | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Architecture baseline and drift detectors | [docs/FRIDAY_ARCHITECTURE_BASELINE.md](docs/FRIDAY_ARCHITECTURE_BASELINE.md) |
 | Master operating flow | [docs/FRIDAY_MASTER_FLOW.md](docs/FRIDAY_MASTER_FLOW.md) |
 | Map of every folder; storage root, install, update, uninstall | [docs/FRIDAY_STORAGE_CONTRACT.md](docs/FRIDAY_STORAGE_CONTRACT.md) |

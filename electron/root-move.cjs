@@ -18,7 +18,13 @@ const { Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const { Worker } = require("node:worker_threads");
 
+const { foreignNames } = require("./app-uninstall.cjs");
+const { isIgnored } = require("./builtins-sync.cjs");
+const { manifestIn } = require("./capability-kinds.cjs");
+const { editedSeeds } = require("./config-seed.cjs");
+const { isAsReleased, isReleased } = require("./folder-report.cjs");
 const contract = require("./friday-contract.cjs");
+const { resolveResourceDir } = require("./resource-paths.cjs");
 const safeWrite = require("./safe-write.cjs");
 
 const journalFile = (root) => path.join(root, "system", "root-move.json");
@@ -121,46 +127,110 @@ const HOLDERS = (() => {
   return out;
 })();
 
+/** Folders the table looks into ("installer", "testing/memory-bench"). */
+const DIVIDED = new Set(
+  contract.PATHS.flatMap((row) => {
+    const parts = row.path.replace(/\/$/, "").toLowerCase().split("/");
+    return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join("/"));
+  }),
+);
+
+/** Files SQLite makes anew beside a database it opens. */
+const SHARED_MEMORY = /\.(?:sqlite3?|db)-shm$/i;
+
+/** Does a file or a link lie in this folder, at any depth? Placeholders of Git are none. */
+async function holdsSomething(folder) {
+  const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries)
+    if (entry.isDirectory()) {
+      if (await holdsSomething(path.join(folder, entry.name))) return true;
+    } else if (!isIgnored(entry.name) && entry.name !== ".gitignore") return true;
+  return false;
+}
+
+/** The segments of the capability trees that ship ("skills/core"). */
+const isShippedSegment = (rel) => {
+  const [tree, segment, ...rest] = rel.split("/");
+  return (
+    rest.length === 0 &&
+    Boolean(contract.TREES[tree]?.segments.includes(segment)) &&
+    contract.isHers(`${rel}/`)
+  );
+};
+
+/** "agents/core/shared": a folder without a manifest that this app brings under the same name. */
+const isSharedCode = (root, rel) =>
+  !isReleased(root, rel) &&
+  !manifestIn(at(root, rel), rel.split("/")[0]).manifest &&
+  Boolean(resolveResourceDir(rel));
+
 /**
- * Every file of his in `root`: `{ rel, size, mtimeMs, kind }`. `unknown` are entries at the top that no class knows and
- * `links` the links that lie among his things: neither is copied, both are named to him.
+ * Every file of his in `root`: `{ rel, size, mtimeMs, kind }`. An item of his that lies between FRIDAY's own
+ * ("skills/core/<his>") goes along like one in its right place, and so does a settings file of hers he changed.
+ * What is not copied is named to him: `unknown` what no class knows or what lies in a folder of hers that is not in use
+ * here, `changed` built-in items that are not as FRIDAY brought them, `links` the links among his things.
  */
 async function listOwn(root) {
   const files = [];
   const unknown = [];
+  const changed = [];
   const links = [];
-  const walk = async (folder) => {
+  const isSource = fs.existsSync(at(root, "electron/main.cjs"));
+  const edited = new Set(editedSeeds(root).map((name) => `config/${name}`));
+  const hisNames = new Set(foreignNames(root, { source: isSource }));
+  const add = async (entry, rel, kind) => {
+    if (entry.isSymbolicLink()) {
+      // An environment on other systems is made of links and is repaired in the new folder.
+      if (kind !== "install" || !rel.includes("/")) links.push(rel);
+      return;
+    }
+    if (!entry.isFile() || SHARED_MEMORY.test(entry.name)) return;
+    const stat = await fs.promises.stat(at(root, rel));
+    files.push({ rel, size: stat.size, mtimeMs: stat.mtimeMs, kind });
+  };
+  const walk = async (folder, his = false) => {
     const entries = await fs.promises.readdir(folder ? at(root, folder) : root, {
       withFileTypes: true,
     });
+    const between = !his && isShippedSegment(folder);
     for (const entry of entries) {
       const rel = folder ? `${folder}/${entry.name}` : entry.name;
       if (entry.name.endsWith(COPY_SUFFIX)) continue;
       const isFolder = entry.isDirectory();
+      if (his) {
+        await (isFolder ? walk(rel, true) : add(entry, rel, "custom"));
+        continue;
+      }
       const row = contract.classOf(isFolder ? `${rel}/` : rel);
       const { kind } = row;
-      const own = moves(row);
-      if (!folder && kind === "unknown") {
+      const own = moves(row) || edited.has(rel);
+      const isDivided = kind === "source" && DIVIDED.has(rel.toLowerCase());
+      if (!folder && (kind === "unknown" || (hisNames.has(rel) && !own && !isDivided))) {
         unknown.push(isFolder ? `${rel}/` : rel);
         continue;
       }
+      if (between && row.path === `${folder}/`) {
+        if (isIgnored(entry.name) || entry.name === "index.ts") continue;
+        // Code the built-in items share has no manifest and is on no list: it is hers where the app brings it too.
+        if (isSharedCode(root, rel)) continue;
+        if (!isReleased(root, rel)) await (isFolder ? walk(rel, true) : add(entry, rel, "custom"));
+        else if (isFolder && !isAsReleased(root, rel)) changed.push(rel);
+        continue;
+      }
       if (isFolder) {
-        if (own || HOLDERS.has(rel.toLowerCase())) await walk(rel);
+        const isUnused = !isSource && kind === "source";
+        if (own || HOLDERS.has(rel.toLowerCase()) || isShippedSegment(rel)) await walk(rel);
+        else if (isUnused && isDivided) await walk(rel);
+        else if (isUnused && (await holdsSomething(at(root, rel)))) unknown.push(`${rel}/`);
         continue;
       }
-      if (!own) continue;
-      if (entry.isSymbolicLink()) {
-        // An environment on other systems is made of links and is repaired in the new folder.
-        if (kind !== "install") links.push(rel);
-        continue;
-      }
-      if (!entry.isFile() || /-shm$/.test(entry.name)) continue;
-      const stat = await fs.promises.stat(at(root, rel));
-      files.push({ rel, size: stat.size, mtimeMs: stat.mtimeMs, kind });
+      if (own) await add(entry, rel, kind);
+      else if (folder && !isSource && kind === "source" && !isIgnored(entry.name))
+        unknown.push(rel);
     }
   };
   await walk("");
-  return { files, unknown, links };
+  return { files, unknown, changed, links };
 }
 
 /* ------------------------------------------------------------------ one file */
@@ -336,7 +406,9 @@ async function copyOwn(
     files: 0,
     bytes: 0,
     unknown: [],
+    changed: [],
     links: [],
+    stays: [],
     setAside: null,
     notes: [],
   };
@@ -378,8 +450,8 @@ async function copyOwn(
     let total = 0;
     for (let pass = 0; pass < PASSES; pass += 1) {
       await idle();
-      const { files, unknown, links } = await listOwn(from);
-      Object.assign(report, { unknown, links });
+      const { files, ...named } = await listOwn(from);
+      Object.assign(report, named);
       const todo = files.filter((file) => {
         const before = placed.get(file.rel);
         return !before || before.size !== file.size || before.mtimeMs !== file.mtimeMs;
@@ -444,6 +516,12 @@ async function copyOwn(
       }
       if (report.failed.length) return report;
     }
+    // Safety copies belong to the folder they were made in. He is told before he removes it.
+    const kept = [];
+    for (const name of ["backup/", "backups/"])
+      if (await holdsSomething(at(from, name))) kept.push(name);
+    if (fs.existsSync(at(from, "electron/main.cjs"))) kept.push("FRIDAY's source code");
+    report.stays = [...report.unknown, ...report.changed, ...report.links, ...kept];
     report.files = placed.size;
     report.copied = [...folders];
     if (!report.ok)

@@ -1,10 +1,10 @@
 {
-  "note": "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --cmd-chain --write.",
+  "note": "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one docs/FRIDAY_BUILD_AND_RELEASE.md names in its section The Windows CMD chain. On by the owner's order: enforced is true, so any later edit fails npm test. After a deliberate, needed change, re-lock with: node scripts/workflow-lock.cjs --cmd-chain --write.",
   "enforced": true,
   "files": {
-    "scripts/build-pipeline.cjs": "a941b2c2bdc697a430326130f992877294f5f474e741717c519119731ba8f086",
+    "scripts/build-pipeline.cjs": "afb1ead8ba8db8b78695387db01ad39631887dd6f541f5a97e7c18aa1bc99a8a",
     "scripts/build-windows.cmd": "823c9fa6fc8440b9b9bf71cb7320d7454e5731b537bbf396acd2e6b50062b0ee",
-    "scripts/check-environment.cjs": "a89955b4800da74e7502f977f878f11023533233e36f98a77d07d5f93580f754",
+    "scripts/check-environment.cjs": "4d4c11b4d6721e5d3d700c539f66ffc6172bb27d9bf20f048e7856c884721514",
     "scripts/console-bar.cjs": "b76d858785bdad824d2a69a79263b05c5643ffd9820d1ffc48c9646f96db5c1c",
     "scripts/doctor.cjs": "fd795bfe15dec131fc777815a0a563defb24f751317809834c05648d4780431f",
     "scripts/download-board.cjs": "f30dc2ed6062cf57df56e46f8956ef3ee119bc3508f1fa24dd81f94eaf858680",
@@ -13,7 +13,7 @@
     "scripts/live-console.cjs": "71f92dc2d2710a7205f01975ea7a7e934bcffe6347702a16164b5819b836166b",
     "scripts/prefetch-models.cjs": "f635c9328f7c7554d42798a7b123ec55509a7d9caf8ad1e1bcc9f42015f6a7bd",
     "scripts/prefetch-toolkit.cjs": "9cdb1f406adce3c4beeff5b217abb3c632d6518e4cb00819c443a17fbb772b27",
-    "scripts/setup-python.cjs": "a931f5c25649d53ce61fa8d230d5841113233fba226d031deb4f9efc57a60350",
+    "scripts/setup-python.cjs": "cb7c073b20f552faa92d4c96d365558d2f8a129137bbf4de285b84e5fe6bae44",
     "scripts/setup-windows.ps1": "4fc20deb5cbdd59a7fd0ae2eb84d2ffa1e1c3944658c73ec6dffb46a9e763d5e",
     "scripts/stage-toolchain.cjs": "9017a27820efa08bb884475fd97a8575027580e2fcdd2f450718c316a8777a5c",
     "scripts/verify-build.cjs": "7d0e1762c3342f7d162cc173d4a93bda8187be32686b4438889606e6474311a5"

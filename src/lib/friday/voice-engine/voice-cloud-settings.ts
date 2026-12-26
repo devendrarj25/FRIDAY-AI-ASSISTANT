@@ -182,11 +182,15 @@ export function joinUsage(
 // The count is also kept in the FRIDAY folder, so a new folder or a cleared browser profile does not start it at zero.
 keepOnDisk<Record<string, Usage>>(LEDGER_KEY, joinUsage);
 
+/** The browser storage is read and written together with the FRIDAY folder; the storage of a test as it is. */
+const kept = (storage: StorageLike | null): StorageLike | null =>
+  typeof localStorage !== "undefined" && storage === localStorage ? mirroredStorage() : storage;
+
 /** Usage persists across restarts so a quota cannot be reset by closing the app. Storage can be missing. */
 export function loadLedger(storage: StorageLike | null, now: () => number = Date.now): UsageLedger {
   const ledger = new UsageLedger(now);
   try {
-    const raw = storage?.getItem(LEDGER_KEY);
+    const raw = kept(storage)?.getItem(LEDGER_KEY);
     if (!raw) return ledger;
     const parsed = JSON.parse(raw) as Record<string, Usage>;
     const clean: Record<string, Usage> = {};
@@ -209,8 +213,7 @@ export function loadLedger(storage: StorageLike | null, now: () => number = Date
 
 export function saveLedger(storage: StorageLike | null, ledger: UsageLedger): void {
   try {
-    const own = typeof localStorage !== "undefined" && storage === localStorage;
-    (own ? mirroredStorage() : storage)?.setItem(LEDGER_KEY, JSON.stringify(ledger.snapshot()));
+    kept(storage)?.setItem(LEDGER_KEY, JSON.stringify(ledger.snapshot()));
   } catch {
     /* a full or blocked store loses the count, never the request that was already refused or allowed */
   }

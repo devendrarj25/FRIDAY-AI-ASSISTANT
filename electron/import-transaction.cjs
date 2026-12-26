@@ -91,8 +91,18 @@ function createFileBackup({ root, prefix, files, details = {} }) {
   return { backup, stamp, entries };
 }
 
-function restoreFileBackup({ root, backup, manifest }) {
+function restoreFileBackup({ root, backup, manifest, keepCurrent = false }) {
   const restored = [];
+  if (keepCurrent)
+    // He may have worked in these files since: what is there now is copied first, and nothing changes when that fails.
+    for (const entry of manifest.files) {
+      const rel = safeRelative(entry.rel);
+      const now = rel ? extendedPath(path.join(root, rel)) : "";
+      if (!now || !fs.existsSync(now)) continue;
+      const kept = extendedPath(path.join(backup, "undone", rel));
+      fs.mkdirSync(path.dirname(kept), { recursive: true });
+      copyFileWithRetry(now, kept);
+    }
   for (const entry of manifest.files) {
     const rel = safeRelative(entry.rel);
     if (!rel) throw new Error("Backup manifest contains an unsafe destination.");
@@ -149,7 +159,8 @@ function createBackup({ root, prefix, tops, details = {} }) {
   return { backup, stamp, entries };
 }
 
-function restoreBackup({ root, backup }) {
+/** `keepCurrent`: the files of now are kept in the backup's undone/ folder first (his own "Roll back", not a cut update). */
+function restoreBackup({ root, backup, keepCurrent = false }) {
   const backupRoot = path.join(root, "backups");
   if (!backup || !contains(backupRoot, backup) || !fs.existsSync(backup)) {
     return { ok: false, error: "No valid backup is available for this import." };
@@ -160,7 +171,7 @@ function restoreBackup({ root, backup }) {
       return { ok: false, error: "This backup belongs to a different FRIDAY workspace." };
     }
     if (manifest.kind === "files" && Array.isArray(manifest.files)) {
-      return restoreFileBackup({ root, backup, manifest });
+      return restoreFileBackup({ root, backup, manifest, keepCurrent });
     }
     const entries = Array.isArray(manifest.entries)
       ? manifest.entries

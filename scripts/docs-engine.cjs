@@ -126,9 +126,10 @@ const DOCUMENTS = [
     file: "ARCHITECTURE.md",
     title: "FRIDAY — Architecture Overview",
     section: "architecture",
-    audience: "developers, contributors",
-    answers: "Process layers, the allowlisted IPC surface, and how renderer, main, and kernel meet",
-    topic: "Architecture layers and IPC",
+    audience: "owner, developers, contributors",
+    answers:
+      "The map and tree (which document and file owns what, whose each folder is, what is locked, every folder and file), and how FRIDAY is built: layers, IPC, kernel",
+    topic: "Map and tree of the repository and the root folder; architecture, layers and IPC",
   },
   {
     file: "docs/FRIDAY_ARCHITECTURE_BASELINE.md",
@@ -624,7 +625,7 @@ function holdsFile(dir) {
 /** The generated maps: the document, the marks around the block, and what stands between them. */
 const MAPS = [
   {
-    file: "docs/FRIDAY_STORAGE_CONTRACT.md",
+    file: "ARCHITECTURE.md",
     marks: generatedMarks("folder map"),
     block: folderMapBlock,
   },
@@ -634,7 +635,7 @@ const MAPS = [
     block: phaseBlock,
   },
   {
-    file: "docs/FRIDAY_ARCHITECTURE_BASELINE.md",
+    file: "ARCHITECTURE.md",
     marks: generatedMarks("source map"),
     block: sourceMapBlock,
   },

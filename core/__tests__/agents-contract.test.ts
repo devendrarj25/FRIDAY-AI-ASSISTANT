@@ -7,13 +7,6 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 
-const engine = createRequire(import.meta.url)(
-  path.resolve(__dirname, "../../scripts/release-engine.cjs"),
-) as {
-  readCanonicalIdentity: (options: { root: string }) => { releaseVersion: string };
-  nextPublicRevision: (version: string) => string;
-};
-
 const ROOT = path.resolve(__dirname, "../..");
 const require = createRequire(import.meta.url);
 const docs = require(path.join(ROOT, "scripts", "docs-engine.cjs")) as {
@@ -23,14 +16,9 @@ const docs = require(path.join(ROOT, "scripts", "docs-engine.cjs")) as {
 const agents = () => fs.readFileSync(path.join(ROOT, "AGENTS.md"), "utf8");
 
 describe("AGENTS.md anchors", () => {
-  it("keeps the version, landing, and conduct sentences the suite reads", () => {
+  it("keeps the landing and conduct sentences the suite reads", () => {
     const text = agents();
     expect(text.startsWith("# AGENTS.md — instructions for AI tools working on FRIDAY")).toBe(true);
-    const identity = engine.readCanonicalIdentity({ root: ROOT });
-    expect(text).toContain(`current public line **FRIDAY ${identity.releaseVersion}**`);
-    expect(text).toContain(
-      `Next public revision is **${engine.nextPublicRevision(identity.releaseVersion)}**`,
-    );
     expect(text).toContain("(`1.0.0.0`)");
     expect(text).toContain("## Owner directive and build autonomy");
     expect(text).toContain("Flow Studio canvas");

@@ -598,12 +598,32 @@ function isSourceFrontend(dir) {
   }
 }
 
+/** Folders nothing reads any more: a folder of another name (`src`, `server`, `tests`) is never FRIDAY's older one of these. */
+const UNREAD_NAMES = new Set(["backend", "frontend", "docs", "testing"]);
+
+/**
+ * An older name that is an everyday word (`tests`, `server`, `tmp`, `db`) is mostly a folder of the owner's, who may choose any
+ * folder as the FRIDAY folder. It is FRIDAY's only with her mark: a database of hers in `db`, the records of an older FRIDAY
+ * beside `temp`. His is not renamed, not used and never swept.
+ */
+function isHisOwnFolder(dir, canonicalName) {
+  const word = path.basename(dir).toLowerCase();
+  if (word === canonicalName) return false;
+  if (UNREAD_NAMES.has(canonicalName)) return true;
+  if (word === "db")
+    return !["friday.sqlite3", "friday.db"].some((one) => fs.existsSync(path.join(dir, one)));
+  if (word !== "temp" && word !== "tmp") return false;
+  const top = path.dirname(dir);
+  return isFridayCheckout(top) || !fs.existsSync(path.join(top, "workspace.json"));
+}
+
 /**
  * Data-folder aliases (`backend` ← `kernel`, `frontend` ← `src`) must never
- * steal the Git checkout. A selected FRIDAY folder that is also the clone
+ * steal the Git checkout, nor a folder of the owner's. A selected FRIDAY folder that is also the clone
  * used to rename kernel/ → backend/ and src/ → frontend/.
  */
 function isProtectedSourceDir(dir, canonicalName) {
+  if (isHisOwnFolder(dir, canonicalName)) return true;
   if (canonicalName === "backend") return isSourceKernel(dir);
   if (canonicalName === "frontend") return isSourceFrontend(dir);
   return false;

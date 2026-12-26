@@ -133,12 +133,12 @@ const clip = (text: string, max: number) =>
 
 /* --------------------------------------------------------------------- pieces */
 
-/** Which folder owns what: the "Repo map" table of the rulebook, read as data. */
+/** Which folder owns what: the "Repo map" table of ARCHITECTURE.md, read as data. */
 export function parseRepoMap(text: string): { path: string; owns: string }[] {
   const out: { path: string; owns: string }[] = [];
   let inside = false;
   for (const line of text.split(/\r?\n/)) {
-    if (/^#{1,6}\s+Repo map\b/i.test(line)) {
+    if (/^#{1,6}\s+(?:\d+\.\s+)?Repo map\b/i.test(line)) {
       inside = true;
       continue;
     }
@@ -303,7 +303,7 @@ export async function whereIs(
       );
     }
   }
-  const map = await deps.read("AGENTS.md");
+  const map = await deps.read("ARCHITECTURE.md");
   if (map.ok) {
     for (const row of parseRepoMap(map.text)) {
       if (score(`${row.path} ${row.owns}`, terms))
@@ -531,7 +531,7 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
           `last look ${ageText(seen.at, deps.now())}: ${seen.counts.missing + seen.counts.changed} of my own files missing or changed, ${seen.counts.misplaced} misplaced, ${seen.counts.stale} left over, ${seen.counts.duplicate} there twice, ${seen.counts.unknown} things of the owner I do not know`,
         );
     }
-    const map = await deps.read("AGENTS.md");
+    const map = await deps.read("ARCHITECTURE.md");
     if (map.ok) {
       for (const row of parseRepoMap(map.text)) lines.push(`${row.path} — ${clip(row.owns, 120)}`);
     }
@@ -557,7 +557,7 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
     return {
       source: live?.rows
         ? "the live FRIDAY folder, repo map, source index"
-        : "AGENTS.md repo map, config/project-structure.json, source index",
+        : "ARCHITECTURE.md, config/project-structure.json, source index",
       readAt: deps.now(),
       lines,
     };

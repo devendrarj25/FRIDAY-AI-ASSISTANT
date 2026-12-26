@@ -353,7 +353,15 @@ const FOLDER_KIND = {
   models: "models",
 };
 
-const NOT_INDEXED = new Set(["app", "cache", "temp", "logs", "backups", "downloads", "updates"]);
+const NOT_INDEXED = new Set([
+  ...["app", "cache", "temp", "temporary", "logs", "debug", "system"],
+  ...["backup", "backups", "downloads", "updates", "security"],
+]);
+
+/** What the Folders page shows: the layout with its older names, and every other folder that is made (backup/ …). */
+const SHOWN_FOLDERS = [
+  ...new Set([...TOP_FOLDERS, ...REQUIRED_FOLDERS.map((folder) => folder.split("/")[0])]),
+].filter((name) => !name.startsWith("."));
 
 /** The program folder is mapped shallowly — it holds tens of thousands of
  * packaged files that would otherwise dominate every scan. */
@@ -379,7 +387,7 @@ function scanFolders(root) {
   const folders = [];
   let files = 0;
   let dirs = 0;
-  for (const top of TOP_FOLDERS) {
+  for (const top of SHOWN_FOLDERS) {
     const resolved = resolveFolder(root, top);
     if (!resolved) continue;
     const budget = SHALLOW_FOLDERS.has(top)

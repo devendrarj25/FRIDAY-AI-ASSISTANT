@@ -47,6 +47,15 @@ describe("which question it is", () => {
     ["अपना फ़ोल्डर साफ़ करो", "folder-tidy"],
     ["undo the tidying", "folder-undo"],
     ["safai wapas karo", "folder-undo"],
+    ["mera folder saaf karo", "folder-tidy"],
+    ["mere folder ko saaf kar do", "folder-tidy"],
+    ["can you tidy up your folder for me", "folder-tidy"],
+    ["मेरा फ़ोल्डर साफ़ कर दो", "folder-tidy"],
+    ["pichli safai wapas karo", "folder-undo"],
+    ["undo the tidy up of your folder please", "folder-undo"],
+    ["सफ़ाई वापस कर दो", "folder-undo"],
+    ["ye file kiska hai", "whose-is"],
+    ["update me kya badla", "update-changes"],
     ["repair your files", "folder-repair"],
     ["apna folder theek karo", "folder-repair"],
     ["अपनी फ़ाइलें ठीक करो", "folder-repair"],
@@ -80,6 +89,30 @@ describe("which question it is", () => {
       "delete duplicates from list.csv",
       "where do I put the sofa",
       "kaunsa phone mera hai",
+    ])
+      expect(folderTopic(line), line).toBeNull();
+  });
+
+  it("what he forbids, asks about or says of something else moves nothing", () => {
+    for (const line of [
+      "अपना फ़ोल्डर साफ़ मत करो",
+      "apna folder saaf mat karo",
+      "don't tidy your folder",
+      "don't undo the tidying",
+      "how do I undo the tidying",
+      "undo the cleanup of my code",
+      "undo clean up the text",
+      "ghar ki safai wapas karo",
+      "undo my last message",
+      "clean code likho",
+      "band ka gaana chalao",
+      "clean your file with a cloth",
+      "arrange your files by date in the example",
+      "fix your file handling code",
+      "fix the broken file upload code",
+      "fix the broken files in my project",
+      "windows update me kya badla",
+      "विंडोज़ अपडेट में क्या बदला",
     ])
       expect(folderTopic(line), line).toBeNull();
   });

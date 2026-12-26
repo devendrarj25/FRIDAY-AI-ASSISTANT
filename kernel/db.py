@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -122,6 +123,7 @@ class Storage:
         self.path = path
         self.copies = copies
         self._lock = threading.RLock()
+        self._copies_lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         self._memory_only = False
         self._health: dict = {"state": "ok", "corruptPath": None, "storedVersion": None}
@@ -208,6 +210,14 @@ class Storage:
     def _daily_copies(self) -> list[Path]:
         return database_copies(self.copies, COPY_PREFIX) if self.copies else []
 
+    def _serve_from_memory(self, aside: Path | None) -> None:
+        """Run on a throw-away database until the next start; Doctor says so."""
+        self._memory_only = True
+        self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        kept = str(aside) if aside and aside.exists() else None
+        self._health = {"state": "unavailable", "corruptPath": kept, "storedVersion": None}
+
     def _open(self) -> None:
         lost = database_was_lost(self.path, self._copies())
         conn = self._connect()
@@ -216,14 +226,14 @@ class Storage:
             close_damaged(conn)
             aside = self._set_aside()
             if aside is None:
-                # The file cannot be moved: keep it untouched and run on a throw-away in-memory database.
-                self._memory_only = True
-                conn = sqlite3.connect(":memory:", check_same_thread=False)
-                conn.row_factory = sqlite3.Row
-                self._health = {"state": "unavailable", "corruptPath": None, "storedVersion": None}
-                self._conn = conn
+                self._serve_from_memory(None)  # the file cannot be moved: keep it untouched
                 return
-            restored = restore_database(self.path, self._copies())
+            try:
+                restored = restore_database(self.path, self._copies())
+            except OSError as error:
+                print(f"[data] the database could not be put back from its copy yet: {error}", flush=True)
+                self._serve_from_memory(aside)  # nothing stands in its place, so the next start tries again
+                return
             state = "restored" if restored else "recreated"
             conn = self._connect()
             self._health = {
@@ -277,14 +287,17 @@ class Storage:
         dest = Path(str(self.path) + ".bak")
         # Written beside, then swapped in: a cut-off backup never replaces the last good one, and a damaged
         # old backup cannot make the new one fail.
-        fresh = Path(str(dest) + ".tmp")
+        fresh = Path(f"{dest}.{os.getpid()}.tmp")  # a second service that starts now writes its own
         fresh.unlink(missing_ok=True)
         bak = sqlite3.connect(fresh)
         try:
-            conn.backup(bak)
+            try:
+                conn.backup(bak)
+            finally:
+                bak.close()
+            fresh.replace(dest)
         finally:
-            bak.close()
-        fresh.replace(dest)
+            fresh.unlink(missing_ok=True)
         return str(dest)
 
     @_own_connection
@@ -298,46 +311,67 @@ class Storage:
         today = day or time.strftime("%Y-%m-%d")
         if any(copy.stem == f"{COPY_PREFIX}{today}" for copy in self._daily_copies()):
             return ""
-        source = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000)
-        try:
-            made = daily_database_copy(source, self.copies, COPY_PREFIX, today)
-        except (sqlite3.Error, OSError) as error:
-            print(f"[data] the daily copy of the database was not made: {error}", flush=True)
-            return ""
-        finally:
-            source.close()
+        with self._copies_lock:
+            source = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000)
+            try:
+                made = daily_database_copy(source, self.copies, COPY_PREFIX, today)
+            except (sqlite3.Error, OSError) as error:
+                print(f"[data] the daily copy of the database was not made: {error}", flush=True)
+                return ""
+            finally:
+                source.close()
         return made.name if made else ""
 
     @_own_connection
-    def forget_chat_in_copies(self, session: str) -> int:
-        """A conversation the owner deleted leaves the copies too. Returns the rows removed."""
+    def forget_chat_in_copies(self, session: str, texts: list[str] | None = None) -> int:
+        """A conversation the owner deleted leaves the copies too: all of it, or the rows with one of ``texts`` (a saved
+        chat that is not the open one). Returns the rows removed."""
+        wanted = sorted({text.strip() for text in texts or [] if text.strip()})
+        parts = [wanted[at : at + 500] for at in range(0, len(wanted), 500)]
         removed = 0
-        for copy in self._copies():
-            if not copy.is_file():
-                continue
-            try:
-                conn = sqlite3.connect(copy, timeout=BUSY_TIMEOUT_MS / 1000)
+        with self._copies_lock:  # a copy that is being written still holds the conversation
+            for copy in self._copies():
+                if not copy.is_file():
+                    continue
                 try:
-                    conn.execute("PRAGMA secure_delete=ON").fetchone()
-                    with conn:
-                        removed += conn.execute("DELETE FROM chats WHERE session=?", (session,)).rowcount
-                finally:
-                    conn.close()
-            except sqlite3.Error as error:
-                print(f"[data] {copy.name} still holds a deleted conversation: {error}", flush=True)
+                    conn = sqlite3.connect(copy, timeout=BUSY_TIMEOUT_MS / 1000)
+                    try:
+                        conn.execute("PRAGMA secure_delete=ON").fetchone()
+                        with conn:
+                            if texts is None:
+                                removed += conn.execute("DELETE FROM chats WHERE session=?", (session,)).rowcount
+                            for part in parts:
+                                marks = ",".join("?" * len(part))
+                                removed += conn.execute(
+                                    f"DELETE FROM chats WHERE session=? AND trim(text, char(32,9,10,13)) IN ({marks})",  # noqa: S608
+                                    (session, *part),
+                                ).rowcount
+                    finally:
+                        conn.close()
+                except sqlite3.Error as error:
+                    print(f"[data] {copy.name} still holds a deleted conversation: {error}", flush=True)
         return removed
+
+    def _has_column(self, table: str, column: str) -> bool:
+        return any(row["name"] == column for row in self.conn.execute(f"PRAGMA table_info({table})").fetchall())
 
     def migrate(self) -> None:
         self.conn.executescript(SCHEMA)
-        pending = []
-        for table, column, decl in self.ADDED_COLUMNS:
-            have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
-            if column not in have:
-                pending.append((table, column, decl))
+        pending = [row for row in self.ADDED_COLUMNS if not self._has_column(*row[:2])]
         if pending:
-            self.backup_database()
+            try:
+                self.backup_database()
+            except OSError:
+                # Windows: a second service that starts at this moment has the old backup open.
+                time.sleep(0.5)
+                if not all(self._has_column(*row[:2]) for row in pending):
+                    raise
             for table, column, decl in pending:
-                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                try:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                except sqlite3.OperationalError:
+                    if not self._has_column(table, column):  # else the second service was quicker
+                        raise
         stored = self.settings().get("schema_version")
         if isinstance(stored, int) and stored > SCHEMA_VERSION:
             # A newer build wrote this file (the owner rolled back). Keep working, never write the number down.
