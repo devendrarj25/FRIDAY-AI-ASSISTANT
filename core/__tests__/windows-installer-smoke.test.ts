@@ -502,3 +502,21 @@ describe("windows installer smoke: every failure names its check in one ::error 
     expect(errors[0]).toMatch(/^::error title=Installer smoke::install: FRIDAY_SMOKE_SCENARIO/);
   });
 });
+
+describe("the processes of the tested install", () => {
+  const script = fs
+    .readFileSync(path.join(root, "scripts/windows-installer-smoke.ps1"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const body = (name: string) =>
+    script.slice(script.indexOf(`function ${name}`)).split("\n}\n")[0]!;
+
+  it("are ended in one call with the parent first, and whatever survives still fails the test", () => {
+    const stop = body("Stop-OwnedProcesses");
+    expect(stop.match(/taskkill\.exe/g)).toHaveLength(1);
+    expect(stop).toContain("$first + $ids | Select-Object -Unique");
+    expect(stop.trimEnd().endsWith("Get-OwnedProcesses")).toBe(true);
+    const check = body("Assert-NoInstallOrphans");
+    expect(check).toContain("$left = @(Stop-OwnedProcesses 30)");
+    expect(check).toMatch(/if \(\$left\.Count -gt 0\) \{[\s\S]*throw "Orphan is still running/);
+  });
+});
