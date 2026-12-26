@@ -1,8 +1,9 @@
 /**
- * FRIDAY's own agents (agents/system): small teams of the built-in skills. An agent with no plan() or run() runs
- * the skills its manifest declares, and answers from what they return. These tests prove the manifests, that the
- * router picks each agent, and (with the real skill code behind a stand-in host) that an agent really uses its
- * skills, including the case where most of its skills do not apply to the request.
+ * An agent that is a list of skills (the older form, which an owner's own agents may have) and the agents that ship.
+ * An agent with no plan() or run() runs the skills its manifest declares, and answers from what they return. The desks
+ * FRIDAY shipped in that form stand in core/fixtures/agent-desks: the router picks each of them, and (with the real
+ * skill code behind a stand-in host) it really uses its skills, including the case where most do not apply. What ships
+ * now is held to the same: on, with a role, and naming only skills that are there.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
@@ -26,6 +27,7 @@ import {
 const ROOT = path.resolve(__dirname, "../..");
 const CORE_SKILLS = path.join(ROOT, "skills", "core");
 const SYSTEM_AGENTS = path.join(ROOT, "agents", "system");
+const DESKS = path.join(ROOT, "core", "fixtures", "agent-desks");
 const require = createRequire(import.meta.url);
 const capabilities = require("../../electron/capabilities.cjs") as {
   list: (roots: { appRoot?: string | null; workspaceRoot?: string | null }) => {
@@ -55,10 +57,7 @@ const SLUGS = [
   "writing-desk",
 ];
 const manifest = (slug: string) =>
-  JSON.parse(fs.readFileSync(path.join(SYSTEM_AGENTS, slug, "manifest.json"), "utf8")) as Record<
-    string,
-    any
-  >;
+  JSON.parse(fs.readFileSync(path.join(DESKS, `${slug}.json`), "utf8")) as Record<string, any>;
 const coreSkillIds = fs
   .readdirSync(CORE_SKILLS, { withFileTypes: true })
   .filter((e) => e.isDirectory() && fs.existsSync(path.join(CORE_SKILLS, e.name, "skill.json")))
@@ -93,53 +92,56 @@ function resource(slug: string): CapabilityResource {
   };
 }
 
+const shipped = fs
+  .readdirSync(SYSTEM_AGENTS, { withFileTypes: true })
+  .filter(
+    (e) => e.isDirectory() && fs.existsSync(path.join(SYSTEM_AGENTS, e.name, "manifest.json")),
+  )
+  .map((e) => ({
+    slug: e.name,
+    m: JSON.parse(
+      fs.readFileSync(path.join(SYSTEM_AGENTS, e.name, "manifest.json"), "utf8"),
+    ) as Record<string, any>,
+  }));
+
 describe("FRIDAY core agents: what ships", () => {
-  it("ten agents, enabled, safe, permission-free, each with a role and skills", () => {
-    const folders = fs
-      .readdirSync(SYSTEM_AGENTS, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && SLUGS.includes(e.name))
-      .map((e) => e.name)
-      .sort();
-    expect(folders).toEqual(SLUGS);
-    for (const slug of SLUGS) {
-      const m = manifest(slug);
+  it("each is on, needs no permission of its own, has a role, a goal and tools, and holds no code", () => {
+    expect(shipped).toHaveLength(20);
+    for (const { slug, m } of shipped) {
       expect(m["enabled"], slug).toBe(true);
-      expect(m["risk"], slug).toBe("safe");
       expect(m["permissions"], slug).toEqual([]);
-      expect(m["role"], slug).toBe(slug);
-      expect(m["skills"].length, slug).toBeGreaterThan(1);
-      expect(new Set(m["skills"]).size, slug).toBe(m["skills"].length);
+      expect(m["role"].length, slug).toBeGreaterThan(10);
+      expect(m["goal"].length, slug).toBeGreaterThan(30);
+      expect(m["tools"].length, slug).toBeGreaterThan(1);
+      expect(new Set([...m["tools"], ...m["skills"]]).size, slug).toBe(
+        m["tools"].length + m["skills"].length,
+      );
       expect(m["description"].length, slug).toBeGreaterThan(60);
-      // No index.cjs: the agent's work is its skills, so it needs no code of its own.
-      expect(fs.existsSync(path.join(SYSTEM_AGENTS, slug, "index.cjs")), slug).toBe(false);
+      expect(fs.readdirSync(path.join(SYSTEM_AGENTS, slug)), slug).toEqual(["manifest.json"]);
     }
   });
 
-  it("every skill an agent names is a real built-in skill, and every built-in skill has an agent", () => {
-    const named = new Set<string>();
-    for (const slug of SLUGS) {
-      for (const id of manifest(slug)["skills"] as string[]) {
-        expect(coreSkillIds, `${slug} names ${id}`).toContain(id);
-        named.add(id);
-      }
-    }
-    expect([...named].sort()).toEqual(coreSkillIds);
+  it("every skill an agent names is a real built-in skill, and the helper reaches every one", () => {
+    const named = shipped.flatMap(({ m }) => m["skills"] as string[]);
+    for (const id of named.filter((item) => item !== "*" && !item.startsWith("category:")))
+      expect(coreSkillIds).toContain(id);
+    expect(shipped.find(({ slug }) => slug === "everyday-helper")!.m["skills"]).toEqual(["*"]);
   });
 
-  it("capabilities.list shows them enabled with their role and skills, from the app folder", () => {
+  it("capabilities.list shows them on with their role, from the app folder, and each answers for its desks", () => {
     const report = capabilities.list({ appRoot: ROOT, workspaceRoot: null });
-    for (const slug of SLUGS) {
+    for (const { slug, m } of shipped) {
       const item = report.items.find((i) => i.id === `agents/system/${slug}`);
-      expect(item, slug).toBeDefined();
-      expect(item).toMatchObject({
+      expect(item, slug).toMatchObject({
         tree: "agents",
         enabled: true,
         origin: "app",
-        role: slug,
-        risk: "safe",
+        role: m["role"],
+        risk: m["risk"],
       });
-      expect(item?.skills).toEqual(manifest(slug)["skills"]);
     }
+    const desks = shipped.flatMap(({ m }) => (m["replaces"] ?? []) as string[]);
+    for (const slug of SLUGS) expect(desks).toContain(`agents/system/${slug}`);
   });
 
   it("the router record carries the skills, so the agent can run them", () => {

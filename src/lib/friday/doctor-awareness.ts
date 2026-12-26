@@ -10,13 +10,16 @@
 import {
   doctor,
   isHealthy,
+  isMissingAddOn,
   isProblemCheck,
   isWarning,
+  needOf,
   type DoctorCheck,
   type DoctorState,
 } from "./doctor-engine";
+import type { DoctorFilter } from "./doctor-sections";
 
-export type DoctorFilter = "all" | "problems" | "warnings" | "healthy" | "fixable" | "owner";
+export type { DoctorFilter };
 
 export type DoctorSession = {
   desktop: boolean;
@@ -106,6 +109,10 @@ export function requestDoctorAsk(prompt: string): boolean {
   return true;
 }
 
+/** Only the owner can settle it, and there is something to do: a note or an optional part is not on his list. */
+const isYours = (check: DoctorCheck) =>
+  check.repairKind === "needs-owner" && ["problem", "decision"].includes(needOf(check));
+
 export function filterChecks(
   checks: DoctorCheck[],
   options: { filter?: DoctorFilter; query?: string },
@@ -119,7 +126,8 @@ export function filterChecks(
     if (filter === "warnings" && !isWarning(check.status)) return false;
     if (filter === "healthy" && !isHealthy(check.status)) return false;
     if (filter === "fixable" && !(check.fixable && !isHealthy(check.status))) return false;
-    if (filter === "owner" && check.repairKind !== "needs-owner") return false;
+    if (filter === "owner" && !isYours(check)) return false;
+    if (filter === "optional" && !isMissingAddOn(check)) return false;
     if (
       query &&
       !`${check.label} ${check.group} ${check.id} ${check.status} ${check.detail} ${check.cause ?? ""}`

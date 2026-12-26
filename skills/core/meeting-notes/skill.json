@@ -1,0 +1,82 @@
+{
+  "id": "meeting-notes",
+  "name": "Meeting notes summariser",
+  "summary": "Turns rough notes or a transcript into decisions, tasks with person and day, and open questions",
+  "category": "productivity",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["text", "title", "prompt"],
+  "version": 2,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "text": {
+        "type": "string",
+        "description": "Notes or transcript"
+      },
+      "title": {
+        "type": "string",
+        "description": "Title of the meeting"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The request in your own words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "We decided to go with vendor A.\nRavi will send the quote by Friday.\nWho pays the advance?"
+      },
+      "expect": {
+        "counts": {
+          "decisions": 1,
+          "actions": 1,
+          "questions": 1
+        },
+        "actions": [
+          {
+            "owner": "Ravi",
+            "due": "Friday"
+          }
+        ]
+      }
+    }
+  ],
+  "phrases": [
+    "make minutes from this transcript",
+    "is meeting ke minutes banao",
+    "इस मीटिंग के मिनट्स बनाओ",
+    "summarise these meeting notes",
+    "meeting me kya tay hua nikalo",
+    "मीटिंग में क्या तय हुआ निकालो",
+    "list the action items of this meeting",
+    "in notes se action items nikalo",
+    "इन नोट्स से काम की सूची निकालो"
+  ],
+  "triggers": [
+    "meeting notes summariser",
+    "meeting notes",
+    "minutes of meeting",
+    "meeting minutes",
+    "action items",
+    "meeting transcript",
+    "मीटिंग के मिनट्स",
+    "मीटिंग नोट्स"
+  ],
+  "aliases": ["skills/custom/off-minutes-headings"],
+  "replaces": ["skills/custom/off-minutes-headings"],
+  "parts": [
+    {
+      "id": "off-minutes-headings",
+      "name": "Minutes heading set"
+    }
+  ],
+  "description": "Sorts a transcript or rough notes in English, Hinglish or Hindi into decisions, tasks with the person and the day, open questions and the rest, as a page with a task table. Every line keeps the words that were said; a task without a person or a day is named, never filled in. Nothing leaves the machine."
+}

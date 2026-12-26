@@ -121,6 +121,8 @@ export type SandboxApply = {
   backupDir: string;
   note?: string;
   at: number;
+  /** Its files were put back then. */
+  rolledBackAt?: number;
 };
 
 export type SandboxChange = {
@@ -183,7 +185,15 @@ type Bridge = {
     name: string;
     template: string;
   }) => Promise<{ ok: boolean; error?: string; project?: SandboxProject }>;
-  sandboxRemoveProject?: (id: string, keepFiles?: boolean) => Promise<{ ok: boolean }>;
+  sandboxRemoveProject?: (
+    id: string,
+    keepFiles?: boolean,
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    /** A program still holds some of its files, so they stayed in the folder. */
+    left?: boolean;
+  }>;
   sandboxListFiles?: (
     id: string,
   ) => Promise<{ ok: boolean; error?: string; files: SandboxFile[]; dir?: string }>;
@@ -298,7 +308,7 @@ export const createProject = async (name: string, template: string) =>
   (await api()?.sandboxCreateProject?.({ name, template })) ?? { ok: false, error: DESKTOP_ONLY };
 
 export const removeProject = async (id: string, keepFiles = false) =>
-  (await api()?.sandboxRemoveProject?.(id, keepFiles)) ?? { ok: false };
+  (await api()?.sandboxRemoveProject?.(id, keepFiles)) ?? { ok: false, error: DESKTOP_ONLY };
 
 export const listFiles = async (id: string) =>
   (await api()?.sandboxListFiles?.(id)) ?? {

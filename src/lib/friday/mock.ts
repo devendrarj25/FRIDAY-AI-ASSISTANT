@@ -1,10 +1,8 @@
 import type {
   ChatTurn,
   KernelStatus,
-  LogLine,
   MemoryRecord,
   ModelEntry,
-  ModuleEntry,
   RuntimeEntry,
   Task,
   ToolDef,
@@ -289,33 +287,6 @@ export const runtimes: RuntimeEntry[] = [
   },
 ];
 
-export const modules: ModuleEntry[] = [
-  {
-    name: "repo-import",
-    version: "0.2.0",
-    description: "Clone a Git repo, detect its stack and prepare a working environment.",
-    permissions: ["fs.write", "git", "shell.cmd"],
-    enabled: true,
-    entry: "modules/repo-import/main.py",
-  },
-  {
-    name: "research-desk",
-    version: "0.1.4",
-    description: "Multi-model research runs with citation capture into vector memory.",
-    permissions: ["http.fetch", "memory.index"],
-    enabled: true,
-    entry: "modules/research-desk/main.py",
-  },
-  {
-    name: "doc-writer",
-    version: "0.1.1",
-    description: "Generate and maintain project documentation from the codebase.",
-    permissions: ["fs.read", "fs.write"],
-    enabled: false,
-    entry: "modules/doc-writer/main.py",
-  },
-];
-
 export const memoryRecords: MemoryRecord[] = [
   {
     id: "m1",
@@ -349,44 +320,5 @@ export const memoryRecords: MemoryRecord[] = [
     snippet: "Prefers short answers, no hedging, always states the risk before running exec tools.",
     score: 0.77,
     at: "2 weeks ago",
-  },
-];
-
-export const logLines: LogLine[] = [
-  {
-    id: "l1",
-    at: "09:41:02",
-    level: "info",
-    source: "bridge",
-    message: "client connected · token ok",
-  },
-  {
-    id: "l2",
-    at: "09:41:03",
-    level: "info",
-    source: "router",
-    message: "resolved role=brain -> llamacpp/qwen2.5-32b",
-  },
-  {
-    id: "l3",
-    at: "09:41:05",
-    level: "debug",
-    source: "memory",
-    message: "vector search k=6 in 41ms",
-  },
-  {
-    id: "l4",
-    at: "09:41:09",
-    level: "warn",
-    source: "permission",
-    message: "shell.cmd blocked, awaiting user approval",
-  },
-  { id: "l5", at: "09:41:14", level: "info", source: "planner", message: "step 3/5 complete" },
-  {
-    id: "l6",
-    at: "09:38:51",
-    level: "error",
-    source: "runtime",
-    message: "vllm endpoint unreachable at 127.0.0.1:8000",
   },
 ];

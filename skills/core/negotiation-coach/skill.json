@@ -1,0 +1,130 @@
+{
+  "id": "negotiation-coach",
+  "kind": "instructions",
+  "name": "Negotiation coach",
+  "summary": "Prepares a salary, rent, price or hard talk: range, first line, steps, role play",
+  "description": "Prepares a negotiation or a difficult talk: the last amount, the goal, the opening, the steps between, three sentences to say, answers to the hard replies, and a role play. For salary, rent, a vendor's price, a client who wants less, or feedback to a colleague. Use when the owner wants to ask for a raise, bargain, or say something hard well.",
+  "category": "work",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": [
+    "prompt",
+    "side",
+    "walkAway",
+    "target",
+    "current",
+    "theirOffer",
+    "market",
+    "alternative"
+  ],
+  "compute": "scripts/range.mjs",
+  "triggers": [
+    "negotiation coach",
+    "negotiation prep",
+    "salary negotiation",
+    "ask for a raise",
+    "difficult conversation",
+    "feedback draft"
+  ],
+  "phrases": [
+    "help me negotiate my salary",
+    "how do i ask for a raise",
+    "negotiate the rent with my landlord",
+    "salary badhwani hai kaise baat karu",
+    "kiraya kam karwana hai baat kaise karu",
+    "vendor se daam kam karwana hai",
+    "सैलरी बढ़वानी है कैसे बात करूं",
+    "किराया कम करवाना है बात कैसे करूं",
+    "वेंडर से दाम कम करवाना है"
+  ],
+  "aliases": [
+    "skills/custom/rsn-negotiation-prep",
+    "skills/custom/rsn-feedback-draft",
+    "skills/custom/com-difficult-talk"
+  ],
+  "replaces": [
+    "skills/custom/rsn-negotiation-prep",
+    "skills/custom/rsn-feedback-draft",
+    "skills/custom/com-difficult-talk"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you have, what you want and your limit in one sentence."
+      },
+      "side": {
+        "type": "string",
+        "description": "seller when you want more, buyer when you want to pay less."
+      },
+      "walkAway": {
+        "type": "number",
+        "description": "The last amount you would still accept."
+      },
+      "target": {
+        "type": "number",
+        "description": "The amount you hope for."
+      },
+      "current": {
+        "type": "number",
+        "description": "What it is today."
+      },
+      "theirOffer": {
+        "type": "number",
+        "description": "What they offered."
+      },
+      "market": {
+        "type": "array",
+        "description": "The usual lowest and highest amount."
+      },
+      "alternative": {
+        "type": "string",
+        "description": "What you do if this fails."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "side": "seller",
+        "walkAway": 900000,
+        "target": 1200000,
+        "current": 800000,
+        "theirOffer": 1000000,
+        "alternative": "stay"
+      },
+      "expect": {
+        "open": 1350000,
+        "steps": [1350000, 1200000, 1050000, 980000],
+        "changePercent": {
+          "open": 68.8,
+          "target": 50,
+          "walkAway": 12.5
+        },
+        "theirOffer": {
+          "state": "go on"
+        }
+      }
+    },
+    {
+      "input": {
+        "prompt": "rent 24000 chahiye, maximum 30000, landlord asks 32000"
+      },
+      "expect": {
+        "side": "buyer",
+        "open": 21000,
+        "theirOffer": {
+          "amount": 32000,
+          "state": "too far"
+        }
+      }
+    }
+  ]
+}

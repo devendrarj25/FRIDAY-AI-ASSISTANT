@@ -1,0 +1,498 @@
+{
+  "schema": 2,
+  "name": "study-room",
+  "title": "Study Room",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "personal",
+  "icon": "book-open",
+  "summary": "What to study today: cards that are due, minutes for each exam, weak spots, a quiz and a focus timer.",
+  "description": "One page over your study cards and exams: how many cards wait, how many minutes each exam needs today, what you forget most and how the last days went. Add an exam, make cards from your own notes, answer the due ones, take a quiz and start a focus round.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "keywords": ["study", "exam", "flash cards", "revision", "padhai", "quiz", "पढ़ाई", "परीक्षा"],
+  "phrases": [
+    "open the study room",
+    "show my study plan with due cards and exams",
+    "what should i revise for my exams today",
+    "study room kholo",
+    "aaj ki padhai ka plan aur cards dikhao",
+    "exam ke liye aaj kya revise karna hai",
+    "स्टडी रूम खोलो",
+    "आज की पढ़ाई का प्लान और कार्ड दिखाओ",
+    "परीक्षा के लिए आज की पढ़ाई दिखाओ"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/core/study-daily", "workflows/core/exam-countdown"],
+  "actions": {
+    "overview": {
+      "title": "Today in the study room",
+      "summary": "Due cards, minutes for each exam, weak cards and the days ahead.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "uses": [
+        "plugins/core/study-companion#study_today",
+        "plugins/core/study-companion#exams",
+        "tools/knowledge/study-cards#decks",
+        "tools/knowledge/study-cards#progress"
+      ]
+    },
+    "exam": {
+      "title": "Add an exam",
+      "summary": "FRIDAY spreads the hours over the days that are left.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "date"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Exam",
+            "description": "What it is.",
+            "maxLength": 80,
+            "examples": ["Physics"]
+          },
+          "date": {
+            "type": "string",
+            "title": "Day",
+            "description": "The day of the exam.",
+            "format": "date"
+          },
+          "hours": {
+            "type": "number",
+            "title": "Hours it needs",
+            "description": "All together, from now on.",
+            "minimum": 1,
+            "maximum": 2000,
+            "default": 30
+          }
+        }
+      },
+      "example": { "name": "Physics", "date": "2099-02-10", "hours": 40 },
+      "uses": ["plugins/core/study-companion#add_exam"]
+    },
+    "exam_remove": {
+      "title": "Remove an exam",
+      "summary": "Your studied minutes stay.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Exam",
+            "description": "Its name in the list.",
+            "maxLength": 80,
+            "examples": ["Physics"]
+          }
+        }
+      },
+      "example": { "name": "Physics" },
+      "uses": ["plugins/core/study-companion#remove_exam"]
+    },
+    "cards_look": {
+      "title": "Make cards from my notes",
+      "summary": "Drafts cards from your text; keep the good ones.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Notes",
+            "description": "Paste a page of your notes.",
+            "format": "multiline",
+            "maxLength": 20000
+          },
+          "path": {
+            "type": "string",
+            "title": "Or a file",
+            "description": "Text or PDF.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["chapter-1.pdf"]
+          },
+          "count": {
+            "type": "integer",
+            "title": "How many",
+            "description": "At most.",
+            "minimum": 1,
+            "maximum": 40,
+            "default": 10
+          }
+        }
+      },
+      "example": { "text": "Photosynthesis is how plants make food from light." },
+      "uses": ["tools/knowledge/study-cards#make_from_text"]
+    },
+    "cards": {
+      "title": "Save cards",
+      "summary": "One on each line: question = answer. A new deck is made when it is not there.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deck", "lines"],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "title": "Deck",
+            "description": "Its name.",
+            "maxLength": 80,
+            "examples": ["Physics"]
+          },
+          "lines": {
+            "type": "string",
+            "title": "Cards",
+            "description": "One on each line: question = answer.",
+            "format": "multiline",
+            "maxLength": 20000,
+            "examples": ["Unit of force? = Newton"]
+          }
+        }
+      },
+      "example": { "deck": "Physics", "lines": "Unit of force? = Newton" },
+      "uses": [
+        "tools/knowledge/study-cards#decks",
+        "tools/knowledge/study-cards#make_deck",
+        "tools/knowledge/study-cards#add_card"
+      ]
+    },
+    "due": {
+      "title": "Cards for today",
+      "summary": "The questions; think first, then look at the answers.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "title": "Deck",
+            "description": "Left empty: all of them.",
+            "maxLength": 80
+          },
+          "answers": {
+            "type": "boolean",
+            "title": "Show the answers",
+            "description": "Only after you tried.",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "title": "How many",
+            "description": "At most.",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "example": { "limit": 20 },
+      "uses": ["tools/knowledge/study-cards#due_today"]
+    },
+    "grade": {
+      "title": "I answered a card",
+      "summary": "Sets the day it comes back.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["card", "grade"],
+        "properties": {
+          "card": {
+            "type": "string",
+            "title": "Card",
+            "description": "Its question or its number.",
+            "maxLength": 300,
+            "examples": ["Unit of force?"]
+          },
+          "grade": {
+            "type": "string",
+            "title": "How was it",
+            "description": "Be honest: it sets the next day.",
+            "enum": ["again", "hard", "good", "easy"],
+            "default": "good"
+          }
+        }
+      },
+      "example": { "card": "Unit of force?", "grade": "good" },
+      "uses": ["tools/knowledge/study-cards#review"]
+    },
+    "quiz": {
+      "title": "Take a quiz",
+      "summary": "Questions from one deck, with the answers below.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deck"],
+        "properties": {
+          "deck": {
+            "type": "string",
+            "title": "Deck",
+            "description": "Its name.",
+            "maxLength": 80,
+            "examples": ["Physics"]
+          },
+          "count": {
+            "type": "integer",
+            "title": "Questions",
+            "description": "How many.",
+            "minimum": 1,
+            "maximum": 30,
+            "default": 5
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "Choose from four, or answer in your own words.",
+            "enum": ["mcq", "short"],
+            "default": "short"
+          }
+        }
+      },
+      "example": { "deck": "Physics" },
+      "uses": ["tools/knowledge/study-cards#quiz"]
+    },
+    "focus": {
+      "title": "Start a focus round",
+      "summary": "Work and rest in turns; FRIDAY tells you when to change.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "work": {
+            "type": "integer",
+            "title": "Minutes of work",
+            "description": "In each round.",
+            "minimum": 1,
+            "maximum": 180,
+            "default": 25
+          },
+          "rest": {
+            "type": "integer",
+            "title": "Minutes of rest",
+            "description": "After each round.",
+            "minimum": 1,
+            "maximum": 60,
+            "default": 5
+          },
+          "cycles": {
+            "type": "integer",
+            "title": "Rounds",
+            "description": "How many.",
+            "minimum": 1,
+            "maximum": 12,
+            "default": 2
+          }
+        }
+      },
+      "example": { "work": 25, "rest": 5, "cycles": 2 },
+      "uses": ["tools/time/timers#pomodoro"]
+    },
+    "log": {
+      "title": "Note studied minutes",
+      "summary": "Counts for the exam and your streak.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["minutes"],
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes",
+            "description": "How long.",
+            "minimum": 1,
+            "maximum": 1440,
+            "default": 45
+          },
+          "subject": {
+            "type": "string",
+            "title": "Exam",
+            "description": "Which one.",
+            "maxLength": 80,
+            "examples": ["Physics"]
+          }
+        }
+      },
+      "example": { "minutes": 45, "subject": "Physics" },
+      "uses": ["plugins/core/study-companion#log_study"]
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "What to study today",
+      "action": "overview",
+      "submit": "Show today"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Today",
+      "action": "overview",
+      "tiles": [
+        { "label": "Cards due", "value": "due" },
+        { "label": "Minutes planned", "value": "minutes" },
+        { "label": "Minutes done", "value": "done" },
+        { "label": "Days in a row", "value": "streak" },
+        { "label": "Known well", "value": "known" },
+        { "label": "Remembered", "value": "recall", "format": "percent" }
+      ]
+    },
+    {
+      "id": "plan",
+      "type": "table",
+      "title": "Plan for today",
+      "action": "overview",
+      "source": "plan",
+      "columns": [
+        { "key": "name", "label": "What" },
+        { "key": "minutes", "label": "Minutes" },
+        { "key": "note", "label": "Why" }
+      ],
+      "empty": "Nothing planned. Add an exam or make cards."
+    },
+    {
+      "id": "ex",
+      "type": "table",
+      "title": "Exams",
+      "action": "overview",
+      "source": "exams",
+      "columns": [
+        { "key": "name", "label": "Exam" },
+        { "key": "day", "label": "Day", "format": "date" },
+        { "key": "days", "label": "Days left" },
+        { "key": "hours", "label": "Hours studied" }
+      ],
+      "empty": "No exam on the list."
+    },
+    {
+      "id": "com",
+      "type": "chart",
+      "kind": "bar",
+      "title": "Cards in the next days",
+      "action": "overview",
+      "source": "coming",
+      "x": "day",
+      "y": "cards",
+      "format": "number",
+      "empty": "No card is waiting."
+    },
+    {
+      "id": "weak",
+      "type": "table",
+      "title": "You forget these most",
+      "action": "overview",
+      "source": "weak",
+      "columns": [{ "key": "front", "label": "Card" }],
+      "empty": "No weak card yet."
+    },
+    {
+      "id": "dk",
+      "type": "table",
+      "title": "Decks",
+      "action": "overview",
+      "source": "decks",
+      "columns": [
+        { "key": "name", "label": "Deck" },
+        { "key": "cards", "label": "Cards" },
+        { "key": "due", "label": "Due" },
+        { "key": "fresh", "label": "New" }
+      ],
+      "empty": "No deck yet. Make cards from your notes."
+    },
+    { "id": "say-exam", "type": "text", "title": "", "action": "exam", "source": "answer" },
+    {
+      "id": "say-exam_remove",
+      "type": "text",
+      "title": "",
+      "action": "exam_remove",
+      "source": "answer"
+    },
+    {
+      "id": "say-cards_look",
+      "type": "text",
+      "title": "",
+      "action": "cards_look",
+      "source": "answer"
+    },
+    {
+      "id": "cl",
+      "type": "table",
+      "title": "Drafts",
+      "action": "cards_look",
+      "source": "drafts",
+      "columns": [
+        { "key": "front", "label": "Question" },
+        { "key": "back", "label": "Answer" }
+      ],
+      "empty": "No card could be made of this text."
+    },
+    { "id": "say-cards", "type": "text", "title": "", "action": "cards", "source": "answer" },
+    { "id": "say-due", "type": "text", "title": "", "action": "due", "source": "answer" },
+    {
+      "id": "dt",
+      "type": "table",
+      "title": "Cards",
+      "action": "due",
+      "source": "cards",
+      "columns": [
+        { "key": "front", "label": "Question" },
+        { "key": "back", "label": "Answer" },
+        { "key": "deck", "label": "Deck" },
+        { "key": "id", "label": "Number" }
+      ],
+      "empty": "Nothing is due. Well done."
+    },
+    { "id": "say-grade", "type": "text", "title": "", "action": "grade", "source": "answer" },
+    { "id": "say-quiz", "type": "text", "title": "", "action": "quiz", "source": "answer" },
+    {
+      "id": "q",
+      "type": "table",
+      "title": "Questions",
+      "action": "quiz",
+      "source": "questions",
+      "columns": [
+        { "key": "n", "label": "No" },
+        { "key": "question", "label": "Question" },
+        { "key": "choices", "label": "Choose from" }
+      ],
+      "empty": "The deck is empty."
+    },
+    {
+      "id": "qa",
+      "type": "table",
+      "title": "Answers",
+      "action": "quiz",
+      "source": "answers",
+      "columns": [
+        { "key": "n", "label": "No" },
+        { "key": "answer", "label": "Answer" }
+      ],
+      "empty": ""
+    },
+    { "id": "say-focus", "type": "text", "title": "", "action": "focus", "source": "answer" },
+    { "id": "say-log", "type": "text", "title": "", "action": "log", "source": "answer" }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

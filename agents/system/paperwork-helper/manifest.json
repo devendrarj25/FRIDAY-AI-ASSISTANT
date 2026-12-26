@@ -1,0 +1,477 @@
+{
+  "schema": 2,
+  "name": "Paperwork Helper",
+  "version": "1.0.0",
+  "summary": "Drafts an RTI, complaint or application, gives rent agreement questions, and checks and shrinks a PDF or photo for a form",
+  "description": "From words it drafts a complaint, leave or other application in English or Hindi, or uses the legal template that fits. For a PDF it says pages and size and makes a smaller copy after your yes; for a photo it makes one under 200 KB and measures it again. It is a template, not legal advice, and it submits nothing.",
+  "category": "legal",
+  "role": "Forms, applications and agreements",
+  "goal": "The draft holds only the owner's facts, and a file for a form is under its size limit",
+  "instructions": "Leave a gap in brackets where a fact is missing: name, address, date, reference number.\nSay which papers are usually asked for and that the office has the last word.\nThis is a template, not legal advice. Never submit, sign or pay anything.",
+  "tools": [
+    "tools/productivity/language-studio#letter",
+    "tools/documents/pdf-studio#info",
+    "tools/documents/pdf-studio#compress",
+    "tools/media/image-studio#info",
+    "tools/media/image-studio#compress",
+    "tools/time/reminders#add",
+    "tools/productivity/skill-library#find",
+    "tools/productivity/skill-library#use"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Paperwork Helper shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "paper",
+      "use": "tools/documents/pdf-studio#info",
+      "title": "The PDF",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".pdf"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".PDF"
+          }
+        ]
+      }
+    },
+    {
+      "id": "small",
+      "use": "tools/documents/pdf-studio#compress",
+      "title": "Make a smaller copy",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["paper"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".pdf"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".PDF"
+          }
+        ]
+      },
+      "when": [
+        "compress",
+        "small",
+        "smaller",
+        "size",
+        "chhota",
+        "chota",
+        "kam karo",
+        "छोटा",
+        "साइज"
+      ]
+    },
+    {
+      "id": "smallinfo",
+      "use": "tools/documents/pdf-studio#info",
+      "title": "The new copy",
+      "args": {
+        "path": "{{steps.small.file || steps.small.out || steps.small.path}}"
+      },
+      "after": ["small"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".pdf"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".PDF"
+          }
+        ]
+      }
+    },
+    {
+      "id": "photo",
+      "use": "tools/media/image-studio#info",
+      "title": "The photo",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".jpg"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".jpeg"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".png"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".webp"
+          }
+        ]
+      }
+    },
+    {
+      "id": "less",
+      "use": "tools/media/image-studio#compress",
+      "title": "Make it under 200 KB",
+      "args": {
+        "path": "{{input.folder}}",
+        "maxKB": 200
+      },
+      "after": ["photo"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".jpg"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".jpeg"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".png"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".webp"
+          }
+        ]
+      },
+      "when": [
+        "compress",
+        "small",
+        "smaller",
+        "size",
+        "kb",
+        "chhota",
+        "chota",
+        "kam karo",
+        "छोटा",
+        "साइज"
+      ]
+    },
+    {
+      "id": "lessinfo",
+      "use": "tools/media/image-studio#info",
+      "title": "The new photo",
+      "args": {
+        "path": "{{steps.less.file || steps.less.out || steps.less.path}}"
+      },
+      "after": ["less"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".jpg"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".jpeg"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".png"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".webp"
+          }
+        ]
+      }
+    },
+    {
+      "id": "complaint",
+      "use": "tools/productivity/language-studio#letter",
+      "title": "The complaint",
+      "args": {
+        "kind": "complaint",
+        "details": {
+          "about": "{{prompt}}"
+        }
+      },
+      "when": ["complaint", "shikayat", "शिकायत"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "rti",
+      "use": "tools/productivity/language-studio#letter",
+      "title": "The RTI application",
+      "args": {
+        "kind": "application",
+        "details": {
+          "about": "{{prompt}}",
+          "law": "Right to Information Act, 2005"
+        }
+      },
+      "when": ["rti", "right to information", "soochna ka adhikar", "आरटीआई", "सूचना का अधिकार"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "leave",
+      "use": "tools/productivity/language-studio#letter",
+      "title": "The leave application",
+      "args": {
+        "kind": "leave",
+        "details": {
+          "about": "{{prompt}}"
+        }
+      },
+      "when": ["leave application", "chhutti ki arzi", "chutti ki application", "छुट्टी की अर्जी"],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "skill",
+      "use": "tools/productivity/skill-library#find",
+      "title": "The skill that fits",
+      "args": {
+        "request": "{{prompt}}",
+        "limit": 1
+      },
+      "optional": true,
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "answer",
+      "use": "tools/productivity/skill-library#use",
+      "title": "Its answer",
+      "args": {
+        "skill": "{{steps.skill.skills.0.id}}",
+        "request": "{{prompt}}"
+      },
+      "after": ["skill"],
+      "if": {
+        "all": [
+          {
+            "value": "{{input.folder}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.skill.skills}}",
+            "op": "not-empty"
+          }
+        ]
+      }
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "paper",
+      "path": "pages"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "paperwork-helper",
+    "keep": 20
+  },
+  "phrases": [
+    "help me with the paperwork for {matter}",
+    "write an rti application about {matter}",
+    "what papers do i need for a rent agreement",
+    "{matter} ke kagaz taiyaar karo",
+    "{matter} ke liye rti likho",
+    "{matter} के कागज तैयार करो",
+    "{matter} के लिए आरटीआई लिखो",
+    "{matter} ke liye kaun se kagaz chahiye",
+    "{matter} के लिए कौन से कागज चाहिए"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/legal-desk"],
+  "replaces": ["agents/system/legal-desk"],
+  "evals": [
+    {
+      "name": "an RTI",
+      "prompt": "write an rti application about the broken road in my ward",
+      "answers": {
+        "tools/productivity/language-studio#letter": {
+          "value": {
+            "text": "Under the Right to Information Act, 2005 ... [Name]"
+          }
+        },
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "rti-writer"
+              }
+            ],
+            "text": "RTI writer"
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "summary": "One record per point"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/productivity/language-studio#letter",
+          "tools/productivity/skill-library#use"
+        ],
+        "says": ["Right to Information", "One record per point"]
+      }
+    },
+    {
+      "name": "a smaller PDF waits for the yes",
+      "prompt": "make D:\\form.pdf smaller",
+      "answers": {
+        "tools/documents/pdf-studio#info@paper": {
+          "value": {
+            "pages": 4,
+            "summary": "4 pages, 6 MB"
+          }
+        },
+        "tools/documents/pdf-studio#compress": {
+          "value": {},
+          "risk": "write"
+        },
+        "tools/documents/pdf-studio#info@smallinfo": {
+          "value": {}
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "uses": ["tools/documents/pdf-studio#info"],
+        "never": ["tools/documents/pdf-studio#compress"],
+        "says": ["form.pdf"]
+      }
+    },
+    {
+      "name": "a photo is measured again",
+      "prompt": "make D:\\me.jpg small, under 200 kb",
+      "answers": {
+        "tools/media/image-studio#info@photo": {
+          "value": {
+            "summary": "4 MB"
+          }
+        },
+        "tools/media/image-studio#compress": {
+          "value": {
+            "file": "D:\\me-small.jpg",
+            "summary": "180 KB"
+          },
+          "risk": "write"
+        },
+        "tools/media/image-studio#info@lessinfo": {
+          "value": {
+            "summary": "180 KB, 1200 x 1600"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/media/image-studio#compress"],
+        "says": ["180 KB, 1200 x 1600"]
+      }
+    },
+    {
+      "name": "rent agreement",
+      "prompt": "what papers do i need for a rent agreement",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "rent-agreement-review"
+              }
+            ]
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "answer": "What is the deposit?"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/skill-library#use"],
+        "says": ["deposit"]
+      }
+    },
+    {
+      "name": "no model, no letter",
+      "prompt": "likho ek shikayat paani ke baare me",
+      "answers": {
+        "tools/productivity/language-studio#letter": {
+          "ok": false,
+          "error": "no model can write now"
+        },
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "consumer-complaint"
+              }
+            ],
+            "text": "Consumer complaint"
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "summary": "Name the shop, the day and the bill"
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["no model", "Name the shop"]
+      }
+    }
+  ]
+}

@@ -29,11 +29,13 @@ export function useVoiceModeStatus() {
   const [state, setState] = useState<VoiceModeState>({ phase: "loading" });
   const live = useRef(true);
 
-  const refresh = useCallback(() => {
+  /** Reads again; true when the answer came, so a button can say so. */
+  const refresh = useCallback((): Promise<boolean> => {
     // A page that already shows rows keeps them while it reads again; only a failed or empty page shows loading.
     setState((now) => (now.phase === "ready" ? now : { phase: "loading" }));
-    void readStatus().then((next) => {
+    return readStatus().then((next) => {
       if (live.current) setState(next);
+      return next.phase === "ready";
     });
   }, []);
 

@@ -150,7 +150,14 @@ function raycastRows(data) {
     const link = row.link ?? row.url;
     if (!name) skipped.push({ name: "(no name)", reason: "it has no name" });
     else if (typeof row.text === "string" && row.text)
-      snippets.push({ name, keyword, text: row.text });
+      snippets.push({
+        name,
+        keyword,
+        text: row.text,
+        ...(row.kind === "prompt"
+          ? { kind: "prompt", category: row.category, about: row.about, material: row.material }
+          : {}),
+      });
     else if (typeof link === "string" && link) links.push({ name, keyword, url: link });
     else skipped.push({ name, reason: "it has neither a text nor a link" });
   }

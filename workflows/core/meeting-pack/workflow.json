@@ -1,0 +1,151 @@
+{
+  "schema": 2,
+  "id": "meeting-pack",
+  "name": "Meeting pack",
+  "version": "2.0.0",
+  "summary": "Ten minutes before an event: your last notes, open tasks and the people, on one card.",
+  "description": "Ten minutes before an event: your last notes, open tasks and the people, on one card.",
+  "category": "work",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["meeting pack", "meeting preparation"],
+  "phrases": [
+    "get me ready for my meeting",
+    "prepare my next meeting pack",
+    "what do i need for this meeting",
+    "meeting ki taiyari kara do",
+    "meeting ke liye notes nikalo",
+    "agli meeting ka pack banao",
+    "मीटिंग की तैयारी करा दो",
+    "मीटिंग के लिए नोट्स निकालो",
+    "अगली मीटिंग का पैक बनाओ"
+  ],
+  "aliases": ["workflows/saved/meeting-prep-chain", "workflows/saved/meeting-ask-draft"],
+  "example": "Review with Asha: last time you agreed on the price list; 2 open tasks.",
+  "inputs": [
+    {
+      "name": "title",
+      "label": "What the meeting is about, or with whom",
+      "type": "text",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "calendar",
+      "minutesBefore": 10
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "calendar",
+      "label": "The calendar of today",
+      "kind": "connector",
+      "ref": "google-calendar",
+      "action": "today",
+      "args": {},
+      "optional": true,
+      "onError": "continue",
+      "risk": "safe"
+    },
+    {
+      "id": "notes",
+      "label": "Your notes about it",
+      "kind": "tool",
+      "ref": "tools/productivity/notes-memory",
+      "action": "recall",
+      "args": {
+        "query": "{{input.title}}",
+        "limit": 8
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "tasks",
+      "label": "Open tasks about it",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "list_tasks",
+      "args": {
+        "filter": "open",
+        "text": "{{input.title}}",
+        "limit": 10
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "files",
+      "label": "Files about it",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "{{input.title}}",
+        "limit": 5
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "person",
+      "label": "The contact",
+      "kind": "tool",
+      "ref": "tools/productivity/contacts",
+      "action": "find",
+      "args": {
+        "name": "{{input.title}}",
+        "limit": 3
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "card",
+      "label": "Put it on one card",
+      "kind": "brain",
+      "prompt": "Prepare the owner for this meeting in at most eight short lines: what it is about, what was agreed last time, open tasks, two questions to ask. Use only what is in the data. Leave out a part that has nothing.",
+      "data": "Meeting: {{input.title}}\nToday: {{steps.calendar || \"calendar not connected\"}}\nNotes: {{steps.notes.answer || steps.notes || \"none found\"}}\nOpen tasks: {{steps.tasks.answer || \"none\"}}\nFiles: {{steps.files.files.0.name || \"none found\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Ready for: {{input.title}}",
+      "text": "{{steps.card.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "who",
+      "label": "The contact, for your eyes only",
+      "kind": "notify",
+      "title": "The contact",
+      "text": "{{steps.person.answer}}",
+      "if": {
+        "value": "{{steps.person.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Meeting pack did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

@@ -1,0 +1,376 @@
+{
+  "schema": 2,
+  "name": "Site and Tender Engineer",
+  "version": "1.0.0",
+  "summary": "Reads a tender, BOQ or bill you name and works out quantities and site logs, each figure with where it came from",
+  "description": "Reads a tender PDF or a BOQ or bill sheet and shows its text, columns and double rows. From words it works out concrete, bricks, steel, paint and costs with the construction skill that fits, or writes the daily site log. A planning aid: a licensed engineer signs.",
+  "category": "construction",
+  "role": "Quantities, bills and tender papers",
+  "goal": "Every quantity or date names the page, cell or figure it was taken from",
+  "instructions": "Take figures only from the owner's paper or words. Name the page or the cell beside each figure.\nFrom a tender, list: number, authority, estimated cost, EMD, last date and time, documents. What the paper does not say stays open.\nCompare a bill with the BOQ line by line and name only real differences.\nSay that a licensed engineer has to sign.",
+  "tools": [
+    "tools/documents/pdf-studio#info",
+    "tools/documents/pdf-studio#page_text",
+    "tools/documents/documents#extract",
+    "tools/documents/spreadsheets#sheets",
+    "tools/documents/spreadsheets#read",
+    "tools/documents/spreadsheets#dedupe_preview",
+    "tools/documents/spreadsheets#stats",
+    "tools/media/image-studio#contact_sheet",
+    "tools/filesystem/pc-search#find",
+    "tools/productivity/skill-library#find",
+    "tools/productivity/skill-library#use"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Site and Tender Engineer shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "pages",
+      "use": "tools/documents/pdf-studio#info",
+      "title": "The paper",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".pdf"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".PDF"
+          }
+        ]
+      }
+    },
+    {
+      "id": "text",
+      "use": "tools/documents/pdf-studio#page_text",
+      "title": "Its first pages",
+      "args": {
+        "path": "{{input.folder}}",
+        "pages": "1-5"
+      },
+      "after": ["pages"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".pdf"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".PDF"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sheets",
+      "use": "tools/documents/spreadsheets#sheets",
+      "title": "The sheets",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".xls"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".csv"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".ods"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".XLS"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".CSV"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rows",
+      "use": "tools/documents/spreadsheets#read",
+      "title": "The items",
+      "args": {
+        "path": "{{input.folder}}",
+        "limit": 40
+      },
+      "after": ["sheets"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".xls"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".csv"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".ods"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".XLS"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".CSV"
+          }
+        ]
+      }
+    },
+    {
+      "id": "double",
+      "use": "tools/documents/spreadsheets#dedupe_preview",
+      "title": "Items that are there twice",
+      "args": {
+        "path": "{{input.folder}}"
+      },
+      "after": ["sheets"],
+      "if": {
+        "any": [
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".xls"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".csv"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".ods"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".XLS"
+          },
+          {
+            "value": "{{input.folder}}",
+            "op": "contains",
+            "than": ".CSV"
+          }
+        ]
+      },
+      "optional": true
+    },
+    {
+      "id": "skill",
+      "use": "tools/productivity/skill-library#find",
+      "title": "The skill that fits",
+      "args": {
+        "request": "{{prompt}}",
+        "limit": 1
+      },
+      "optional": true,
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "answer",
+      "use": "tools/productivity/skill-library#use",
+      "title": "Its answer",
+      "args": {
+        "skill": "{{steps.skill.skills.0.id}}",
+        "request": "{{prompt}}"
+      },
+      "after": ["skill"],
+      "if": {
+        "all": [
+          {
+            "value": "{{input.folder}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.skill.skills}}",
+            "op": "not-empty"
+          }
+        ]
+      }
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "rows",
+      "path": "rows"
+    }
+  ],
+  "budget": {
+    "steps": 12,
+    "minutes": 5,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "site-engineer",
+    "keep": 20
+  },
+  "phrases": [
+    "read this tender {file}",
+    "check this boq {file}",
+    "work out the material for my site {work}",
+    "is tender ko padho {file}",
+    "site ka material nikalo {work}",
+    "इस टेंडर को पढ़ो {file}",
+    "साइट का मटेरियल निकालो",
+    "is boq ko check karo {file}",
+    "इस बीओक्यू को जांचो {file}"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/builder-desk"],
+  "replaces": ["agents/system/builder-desk"],
+  "evals": [
+    {
+      "name": "a BOQ",
+      "prompt": "check this boq D:\\site\\boq.xlsx",
+      "answers": {
+        "tools/documents/spreadsheets#sheets": {
+          "value": {
+            "summary": "1 sheet, 12 items"
+          }
+        },
+        "tools/documents/spreadsheets#read": {
+          "value": {
+            "rows": [1, 2],
+            "summary": "PCC 1:4:8, 12 cum"
+          }
+        },
+        "tools/documents/spreadsheets#dedupe_preview": {
+          "value": {
+            "extraRows": 1,
+            "summary": "item 7 is there twice"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/documents/spreadsheets#read"],
+        "never": ["tools/productivity/skill-library#find", "tools/documents/pdf-studio#info"],
+        "says": ["item 7 is there twice"]
+      }
+    },
+    {
+      "name": "a tender",
+      "prompt": "read this tender D:\\site\\nit.pdf",
+      "answers": {
+        "tools/documents/pdf-studio#info": {
+          "value": {
+            "pages": 30,
+            "summary": "30 pages"
+          }
+        },
+        "tools/documents/pdf-studio#page_text": {
+          "value": {
+            "summary": "Last date 12-01-2027, EMD 2,00,000"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/documents/pdf-studio#page_text"],
+        "says": ["Last date 12-01-2027"]
+      }
+    },
+    {
+      "name": "a quantity",
+      "prompt": "bricks for a wall of 30 square metre",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "con-brick-count"
+              }
+            ]
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "value": {
+            "answer": "1,500 bricks"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/skill-library#use"],
+        "never": ["tools/documents/spreadsheets#read"],
+        "says": ["1,500 bricks"]
+      }
+    },
+    {
+      "name": "a figure is missing",
+      "prompt": "concrete for my slab",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "con-concrete-volume"
+              }
+            ]
+          }
+        },
+        "tools/productivity/skill-library#use": {
+          "ok": false,
+          "error": "Give length, width and depth."
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["Give length"]
+      }
+    },
+    {
+      "name": "no such paper",
+      "prompt": "read this tender D:\\site\\x.pdf",
+      "answers": {
+        "tools/documents/pdf-studio#info": {
+          "ok": false,
+          "error": "There is no file x.pdf."
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "never": ["tools/documents/pdf-studio#page_text"],
+        "says": ["no file x.pdf"]
+      }
+    }
+  ]
+}

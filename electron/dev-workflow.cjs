@@ -104,8 +104,27 @@ function git(args, cwd, env = {}) {
     child.stdout?.on("data", (d) => (out += d.toString()));
     child.stderr?.on("data", (d) => (out += d.toString()));
     child.on("error", (error) => resolve({ ok: false, code: -1, out: String(error.message) }));
-    child.on("close", (code) => resolve({ ok: code === 0, code, out: out.trim() }));
+    child.on("close", (code) => resolve({ ok: code === 0, code, out: out.trim(), raw: out }));
   });
+}
+
+/**
+ * The changed files of `git status --porcelain`: two state letters, a space, the path. The first letter may be a space
+ * ("changed, not staged"), so the text is read untrimmed: a trimmed one lost the first letter of the first path. Pure.
+ */
+function changedFiles(porcelain) {
+  return String(porcelain || "")
+    .split(/\r?\n/)
+    .filter((line) => line.length > 3)
+    .map((line) => ({
+      state: line.slice(0, 2).trim(),
+      // A renamed file is listed as "old -> new"; a path with odd characters stands in quotes.
+      path: line
+        .slice(3)
+        .split(" -> ")
+        .pop()
+        .replace(/^"(.*)"$/, "$1"),
+    }));
 }
 
 /** `feature/live-captions` from any free text the owner typed. */
@@ -222,16 +241,12 @@ async function workspace(root, dir) {
   const target = root ? sync.hubTarget(root) : null;
   const [branch, status, stat, log, branches] = await Promise.all([
     git(["rev-parse", "--abbrev-ref", "HEAD"], cwd),
-    git(["status", "--porcelain"], cwd),
+    git(["-c", "core.quotePath=false", "status", "--porcelain"], cwd),
     git(["diff", "--stat", "HEAD"], cwd),
     git(["log", "-8", "--pretty=%h %s"], cwd),
     git(["branch", "--format=%(refname:short)"], cwd),
   ]);
-  const changes = (status.out || "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => ({ state: line.slice(0, 2).trim(), path: line.slice(3).trim() }));
+  const changes = status.ok ? changedFiles(status.raw) : [];
   const current = branch.ok ? branch.out : "";
   return {
     ok: true,
@@ -416,6 +431,7 @@ async function publishBranch(root, { dir, message, confirm } = {}) {
   if ((status.out || "").trim()) {
     const add = await git(["add", "-A"], cwd);
     if (!add.ok) return { ok: false, error: `git add failed: ${add.out}` };
+    await ensureGitIdentity(cwd);
     const commit = await git(
       ["commit", "-m", String(message || `friday: ${branch}`).slice(0, 200)],
       cwd,
@@ -859,7 +875,7 @@ async function listWorkingFiles(root, { dir } = {}) {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean)
-    .slice(0, 2000);
+    .slice(0, 20_000);
   return { ok: true, files };
 }
 
@@ -1136,6 +1152,7 @@ async function bootstrapFromSource(root, { dir, zip, folder, confirm, message } 
 }
 
 module.exports = {
+  changedFiles,
   PROTECTED_BRANCHES,
   BRANCH_PREFIXES,
   branchName,

@@ -1,0 +1,181 @@
+{
+  "about": "Papers, photo and fee for common government forms in India. Lists change: the official page decides, and it is named with each.",
+  "checkedAt": "2026-12-26",
+  "services": [
+    {
+      "id": "passport-new",
+      "name": "Fresh passport",
+      "say": "passport|पासपोर्ट",
+      "from": "2025-03-01",
+      "to": null,
+      "papers": [
+        "Address proof: Aadhaar, electricity or water bill, bank passbook with photo, or rent agreement",
+        "Birth proof: for persons born on or after 1 October 2023 only a birth certificate; others may use the transfer or 10th certificate, PAN, driving licence, voter card",
+        "10th certificate or higher (for the non-ECR category)",
+        "Originals with one self-signed copy each"
+      ],
+      "photo": "taken at the Passport Seva Kendra; for minors 4.5 x 3.5 cm on white",
+      "fee": "₹1,500 for 36 pages, ₹3,500 with Tatkaal",
+      "site": "https://www.passportindia.gov.in",
+      "steps": [
+        "Fill the form on Passport Seva",
+        "Pay and book the appointment",
+        "Visit with originals",
+        "Police verification at the address"
+      ],
+      "traps": [
+        "Spelling and birth date must be the same on every paper",
+        "Stay at the given address until the police visit"
+      ]
+    },
+    {
+      "id": "passport-renew",
+      "name": "Passport renewal",
+      "say": "passport.{0,20}(?:renew|expire|re-?issue)|(?:renew|re-?issue).{0,20}passport|पासपोर्ट.{0,12}रिन्यू",
+      "from": "2025-03-01",
+      "to": null,
+      "papers": [
+        "Old passport in original with copies of the first two and last two pages, ECR page and page of observation",
+        "Address proof if the address changed"
+      ],
+      "photo": "taken at the Passport Seva Kendra",
+      "fee": "₹1,500 for 36 pages, ₹3,500 with Tatkaal",
+      "site": "https://www.passportindia.gov.in",
+      "steps": ["Choose re-issue on Passport Seva", "Pay and book", "Visit with the old passport"],
+      "traps": ["Can start one year before it ends; many countries want six months left"]
+    },
+    {
+      "id": "driving-licence",
+      "name": "Learner's and driving licence",
+      "say": "driving li[cs]en[cs]e|learner|\\bdl\\b|li[cs]en[cs]e|लाइसेंस",
+      "from": "2024-06-01",
+      "to": null,
+      "papers": [
+        "Age proof: Aadhaar, birth or 10th certificate, passport",
+        "Address proof",
+        "Form 1 (own health statement); Form 1A by a doctor from age 40 and for transport vehicles",
+        "Learner's licence of 30 to 180 days for the driving licence"
+      ],
+      "photo": "JPEG 10 to 20 KB, 420 x 525 pixels; signature 10 to 20 KB, 256 x 64 pixels",
+      "fee": "about ₹200 for the learner's licence, ₹200 to ₹1,000 for the licence, by state",
+      "site": "https://parivahan.gov.in",
+      "steps": [
+        "Learner's test online with Aadhaar or at the RTO",
+        "Practise at least 30 days",
+        "Driving test at the RTO or an accredited school"
+      ],
+      "traps": ["The learner's licence ends after six months"]
+    },
+    {
+      "id": "driving-licence-renew",
+      "name": "Driving licence renewal",
+      "say": "(?:driving li[cs]en[cs]e|\\bdl\\b|li[cs]en[cs]e|लाइसेंस).{0,24}(?:renew|expire|khatam|रिन्यू|नवीनीकरण)|(?:renew|रिन्यू).{0,20}(?:driving|li[cs]en[cs]e|\\bdl\\b|लाइसेंस)",
+      "from": "2019-09-01",
+      "to": null,
+      "papers": [
+        "The driving licence in original",
+        "Form 1 (own health statement); Form 1A by a doctor from age 40 and for transport vehicles",
+        "Address proof if the address changed",
+        "Aadhaar for the online way, else photos as the RTO asks"
+      ],
+      "photo": "JPEG 10 to 20 KB, 420 x 525 pixels; signature 10 to 20 KB, 256 x 64 pixels",
+      "fee": "about ₹200 and the card fee of the state; more when it is late",
+      "site": "https://parivahan.gov.in",
+      "steps": [
+        "Sarathi on Parivahan: your state, renewal of DL (Form 9 on paper)",
+        "Upload the papers, pay, book a slot if the state asks for a visit",
+        "Keep the receipt with the application number"
+      ],
+      "traps": [
+        "Can start one year before it ends",
+        "Driving on an expired licence is driving without one; insurance may refuse",
+        "Long after the end the RTO asks for the driving test again"
+      ],
+      "source": "https://www.bankbazaar.com/driving-licence/how-to-renew-driving-licence-in-jaipur.html"
+    },
+    {
+      "id": "epf",
+      "name": "EPF withdrawal or transfer",
+      "say": "\\be?pf\\b|provident|\\buan\\b|पीएफ",
+      "from": "2025-10-13",
+      "to": null,
+      "papers": [
+        "Active UAN with Aadhaar, PAN and bank account linked",
+        "Cancelled cheque or passbook page when the bank does not match",
+        "Form 121 (it took the place of 15G and 15H on 1 April 2026) if less than five years of service and no tax is due"
+      ],
+      "photo": "none",
+      "fee": "none",
+      "site": "https://unifiedportal-mem.epfindia.gov.in",
+      "steps": [
+        "Check KYC under Manage",
+        "Online Services: claim or transfer",
+        "Aadhaar OTP: he types it himself",
+        "Track the claim"
+      ],
+      "traps": [
+        "Exit date of the old job must be entered",
+        "Withdrawal before five years of service is taxed: transfer instead"
+      ]
+    },
+    {
+      "id": "aadhaar",
+      "name": "Aadhaar update",
+      "say": "a?adha+r|आधार",
+      "from": "2026-05-13",
+      "to": "2027-06-14",
+      "papers": [
+        "Proof of identity and proof of address, each as JPEG, PNG or PDF under 2 MB",
+        "Birth certificate for the birth date"
+      ],
+      "photo": "taken at the centre",
+      "fee": "document update free on myAadhaar until 14 June 2027; at a centre ₹75 for details, ₹125 for biometrics",
+      "site": "https://myaadhaar.uidai.gov.in",
+      "steps": [
+        "Address and documents: online on myAadhaar",
+        "Name, birth date, mobile, photo, fingerprints: at an Aadhaar centre with an appointment",
+        "Keep the request number (URN)"
+      ],
+      "traps": [
+        "The mobile number must be updated at a centre first, or no OTP comes",
+        "Name can be changed twice, birth date and gender once"
+      ],
+      "source": "https://uidai.gov.in/images/OM_dt_13_05_2026-Extn_of_relaxation_in_fee_myAadhaar_upto_14_6_27.pdf"
+    },
+    {
+      "id": "pan",
+      "name": "PAN: new or correction",
+      "say": "\\bpan\\b|पैन",
+      "from": "2025-07-01",
+      "to": null,
+      "papers": [
+        "Aadhaar (needed for a new PAN of an individual)",
+        "For a correction: proof of the right name or birth date"
+      ],
+      "photo": "3.5 x 2.5 cm; scanned JPEG 200 DPI, up to 50 KB; signature up to 50 KB",
+      "fee": "about ₹107 with a card, instant e-PAN free",
+      "site": "https://www.incometax.gov.in",
+      "steps": [
+        "Instant e-PAN on the income tax site when the mobile number is linked to Aadhaar",
+        "Otherwise Form 93 for a new PAN (49A before April 2026) at Protean or UTIITSL"
+      ],
+      "traps": ["Two PANs cost a fine: give one back"]
+    },
+    {
+      "id": "voter",
+      "name": "Voter card",
+      "say": "voter|epic card|matdata|मतदाता|वोटर",
+      "from": "2022-08-01",
+      "to": null,
+      "papers": ["Age proof", "Address proof", "Photo"],
+      "photo": "JPEG up to 2 MB, plain light background",
+      "fee": "none",
+      "site": "https://voters.eci.gov.in",
+      "steps": [
+        "Form 6 for a new entry, Form 8 for a move or correction",
+        "Visit of the booth officer"
+      ],
+      "traps": ["Only one entry: the old one goes when Form 8 is used"]
+    }
+  ]
+}

@@ -22,12 +22,15 @@ const require_ = createRequire(import.meta.url);
 const cleanup = require_(
   path.resolve(__dirname, "../../agents/core/downloads-cleanup/index.cjs"),
 ) as {
-  plan: (input?: Record<string, unknown>) => {
+  plan: (input?: Record<string, unknown>) => Promise<{
     ok: boolean;
     actionable?: boolean;
     candidates?: { path: string; name: string }[];
-  };
-  run: (input?: Record<string, unknown>) => Promise<{
+  }>;
+  run: (
+    input?: Record<string, unknown>,
+    ctx?: { workspaceRoot: string },
+  ) => Promise<{
     ok: boolean;
     dryRun?: boolean;
     deleted?: string[];
@@ -97,7 +100,7 @@ describe("Agent scheduler", () => {
     const past = new Date(Date.now() - 90 * 86400000);
     fs.utimesSync(stale, past, past);
     try {
-      const preview = cleanup.plan({ folder: tmp, olderThanDays: 1 });
+      const preview = await cleanup.plan({ folder: tmp, olderThanDays: 1 });
       expect(preview.ok).toBe(true);
       expect(preview.actionable).toBe(true);
       expect(preview.candidates?.some((f) => f.name === "old.bin")).toBe(true);
@@ -127,8 +130,11 @@ describe("Agent scheduler", () => {
             approvalPrompt: "FRIDAY wants to DELETE {count} file(s) from “{folder}”.",
           },
         ],
-        plan: async (_id, input) => ({ ok: true, value: cleanup.plan(input) }),
-        run: async (_id, input) => ({ ok: true, value: await cleanup.run(input) }),
+        plan: async (_id, input) => ({ ok: true, value: await cleanup.plan(input) }),
+        run: async (_id, input) => ({
+          ok: true,
+          value: await cleanup.run(input, { workspaceRoot: path.join(tmp, "FRIDAY") }),
+        }),
       });
       const queued = await reviewEnabledAgents({
         ...host,

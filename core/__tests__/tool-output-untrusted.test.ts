@@ -67,16 +67,26 @@ describe("tool output in a chat turn", () => {
     expect(fenced.match(/<<<TOOL_DATA/g)).toHaveLength(1);
   });
 
-  it("the chat turn adds the tool kind for routed and managed tool output", () => {
+  it("every result goes into a turn through the one place that fences and marks it", () => {
     const brain = readFileSync(
       resolve(__dirname, "../../src/lib/friday/brain/core-brain.ts"),
       "utf8",
     );
-    expect(brain).toContain('if (used.tool === "tool" && used.ok) untrustedKinds.add("tool");');
-    expect(brain).toContain('tool: managedTool?.toolOutput ? "tool" : "skill"');
+    for (const [kind, name] of [
+      ["skill", "skill"],
+      ["agent", "agent"],
+      ["tool", "tool"],
+      ["module", "pack"],
+      ["connector", "connector"],
+      ["workflow", "flow"],
+    ])
+      expect(brain).toContain(`await joinRun("${kind}", ${name});`);
+    // Nothing is handed over as FRIDAY's own words beside it.
+    expect(brain).not.toMatch(/Output of your own/);
+    expect(brain).toContain("if (joined.untrusted) untrustedKinds.add(joined.untrusted);");
+    expect(brain).toContain("if (joined.sensitive) toolPrivate = true;");
     expect(brain).toContain(
-      'const shown = tool.private || tool.sensitive ? "" : describeToolValue(tool.value);',
+      "if (managedTool?.toolOutput) untrustedKinds.add(kindOf(managedTool.tree));",
     );
-    expect(brain).toContain("fenceToolOutput(tool.name, shown)");
   });
 });

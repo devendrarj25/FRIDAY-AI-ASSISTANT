@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentsRouteImport } from './routes/agents'
+import { Route as AutomationsRouteImport } from './routes/automations'
 import { Route as BrainRouteImport } from './routes/brain'
 import { Route as BrowserRouteImport } from './routes/browser'
 import { Route as CharacterRouteImport } from './routes/character'
@@ -49,6 +50,11 @@ const IndexRoute = IndexRouteImport.update({
 const AgentsRoute = AgentsRouteImport.update({
   id: '/agents',
   path: '/agents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AutomationsRoute = AutomationsRouteImport.update({
+  id: '/automations',
+  path: '/automations',
   getParentRoute: () => rootRouteImport,
 } as any)
 const BrainRoute = BrainRouteImport.update({
@@ -200,6 +206,7 @@ const WorkspaceRoute = WorkspaceRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
+  '/automations': typeof AutomationsRoute
   '/brain': typeof BrainRoute
   '/browser': typeof BrowserRoute
   '/character': typeof CharacterRoute
@@ -233,6 +240,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
+  '/automations': typeof AutomationsRoute
   '/brain': typeof BrainRoute
   '/browser': typeof BrowserRoute
   '/character': typeof CharacterRoute
@@ -267,6 +275,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/agents': typeof AgentsRoute
+  '/automations': typeof AutomationsRoute
   '/brain': typeof BrainRoute
   '/browser': typeof BrowserRoute
   '/character': typeof CharacterRoute
@@ -302,6 +311,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/agents'
+    | '/automations'
     | '/brain'
     | '/browser'
     | '/character'
@@ -335,6 +345,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/agents'
+    | '/automations'
     | '/brain'
     | '/browser'
     | '/character'
@@ -368,6 +379,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/agents'
+    | '/automations'
     | '/brain'
     | '/browser'
     | '/character'
@@ -402,6 +414,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AgentsRoute: typeof AgentsRoute
+  AutomationsRoute: typeof AutomationsRoute
   BrainRoute: typeof BrainRoute
   BrowserRoute: typeof BrowserRoute
   CharacterRoute: typeof CharacterRoute
@@ -447,6 +460,13 @@ declare module '@tanstack/react-router' {
       path: '/agents'
       fullPath: '/agents'
       preLoaderRoute: typeof AgentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/automations': {
+      id: '/automations'
+      path: '/automations'
+      fullPath: '/automations'
+      preLoaderRoute: typeof AutomationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/brain': {
@@ -658,6 +678,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AgentsRoute: AgentsRoute,
+  AutomationsRoute: AutomationsRoute,
   BrainRoute: BrainRoute,
   BrowserRoute: BrowserRoute,
   CharacterRoute: CharacterRoute,

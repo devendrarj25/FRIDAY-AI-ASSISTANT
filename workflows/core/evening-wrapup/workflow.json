@@ -1,0 +1,164 @@
+{
+  "schema": 2,
+  "id": "evening-wrapup",
+  "name": "Evening wrap-up",
+  "version": "2.0.0",
+  "summary": "What got done, what stays open, and a yes from you moves the rest to tomorrow.",
+  "description": "What got done, what stays open, and a yes from you moves the rest to tomorrow.",
+  "category": "daily",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["evening wrap-up", "day close"],
+  "phrases": [
+    "wrap up my day",
+    "close my day",
+    "give me the evening wrap up",
+    "din ka hisab batao aaj kya hua",
+    "aaj ka wrap up kar do",
+    "shaam ka wrap up karo",
+    "आज का काम समेट दो",
+    "दिन का रैप अप करो",
+    "आज क्या पूरा हुआ और क्या बाकी है"
+  ],
+  "aliases": ["workflows/saved/evening-full-close", "workflows/saved/recurring-task-nudge"],
+  "example": "3 tasks done, 2 open. Move the 2 to tomorrow? Yes.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "daily 9:30pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "done",
+      "label": "What was finished",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "list_tasks",
+      "args": {
+        "filter": "done",
+        "limit": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "open",
+      "label": "What is still open for today",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "list_tasks",
+      "args": {
+        "filter": "today",
+        "limit": 20
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "code",
+      "label": "Commits of the project",
+      "kind": "tool",
+      "ref": "tools/developer/git-code",
+      "action": "log",
+      "args": {
+        "limit": 5
+      },
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "card",
+      "label": "Sum up the day",
+      "kind": "brain",
+      "prompt": "Write at most five short lines: what is done, what stays open, the first thing for tomorrow. Use only what is in the data. Leave out a part that has nothing. No greeting, no advice that is not asked.",
+      "data": "Date: {{now.date}}\nFinished lately: {{steps.done.answer || \"nothing\"}}\nOpen for today: {{steps.open.answer || \"nothing\"}}\nCommits: {{steps.code.commits || \"no project folder\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Your day is closed",
+      "text": "{{steps.card.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "rest",
+      "label": "Is something left?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.open.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "move",
+          "label": "Move the rest",
+          "kind": "ask",
+          "question": "Move the {{steps.open.count}} open task(s) of today to tomorrow at 10:00?",
+          "expiresMinutes": 180,
+          "ref": "ask",
+          "risk": "safe"
+        },
+        {
+          "id": "yes",
+          "label": "Did you say yes?",
+          "kind": "branch",
+          "if": {
+            "value": "{{steps.move.answer}}",
+            "op": "yes"
+          },
+          "then": [
+            {
+              "id": "each",
+              "label": "Each open task",
+              "kind": "for-each",
+              "items": "{{steps.open.tasks}}",
+              "steps": [
+                {
+                  "id": "later",
+                  "label": "Move it to tomorrow",
+                  "kind": "tool",
+                  "ref": "tools/productivity/task-planner",
+                  "action": "edit",
+                  "args": {
+                    "task": "{{item.id}}",
+                    "dueAt": "{{now.tomorrow}} 10:00"
+                  },
+                  "risk": "write",
+                  "undo": "Set the old day again on the Tasks page."
+                }
+              ],
+              "ref": "for-each",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Evening wrap-up did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

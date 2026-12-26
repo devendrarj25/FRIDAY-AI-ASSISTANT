@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { modelById, voicePacks } from "../../src/lib/friday/model-catalog";
 import { VOICE_ENGINE_TABLE } from "../../src/lib/friday/voice-engine/voice-engine-table";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const req = createRequire(import.meta.url);
 const weights = req("../../electron/voice-weights.cjs") as {
@@ -180,10 +181,7 @@ describe("the voice registry table, the installer and the Doctor use the same na
 });
 
 describe("the voice settings page", () => {
-  const source = fs.readFileSync(
-    path.join(root, "src/components/friday/settings/VoiceSettings.tsx"),
-    "utf8",
-  );
+  const source = voiceSettingsSource();
 
   it("shows FRIDAY Ear Live and FRIDAY Voice, never an upstream name, in the text the owner reads", () => {
     expect(source).toContain("FRIDAY Ear Live, int8 (the pinned download)");

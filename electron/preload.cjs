@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld("friday", {
 
   onChatDelta: on("chat:delta"),
   onChatTool: on("chat:tool"),
+  onChatModelLoading: on("chat:model-loading"),
   onChatToolProposal: on("chat:tool-proposal"),
   onChatDone: on("chat:done"),
   onChatError: on("chat:error"),
@@ -446,8 +447,9 @@ contextBridge.exposeInMainWorld("friday", {
   reloadPlugin: (id) => ipcRenderer.invoke("plugins:reload", id),
   unloadPlugin: (id) => ipcRenderer.invoke("plugins:unload", id),
   setPluginEnabled: (id, enabled) => ipcRenderer.invoke("plugins:set-enabled", id, enabled),
-  removePlugin: (id) => ipcRenderer.invoke("plugins:remove", id),
-  installPlugin: () => ipcRenderer.invoke("plugins:install"),
+  // What a plugin may ask for and hear (one table each), and the owner's yes to what one asks.
+  pluginFacts: () => ipcRenderer.invoke("plugins:facts"),
+  grantPlugin: (id, allowed) => ipcRenderer.invoke("plugins:grant", id, allowed === true),
   invokePlugin: (id, command, args) => ipcRenderer.invoke("plugins:invoke", id, command, args),
   pluginTools: () => ipcRenderer.invoke("plugins:tools"),
   dispatchPluginHooks: (hook, payload, options) =>
@@ -483,6 +485,8 @@ contextBridge.exposeInMainWorld("friday", {
   downloadImport: (url, name, token) => ipcRenderer.invoke("import:download", url, name, token),
   scanImport: (source) => ipcRenderer.invoke("import:scan", source),
   verifyImport: (scan) => ipcRenderer.invoke("import:verify", scan),
+  inspectImport: (scan) => ipcRenderer.invoke("import:inspect", scan),
+  repairImport: (scan, wanted) => ipcRenderer.invoke("import:repair", scan, wanted),
   verifyImportPacks: (scan) => ipcRenderer.invoke("import:verify-packs", scan),
   applyImport: (scan, options) => ipcRenderer.invoke("import:apply", scan, options),
   rollbackImport: (backup) => ipcRenderer.invoke("import:rollback", backup),
@@ -645,6 +649,7 @@ contextBridge.exposeInMainWorld("friday", {
   selfReadSource: (relative) => ipcRenderer.invoke("self:read-source", relative),
   selfListSource: (relative) => ipcRenderer.invoke("self:list-source", relative),
   pullReminders: () => ipcRenderer.invoke("reminders:pull"),
+  settleReminder: (id, change) => ipcRenderer.invoke("reminders:settle", String(id || ""), change),
   selfSearchSource: (query, options) => ipcRenderer.invoke("self:search-source", query, options),
   onSelfIndex: on("self:index"),
   onSelfImpact: on("self:impact"),
@@ -663,7 +668,10 @@ contextBridge.exposeInMainWorld("friday", {
   reloadCapabilities: () => ipcRenderer.invoke("capabilities:reload"),
   resetBuiltinCapability: (id) => ipcRenderer.invoke("capabilities:reset-builtin", id),
   installCapability: (pack) => ipcRenderer.invoke("capabilities:install", pack),
-  uninstallCapability: (id) => ipcRenderer.invoke("capabilities:uninstall", id),
+  // `data` is "keep" or "remove" for what it saved for the owner; `undo` of the answer brings the item back.
+  uninstallCapability: (id, options) =>
+    ipcRenderer.invoke("capabilities:uninstall", id, options || {}),
+  undoUninstallCapability: (undo) => ipcRenderer.invoke("capabilities:undo-uninstall", undo || {}),
   installCapabilityFromUrl: (url, tree) =>
     ipcRenderer.invoke("capabilities:install-url", url, tree),
   installCapabilityFromFile: (tree) => ipcRenderer.invoke("capabilities:install-file", tree),
@@ -692,13 +700,24 @@ contextBridge.exposeInMainWorld("friday", {
   onCapabilitiesChanged: on("capabilities:changed"),
   onCapabilityVerifying: on("capabilities:verifying"),
   onCapabilityVerified: on("capabilities:verified"),
+  // The prompt library, and packs (sets of capabilities behind one switch). A file dialog may be part of a pack request.
+  listPrompts: () => ipcRenderer.invoke("prompts:list"),
+  runPrompt: (op, input) => ipcRenderer.invoke("prompts:run", String(op || ""), input || {}),
+  onPromptsChanged: on("prompts:changed"),
+  listPacks: () => ipcRenderer.invoke("packs:list"),
+  runPack: (op, input) => ipcRenderer.invoke("packs:run", String(op || ""), input || {}),
+  onPacksChanged: on("packs:changed"),
 
   // External service connectors — credentials never cross this boundary.
   listConnectors: () => ipcRenderer.invoke("connectors:list"),
   connectConnector: (id, values) => ipcRenderer.invoke("connectors:connect", id, values),
   disconnectConnector: (id) => ipcRenderer.invoke("connectors:disconnect", id),
   verifyConnector: (id) => ipcRenderer.invoke("connectors:verify", id),
-  callConnector: (id, action, params) => ipcRenderer.invoke("connectors:call", id, action, params),
+  callConnector: (id, action, params, by) =>
+    ipcRenderer.invoke("connectors:call", id, action, params, by),
+  setConnectorUnattended: (id, value) => ipcRenderer.invoke("connectors:unattended", id, value),
+  channels: (payload) => ipcRenderer.invoke("connectors:channels", payload || {}),
+  onChannelEvent: on("connectors:channel-event"),
   startOAuthConnector: (id, values) => ipcRenderer.invoke("connectors:oauth-start", id, values),
   sendConnectorPhoneCode: (id, values) => ipcRenderer.invoke("connectors:phone-send", id, values),
   confirmConnectorPhoneCode: (id, values) =>
@@ -710,6 +729,10 @@ contextBridge.exposeInMainWorld("friday", {
   refreshMcpCatalog: (id) => ipcRenderer.invoke("connectors:mcp-refresh", id),
   saveMcpServer: (server, secrets) => ipcRenderer.invoke("connectors:mcp-save", server, secrets),
   removeMcpServer: (id) => ipcRenderer.invoke("connectors:mcp-remove", id),
+  mcpServerTools: (id) => ipcRenderer.invoke("connectors:mcp-tools", id),
+  setMcpTools: (id, names, on) => ipcRenderer.invoke("connectors:mcp-tools-set", id, names, on),
+  mcpServerExtras: (id) => ipcRenderer.invoke("connectors:mcp-extras", id),
+  readMcpExtra: (id, wanted) => ipcRenderer.invoke("connectors:mcp-extra-read", id, wanted),
   mcpToolExposure: (options) => ipcRenderer.invoke("connectors:mcp-exposure", options),
   mcpDesk: (payload) => ipcRenderer.invoke("mcp:desk", payload || {}),
 
@@ -767,6 +790,18 @@ contextBridge.exposeInMainWorld("friday", {
   libraryWrite: (payload) => ipcRenderer.invoke("library:write", payload || {}),
   libraryPin: (payload) => ipcRenderer.invoke("library:pin", payload || {}),
   libraryPatch: (payload) => ipcRenderer.invoke("library:patch", payload || {}),
+  collectionsList: () => ipcRenderer.invoke("collections:list"),
+  collectionsChange: (op, input) => ipcRenderer.invoke("collections:change", op, input || {}),
+  collectionsRefresh: (options) => ipcRenderer.invoke("collections:refresh", options || {}),
+  collectionsSearch: (question, options) =>
+    ipcRenderer.invoke("collections:search", question, options || {}),
+  collectionsSuggest: (options) => ipcRenderer.invoke("collections:suggest", options || {}),
+  collectionsPick: (what) => ipcRenderer.invoke("collections:pick", what),
+  collectionsOpen: (ref) => ipcRenderer.invoke("collections:open", ref),
+  collectionsSaveFile: (ids) => ipcRenderer.invoke("collections:save-file", ids || []),
+  collectionsLoadFile: () => ipcRenderer.invoke("collections:load-file"),
+  collectionsExport: () => ipcRenderer.invoke("collections:export"),
+  collectionsImport: (data) => ipcRenderer.invoke("collections:import", data),
   projectPickFolder: () => ipcRenderer.invoke("projects:pick-folder"),
   projectList: () => ipcRenderer.invoke("projects:list"),
   projectSave: (payload) => ipcRenderer.invoke("projects:save", payload || {}),
@@ -825,7 +860,7 @@ contextBridge.exposeInMainWorld("friday", {
   // FRIDAY's own skills.
   listSkills: () => ipcRenderer.invoke("skills:list"),
   readSkill: (id) => ipcRenderer.invoke("skills:read", id),
-  writeSkill: (skill) => ipcRenderer.invoke("skills:write", skill),
+  writeSkill: (skill, options) => ipcRenderer.invoke("skills:write", skill, options || {}),
   removeSkill: (id) => ipcRenderer.invoke("skills:remove", id),
   rollbackSkill: (id) => ipcRenderer.invoke("skills:rollback", id),
   setSkillEnabled: (id, enabled) => ipcRenderer.invoke("skills:set-enabled", id, enabled),
@@ -843,8 +878,22 @@ contextBridge.exposeInMainWorld("friday", {
   // Saving over a tool that is there needs `replace`; without it the answer says the id is taken.
   writeToolPack: (pack, options) => ipcRenderer.invoke("toolpacks:write", pack, options || {}),
   verifyToolPack: (candidate) => ipcRenderer.invoke("toolpacks:verify", candidate),
-  invokeToolPack: (id, input, options) =>
-    ipcRenderer.invoke("toolpacks:invoke", id, input || {}, options || {}),
+  // Runs one item of any kind by its id (`id#action` for one action). Each kind keeps its own gated channel.
+  invokeToolPack: (id, input, options) => {
+    const [item, action] = String(id || "").split("#");
+    const given = input || {};
+    const how = options || {};
+    if (item.startsWith("skills/")) return ipcRenderer.invoke("skills:invoke", item, given, how);
+    if (item.startsWith("agents/")) return ipcRenderer.invoke("agents:run", item, given, how);
+    if (item.startsWith("modules/"))
+      return ipcRenderer.invoke(
+        "modules:invoke",
+        item,
+        action ? { action, args: given } : given,
+        how,
+      );
+    return ipcRenderer.invoke("toolpacks:invoke", id, given, how);
+  },
   // A tool the owner added: its files, its versions, a copy, a zip, an update from where it came from.
   readToolPack: (id) => ipcRenderer.invoke("toolpacks:read", String(id || "")),
   toolPackVersions: (id) => ipcRenderer.invoke("toolpacks:versions", String(id || "")),
@@ -856,11 +905,16 @@ contextBridge.exposeInMainWorld("friday", {
   checkToolUpdate: (id) => ipcRenderer.invoke("toolpacks:check-update", String(id || "")),
   updateToolPackFromSource: (id) =>
     ipcRenderer.invoke("toolpacks:update-from-source", String(id || "")),
-  // Dropped files and folders (paths from pathForFile): a zip, a tool.json or a folder each.
-  importToolPaths: (paths) =>
-    ipcRenderer.invoke("toolpacks:import-paths", Array.isArray(paths) ? paths.map(String) : []),
-  saveToolTemplate: (kind) =>
-    ipcRenderer.invoke("toolpacks:template", kind === "python" ? "python" : "js"),
+  // Dropped files and folders (paths from pathForFile): a zip, a manifest or a folder each, of the kind of that page.
+  importToolPaths: (paths, tree) =>
+    ipcRenderer.invoke(
+      "toolpacks:import-paths",
+      Array.isArray(paths) ? paths.map(String) : [],
+      String(tree || "tools"),
+    ),
+  // A working sample of a kind ("skills", …); "js" and "python" mean a tool in that language.
+  saveToolTemplate: (kind, language) =>
+    ipcRenderer.invoke("toolpacks:template", String(kind || "js"), String(language || "")),
   openToolFolder: (id) => ipcRenderer.invoke("toolpacks:open-folder", String(id || "")),
   resetToolReliability: (id) => ipcRenderer.invoke("toolpacks:reliability-reset", String(id || "")),
   // The owner read the odd text an imported tool carries and lets FRIDAY's model use the tool.
@@ -898,16 +952,27 @@ contextBridge.exposeInMainWorld("friday", {
   // Workflows a Windows task started FRIDAY for (--run-workflow): taken once, then run through the normal gate.
   takeLaunchWorkflows: () => ipcRenderer.invoke("workflows:launch-take"),
   onLaunchWorkflow: on("workflows:launch"),
+  checkWorkflow: (pack) => ipcRenderer.invoke("workflows:check", pack),
+  workflowFromN8n: (source) => ipcRenderer.invoke("workflows:from-n8n", source),
+  approveWorkflowPlan: (plan) => ipcRenderer.invoke("workflows:approve-plan", plan),
+  saveWorkflowRun: (run) => ipcRenderer.invoke("workflows:run-save", run),
+  workflowRuns: (id, limit, onlyOpen) => ipcRenderer.invoke("workflows:runs", id, limit, onlyOpen),
+  workflowRunRecord: (runId) => ipcRenderer.invoke("workflows:run-read", runId),
 
   listAgents: () => ipcRenderer.invoke("agents:list"),
   planAgent: (id, input, options) =>
     ipcRenderer.invoke("agents:plan", id, input || {}, options || {}),
   runAgent: (id, input, options) =>
     ipcRenderer.invoke("agents:run", id, input || {}, options || {}),
+  recordAgentRun: (row) => ipcRenderer.invoke("agents:record", row || {}),
+  undoAgentRun: (undoId) => ipcRenderer.invoke("agents:undo", undoId),
 
   listModulePacks: () => ipcRenderer.invoke("modules:list"),
   invokeModulePack: (id, input, options) =>
     ipcRenderer.invoke("modules:invoke", id, input || {}, options || {}),
+  moduleReport: (id) => ipcRenderer.invoke("modules:report", id),
+  pickModulePlace: (kind) => ipcRenderer.invoke("modules:pick", kind || "file"),
+  changeModuleData: (id, change) => ipcRenderer.invoke("modules:data", id, change || {}),
 
   // Sandbox + identity.
   runSandbox: (options) => ipcRenderer.invoke("sandbox:run", options || {}),

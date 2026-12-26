@@ -4,21 +4,18 @@
  * services and details it promises are on the page.
  */
 import { describe, expect, it } from "vitest";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import { installPageFiles, installPageSource, installPart } from "./helpers/install-page-source";
 import { INSTALL_SECTIONS, PANEL_SECTIONS } from "../../src/lib/friday/installer-sections";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
-const PAGE = "src/routes/install-manager.tsx";
+/** The route and the page's own parts. */
+const PAGE_FILES = installPageFiles();
 
-/** The page's own components (tabs, lists, row actions, the confirmation dialog, the link to Models). */
-const PARTS = readdirSync(path.join(root, "src/components/friday/install"))
-  .filter((name) => name.endsWith(".tsx"))
-  .map((name) => `src/components/friday/install/${name}`);
-
-function walk(visit: (node: ts.Node, sf: ts.SourceFile) => void, file = PAGE) {
+function walk(visit: (node: ts.Node, sf: ts.SourceFile) => void, file: string) {
   const sf = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const go = (node: ts.Node) => {
     visit(node, sf);
@@ -29,9 +26,9 @@ function walk(visit: (node: ts.Node, sf: ts.SourceFile) => void, file = PAGE) {
 
 describe("Install Manager page", () => {
   it("has no button without a handler, on the page and in its own components", () => {
-    expect(PARTS.length).toBeGreaterThanOrEqual(4);
+    expect(PAGE_FILES.length).toBeGreaterThanOrEqual(12);
     const dead: string[] = [];
-    for (const file of [PAGE, ...PARTS]) {
+    for (const file of PAGE_FILES) {
       walk((node, sf) => {
         if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
         if (!["Button", "button"].includes(node.tagName.getText(sf))) return;
@@ -51,7 +48,7 @@ describe("Install Manager page", () => {
       [...body.matchAll(/^ {2}(?:async |private )*([a-zA-Z0-9_]+)(?:\s*=|\()/gm)].map((m) => m[1]),
     );
     const missing: string[] = [];
-    for (const file of [PAGE, ...PARTS]) {
+    for (const file of PAGE_FILES) {
       walk((node, sf) => {
         if (ts.isPropertyAccessExpression(node) && node.expression.getText(sf) === "installer") {
           if (!methods.has(node.name.text)) missing.push(`${file}: installer.${node.name.text}`);
@@ -75,50 +72,42 @@ describe("Install Manager page", () => {
   });
 
   it("puts every panel under exactly one section and shows each section", () => {
-    const page = read(PAGE);
-    const sections = INSTALL_SECTIONS.map((s) => s.key);
-    for (const key of sections) expect(page, key).toContain(`section === "${key}"`);
-    const titles = [
-      ...page.matchAll(
-        /<HudPanel[^>]*?\btitle=(?:"([^"]+)"|\{[^}]*?"([^"]+)"\s*:\s*"([^"]+)"[^}]*\})/g,
-      ),
-    ];
-    const found = new Set<string>();
-    for (const m of titles) for (const t of [m[1], m[2], m[3]]) if (t) found.add(t);
-    for (const title of found) {
-      expect(PANEL_SECTIONS[title], `${title} has no section`).toBeTruthy();
-      const at = page.indexOf(`"${title}"`);
-      const before = page.slice(0, at);
-      const last = [...before.matchAll(/section === "([a-z]+)"/g)].pop();
-      // Package details and the services panel are components defined after the page.
-      if (
-        last &&
-        before.lastIndexOf("function PackageDetails") < 0 &&
-        before.lastIndexOf("function ServicesPanel") < 0
-      ) {
-        expect(last[1], title).toBe(PANEL_SECTIONS[title]);
-      }
+    const shell = installPart("InstallManagerPage.tsx");
+    for (const { key } of INSTALL_SECTIONS) expect(shell, key).toContain(`section === "${key}"`);
+    // Which part draws each section; a panel's title may stand only in the part of its own section.
+    const parts: Record<string, string> = {
+      "ForThisPc.tsx": "overview",
+      "InstallQueue.tsx": "queue",
+      "ServicesPanel.tsx": "services",
+      "MaintenanceSection.tsx": "maintenance",
+    };
+    const all = installPageSource() + read("src/components/friday/AskFridayPanel.tsx");
+    for (const [title, home] of Object.entries(PANEL_SECTIONS)) {
+      expect(all, title).toContain(title);
+      for (const [file, section] of Object.entries(parts))
+        if (installPart(file).includes(`title="${title}"`)) expect(section, title).toBe(home);
     }
-    for (const title of Object.keys(PANEL_SECTIONS)) expect(page, title).toContain(title);
+    const lists = installPart("PackageList.tsx");
+    for (const title of ["Installed software", "Updates available", "Software Catalog"])
+      expect(lists).toContain(`"${title}"`);
   });
 
   it("does not run its own scan timer: the store polls on the shared poller", () => {
-    expect(read(PAGE)).not.toContain("useLivePoll");
+    expect(installPageSource()).not.toContain("useLivePoll");
     const engine = read("src/lib/friday/installer-engine.ts");
     expect(engine).toContain('"installer.scan"');
     expect(engine).toContain('"installer.services"');
     expect(engine).toContain("this.stopPolls()");
   });
 
-  it("opens a package's details only under a list section, once", () => {
-    const page = read(PAGE);
-    expect(PANEL_SECTIONS["Package details"]).toBe("lists");
+  it("opens a package's details once, in the shared sheet, over whichever section is open", () => {
+    const page = installPageSource();
     expect(page.match(/<PackageDetails\b/g)).toHaveLength(1);
-    expect(page).toMatch(/isListSection\(section\) && selectedEntry \? \(\s*<PackageDetails/);
+    expect(installPart("PackageDetails.tsx")).toContain("<DetailsSheet");
   });
 
   it("shows a package's details and its service controls", () => {
-    const page = read(PAGE);
+    const page = installPageSource();
     expect(page).toContain("<PackageDetails");
     expect(page).toContain("<ServiceButtons");
     expect(page).toContain("When to stop services FRIDAY started");
@@ -127,14 +116,10 @@ describe("Install Manager page", () => {
 });
 
 describe("Install Manager page: local builds", () => {
-  const page = read(PAGE);
+  const page = installPageSource();
 
   it("shows the local builds panel in the Health & Maintenance section, not under a registered panel title", () => {
-    const maintenance = page.indexOf('section === "maintenance"');
-    const panel = page.indexOf("<LocalBuildsPanel />");
-    expect(maintenance).toBeGreaterThanOrEqual(0);
-    expect(panel).toBeGreaterThan(maintenance);
-    expect(panel).toBeLessThan(page.indexOf('section === "ask"'));
+    expect(installPart("MaintenanceSection.tsx")).toContain("<LocalBuildsPanel />");
     expect(page.match(/<LocalBuildsPanel \/>/g)).toHaveLength(1);
     expect(page).not.toMatch(/<HudPanel[^>]*title="Local builds"/);
   });

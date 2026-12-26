@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { writePlugins } from "./helpers/workspace-plugins";
 import { createRequire } from "node:module";
 import { makeTemp, removeTemp } from "./helpers/temp-dir";
 
@@ -40,19 +41,14 @@ afterEach(async () => {
 describe("1000 plugins, 100 MCP servers and 50 models", () => {
   it("boot spawns 0 processes, requires 0 extension files and serves the registry from one cache", async () => {
     const marker = path.join(root, "ran.txt");
-    for (let i = 0; i < 1000; i += 1) {
-      const id = `p${String(i).padStart(4, "0")}`;
-      const dir = path.join(root, "plugins", id);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, "manifest.json"),
-        JSON.stringify({ id, name: id, version: "1.0.0", entry: "index.cjs", tools: ["ping"] }),
-      );
-      fs.writeFileSync(
-        path.join(dir, "index.cjs"),
-        `require("fs").appendFileSync(${JSON.stringify(marker)}, "x");module.exports={register(){}}`,
-      );
-    }
+    writePlugins(
+      root,
+      Array.from({ length: 1000 }, (_, i) => ({
+        slug: `p${String(i).padStart(4, "0")}`,
+        manifest: { tools: ["ping"] },
+        code: `require("fs").appendFileSync(${JSON.stringify(marker)}, "x");module.exports={register(){}}`,
+      })),
+    );
     const mcpFile = path.join(root, servers.FILE);
     fs.mkdirSync(path.dirname(mcpFile), { recursive: true });
     fs.writeFileSync(

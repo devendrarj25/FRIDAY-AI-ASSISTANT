@@ -1,0 +1,123 @@
+{
+  "schema": 2,
+  "id": "dependency-security",
+  "name": "Dependency security",
+  "version": "2.0.0",
+  "summary": "Known security holes in the packages your project uses, worst first, with what to update.",
+  "description": "Known security holes in the packages your project uses, worst first, with what to update.",
+  "category": "code",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["dependency security", "vulnerabilities", "lockfile"],
+  "phrases": [
+    "are my dependencies safe",
+    "scan my lock file for security holes",
+    "which packages of my project must i update for safety",
+    "mere packages me security problem hai kya",
+    "dependency security check karo",
+    "lock file me khatra dekho",
+    "मेरे पैकेज में सुरक्षा की दिक्कत है क्या",
+    "डिपेंडेंसी सिक्योरिटी चेक करो",
+    "लॉक फाइल में खतरा देखो"
+  ],
+  "aliases": ["workflows/saved/lockfile-presence-pass"],
+  "example": "2 of 340 packages are affected; update tar to 7.5.3.",
+  "inputs": [
+    {
+      "name": "folder",
+      "label": "Project folder",
+      "type": "folder",
+      "default": ".",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every monday 9:30am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "scan",
+      "label": "Read the lock files",
+      "kind": "tool",
+      "ref": "tools/developer/security-advisories",
+      "action": "scan_lockfile",
+      "args": {
+        "path": "{{input.folder}}",
+        "limit": 30
+      },
+      "risk": "safe",
+      "retry": {
+        "times": 2,
+        "waitSeconds": 5
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "safe",
+      "label": "Is nothing affected?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.scan.vulnerablePackages}}",
+        "op": "at-most",
+        "than": 0
+      },
+      "then": [
+        {
+          "id": "good",
+          "label": "Say it is safe",
+          "kind": "notify",
+          "title": "No known hole in your packages",
+          "text": "{{steps.scan.answer}}",
+          "ref": "notify",
+          "risk": "safe"
+        },
+        {
+          "id": "end",
+          "label": "Nothing to do",
+          "kind": "stop",
+          "message": "No known hole was found.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "card",
+      "label": "Say what to do first",
+      "kind": "brain",
+      "prompt": "List the affected packages, worst first, each with the version that repairs it. At most eight lines. Use only what is in the data. Leave out a part that has nothing.",
+      "data": "{{steps.scan.answer || steps.scan}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "{{steps.scan.vulnerablePackages}} package(s) with a known hole",
+      "text": "{{steps.card.text}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Dependency security did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

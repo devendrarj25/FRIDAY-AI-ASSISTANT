@@ -24,10 +24,12 @@ import { governance } from "../self/governance";
 import { describeRecentActions, recentActions } from "../self/approvals-audit";
 import { ledger } from "../self/task-ledger";
 import { readSource, searchSource, selfIndex } from "../self/maintenance-bridge";
-import { readToolUsage } from "../capability-trees";
-import { capabilityRegistry } from "./capability-registry";
+import { listCapabilities, readToolUsage } from "../capability-trees";
+import { capabilityRegistry, kindPictureOf } from "./capability-registry";
+import { CAPABILITY_TREES, CAPABILITY_WORDS } from "./capability-words";
 import { lastDecision } from "./decision-trace";
 import { identity } from "./identity";
+import { scopeLabel } from "./rule-scope";
 
 export const SELF_PRIVACY_TIER = "SENSITIVE" as const;
 
@@ -39,6 +41,8 @@ export type SelfSectionId =
   | "components"
   | "capabilities"
   | "tools"
+  | "kinds"
+  | "automations"
   | "pages"
   | "root"
   | "health"
@@ -50,6 +54,8 @@ export const SELF_SECTION_ORDER: SelfSectionId[] = [
   "components",
   "capabilities",
   "tools",
+  "kinds",
+  "automations",
   "pages",
   "root",
   "health",
@@ -62,6 +68,8 @@ const SECTION_TITLES: Record<SelfSectionId, string> = {
   components: "My components",
   capabilities: "What I can do",
   tools: "My tools",
+  kinds: "My skills, plugins, agents, workflows and modules",
+  automations: "What I start by myself",
   pages: "My pages",
   root: "My folders",
   health: "My health",
@@ -341,6 +349,25 @@ export async function whereIs(
   return lines.slice(0, 12).map(scrubSelfText);
 }
 
+/** Her rule book in one line: how many are on, how many are the owner's, where they hold, and what waits for him. */
+function rulesLine(): string {
+  const { rules, profile } = identity.getSnapshot();
+  const on = rules.filter((rule) => rule.enabled && rule.approved);
+  const own = on.filter((rule) => rule.source !== "seed");
+  const places = [
+    ...new Set(own.flatMap((rule) => (rule.scope ? [scopeLabel(rule.scope).toLowerCase()] : []))),
+  ];
+  const waiting = rules.filter((rule) => !rule.approved).length;
+  return [
+    `rule book (Brain, tab Rules): ${on.length} rules on, ${own.length} of them yours`,
+    places.length ? `some only for ${places.slice(0, 5).join(", ")}` : "",
+    waiting ? `${waiting} I proposed wait for your yes` : "",
+    profile.customInstructions.trim() ? "your custom instructions are read with them" : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
 /* ----------------------------------------------------------- the real sources */
 
 export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSources => ({
@@ -353,6 +380,7 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
       lines: [
         `${profile.name}, your personal assistant, version ${APP_VERSION}`,
         `${map.desktop ? "installed desktop app" : "browser preview (no desktop probes)"} on ${map.platform || "an unknown platform"}`,
+        rulesLine(),
       ],
     };
   },
@@ -431,6 +459,73 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
       );
     return { source: "tool catalogue, health and run journal", readAt: deps.now(), lines };
   },
+  automations: async () => {
+    const { isDesktopApp } = await import("../desktop");
+    if (!isDesktopApp()) throw new Error("the automations are read in the desktop app only");
+    const { loadAutomations } = await import("../automations-host");
+    const { automationsPicture } = await import("../automations-awareness");
+    return {
+      source: "workflow triggers, agent times, plugins, reminders, background jobs",
+      readAt: deps.now(),
+      lines: automationsPicture(await loadAutomations(), deps.now()),
+    };
+  },
+  kinds: async () => {
+    const index = await listCapabilities();
+    if (!index) throw new Error("the capability list has not been read yet (desktop app only)");
+    const named = (names: string[], max = 6) =>
+      `${names.slice(0, max).join(", ")}${names.length > max ? ` and ${names.length - max} more` : ""}`;
+    const { forgeRunsOf } = await import("./tool-forge");
+    const lines = CAPABILITY_TREES.filter((tree) => tree !== "tools").flatMap((tree) => {
+      const items = index.items.filter((item) => item.tree === tree && !item.hidden);
+      const { one, many } = CAPABILITY_WORDS[tree];
+      if (!items.length) return [`${many}: none installed`];
+      const now = kindPictureOf(items);
+      const writing = forgeRunsOf(tree).find(
+        (run) => run.stage !== "done" && run.stage !== "failed",
+      );
+      return [
+        [
+          `${now.total} ${many}: ${now.on} on${now.asks ? ` (${now.asks} ask first)` : ""}, ${now.total - now.on} off`,
+          now.off.length ? `off: ${named(now.off)}` : "",
+          now.setup.length
+            ? `need setup: ${named(now.setup.map((row) => `${row.name} (${row.needs.join(", ")})`))}`
+            : "",
+          now.blocked.length
+            ? `held back: ${named(now.blocked.map((row) => `${row.name} (${row.why})`))}`
+            : "",
+          now.failed.length ? `last run failed: ${named(now.failed)}` : "",
+          now.added.length ? `added by you: ${named(now.added)}` : "",
+          now.lastRun
+            ? `last used: ${now.lastRun.name}, ${ageText(now.lastRun.at, deps.now())}`
+            : "",
+          writing
+            ? writing.awaitingApproval
+              ? `a new ${one} I wrote waits for your approval`
+              : `I am writing a new ${one} now`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("; "),
+      ];
+    });
+    const [{ collectionPicture, collections }, { promptPicture, readPrompts }, packs] =
+      await Promise.all([
+        import("../collections"),
+        import("../prompt-library"),
+        import("../capability-packs"),
+      ]);
+    lines.push(
+      collectionPicture(await collections.ready()),
+      await readPrompts().then(promptPicture, () => "prompt library: not read yet"),
+      await packs.readPacks().then(packs.packPicture, () => "packs: not read yet"),
+    );
+    return {
+      source: "capability index and run journal",
+      readAt: index.scannedAt || deps.now(),
+      lines,
+    };
+  },
   pages: () => ({
     source: "navigation.ts",
     readAt: deps.now(),
@@ -505,7 +600,7 @@ export const defaultSelfSources = (deps: SelfDeps = defaultSelfDeps()): SelfSour
         `last routing: ${last.modelIds[0] ?? "no model"} (${clip(last.routing, 100)}), ${ageText(last.at, deps.now())}`,
       );
     }
-    lines.push(`waiting for your approval: ${governance.pending().length}`);
+    lines.push(`waiting for your approval: ${governance.waiting().length}`);
     return { source: "task ledger, decision trace, governance queue", readAt: deps.now(), lines };
   },
   docs: async () => {
@@ -529,12 +624,20 @@ const SECTION_ASK: [SelfSectionId, RegExp][] = [
     /\b(abilit|capabilit|can you do|skills?|tools?|agents?|workflows?|modules?)\w*/i,
   ],
   ["tools", /\b(?:tools?|toolkits?)\b|टूल/i],
+  [
+    "kinds",
+    /\b(?:skills?|plug-?ins?|agents?|work ?flows?|modules?|prompts?|packs?|collections?)\b|स्किल|प्लग|एजेंट|वर्कफ|मॉड्यूल/iu,
+  ],
+  [
+    "automations",
+    /\b(?:automations?|schedul\w*|by (?:yourself|itself)|on your own|apne aap)\b|ऑटोमेशन|अपने आप/iu,
+  ],
   ["pages", /\b(pages?|sections?|screens?|tabs?|navigation|menu)\b/i],
   ["root", /\b(folders?|directory|directories|structure|layout|root|repo|owns?)\b/i],
   ["health", /\b(health|healthy|problems?|errors?|status|doctor|broken|wrong)\b/i],
   ["recent", /\b(last|recent|just now|did you do|done|history|actions?)\b/i],
   ["docs", /\b(docs?|documents?|documentation|unverified|verified|gaps?|written)\b/i],
-  ["identity", /\b(who|version|build|about)\b/i],
+  ["identity", /\b(who|version|build|about|rules?)\b|नियम/i],
 ];
 
 /** Which sections a question is about. A general question gets every section except the documents. */

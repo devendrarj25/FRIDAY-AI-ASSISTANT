@@ -42,13 +42,22 @@ describe("no secret ever reaches browser storage", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("keeps the n8n API key out of the persisted connection record", () => {
-    const text = fs.readFileSync(path.join(ROOT, "src/routes/n8n.tsx"), "utf8");
-    // The saved record carries the endpoint and webhook only.
-    expect(text).toContain("JSON.stringify({ base, hook: webhook })");
-    expect(text).not.toContain("JSON.stringify({ base, key, hook: webhook })");
-    // A key written by an older build is purged instead of being read back.
-    expect(text).not.toContain("if (s.key) setKey(s.key)");
+  it("never lets the n8n API key into the page: no field for it, no storage, no request of its own", () => {
+    const dir = path.join(ROOT, "src/components/friday/n8n");
+    const files = [
+      path.join(ROOT, "src/routes/n8n.tsx"),
+      path.join(ROOT, "src/lib/friday/n8n-page.ts"),
+      ...fs.readdirSync(dir).map((name) => path.join(dir, name)),
+    ];
+    for (const file of files) {
+      const text = fs.readFileSync(file, "utf8");
+      expect(text, file).not.toMatch(/type="password"|X-N8N-API-KEY|localStorage/i);
+      expect(text, file).not.toMatch(/\bconnectConnector\b/);
+    }
+    // A key an older build may have written is taken out, and only the address and hook are written back.
+    expect(fs.readFileSync(path.join(ROOT, "src/lib/friday/n8n-page.ts"), "utf8")).toContain(
+      "writeState(OLD_CONNECTION, { base, hook })",
+    );
   });
 });
 

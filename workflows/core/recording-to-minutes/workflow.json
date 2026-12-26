@@ -1,0 +1,261 @@
+{
+  "schema": 2,
+  "id": "recording-to-minutes",
+  "name": "Recording to minutes",
+  "version": "2.0.0",
+  "summary": "Turns a meeting recording into text on this PC, then minutes, and tasks after you checked them.",
+  "description": "Turns a meeting recording into text on this PC, then minutes, and tasks after you checked them.",
+  "category": "work",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["meeting minutes", "recording"],
+  "phrases": [
+    "write minutes from this recording",
+    "turn my meeting recording into notes",
+    "make minutes of the recorded meeting",
+    "recording se meeting ke minutes banao",
+    "is recording ko likh do minutes me",
+    "meeting recording ka text aur task nikalo",
+    "रिकॉर्डिंग से मीटिंग के मिनट्स बनाओ",
+    "इस रिकॉर्डिंग को लिख दो",
+    "मीटिंग रिकॉर्डिंग से काम निकालो"
+  ],
+  "example": "site-call.m4a: 3 decisions, 4 tasks, saved as a Word file.",
+  "inputs": [
+    {
+      "name": "file",
+      "label": "The recording",
+      "type": "file",
+      "required": true
+    },
+    {
+      "name": "language",
+      "label": "Language spoken",
+      "type": "choice",
+      "options": ["hi", "en"],
+      "default": "hi",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "file",
+      "folder": "Recordings",
+      "pattern": "*.mp3, *.m4a, *.wav, *.mp4",
+      "quietSeconds": 60
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "probe",
+      "label": "Can it be read",
+      "kind": "tool",
+      "ref": "tools/media/media-studio",
+      "action": "probe",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.duration_seconds}}",
+        "op": "greater",
+        "than": 0
+      },
+      "postcondition": "the file has no sound FRIDAY can read",
+      "onError": "stop"
+    },
+    {
+      "id": "words",
+      "label": "Write down what was said",
+      "kind": "tool",
+      "ref": "tools/media/media-studio",
+      "action": "transcribe",
+      "args": {
+        "path": "{{input.file}}",
+        "language": "{{input.language}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.text}}",
+        "op": "not-empty"
+      },
+      "postcondition": "no speech was heard in it",
+      "onError": "stop"
+    },
+    {
+      "id": "minutes",
+      "label": "Write the minutes",
+      "kind": "brain",
+      "prompt": "These are the words of a meeting. Give a summary of at most six lines, the decisions, and the tasks as short sentences with who does it. Give empty lists when there are none. Never invent a name or a date.",
+      "data": "{{steps.words.text}}",
+      "private": true,
+      "output": {
+        "summary": "text",
+        "decisions": "list",
+        "tasks": "list"
+      },
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "show",
+      "label": "Show them",
+      "kind": "notify",
+      "title": "Minutes to check",
+      "text": "{{steps.minutes.summary}}\nDecisions: {{steps.minutes.decisions || \"none found\"}}\nTasks: {{steps.minutes.tasks || \"none found\"}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Save them",
+      "kind": "ask",
+      "question": "Save the minutes as a Word file and add {{steps.minutes.tasks.length || \"0\"}} task(s)?",
+      "fields": [
+        {
+          "name": "title",
+          "label": "Name of the meeting",
+          "type": "text",
+          "required": true,
+          "help": "It names the file too, so without / or :."
+        },
+        {
+          "name": "tasks",
+          "label": "Add the tasks",
+          "type": "yesno",
+          "required": true,
+          "default": true
+        }
+      ],
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "file",
+      "label": "Save the minutes",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Meetings/{{now.date}} {{steps.ok.title}}.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "{{steps.ok.title}}, {{now.date}}",
+          "blocks": [
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Summary"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.minutes.summary}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Decisions"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.minutes.decisions || \"None were found.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Tasks"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.minutes.tasks || \"None were found.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "What was said"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.words.text}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "add",
+      "label": "Add the tasks?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.ok.tasks}}",
+            "op": "yes"
+          },
+          {
+            "value": "{{steps.minutes.tasks}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "each",
+          "label": "Each task",
+          "kind": "for-each",
+          "items": "{{steps.minutes.tasks}}",
+          "steps": [
+            {
+              "id": "task",
+              "label": "Add it",
+              "kind": "tool",
+              "ref": "tools/productivity/task-planner",
+              "action": "add_task",
+              "args": {
+                "text": "{{item}}",
+                "list": "Meetings"
+              },
+              "risk": "write",
+              "undo": "Remove the task.",
+              "undoStep": {
+                "ref": "tools/productivity/task-planner",
+                "action": "remove",
+                "args": {
+                  "task": "{{result.task.id}}"
+                }
+              }
+            }
+          ],
+          "ref": "for-each",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Recording to minutes did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

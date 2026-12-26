@@ -41,7 +41,17 @@ function fakeHost(packs: WorkflowPackManifest[]) {
     list: async () => packs,
     run: async (id, options) => {
       calls.run.push({ id, dryRun: options.dryRun });
-      return { ok: true, id, name: id, steps: [] };
+      return {
+        ok: true,
+        runId: "",
+        id,
+        name: id,
+        state: "done",
+        steps: [],
+        summary: "",
+        changes: [],
+        ms: 0,
+      };
     },
     submit: async (action) => {
       calls.submitted.push(String(action.id));

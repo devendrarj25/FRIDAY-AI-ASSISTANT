@@ -1,0 +1,37 @@
+{
+  "about": "Where a consumer complaint goes in India, by the amount paid.",
+  "checkedAt": "2026-12-26",
+  "helpline": {
+    "phone": "1915",
+    "whatsapp": "8800001915",
+    "portal": "https://consumerhelpline.gov.in"
+  },
+  "court": "https://e-jagriti.gov.in",
+  "from": "2021-12-30",
+  "to": null,
+  "commissions": [
+    { "name": "District Commission", "upTo": 5000000 },
+    { "name": "State Commission", "upTo": 20000000 },
+    { "name": "National Commission", "upTo": null }
+  ],
+  "fees": [
+    [500000, 0],
+    [1000000, 200],
+    [2000000, 400],
+    [5000000, 1000],
+    [10000000, 2000],
+    [20000000, 2500],
+    [40000000, 3000],
+    [60000000, 4000],
+    [80000000, 5000],
+    [100000000, 6000],
+    [null, 7500]
+  ],
+  "limitYears": 2,
+  "basis": "The amount paid, not the amount claimed, decides the commission and the fee.",
+  "sources": [
+    "https://pib.gov.in/PressReleasePage.aspx?PRID=2157241",
+    "https://nyaaya.org/legal-explainer/fee-for-making-complaints/",
+    "Consumer Protection Act 2019, section 69 (two years)"
+  ]
+}

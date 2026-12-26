@@ -87,6 +87,7 @@ declare global {
       invokeSkill?: (
         id: string,
         input?: Record<string, unknown>,
+        options?: { allowDisabled?: boolean; trigger?: string; test?: boolean },
       ) => Promise<Record<string, unknown>>;
       sendChat?: (request: {
         requestId: string;
@@ -115,6 +116,8 @@ declare global {
         runId?: string;
         /** A speculative text-only draft: no stored line, no phone mirror, no tool. Only `true` counts. */
         draft?: boolean;
+        /** The words are a guest's: the kernel adds nothing of the owner's (his memory, his rule book). */
+        guest?: boolean;
         system?: string;
         /** This surface shows a change the model asks for as a button; without it the kernel proposes none. */
         toolProposals?: boolean;
@@ -166,6 +169,10 @@ declare global {
       ) => () => void;
       onChatTool?: (
         cb: (event: { requestId: string; modelId?: string; name: string }) => void,
+      ) => () => void;
+      /** The local model of this turn is not in memory yet and is being loaded. */
+      onChatModelLoading?: (
+        cb: (event: { requestId: string; model: string; etaMs?: number | null }) => void,
       ) => () => void;
       /** A change the model asked for. Nothing ran: the owner's press starts it, through main's own gate. */
       onChatToolProposal?: (

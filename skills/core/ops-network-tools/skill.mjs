@@ -4,9 +4,13 @@
 // It holds 4 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "ops-port-lookup",
+    lead: /\bports?\b\s*\d|\d+\s*port\b|which .*port/,
     gate: /\bports?\b|what runs on/,
     run: (() => {
       // FRIDAY · skill: ops-port-lookup
@@ -82,6 +86,12 @@ const PARTS = [
             byName.add(port);
         }
         const hits = [...new Set([...ports, ...(ports.size ? [] : byName)])].sort((a, b) => a - b);
+        const beyond = /\bport\s*(\d{5,})\b/.exec(text);
+        if (!hits.length && beyond && Number(beyond[1]) > 65535)
+          return {
+            ok: false,
+            error: `Port ${beyond[1]} does not exist: ports go from 1 to 65535.`,
+          };
         if (!hits.length) {
           return {
             ok: false,
@@ -235,6 +245,7 @@ const PARTS = [
   },
   {
     id: "ops-cidr-calc",
+    lead: /subnet|cidr|\/\d{1,2}\b/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: ops-cidr-calc
@@ -331,6 +342,7 @@ const PARTS = [
   },
   {
     id: "web-http-status",
+    lead: /\bhttp\b/,
     gate: /http|status|error|gateway|not found|timed? ?out|ssl|tls|dns|connection|refused|reset|forbidden|unauthori[sz]ed|\bcode\b/,
     run: (() => {
       // FRIDAY · skill: web-http-status
@@ -523,10 +535,48 @@ const PARTS = [
   },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/पोर्ट/gi, "port"],
+  [/एचटीटीपी/gi, "http"],
+  [/स्टेटस/gi, "status"],
+  [/सबनेट/gi, "subnet"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "ops-port-lookup": ["port"],
+  "web-http-status": ["code"],
+  "ops-cidr-calc": ["cidr"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Ports, IP addresses, subnets and HTTP status codes: that is what this skill does. Say which one, with the numbers or the text.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -536,10 +586,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -548,14 +607,17 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

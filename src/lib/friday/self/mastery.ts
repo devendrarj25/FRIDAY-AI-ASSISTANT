@@ -61,15 +61,14 @@ export function tasksFor(tasks: TaskRecord[], id: string, name?: string): TaskRe
   });
 }
 
-export function statsFor(tasks: TaskRecord[], id: string, name?: string): CapabilityStats {
-  const mine = tasksFor(tasks, id, name);
-  const executions = mine.filter((t) => t.status !== "queued").length;
-  const successes = mine.filter((t) => t.status === "done").length;
-  const failures = mine.filter((t) => t.status === "failed" || t.status === "timeout").length;
-  const running = mine.filter((t) => t.status === "running").length;
-  const successRate = executions ? successes / executions : 0;
+/** Mastery and level from runs and how many of them worked: the formula at the top of this file. Pure. */
+export function masteryOf(
+  executions: number,
+  successes: number,
+): { mastery: number; level: MasteryLevel } {
+  const rate = executions ? successes / executions : 0;
   const volume = executions ? Math.min(1, Math.log1p(executions) / Math.log1p(SATURATION)) : 0;
-  const mastery = Math.round(100 * (SUCCESS_WEIGHT * successRate + VOLUME_WEIGHT * volume));
+  const mastery = Math.round(100 * (SUCCESS_WEIGHT * rate + VOLUME_WEIGHT * volume));
   const level: MasteryLevel =
     mastery >= 80
       ? "Expert"
@@ -80,6 +79,17 @@ export function statsFor(tasks: TaskRecord[], id: string, name?: string): Capabi
           : executions > 0
             ? "Basic"
             : "Untrained";
+  return { mastery, level };
+}
+
+export function statsFor(tasks: TaskRecord[], id: string, name?: string): CapabilityStats {
+  const mine = tasksFor(tasks, id, name);
+  const executions = mine.filter((t) => t.status !== "queued").length;
+  const successes = mine.filter((t) => t.status === "done").length;
+  const failures = mine.filter((t) => t.status === "failed" || t.status === "timeout").length;
+  const running = mine.filter((t) => t.status === "running").length;
+  const successRate = executions ? successes / executions : 0;
+  const { mastery, level } = masteryOf(executions, successes);
   const lastUsedAt = mine.reduce<number | null>(
     (latest, task) => Math.max(latest ?? 0, task.endedAt ?? task.startedAt) || null,
     null,

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ToggleRow } from "@/components/friday/ui";
 import { desktopApi } from "@/lib/friday/desktop";
@@ -93,8 +94,11 @@ function RealtimeCloudSession({
     }, 1000);
   }, [running]);
 
+  // Leaving the page ends a session that was started here; without one there is nothing to open just to stop it.
+  const opened = useRef(false);
   useEffect(
     () => () => {
+      if (!opened.current) return;
       void realtimeVoiceSession().voice.stop("settings closed").finally(closeRealtimeVoice);
     },
     [],
@@ -102,6 +106,7 @@ function RealtimeCloudSession({
 
   const autoOn = mode.mode === "auto" && !mode.paused;
   const start = async () => {
+    opened.current = true;
     const { voice } = realtimeVoiceSession();
     const out = await voice.start({
       gate: {
@@ -188,7 +193,20 @@ function RealtimeCloudSession({
             Stop session
           </Button>
         ) : (
-          <Button size="sm" disabled={!autoOn || !model || !consent} onClick={() => start()}>
+          <Button
+            size="sm"
+            disabled={!autoOn || !model || !consent}
+            title={
+              !autoOn
+                ? "Switch to Auto mode first"
+                : !model
+                  ? "Type the name of the model first"
+                  : !consent
+                    ? "Tick the yes above first"
+                    : undefined
+            }
+            onClick={() => start()}
+          >
             Start session
           </Button>
         )}
@@ -271,7 +289,10 @@ function CloudSpeechTest({
           saveLedger(typeof localStorage === "undefined" ? null : localStorage, ledger),
       },
     );
-    if (!out.ok) return setLine(`${id}: not spoken — ${out.error}`);
+    if (!out.ok) {
+      toast.error(`Not spoken: ${out.error}`);
+      return setLine(`${id}: not spoken — ${out.error}`);
+    }
     setLine(`${id}: playing a sample (counted against your quota).`);
     try {
       await new Audio(`data:${out.mime};base64,${out.audioBase64}`).play();
@@ -297,6 +318,7 @@ function CloudSpeechTest({
             type="password"
             autoComplete="off"
             placeholder="paste key"
+            aria-label={`Key for ${p.label}`}
             className={`${inputClass} w-44`}
             value={draft[p.id] ?? ""}
             onChange={(e) => setDraft((d) => ({ ...d, [p.id]: e.target.value }))}
@@ -305,6 +327,7 @@ function CloudSpeechTest({
             size="sm"
             variant="outline"
             disabled={!(draft[p.id] ?? "").trim()}
+            title={!(draft[p.id] ?? "").trim() ? "Paste the key first" : undefined}
             onClick={() => saveKey(p.id)}
           >
             Save key
@@ -446,7 +469,7 @@ function CloudSpeechTest({
 }
 
 /** Words the voice should say differently, and a preview of how a sentence is prepared for speech. */
-function PronunciationSettings() {
+export function PronunciationSettings() {
   const prefs = usePreferences();
   const entries = sanitizePronunciations(prefs.voice.pronunciations);
   const [written, setWritten] = useState("");
@@ -455,7 +478,7 @@ function PronunciationSettings() {
   const save = (next: Record<string, string>) =>
     preferences.setVoice({ pronunciations: sanitizePronunciations(next) });
   return (
-    <div className="grid gap-1">
+    <div className="grid gap-1 text-meta-sm text-muted-foreground">
       <p className="text-foreground">How words are said</p>
       <p>
         Numbers, money, dates and times are said as words in each language. Add a word below to
@@ -465,6 +488,7 @@ function PronunciationSettings() {
         <input
           className={inputClass}
           placeholder="written"
+          aria-label="The word as it is written"
           value={written}
           onChange={(e) => setWritten(e.target.value)}
         />
@@ -472,6 +496,7 @@ function PronunciationSettings() {
         <input
           className={`${inputClass} w-44`}
           placeholder="said as"
+          aria-label="How the word is said"
           value={said}
           onChange={(e) => setSaid(e.target.value)}
         />
@@ -479,6 +504,7 @@ function PronunciationSettings() {
           size="sm"
           variant="outline"
           disabled={!written.trim() || !said.trim()}
+          title={!written.trim() || !said.trim() ? "Fill in both words first" : undefined}
           onClick={() => {
             save({ ...entries, [written.trim()]: said.trim() });
             setWritten("");
@@ -554,7 +580,7 @@ export function VoiceEngineSettings() {
   });
 
   return (
-    <div className="grid gap-2 rounded-md border border-border p-2 text-meta-sm text-muted-foreground">
+    <div className="grid gap-2 text-meta-sm text-muted-foreground">
       <p className="text-foreground">Voice engine · cloud limits and this PC</p>
       <p>
         Local is the default and the fallback. A cloud provider is used only when it is allowed
@@ -589,11 +615,13 @@ export function VoiceEngineSettings() {
                   })
                 }
               />
-              <span className="text-foreground">{p.label}</span>
-              <span>
-                · {keys[p.id] ? "key saved" : "no key"} · {p.note}
-              </span>
+              <span className="shrink-0 text-foreground">{p.label}</span>
+              <span>· {keys[p.id] ? "key saved" : "no key"}</span>
             </label>
+            <details className="pl-6">
+              <summary className="cursor-pointer">How it was checked, and what is free</summary>
+              <p>{p.note}</p>
+            </details>
             {trainsOnDataNote(p) ? <p className="pl-6">{trainsOnDataNote(p)}</p> : null}
           </div>
         ))}
@@ -667,7 +695,6 @@ export function VoiceEngineSettings() {
           );
         })}
       </div>
-      <PronunciationSettings />
       <CloudSpeechTest cloud={cloud} keys={keys} ledger={ledger} setKeys={setKeys} set={set} />
       <RealtimeCloudSession prefs={cloud} keys={keys} />
       <div className="grid gap-1">

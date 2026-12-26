@@ -4,9 +4,31 @@
 // It holds 3 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** "base64 encode hello world", "hello world ko base64 karo", "encode hello in hex": the text after a colon, as below. */
+const heard = (text) => {
+  if (/[:：]/.test(text.split("\n")[0].replace(/https?:/g, ""))) return text;
+  const KIND = "(base64|hex|url|html|percent|unicode)";
+  const front = new RegExp(
+    `^(?:please\\s+)?${KIND}[- ](encode|decode)\\s+(?!this\\s*$|text\\s*$|a\\b|the\\b)(\\S[\\s\\S]*)$`,
+    "i",
+  ).exec(text.trim());
+  if (front) return `${front[2]} ${front[1]}: ${front[3]}`;
+  const back = new RegExp(
+    `^(?:please\\s+)?(encode|decode)\\s+([\\s\\S]+?)\\s+(?:in|to|as|into|from)\\s+${KIND}\\s*$`,
+    "i",
+  ).exec(text.trim());
+  if (back) return `${back[1]} ${back[3]}: ${back[2]}`;
+  const hindi = new RegExp(
+    `^([\\s\\S]+?)\\s+(?:ko|को)\\s+${KIND}\\s*(?:me|mein|में)?\\s*(encode|decode)?\\s*(?:kar\\S*|bana\\S*|badl\\S*|करो|बनाओ|बदलो)`,
+    "i",
+  ).exec(text.trim());
+  return hindi ? `${hindi[3] ?? "encode"} ${hindi[2]}: ${hindi[1]}` : text;
+};
+
 const PARTS = [
   {
     id: "encode-text",
+    lead: /\b(?:en|de)code\b|escape/,
     gate: /encode|decode|escape|unescape|percent|entities|base64|\bhex\b/,
     run: (() => {
       // Encode text: URL (percent) escapes, HTML entities, Base64, hex and \u escapes, both directions.
@@ -147,6 +169,7 @@ const PARTS = [
   },
   {
     id: "roman-numeral",
+    lead: /\broman\b|रोमन/,
     gate: /roman/,
     run: (() => {
       // Roman numerals: whole numbers 1 to 3999 to Roman numerals and back.
@@ -350,10 +373,53 @@ const PARTS = [
   },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/बेस\s?(?:64|६४)/gi, "base64"],
+  [/यूआरएल/gi, "url"],
+  [/हेक्स/gi, "hex"],
+  [/एनकोड/gi, "encode"],
+  [/डिकोड/gi, "decode"],
+  [
+    /(\d{1,4})\s+(?:को|ko)\s+(?:रोमन(?: अंक\S*| संख्या)?|roman(?: numerals?)?)\s*(?:में|me|mein).*/gi,
+    "$1 to roman",
+  ],
+  [/\bwrite\s+(\d{1,4})\s+(?:as|in)\s+(?:a\s+)?roman(?: numerals?)?/gi, "$1 to roman"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "encode-text": ["text"],
+  "roman-numeral": ["text"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Base64, URL, HTML, hex encoding, Roman numerals and number words: that is what this skill does. Say it like: base64 encode hello world.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -363,10 +429,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -375,14 +450,17 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

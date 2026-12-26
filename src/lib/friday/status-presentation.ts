@@ -5,6 +5,11 @@
  * flight is Ready, not Active.
  */
 
+/** When a component was last looked at, as a clock time. One that has no reading of its own says nothing. */
+export function checkedText(at: number | null | undefined): string {
+  return at ? new Date(at).toLocaleTimeString([], { hour12: false }) : "—";
+}
+
 export function presenceLabel(enabledCount: number, runningCount = 0): string {
   if (runningCount > 0) return "Active";
   if (enabledCount > 0) return "Ready";

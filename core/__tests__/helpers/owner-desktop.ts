@@ -2,7 +2,8 @@
  * FRIDAY's desktop without its window, for walks through the whole product.
  *
  * `window.friday` is the real electron/preload.cjs, and the calls it makes are answered by the real handlers cut out of
- * electron/main.cjs (tools, their switches, the one approval gate, Stop everything, the owner's desk, saved state) over
+ * electron/main.cjs (tools, skills, plugins, agents, workflows and modules with their switches and life cycle, the one
+ * approval gate, Stop everything, the owner's desk, saved state) over
  * the real electron modules and the shipped catalogue, on a throwaway workspace. Faked are only what a test must not
  * touch: Electron itself, the message boxes (`dialogs`), the internet (`web`), the kernel process (its file tools write
  * into the workspace, and only with the signed token main mints) and the model (`model`, `coder`).
@@ -39,7 +40,16 @@ const PARTS: [from: string, to: string][] = [
     'ipcMain.handle("capabilities:install-tool-zip"',
     'ipcMain.handle("capabilities:install-agent-zip"',
   ],
-  ['ipcMain.handle("toolpacks:list"', "// The workflows a Windows task started FRIDAY for"],
+  ["const pluginServices = {", "// ---- Tool permission gate ---"],
+  // The Library and its collections.
+  ['ipcMain.handle("library:list"', "const COLLECTION_FILES = "],
+  ['ipcMain.handle("collections:list"', 'ipcMain.handle("collections:pick"'],
+  ['ipcMain.handle("collections:export"', 'ipcMain.handle("projects:pick-folder"'],
+  ['ipcMain.handle("projects:list"', "// ---- Screen awareness"],
+  // Skills, tools and the life cycle of every kind, workflows, agents and modules: one stretch of main.cjs.
+  ['ipcMain.handle("skills:list"', "// ---- Sandbox ---"],
+  // The owner's services and the phones paired with them; none is connected in a fresh workspace.
+  ['ipcMain.handle("connectors:list"', 'ipcMain.handle("connectors:oauth-start"'],
 ];
 
 function mainParts(): string {
@@ -71,6 +81,8 @@ export type OwnerDesktop = {
   answer: (dialog: Dialog) => number | Promise<number>;
   /** What the open and save dialogs return. */
   pick: string | null;
+  /** What the owner copied last. */
+  copied: string;
   /** The internet: a body for an address, or nothing when this PC cannot reach it. */
   web: (url: string) => unknown;
   webCalls: string[];
@@ -84,7 +96,8 @@ export type OwnerDesktop = {
   unanswered: Set<string>;
   opened: string[];
   friday: Any;
-  close: () => void;
+  /** The end of the app: what runs is stopped, and what waits to be saved is on the disk when it resolves. */
+  close: () => Promise<void>;
 };
 
 /** The kernel's own tiers (kernel/tools.py RISK), as `tool.list` answers them. */
@@ -99,7 +112,7 @@ function kernelTiers(): { name: string; risk: string }[] {
 const SECRET = "owner-walkthrough";
 /** What a scripted model reads back: the tool data of its prompt, without the fence. */
 export function toolDataOf(system: string): string {
-  return [...system.matchAll(/<<<TOOL_DATA\n([\s\S]*?)\nTOOL_DATA>>>/g)]
+  return [...String(system ?? "").matchAll(/<<<TOOL_DATA\n([\s\S]*?)\nTOOL_DATA>>>/g)]
     .map((m) => m[1]!.trim())
     .join("\n");
 }
@@ -118,6 +131,7 @@ export function openDesktop(workspace: string): OwnerDesktop {
     dialogs: [],
     answer: () => 1,
     pick: null,
+    copied: "",
     web: () => undefined,
     webCalls: [],
     asked: [],
@@ -127,7 +141,7 @@ export function openDesktop(workspace: string): OwnerDesktop {
     unanswered: new Set(),
     opened: [],
     friday: null,
-    close: () => undefined,
+    close: async () => undefined,
   };
 
   // The one runtime every toolkit shares, built with the test doubles it takes.
@@ -232,6 +246,11 @@ export function openDesktop(workspace: string): OwnerDesktop {
 
   const electron = {
     net: { isOnline: () => true },
+    clipboard: {
+      // As in Electron: both answer with a promise.
+      readText: async () => desk.copied,
+      writeText: async (text: string) => void (desk.copied = text),
+    },
     powerSaveBlocker: { start: () => 1, stop: () => undefined, isStarted: () => false },
     Notification: { isSupported: () => false },
   };
@@ -289,10 +308,15 @@ export function openDesktop(workspace: string): OwnerDesktop {
     toolPack: require_("./tool-pack.cjs"),
     skillPack: require_("./skill-pack.cjs"),
     importer: require_("./importer.cjs"),
-    connectors: { CONNECTORS: {}, callConnector: async () => ({ ok: false, error: "offline" }) },
+    connectors: require_("./connectors.cjs"),
     capabilityIndex: require_("./capabilities.cjs"),
     capabilityVerify: require_("./capability-verify.cjs"),
     fridayTools: require_("./tools.cjs"),
+    fridaySkills: require_("./skills.cjs"),
+    fridayAgents: require_("./agents.cjs"),
+    fridayModules: require_("./modules.cjs"),
+    plugins: require_("./plugins.cjs"),
+    capabilityKinds: require_("./capability-kinds.cjs"),
     appLifecycle: require_("./app-lifecycle.cjs"),
     lazyModule: require_("./lazy-module.cjs").lazyModule,
     TOOL_AUTHORITY_SECRET: SECRET,
@@ -314,6 +338,9 @@ export function openDesktop(workspace: string): OwnerDesktop {
     toolCatalogRefreshTimer: null,
     toolCatalogHealthSource: null,
     toolSync: {},
+    fridayLibrary: require_("./library.cjs"),
+    fridayProjects: require_("./project-workspaces.cjs"),
+    loadNamed: (_name: string, load: () => unknown) => load(),
     stopCapabilityWatch: null,
     startupTasks: { register: () => undefined },
     readinessTrace: { backgroundWorkAllowed: () => false },
@@ -407,10 +434,13 @@ export function openDesktop(workspace: string): OwnerDesktop {
         : require_(id),
     process,
   );
-  desk.close = () => {
+  const jobs = require_("./toolkit-jobs.cjs") as { stopAll: (why: string) => unknown };
+  const { plugins, persistQueue } = known as Any;
+  desk.close = async () => {
     closed = true;
-    require_("./toolkit-jobs.cjs").stopAll("quit");
+    jobs.stopAll("quit");
     listeners.clear();
+    await Promise.all([plugins.stopAll("quit"), persistQueue.drain()]);
   };
   return desk;
 }

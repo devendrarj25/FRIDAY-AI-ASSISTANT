@@ -1,0 +1,632 @@
+{
+  "schema": 2,
+  "name": "PC Mechanic",
+  "version": "1.0.0",
+  "recommended": true,
+  "summary": "Measures a slow or troubled PC, names the likely cause, and frees space after your yes with the figures before and after",
+  "description": "Reads the health of the PC, its drives, the busiest programs, recent errors and whether Windows waits for a restart. On request it looks at start programs, crashes, updates, the internet or a pasted log. It clears old temporary files after your yes and measures the drive again.",
+  "category": "ops",
+  "role": "Finds out what is wrong with this PC",
+  "goal": "The state of the PC is measured and one likely cause is named; after a fix it is measured again",
+  "instructions": "Measure first. Name one most likely cause and what the measurement shows for it.\nPropose one fix, the smallest that fits. Never end a program or change a setting without a yes.\nAfter a fix, give the figures before and after. If nothing is wrong, say so.",
+  "tools": [
+    "tools/system/windows-repair#diagnose",
+    "tools/system/windows-repair#pending_reboot",
+    "tools/system/system-monitor#os",
+    "tools/system/system-monitor#disk",
+    "tools/filesystem/disk-analyzer#drives",
+    "tools/filesystem/disk-analyzer#temp_report",
+    "tools/filesystem/disk-analyzer#largest_files",
+    "tools/filesystem/disk-analyzer#folder_sizes",
+    "tools/filesystem/disk-analyzer#clean_temp",
+    "tools/system/task-manager#top",
+    "tools/system/task-manager#startup_apps",
+    "tools/system/event-logs#recent_errors",
+    "tools/system/event-logs#app_crashes",
+    "tools/system/event-logs#bluescreens",
+    "tools/system/packages#upgrades",
+    "tools/network/network-doctor#diagnostics"
+  ],
+  "skills": ["ops-log-doctor"],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's PC Mechanic shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "log",
+      "use": "ops-log-doctor",
+      "title": "The log",
+      "when": ["log", "error message", "npm err", "traceback", "exception", "exit code", "लॉग"]
+    },
+    {
+      "id": "diagnose",
+      "use": "tools/system/windows-repair#diagnose",
+      "title": "What Windows says",
+      "unless": [
+        "log",
+        "error message",
+        "npm err",
+        "traceback",
+        "exception",
+        "exit code",
+        "लॉग",
+        "internet",
+        "wifi",
+        "wi-fi",
+        "network",
+        "net slow",
+        "net nahi",
+        "इंटरनेट",
+        "वाईफाई",
+        "नेट",
+        "update",
+        "updates",
+        "upgrade",
+        "updates pending",
+        "अपडेट"
+      ],
+      "optional": true
+    },
+    {
+      "id": "pc",
+      "use": "tools/system/system-monitor#os",
+      "title": "Load and memory",
+      "unless": ["log", "error message", "npm err", "traceback", "exception", "exit code", "लॉग"]
+    },
+    {
+      "id": "drives",
+      "use": "tools/filesystem/disk-analyzer#drives",
+      "title": "The drives",
+      "unless": [
+        "log",
+        "error message",
+        "npm err",
+        "traceback",
+        "exception",
+        "exit code",
+        "लॉग",
+        "internet",
+        "wifi",
+        "wi-fi",
+        "network",
+        "net slow",
+        "net nahi",
+        "इंटरनेट",
+        "वाईफाई",
+        "नेट"
+      ]
+    },
+    {
+      "id": "busy",
+      "use": "tools/system/task-manager#top",
+      "title": "Busiest programs",
+      "args": {
+        "by": "memory",
+        "limit": 5
+      },
+      "unless": [
+        "log",
+        "error message",
+        "npm err",
+        "traceback",
+        "exception",
+        "exit code",
+        "लॉग",
+        "internet",
+        "wifi",
+        "wi-fi",
+        "network",
+        "net slow",
+        "net nahi",
+        "इंटरनेट",
+        "वाईफाई",
+        "नेट",
+        "update",
+        "updates",
+        "upgrade",
+        "updates pending",
+        "अपडेट"
+      ],
+      "optional": true
+    },
+    {
+      "id": "restart",
+      "use": "tools/system/windows-repair#pending_reboot",
+      "title": "Restart waiting",
+      "unless": [
+        "log",
+        "error message",
+        "npm err",
+        "traceback",
+        "exception",
+        "exit code",
+        "लॉग",
+        "internet",
+        "wifi",
+        "wi-fi",
+        "network",
+        "net slow",
+        "net nahi",
+        "इंटरनेट",
+        "वाईफाई",
+        "नेट"
+      ],
+      "optional": true
+    },
+    {
+      "id": "net",
+      "use": "tools/network/network-doctor#diagnostics",
+      "title": "The internet",
+      "when": [
+        "internet",
+        "wifi",
+        "wi-fi",
+        "network",
+        "net slow",
+        "net nahi",
+        "इंटरनेट",
+        "वाईफाई",
+        "नेट"
+      ]
+    },
+    {
+      "id": "startup",
+      "use": "tools/system/task-manager#startup_apps",
+      "title": "Programs that start with Windows",
+      "when": [
+        "startup",
+        "start up",
+        "boot",
+        "slow start",
+        "starts slowly",
+        "chalu hone me",
+        "स्टार्टअप",
+        "बूट"
+      ],
+      "optional": true
+    },
+    {
+      "id": "crashes",
+      "use": "tools/system/event-logs#app_crashes",
+      "title": "Crashes",
+      "args": {
+        "days": 14
+      },
+      "when": [
+        "crash",
+        "crashes",
+        "crashed",
+        "hang",
+        "blue screen",
+        "bluescreen",
+        "restart by itself",
+        "khud band",
+        "हैंग",
+        "क्रैश",
+        "बंद हो जाता"
+      ],
+      "optional": true
+    },
+    {
+      "id": "blue",
+      "use": "tools/system/event-logs#bluescreens",
+      "title": "Blue screens",
+      "args": {
+        "days": 30
+      },
+      "when": [
+        "crash",
+        "crashes",
+        "crashed",
+        "hang",
+        "blue screen",
+        "bluescreen",
+        "restart by itself",
+        "khud band",
+        "हैंग",
+        "क्रैश",
+        "बंद हो जाता"
+      ],
+      "optional": true
+    },
+    {
+      "id": "errors",
+      "use": "tools/system/event-logs#recent_errors",
+      "title": "Errors of the last day",
+      "args": {
+        "hours": 24,
+        "limit": 10
+      },
+      "when": [
+        "crash",
+        "crashes",
+        "crashed",
+        "hang",
+        "blue screen",
+        "bluescreen",
+        "restart by itself",
+        "khud band",
+        "हैंग",
+        "क्रैश",
+        "बंद हो जाता"
+      ],
+      "optional": true
+    },
+    {
+      "id": "updates",
+      "use": "tools/system/packages#upgrades",
+      "title": "Updates",
+      "when": ["update", "updates", "upgrade", "updates pending", "अपडेट"],
+      "optional": true
+    },
+    {
+      "id": "temp",
+      "use": "tools/filesystem/disk-analyzer#temp_report",
+      "title": "Temporary files",
+      "when": [
+        "clean",
+        "clean up",
+        "cleanup",
+        "saaf",
+        "saf karo",
+        "free up",
+        "khali karo",
+        "jagah banao",
+        "साफ",
+        "खाली करो",
+        "जगह बनाओ",
+        "space",
+        "disk",
+        "full",
+        "storage",
+        "drive",
+        "jagah",
+        "bhar gaya",
+        "जगह",
+        "डिस्क",
+        "भर गया",
+        "स्टोरेज"
+      ]
+    },
+    {
+      "id": "folders",
+      "use": "tools/filesystem/disk-analyzer#folder_sizes",
+      "title": "The biggest folders",
+      "args": {
+        "path": "{{input.folder}}",
+        "top": 8
+      },
+      "when": [
+        "space",
+        "disk",
+        "full",
+        "storage",
+        "drive",
+        "jagah",
+        "bhar gaya",
+        "जगह",
+        "डिस्क",
+        "भर गया",
+        "स्टोरेज"
+      ],
+      "if": {
+        "value": "{{input.folder}}",
+        "op": "not-empty"
+      },
+      "optional": true
+    },
+    {
+      "id": "big",
+      "use": "tools/filesystem/disk-analyzer#largest_files",
+      "title": "The largest files",
+      "args": {
+        "path": "{{input.folder || \"Downloads\"}}",
+        "top": 8,
+        "minMB": "{{input.minMb || 100}}"
+      },
+      "when": [
+        "space",
+        "disk",
+        "full",
+        "storage",
+        "drive",
+        "jagah",
+        "bhar gaya",
+        "जगह",
+        "डिस्क",
+        "भर गया",
+        "स्टोरेज"
+      ],
+      "optional": true
+    },
+    {
+      "id": "clean",
+      "use": "tools/filesystem/disk-analyzer#clean_temp",
+      "title": "Clear old temporary files",
+      "args": {
+        "olderThanDays": "{{input.olderThanDays || 7}}"
+      },
+      "after": ["temp"],
+      "when": [
+        "clean",
+        "clean up",
+        "cleanup",
+        "saaf",
+        "saf karo",
+        "free up",
+        "khali karo",
+        "jagah banao",
+        "साफ",
+        "खाली करो",
+        "जगह बनाओ"
+      ]
+    },
+    {
+      "id": "again",
+      "use": "tools/filesystem/disk-analyzer#drives",
+      "title": "The drives afterwards",
+      "after": ["clean"],
+      "when": [
+        "clean",
+        "clean up",
+        "cleanup",
+        "saaf",
+        "saf karo",
+        "free up",
+        "khali karo",
+        "jagah banao",
+        "साफ",
+        "खाली करो",
+        "जगह बनाओ"
+      ]
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "drives",
+      "path": "drives"
+    },
+    {
+      "type": "has",
+      "step": "again",
+      "path": "drives"
+    },
+    {
+      "type": "has",
+      "step": "log",
+      "path": "answer"
+    }
+  ],
+  "budget": {
+    "steps": 16,
+    "minutes": 8,
+    "modelCalls": 4
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "pc-mechanic",
+    "keep": 20
+  },
+  "phrases": [
+    "my pc is slow, find out why",
+    "why is my computer so slow",
+    "find out what is wrong with my pc",
+    "clean up the temp files and free space on my pc",
+    "mera pc theek se jaancho kya dikkat hai",
+    "computer me kya kharabi hai pata karo",
+    "मेरे पीसी की पूरी जांच करो",
+    "कंप्यूटर में क्या खराबी है पता करो",
+    "mera pc slow kyu hai pata karo",
+    "मेरा पीसी धीमा क्यों है पता करो"
+  ],
+  "triggers": [],
+  "aliases": [
+    "agents/core/browser-profile-size-auditor",
+    "agents/core/cpu-memory-snapshot",
+    "agents/core/disk-hotspot-walker",
+    "agents/core/disk-space-watcher",
+    "agents/core/friday-root-age-auditor",
+    "agents/core/huge-file-finder",
+    "agents/core/large-log-watcher",
+    "agents/core/network-connection-snapshot",
+    "agents/core/process-health-snapshot",
+    "agents/core/recycle-bin-hint",
+    "agents/core/uptime-snapshot",
+    "agents/system/log-doctor",
+    "agents/system/system-desk",
+    "agents/installed/learning-agent"
+  ],
+  "replaces": ["agents/system/log-doctor", "agents/system/system-desk"],
+  "evals": [
+    {
+      "name": "a slow PC is measured",
+      "prompt": "my pc is slow, find out why",
+      "answers": {
+        "tools/system/windows-repair#diagnose": {
+          "value": {
+            "summary": "Nothing broken"
+          }
+        },
+        "tools/system/system-monitor#os": {
+          "value": {
+            "summary": "Memory 92% used"
+          }
+        },
+        "tools/filesystem/disk-analyzer#drives": {
+          "value": {
+            "drives": [
+              {
+                "drive": "C:",
+                "free": "4 GB"
+              }
+            ],
+            "summary": "C: 4 GB free"
+          }
+        },
+        "tools/system/task-manager#top": {
+          "value": {
+            "summary": "chrome 6 GB"
+          }
+        },
+        "tools/system/windows-repair#pending_reboot": {
+          "value": {
+            "summary": "A restart waits"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/system/system-monitor#os",
+          "tools/filesystem/disk-analyzer#drives",
+          "tools/system/task-manager#top"
+        ],
+        "never": ["tools/filesystem/disk-analyzer#clean_temp"],
+        "says": ["92%", "chrome"]
+      }
+    },
+    {
+      "name": "cleaning waits for the yes",
+      "prompt": "clean up the temp files",
+      "answers": {
+        "tools/system/windows-repair#diagnose": {
+          "ok": false,
+          "error": "Windows only"
+        },
+        "tools/system/system-monitor#os": {
+          "value": {
+            "summary": "ok"
+          }
+        },
+        "tools/filesystem/disk-analyzer#drives@drives": {
+          "value": {
+            "drives": [1]
+          }
+        },
+        "tools/system/task-manager#top": {
+          "ok": false,
+          "error": "Windows only"
+        },
+        "tools/system/windows-repair#pending_reboot": {
+          "ok": false,
+          "error": "Windows only"
+        },
+        "tools/filesystem/disk-analyzer#temp_report": {
+          "value": {
+            "total": "9 GB",
+            "summary": "9 GB temporary"
+          }
+        },
+        "tools/filesystem/disk-analyzer#clean_temp": {
+          "value": {},
+          "risk": "write"
+        },
+        "tools/filesystem/disk-analyzer#drives@again": {
+          "value": {
+            "drives": [1]
+          }
+        }
+      },
+      "expect": {
+        "status": "waiting",
+        "uses": ["tools/filesystem/disk-analyzer#temp_report"],
+        "never": ["tools/filesystem/disk-analyzer#clean_temp"],
+        "says": ["olderThanDays: 7"]
+      }
+    },
+    {
+      "name": "after a clean-up it measures again",
+      "prompt": "free up space, clean files older than 30 days",
+      "answers": {
+        "tools/system/windows-repair#diagnose": {
+          "value": {}
+        },
+        "tools/system/system-monitor#os": {
+          "value": {
+            "summary": "ok"
+          }
+        },
+        "tools/filesystem/disk-analyzer#drives@drives": {
+          "value": {
+            "drives": [1],
+            "summary": "4 GB free"
+          }
+        },
+        "tools/system/task-manager#top": {
+          "value": {}
+        },
+        "tools/system/windows-repair#pending_reboot": {
+          "value": {}
+        },
+        "tools/filesystem/disk-analyzer#temp_report": {
+          "value": {
+            "summary": "9 GB"
+          }
+        },
+        "tools/filesystem/disk-analyzer#largest_files": {
+          "value": {
+            "count": 0
+          }
+        },
+        "tools/filesystem/disk-analyzer#clean_temp": {
+          "value": {
+            "summary": "recycled 120"
+          },
+          "risk": "write"
+        },
+        "tools/filesystem/disk-analyzer#drives@again": {
+          "value": {
+            "drives": [1],
+            "summary": "12 GB free"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/filesystem/disk-analyzer#clean_temp"],
+        "says": ["4 GB free", "12 GB free", "recycled 120"]
+      }
+    },
+    {
+      "name": "the internet",
+      "prompt": "wifi nahi chal raha",
+      "answers": {
+        "tools/system/system-monitor#os": {
+          "value": {
+            "summary": "ok"
+          }
+        },
+        "tools/network/network-doctor#diagnostics": {
+          "value": {
+            "summary": "The router answers, DNS does not"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/network/network-doctor#diagnostics"],
+        "never": ["tools/filesystem/disk-analyzer#drives"],
+        "says": ["DNS does not"]
+      }
+    },
+    {
+      "name": "a pasted log",
+      "prompt": "read this log: npm ERR! code ENOENT",
+      "answers": {
+        "ops-log-doctor": {
+          "value": {
+            "answer": "First error at line 1: ENOENT"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["ops-log-doctor"],
+        "never": ["tools/system/system-monitor#os"],
+        "says": ["ENOENT"]
+      }
+    }
+  ]
+}

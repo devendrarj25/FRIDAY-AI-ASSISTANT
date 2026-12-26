@@ -118,6 +118,20 @@ describe("background graph outcomes are spoken once, from checked results", () =
     expect(h.notices.length).toBe(1);
   });
 
+  it("a notice about the work of an agent opens that run, any other the Tasks page", () => {
+    const h = harness(true);
+    const routes: unknown[] = [];
+    const work = graph("failed", { id: "graph-agent" });
+    work.nodes[0]!.instruction = "agent-mb1-2";
+    const deps = {
+      ...h.deps,
+      notify: (notice: { route?: string }) => void routes.push(notice.route),
+    };
+    announceGraphs([work], deps);
+    announceGraphs([graph("failed", { id: "graph-plain" })], deps);
+    expect(routes).toEqual(["/agents?run=agent-mb1-2", "/tasks"]);
+  });
+
   it("a failed graph names the failed step", () => {
     const h = harness(true);
     announceGraphs([graph("failed", { id: "graph-2" })], h.deps);

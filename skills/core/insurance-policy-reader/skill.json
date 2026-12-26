@@ -1,0 +1,137 @@
+{
+  "id": "insurance-policy-reader",
+  "kind": "instructions",
+  "name": "Insurance policy reader",
+  "summary": "Reads an Indian health or other insurance policy and tells what it really covers.",
+  "category": "finance",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "policy",
+    "bill",
+    "sumInsured",
+    "roomLimit",
+    "roomLimitPercent",
+    "roomPerDay",
+    "copayPercent",
+    "deductible",
+    "notCovered"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "private": true,
+  "compute": "scripts/policy.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "policy": {
+        "type": "string",
+        "description": "Text of the policy, pages marked by a line like Page 3"
+      },
+      "bill": {
+        "type": "number",
+        "description": "Hospital bill",
+        "minimum": 0
+      },
+      "sumInsured": {
+        "type": "number",
+        "description": "Sum insured",
+        "minimum": 0
+      },
+      "roomLimit": {
+        "type": "number",
+        "description": "Room limit a day in rupees",
+        "minimum": 0
+      },
+      "roomLimitPercent": {
+        "type": "number",
+        "description": "Room limit a day, percent of the sum insured",
+        "minimum": 0
+      },
+      "roomPerDay": {
+        "type": "number",
+        "description": "Room taken, a day",
+        "minimum": 0
+      },
+      "copayPercent": {
+        "type": "number",
+        "description": "Co-payment in percent",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "deductible": {
+        "type": "number",
+        "description": "Deductible",
+        "minimum": 0
+      },
+      "notCovered": {
+        "type": "number",
+        "description": "Items never covered, like consumables",
+        "minimum": 0
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "bill": 400000,
+        "sumInsured": 500000,
+        "roomLimitPercent": 1,
+        "roomPerDay": 8000,
+        "copayPercent": 10
+      },
+      "expect": {
+        "insurerPays": 225000,
+        "youPay": 175000
+      }
+    }
+  ],
+  "phrases": [
+    "read my insurance policy",
+    "meri policy padho",
+    "मेरी पॉलिसी पढ़ो",
+    "what does my health policy not cover",
+    "insurance me kya cover hai",
+    "बीमा में क्या कवर है",
+    "how much will insurance pay on a bill of {amount}",
+    "बीमा क्लेम क्यों रिजेक्ट हुआ",
+    "explain the waiting period in my policy",
+    "claim kyun reject hua"
+  ],
+  "triggers": [
+    "insurance policy",
+    "health policy",
+    "policy wording",
+    "room rent limit",
+    "waiting period",
+    "co-payment",
+    "claim reject",
+    "claim rejected",
+    "बीमा पॉलिसी",
+    "insurance cover"
+  ],
+  "evals": [
+    {
+      "ask": "policy text with 48 months for pre-existing disease",
+      "expect": ["quotes the clause with its page", "36 months at most"]
+    },
+    {
+      "ask": "bill 4 lakh, policy 5 lakh, 1% room limit, room 8000",
+      "expect": ["2.5 lakh after the cut"]
+    },
+    {
+      "ask": "meri policy padho",
+      "expect": ["asks for the wording"]
+    }
+  ],
+  "description": "Reads an Indian health or other insurance policy and tells what it really covers. Lists waiting periods, room rent limit, co-payment, exclusions and the claim path with a quote and page for each, and works out what a hospital bill would leave to pay. Use for read my policy, is this covered, room rent limit, claim rejected, insurance fine print.",
+  "allowedTools": [
+    "tools/documents/pdf-studio#page_text",
+    "tools/documents/pdf-studio#ocr",
+    "tools/documents/documents#make"
+  ]
+}

@@ -320,8 +320,6 @@ const ALLOW_TSX: Record<string, number> = {
   "src/lib/friday/appearance.ts|class backdrop-blur": 1,
   // one-shot focus or measurement after render, not a loop (voice-audio is the level meter loop)
   "src/lib/friday/voice-audio.ts|own requestAnimationFrame": 2,
-  // one-shot focus or measurement after render, not a loop (voice-audio is the level meter loop)
-  "src/routes/skills.tsx|own requestAnimationFrame": 1,
 };
 
 function violations(found: Record<string, number>, allow: Record<string, number>): string[] {

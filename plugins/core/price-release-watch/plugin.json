@@ -1,0 +1,180 @@
+{
+  "id": "price-release-watch",
+  "name": "Price & Release Watch",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "information",
+  "summary": "Tells you when a fund, a release, a package, a security hole or a page moved",
+  "description": "Watches up to 25 things a few times a day: the NAV of a mutual fund, new releases of a repository or package, known holes in a version you use, the end of support of a program, and pages that change. It speaks only when one moved. It trades nothing.",
+  "keywords": ["nav", "mutual fund", "release", "package", "security", "watch", "price"],
+  "permissions": ["notify", "tools"],
+  "uses": [
+    "tools/data/mutual-funds#nav",
+    "tools/developer/github#releases",
+    "tools/developer/package-lookup#latest",
+    "tools/developer/security-advisories#package_vulns",
+    "tools/developer/security-advisories#end_of_life",
+    "tools/browser/web#extract_text"
+  ],
+  "hooks": ["on-schedule"],
+  "schedule": [{ "id": "round", "everyMinutes": 60 }],
+  "tools": [
+    {
+      "name": "watch",
+      "label": "Watch something",
+      "summary": "Watch a fund, a repository's releases, a package, a version's security holes, a program's support or a page",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "what"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "What kind of thing",
+            "enum": ["fund", "release", "package", "security", "support", "page"]
+          },
+          "what": {
+            "type": "string",
+            "description": "The fund name, owner/repo, package, program or https address",
+            "maxLength": 300
+          },
+          "version": {
+            "type": "string",
+            "description": "The version you use (for security and support)",
+            "maxLength": 40
+          },
+          "ecosystem": {
+            "type": "string",
+            "description": "Where the package lives",
+            "enum": ["npm", "pypi", "nuget", "crates", "maven", "go", "rubygems"]
+          },
+          "above": {
+            "type": "number",
+            "description": "Tell when a fund's NAV is above this",
+            "minimum": 0
+          },
+          "below": {
+            "type": "number",
+            "description": "Tell when a fund's NAV is below this",
+            "minimum": 0
+          },
+          "changePct": {
+            "type": "number",
+            "description": "Tell when a fund moved this many percent",
+            "minimum": 0.1,
+            "maximum": 100
+          }
+        }
+      },
+      "example": { "kind": "release", "what": "example/project" },
+      "phrases": [
+        "tell me when {what} has a new release",
+        "watch the nav of {what}",
+        "{what} ka nav {above} se upar jaye to batana",
+        "{what} ka naya version aaye to batana",
+        "{what} का नया वर्जन आए तो बताना"
+      ]
+    },
+    {
+      "name": "watches",
+      "label": "What is watched",
+      "summary": "Everything that is watched with its last value",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "what are you watching for me",
+        "show my watches",
+        "kya kya watch kar rahe ho",
+        "आप क्या क्या देख रहे हो"
+      ]
+    },
+    {
+      "name": "look_now",
+      "label": "Look now",
+      "summary": "Look at everything that is watched now",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "check my watches now",
+        "did anything change",
+        "abhi check karo kuch badla kya",
+        "अभी देखो कुछ बदला क्या"
+      ]
+    },
+    {
+      "name": "unwatch",
+      "label": "Stop watching",
+      "summary": "Take one thing off the list",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what"],
+        "properties": { "what": { "type": "string", "description": "Which one", "maxLength": 300 } }
+      },
+      "example": { "what": "example/project" },
+      "phrases": [
+        "stop watching {what}",
+        "{what} ko watch karna band karo",
+        "{what} को देखना बंद करो"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "everyHours": {
+      "type": "number",
+      "label": "Look every hours",
+      "default": 6,
+      "min": 1,
+      "max": 48
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} },
+  "timeoutMs": 90000
+}

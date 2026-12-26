@@ -1,0 +1,294 @@
+{
+  "id": "meeting-mate",
+  "name": "Meeting Mate",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "Before a call your last notes, after it a place for what was agreed, and tasks from it.",
+  "description": "Shows what you noted last time when a meeting with the same name comes up, stays silent during the call, and asks once after it what was agreed. It finds the actions in your notes and puts them into your tasks when you say so. It never records; a recording you name is written down on this PC. The Calendar and the Calls and meetings senses make it work by itself.",
+  "permissions": ["notify", "senses.calendar", "desk", "tools"],
+  "uses": ["tools/media/media-studio#transcribe", "tools/productivity/language-studio#summarize"],
+  "insight": true,
+  "hooks": ["on-meeting-start", "on-meeting-end", "on-calendar", "on-app-start"],
+  "keywords": ["meeting", "call", "minutes", "notes", "action items"],
+  "phrases": ["note this for the meeting", "meeting ke notes likho", "मीटिंग के नोट्स लिखो"],
+  "settings": {
+    "notices": {
+      "type": "boolean",
+      "label": "Tell me before and after a call",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "meeting_note",
+      "label": "Note for a meeting",
+      "summary": "Add notes to the running or last meeting and find the actions in them",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The notes.",
+            "maxLength": 20000
+          },
+          "about": {
+            "type": "string",
+            "description": "The name of the meeting.",
+            "maxLength": 120
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the meeting.",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {
+        "text": "- [ ] Send the quote tomorrow",
+        "about": "Sharma call"
+      },
+      "phrases": [
+        "meeting note {text}",
+        "note for the meeting {text}",
+        "meeting me note karo {text}",
+        "मीटिंग नोट {text}",
+        "मीटिंग में नोट करो {text}"
+      ],
+      "keywords": ["meeting notes", "minutes of meeting"],
+      "private": true
+    },
+    {
+      "name": "end_meeting",
+      "label": "The meeting is over",
+      "summary": "End the running meeting, with a name for it",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Its name.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {},
+      "phrases": ["the meeting is over", "meeting khatam ho gayi", "मीटिंग खत्म हो गई"]
+    },
+    {
+      "name": "meeting_notes",
+      "label": "Notes of a meeting",
+      "summary": "Show the notes and actions of a meeting",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "about": {
+            "type": "string",
+            "description": "Words of its name; the last one when left out.",
+            "maxLength": 120
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the meeting.",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "show the notes of the {about} meeting",
+        "what did we agree in the last meeting",
+        "pichhli meeting me kya tay hua tha",
+        "पिछली मीटिंग में क्या तय हुआ था",
+        "पिछली मीटिंग के नोट्स दिखाओ"
+      ],
+      "private": true
+    },
+    {
+      "name": "prepare_meeting",
+      "label": "Prepare a meeting",
+      "summary": "Say what was noted last time about a meeting and what is still open",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "about": {
+            "type": "string",
+            "description": "Its name; the next in the calendar when left out.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "about": "Sharma call"
+      },
+      "phrases": [
+        "prepare me for the {about} meeting",
+        "{about} meeting ki taiyari karao",
+        "{about} मीटिंग की तैयारी कराओ"
+      ],
+      "keywords": ["prepare meeting"],
+      "private": true
+    },
+    {
+      "name": "meetings",
+      "label": "Meetings",
+      "summary": "List the meetings of the last days with their length",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days back.",
+            "minimum": 1,
+            "maximum": 365
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "phrases": [
+        "how many meetings did I have this week",
+        "is hafte kitni meeting hui",
+        "इस हफ्ते कितनी मीटिंग हुई"
+      ],
+      "private": true
+    },
+    {
+      "name": "add_actions",
+      "label": "Actions into tasks",
+      "summary": "Put the open actions of a meeting into the tasks",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "about": {
+            "type": "string",
+            "description": "Words of the meeting's name; all when left out.",
+            "maxLength": 120
+          },
+          "id": {
+            "type": "integer",
+            "description": "The number of the meeting.",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "turn the meeting actions into tasks",
+        "meeting ke action tasks me daalo",
+        "मीटिंग के काम मेरे टास्क में डालो"
+      ],
+      "approvalPrompt": "Add the open actions of your meetings to your tasks?"
+    },
+    {
+      "name": "action_done",
+      "label": "An action is done",
+      "summary": "Tick an action of a meeting",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["words"],
+        "properties": {
+          "words": {
+            "type": "string",
+            "description": "Words of the action.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": {
+        "words": "send quote"
+      },
+      "phrases": [
+        "the meeting action {words} is done",
+        "meeting ka kaam {words} ho gaya",
+        "मीटिंग का काम {words} हो गया"
+      ]
+    },
+    {
+      "name": "write_down_recording",
+      "label": "Write down a recording",
+      "summary": "Write down a recording of a meeting on this PC and find its actions",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The audio or video file.",
+            "maxLength": 1000
+          },
+          "title": {
+            "type": "string",
+            "description": "The name of the meeting.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": {
+        "path": "recordings/call.m4a"
+      },
+      "phrases": [
+        "write down the meeting recording {path}",
+        "meeting recording {path} ko text me badlo",
+        "मीटिंग रिकॉर्डिंग {path} को टेक्स्ट में बदलो"
+      ],
+      "keywords": ["transcribe meeting"],
+      "private": true
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Meeting Mate has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Meeting Mate has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Meeting Mate” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

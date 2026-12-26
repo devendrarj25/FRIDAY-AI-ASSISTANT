@@ -1,3 +1,4 @@
+import { HudPanel } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
 import {
   QUALITY_TARGETS,
@@ -14,13 +15,12 @@ import {
   strategyChoices,
   strategyScopeNote,
 } from "@/lib/friday/models-chat";
-import { ModelPanel } from "./ModelPanel";
 import { SELECT_CLASS, SameSetting } from "./chat/chat-bits";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 
 /**
- * Block "modes" (Chat > Manage). The two settings that shape how the router scores and runs models, the cost policy as
+ * Block "modes" (Chat). The two settings that shape how the router scores and runs models, the cost policy as
  * a read-only line (Limits owns it) and the order the rules apply in. Quality target and Multi strategy are the very
  * values Settings > AI writes: this block is another way to set them, not a copy.
  */
@@ -31,7 +31,7 @@ export function RoutingModes() {
   const current = STRATEGY_CAPABILITIES[registry.strategy];
   const scope = strategyScopeNote(registry.routeMode, registry.strategy);
   return (
-    <ModelPanel title="Routing & Modes" hint={`${modeWord(registry.routeMode)} mode`}>
+    <HudPanel title="Routing & Modes" hint={`${modeWord(registry.routeMode)} mode`}>
       <div className="space-y-4 @container" data-routing-modes="">
         <div className="space-y-1.5">
           <label className="flex flex-wrap items-center gap-3 text-sm">
@@ -117,6 +117,6 @@ export function RoutingModes() {
           what is left.
         </p>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

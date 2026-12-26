@@ -1,3 +1,7 @@
+import { WatchingSettings } from "@/components/friday/settings/WatchingSettings";
+import { askConfirm } from "@/lib/friday/ask-owner";
+import { ErrorState } from "@/components/friday/PageStates";
+import type { PermissionsTab } from "@/lib/friday/settings-sections";
 import { useCallback, useEffect, useState } from "react";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import { toast } from "sonner";
@@ -10,6 +14,7 @@ import { desktopApi } from "@/lib/friday/desktop";
 import { toolLink } from "@/lib/friday/tool-sections";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
+import { SecurityItems } from "@/components/friday/hardware/SecuritySection";
 import { useWindowsSecurity } from "@/lib/friday/desktop";
 
 type Decision = "allow" | "ask" | "deny";
@@ -40,14 +45,20 @@ const TONE: Record<Decision, "accent" | "warning" | "destructive"> = {
  * main process (`permissions:tool-policy`) and enforced by the tool authority
  * before any tool call reaches the kernel.
  */
-export function PermissionSettings() {
+export function PermissionSettings({ tab }: { tab: PermissionsTab }) {
+  if (tab === "watching") return <WatchingSettings />;
+  if (tab === "windows") return <WindowsSecurityPanel />;
+  return <ToolPermissions />;
+}
+
+function ToolPermissions() {
   const prefs = usePreferences();
   const navigate = useNavigate();
-  const { security, open: openSecurity, supported } = useWindowsSecurity();
   const [policy, setPolicy] = useState<Record<string, Decision>>({});
   const [defaults, setDefaults] = useState<Record<string, Decision>>({});
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
   const bridge = () => desktopApi() as unknown as PolicyBridge | null;
 
@@ -59,6 +70,9 @@ export function PermissionSettings() {
       const result = await api.toolPolicy();
       setPolicy(result?.policy ?? {});
       setDefaults(result?.defaults ?? {});
+      setError("");
+    } catch (failure) {
+      setError(String((failure as Error)?.message ?? failure) || "no answer");
     } finally {
       setLoading(false);
     }
@@ -72,7 +86,7 @@ export function PermissionSettings() {
       toast.error("Tool permissions are enforced by the FRIDAY desktop app");
       return;
     }
-    const result = await api.setToolPolicy(tool, decision);
+    const result = await api.setToolPolicy(tool, decision).catch(() => null);
     if (!result?.policy) {
       toast.error("Could not update tool policy");
       return;
@@ -89,6 +103,7 @@ export function PermissionSettings() {
     <div className="space-y-4">
       <HudPanel
         title="Tool Permissions"
+        icon={ShieldCheck}
         hint={desktopApi() ? "enforced by the tool authority" : "desktop app only"}
         actions={
           <Button size="sm" variant="outline" disabled={loading} onClick={() => load()}>
@@ -96,6 +111,14 @@ export function PermissionSettings() {
           </Button>
         }
       >
+        {error ? (
+          <ErrorState
+            title="The tool permissions could not be read"
+            error={error}
+            onRetry={() => void load()}
+            className="py-2"
+          />
+        ) : null}
         {entries.length ? (
           <ul className="space-y-2">
             {entries.map(([tool, decision]) => (
@@ -134,7 +157,7 @@ export function PermissionSettings() {
               </li>
             ))}
           </ul>
-        ) : (
+        ) : error ? null : (
           <p className="text-note text-muted-foreground">
             No per-tool overrides yet — every tool follows its risk default below.
           </p>
@@ -143,6 +166,7 @@ export function PermissionSettings() {
         <div className="mt-4 flex gap-2">
           <Input
             value={name}
+            aria-label="Tool name"
             placeholder="tool name, e.g. shell.run"
             onChange={(e) => setName(e.target.value)}
             className="h-8 border-primary/25 bg-surface font-mono text-xs"
@@ -151,6 +175,7 @@ export function PermissionSettings() {
             size="sm"
             variant="outline"
             disabled={!name.trim()}
+            title={!name.trim() ? "Type the name first" : undefined}
             onClick={() => set(name.trim(), "ask").then(() => setName(""))}
           >
             Add rule
@@ -159,6 +184,7 @@ export function PermissionSettings() {
             size="sm"
             variant="outline"
             disabled={!entries.length}
+            title={!entries.length ? "No rule was changed" : undefined}
             onClick={() => {
               void (async () => {
                 const api = bridge();
@@ -166,6 +192,13 @@ export function PermissionSettings() {
                   toast.error("Tool permissions are enforced by the FRIDAY desktop app");
                   return;
                 }
+                const yes = await askConfirm({
+                  title: "Reset every tool rule?",
+                  lines: [`${entries.length} tool(s) go back to the risk defaults.`],
+                  confirmLabel: "Reset",
+                  destructive: true,
+                });
+                if (!yes) return;
                 try {
                   for (const [tool] of entries) {
                     await api.setToolPolicy(tool, "default");
@@ -243,54 +276,48 @@ export function PermissionSettings() {
           <SlidersHorizontal className="size-4" /> Open tool manager
         </Button>
       </HudPanel>
-
-      <HudPanel
-        title="Windows Security"
-        hint={supported ? "read from this machine" : "desktop app only"}
-      >
-        {security ? (
-          <ul className="space-y-2">
-            {(
-              Object.entries(security as Record<string, unknown>).filter(
-                ([, value]) => typeof value === "string" || typeof value === "boolean",
-              ) as [string, string | boolean][]
-            ).map(([key, value]) => (
-              <li
-                key={key}
-                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/60 pb-2 text-sm last:border-0"
-              >
-                <span className="truncate text-muted-foreground">{key}</span>
-                <StatusPill
-                  label={typeof value === "boolean" ? (value ? "on" : "off") : String(value)}
-                  tone={value === false ? "warning" : "accent"}
-                />
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-note text-muted-foreground">
-            Security state is reported by the FRIDAY desktop app.
-          </p>
-        )}
-        <Button
-          size="sm"
-          variant="outline"
-          className="mt-4"
-          onClick={() => {
-            if (supported) {
-              openSecurity();
-              return;
-            }
-            window.open(
-              "https://support.microsoft.com/windows/stay-protected-with-windows-security",
-              "_blank",
-              "noopener",
-            );
-          }}
-        >
-          <ShieldCheck className="size-4" /> Open Windows Security
-        </Button>
-      </HudPanel>
     </div>
+  );
+}
+
+function WindowsSecurityPanel() {
+  const { security, open: openSecurity, supported } = useWindowsSecurity();
+  return (
+    <HudPanel
+      title="Windows Security"
+      hint={supported ? "read from this machine" : "desktop app only"}
+    >
+      {security?.items.length ? (
+        <SecurityItems items={security.items} />
+      ) : (
+        <p className="text-note text-muted-foreground">
+          {!supported
+            ? "Security state is reported by the FRIDAY desktop app."
+            : !security
+              ? "Reading Windows Security…"
+              : security.supported
+                ? "Windows reported nothing."
+                : "This is not a Windows PC, so there is nothing to read."}
+        </p>
+      )}
+      <Button
+        size="sm"
+        variant="outline"
+        className="mt-4"
+        onClick={() => {
+          if (supported) {
+            openSecurity();
+            return;
+          }
+          window.open(
+            "https://support.microsoft.com/windows/stay-protected-with-windows-security",
+            "_blank",
+            "noopener",
+          );
+        }}
+      >
+        <ShieldCheck className="size-4" /> Open Windows Security
+      </Button>
+    </HudPanel>
   );
 }

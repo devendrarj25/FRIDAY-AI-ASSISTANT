@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { essentialPacks } from "../../src/lib/friday/capability-seed";
 
@@ -25,10 +26,19 @@ describe.skipIf(!hasGit)("a checkout used as the FRIDAY folder stays clean in gi
     );
 
   it("ignores every starter-kit pack the app installs on first launch (unless the repo already tracks it)", () => {
-    const dirs = essentialPacks()
-      .filter((pack) => pack.risk !== "exec")
-      .map((pack) => `${pack.tree}/${pack.segment}/${pack.slug}`);
-    expect(dirs.length).toBeGreaterThan(40);
+    // What it installs now, and what an older one left in a folder that is also the checkout.
+    const { RETIRED_SEED_ITEMS } = createRequire(import.meta.url)(
+      "../../scripts/builtins-manifest.cjs",
+    ) as { RETIRED_SEED_ITEMS: Record<string, string[]> };
+    const dirs = [
+      ...essentialPacks()
+        .filter((pack) => pack.risk !== "exec")
+        .map((pack) => `${pack.tree}/${pack.segment}/${pack.slug}`),
+      ...Object.entries(RETIRED_SEED_ITEMS).flatMap(([tree, items]) =>
+        items.map((item) => `${tree}/${item}`),
+      ),
+    ];
+    expect(dirs.length).toBeGreaterThan(20);
     const probe = dirs.filter((dir) => !isTracked(dir)).map((dir) => `${dir}/manifest.json`);
     const hidden = ignored(probe);
     const missing = probe.filter((file) => !hidden.has(file));
@@ -47,6 +57,13 @@ describe.skipIf(!hasGit)("a checkout used as the FRIDAY folder stays clean in gi
       "version.json",
       "workspace.json",
       "workspace.json.bak",
+      "boot.json.bak",
+      "registry.json.bak",
+      "integrity.json.bak",
+      "samples/report.pdf",
+      "config/capability-packs.json",
+      "config/mcp-servers.json",
+      "database/migrations.json",
       "config/.seed-state.json",
       "config/companion-features.json",
       "config/companion.json",

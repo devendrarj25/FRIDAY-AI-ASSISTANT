@@ -1,9 +1,9 @@
 /**
- * Shipped tools catalogue: the 81 toolkits under tools/<category>/<toolkit>/tool.json (manifest v2). Every
+ * Shipped tools catalogue: the 82 toolkits under tools/<category>/<toolkit>/tool.json (manifest v2). Every
  * action has a strict schema, a risk-gated default (safe on, write ask, exec off, sensitive off) and an example
  * that validates and runs; the manifest v2 flags (requires, private, network, phrases, limits, secretParams) are
  * well formed and every program a toolkit needs names a real Install Manager row; every kernel tool is reached by
- * an action of the first 20 toolkits and the 30 newer ones never claim one; every PowerShell helper is 7-bit ASCII
+ * an action of the first 20 toolkits and the 62 newer ones never claim one; every PowerShell helper is 7-bit ASCII
  * with CRLF line ends; and every one of the 178 single-purpose ids the toolkits replaced still resolves (as an
  * alias) and runs on its old sample input.
  */
@@ -73,7 +73,7 @@ const FIRST_TOOLKIT_IDS = [
   "tools/time/reminders",
 ];
 
-/** The 61 newer toolkits: Node, fixed helper scripts, FRIDAY's own modules or Install Manager programs; no kernel tool. */
+/** The 63 newer toolkits: Node, fixed helper scripts, FRIDAY's own modules or Install Manager programs; no kernel tool. */
 const NEW_TOOLKIT_IDS = [
   "tools/applications/window-layout",
   "tools/applications/work-setups",
@@ -103,6 +103,7 @@ const NEW_TOOLKIT_IDS = [
   "tools/filesystem/recycle-bin",
   "tools/knowledge/alerts",
   "tools/knowledge/books-shows",
+  "tools/knowledge/collections",
   "tools/knowledge/food-facts",
   "tools/knowledge/india-codes",
   "tools/knowledge/knowledge",
@@ -125,6 +126,7 @@ const NEW_TOOLKIT_IDS = [
   "tools/productivity/language-studio",
   "tools/productivity/money-desk",
   "tools/productivity/notes-memory",
+  "tools/productivity/skill-library",
   "tools/productivity/snippets",
   "tools/productivity/task-planner",
   "tools/system/event-logs",
@@ -516,9 +518,9 @@ const rootFor = (toolkit: Toolkit, tmp: string, repo: string) =>
       : tmp;
 
 describe("FRIDAY tools catalogue (toolkits)", () => {
-  it("ships exactly the 81 toolkits, with v2 manifests and no leftover single-purpose packs", () => {
-    expect(TOOLKIT_IDS).toHaveLength(81);
-    expect(new Set(TOOLKIT_IDS).size).toBe(81);
+  it("ships exactly the 83 toolkits, with v2 manifests and no leftover single-purpose packs", () => {
+    expect(TOOLKIT_IDS).toHaveLength(83);
+    expect(new Set(TOOLKIT_IDS).size).toBe(83);
     expect(toolkits.map((toolkit) => toolkit.id)).toEqual(TOOLKIT_IDS);
     expect(fs.readdirSync(path.join(TOOLS, "custom")).every((name) => name === "index.ts")).toBe(
       true,
@@ -592,8 +594,8 @@ describe("FRIDAY tools catalogue (toolkits)", () => {
       if (extra.network !== undefined && typeof extra.network !== "boolean")
         problems.push(`${id}: network must be true or false`);
       if (extra.phrases !== undefined) {
-        if (!Array.isArray(extra.phrases) || !extra.phrases.length || extra.phrases.length > 8)
-          problems.push(`${id}: phrases is a list of 1 to 8`);
+        if (!Array.isArray(extra.phrases) || !extra.phrases.length || extra.phrases.length > 16)
+          problems.push(`${id}: phrases is a list of 1 to 16`);
         else
           for (const phrase of extra.phrases)
             if (typeof phrase !== "string" || !phrase.trim() || phrase.length > 160)

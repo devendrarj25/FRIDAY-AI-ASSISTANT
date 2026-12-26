@@ -1,0 +1,161 @@
+{
+  "id": "freelancer-tax-gst",
+  "kind": "instructions",
+  "name": "Freelancer tax and GST",
+  "summary": "Answers a freelancer's or small business owner's tax questions in India with dated limits.",
+  "category": "finance",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "receipts",
+    "expenses",
+    "tds",
+    "salary",
+    "supply",
+    "state",
+    "otherState",
+    "abroad",
+    "cashPercent",
+    "kind",
+    "year"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/plan.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "receipts": {
+        "type": "number",
+        "description": "Yearly receipts before expenses",
+        "minimum": 0
+      },
+      "expenses": {
+        "type": "number",
+        "description": "Real yearly expenses",
+        "minimum": 0
+      },
+      "tds": {
+        "type": "number",
+        "description": "TDS already cut",
+        "minimum": 0
+      },
+      "salary": {
+        "type": "number",
+        "description": "Salary in the same year",
+        "minimum": 0
+      },
+      "supply": {
+        "type": "string",
+        "enum": ["services", "goods"],
+        "description": "What is sold"
+      },
+      "state": {
+        "type": "string",
+        "description": "State of the business"
+      },
+      "otherState": {
+        "type": "boolean",
+        "description": "Sells to other states"
+      },
+      "abroad": {
+        "type": "boolean",
+        "description": "Has clients abroad"
+      },
+      "cashPercent": {
+        "type": "number",
+        "description": "Share of receipts in cash, percent",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "kind": {
+        "type": "string",
+        "enum": ["profession", "business"],
+        "description": "Listed profession or other business"
+      },
+      "year": {
+        "type": "string",
+        "description": "Year, like 2026-27"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "receipts": 3000000,
+        "expenses": 900000,
+        "tds": 100000,
+        "supply": "services",
+        "year": "2026-27",
+        "today": "2026-05-01"
+      },
+      "expect": {
+        "cheaperWay": "presumptive",
+        "presumptive": {
+          "profit": 1500000,
+          "tax": 109200
+        },
+        "gst": {
+          "needed": true,
+          "limit": 2000000
+        }
+      }
+    },
+    {
+      "input": {
+        "receipts": 1800000,
+        "year": "2026-27",
+        "today": "2026-05-01"
+      },
+      "expect": {
+        "gst": {
+          "needed": false
+        }
+      }
+    }
+  ],
+  "phrases": [
+    "how much freelance tax on {receipts}",
+    "freelance income pe kitna tax",
+    "फ्रीलांस पर कितना टैक्स लगेगा",
+    "do i need gst registration",
+    "kya mujhe gst lena padega",
+    "क्या मुझे जीएसटी लेना पड़ेगा",
+    "when is my advance tax due",
+    "gst registration kab lena hai",
+    "एडवांस टैक्स कब भरना है",
+    "presumptive tax for a freelancer",
+    "advance tax kab bharna hai"
+  ],
+  "triggers": [
+    "freelance tax",
+    "freelancer tax",
+    "44ada",
+    "44ad",
+    "presumptive",
+    "gst registration",
+    "advance tax",
+    "फ्रीलांस टैक्स",
+    "जीएसटी रजिस्ट्रेशन"
+  ],
+  "evals": [
+    {
+      "ask": "freelance tax, 18 lakh receipts",
+      "expect": ["50% option", "GST not needed yet, 20 lakh"]
+    },
+    {
+      "ask": "I sell mugs to other states, 5 lakh a year",
+      "expect": ["registration needed"]
+    },
+    {
+      "ask": "client in USA pays me",
+      "expect": ["export", "LUT"]
+    }
+  ],
+  "description": "Answers a freelancer's or small business owner's tax questions in India with dated limits. Tells whether GST registration is needed, whether the presumptive option or real accounts costs less, how much advance tax is due and when, and what to do with clients abroad. Use for freelance tax, consultant tax, 44ADA, 44AD, advance tax, GST registration, LUT.",
+  "allowedTools": ["tools/time/reminders#add"]
+}

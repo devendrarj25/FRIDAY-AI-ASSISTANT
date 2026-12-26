@@ -3,6 +3,7 @@
  * and again, a cancelled job frees the queue, a silent job is stopped, and a new tool is one JSON entry.
  * No network, no installer and no Windows: the store is driven with injected state.
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -601,7 +602,7 @@ describe("adding and removing your own tool", () => {
         `"${channel}"`,
       );
     }
-    const page = readFileSync(path.join(root, "src/routes/install-manager.tsx"), "utf8");
+    const page = installPageSource();
     expect(page).toContain('<OwnToolsPanel title="Your own tools" />');
     const panel = readFileSync(path.join(root, "src/components/friday/OwnToolsPanel.tsx"), "utf8");
     expect(panel).toContain("installer.addOwnTool(entry)");

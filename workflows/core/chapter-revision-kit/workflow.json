@@ -1,0 +1,200 @@
+{
+  "schema": 2,
+  "id": "chapter-revision-kit",
+  "name": "Chapter to revision kit",
+  "version": "2.0.0",
+  "summary": "A chapter as PDF becomes short notes as a Word file and a deck of cards you check first.",
+  "description": "A chapter as PDF becomes short notes as a Word file and a deck of cards you check first.",
+  "category": "study",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["revision kit", "chapter notes"],
+  "phrases": [
+    "make a revision kit from this chapter",
+    "turn this chapter pdf into notes and cards",
+    "prepare revision notes from my pdf",
+    "is chapter se revision notes aur cards banao",
+    "chapter ki pdf se notes bana do",
+    "pdf se padhne ke cards banao",
+    "इस चैप्टर से रिवीज़न नोट्स और कार्ड बनाओ",
+    "चैप्टर की पीडीएफ से नोट्स बना दो",
+    "पीडीएफ से पढ़ने के कार्ड बनाओ"
+  ],
+  "example": "biology-3.pdf: one page of notes and 12 cards.",
+  "inputs": [
+    {
+      "name": "file",
+      "label": "The chapter (PDF)",
+      "type": "file",
+      "required": true
+    },
+    {
+      "name": "subject",
+      "label": "Subject",
+      "type": "text",
+      "required": true,
+      "help": "It names the file too, so without / or :."
+    }
+  ],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "text",
+      "label": "Read the chapter",
+      "kind": "tool",
+      "ref": "tools/documents/pdf-studio",
+      "action": "page_text",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "expect": {
+        "value": "{{result.text}}",
+        "op": "not-empty"
+      },
+      "postcondition": "the PDF has no text; it may be a scan, make it searchable first",
+      "onError": "stop"
+    },
+    {
+      "id": "cards",
+      "label": "Write cards from it",
+      "kind": "tool",
+      "ref": "tools/knowledge/study-cards",
+      "action": "make_from_text",
+      "args": {
+        "text": "{{steps.text.text}}",
+        "count": 12
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "notes",
+      "label": "Write short notes",
+      "kind": "brain",
+      "prompt": "Write revision notes of this chapter: the main ideas with their terms, in plain words, at most 25 lines. Use only the text.",
+      "data": "{{steps.text.text}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "show",
+      "label": "Show the cards",
+      "kind": "notify",
+      "title": "Cards to check",
+      "text": "{{steps.cards.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Save them",
+      "kind": "ask",
+      "question": "Save the notes and a deck of {{steps.cards.cards.length}} cards for {{input.subject}}?",
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "yes",
+      "label": "Did you say yes?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.answer}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "file",
+          "label": "Save the notes",
+          "kind": "tool",
+          "ref": "tools/documents/documents",
+          "action": "make",
+          "args": {
+            "path": "Study/{{input.subject}} {{now.date}}.docx",
+            "overwrite": true,
+            "spec": {
+              "title": "{{input.subject}}: revision notes",
+              "blocks": [
+                {
+                  "type": "paragraph",
+                  "text": "{{steps.notes.text}}"
+                }
+              ]
+            }
+          },
+          "risk": "write",
+          "undo": "Delete the file.",
+          "undoStep": {
+            "ref": "tools/filesystem/files",
+            "action": "delete",
+            "args": {
+              "path": "{{result.path}}"
+            }
+          },
+          "onError": "stop"
+        },
+        {
+          "id": "deck",
+          "label": "Save the deck",
+          "kind": "tool",
+          "ref": "tools/knowledge/study-cards",
+          "action": "make_deck",
+          "args": {
+            "name": "{{input.subject}} {{now.date}}",
+            "cards": "{{steps.cards.cards}}"
+          },
+          "risk": "write",
+          "undo": "Delete the deck.",
+          "undoStep": {
+            "ref": "tools/knowledge/study-cards",
+            "action": "delete_deck",
+            "args": {
+              "deck": "{{input.subject}} {{now.date}}",
+              "withCards": true
+            }
+          },
+          "onError": "stop"
+        },
+        {
+          "id": "quiz",
+          "label": "A first quiz",
+          "kind": "tool",
+          "ref": "tools/knowledge/study-cards",
+          "action": "quiz",
+          "args": {
+            "deck": "{{input.subject}} {{now.date}}",
+            "count": 5,
+            "kind": "short"
+          },
+          "risk": "safe",
+          "onError": "continue"
+        },
+        {
+          "id": "tell",
+          "label": "Say it is ready",
+          "kind": "notify",
+          "title": "Revision kit for {{input.subject}}",
+          "text": "{{steps.quiz.answer || steps.deck.answer}}",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Chapter to revision kit did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

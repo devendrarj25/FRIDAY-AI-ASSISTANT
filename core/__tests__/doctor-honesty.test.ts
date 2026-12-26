@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { checkPill, doctorCounts } from "../../src/components/friday/doctor/doctor-model";
+import { filterChecks } from "../../src/lib/friday/doctor-awareness";
+import type { DoctorFilter } from "../../src/lib/friday/doctor-sections";
 import { isProblemCheck, stepsFor, type DoctorCheck } from "../../src/lib/friday/doctor-engine";
 import { dedupeProblems, type SelfProblem } from "../../src/lib/friday/brain/self-diagnosis";
 
@@ -68,9 +71,24 @@ describe("one fault is one entry, and the counts agree", () => {
   });
 
   it("the Doctor page counts problems the way its own filter does, and labels an optional part as optional", () => {
-    const page = readFileSync("src/routes/doctor.tsx", "utf8");
-    expect(page).toContain("fail: state.checks.filter((c) => isProblemCheck(c)).length");
-    expect(page).toContain('c.optional && isProblem(c.status) ? "optional"');
+    const checks = [
+      check({ id: "broken", status: "Error" }),
+      check({ id: "addon", status: "Missing", optional: true }),
+      check({ id: "gone", status: "Missing" }),
+      check({ id: "warn", status: "Warning", fixable: true }),
+      check({ id: "ok", status: "Ready", fixable: true }),
+    ];
+    const counts = doctorCounts(checks);
+    const ids = (filter: DoctorFilter) => filterChecks(checks, { filter }).map((one) => one.id);
+    expect(ids("problems")).toEqual(["broken", "gone"]);
+    expect(counts.fail).toBe(ids("problems").length);
+    expect(counts.warn).toBe(ids("warnings").length);
+    expect(counts.ok).toBe(ids("healthy").length);
+    expect(counts.fixable).toBe(ids("fixable").length);
+    expect(ids("optional")).toEqual(["addon"]);
+    expect(counts.optional).toBe(1);
+    expect(checkPill(checks[1]!)).toEqual({ label: "optional", tone: "muted" });
+    expect(checkPill(checks[0]!)).toEqual({ label: "error", tone: "destructive" });
   });
 });
 
@@ -143,8 +161,9 @@ describe("screenshot sweep: wording and housekeeping", () => {
   });
 
   it("does not paint optional sandbox dev tools as a red fault", () => {
-    const source = read("src/routes/sandbox.tsx");
+    const source = read("src/components/friday/sandbox/SandboxRuntimes.tsx");
     expect(source).toContain("optional dev tool");
+    expect(source).not.toContain('"destructive"');
     expect(source).not.toContain(
       '<XCircle className="size-3.5 text-destructive" />\n                  )}\n                </div>\n                <p',
     );

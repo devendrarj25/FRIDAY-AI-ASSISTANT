@@ -1,0 +1,138 @@
+{
+  "schema": 2,
+  "id": "weekly-life-review",
+  "name": "My week in review",
+  "version": "2.0.0",
+  "summary": "Wins, slips, money and the screen of next week, kept as a note.",
+  "description": "Wins, slips, money and the screen of next week, kept as a note.",
+  "category": "daily",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["weekly review", "week summary"],
+  "phrases": [
+    "do my weekly review",
+    "how was my week",
+    "write the review of my week as a note",
+    "mere hafte ka review note bana do",
+    "mera hafta kaisa raha",
+    "hafte ki jeet aur galtiyan batao",
+    "मेरे हफ्ते का रिव्यू नोट बना दो",
+    "मेरा हफ्ता कैसा रहा",
+    "इस हफ्ते क्या अच्छा हुआ क्या छूटा"
+  ],
+  "aliases": ["workflows/saved/weekly-status-rollup", "workflows/saved/incident-self-health-week"],
+  "example": "5 done, 2 slipped, spent 8,200 rupees, Monday is a holiday.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every sunday 6pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "week",
+      "label": "Tasks of the week",
+      "kind": "tool",
+      "ref": "tools/productivity/task-planner",
+      "action": "week_review",
+      "args": {
+        "week": "this"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "money",
+      "label": "Money of the week",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "summary",
+      "args": {
+        "period": "week"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "holidays",
+      "label": "Next holidays",
+      "kind": "tool",
+      "ref": "tools/time/holidays",
+      "action": "next",
+      "args": {
+        "count": 2
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "reminders",
+      "label": "Open reminders",
+      "kind": "tool",
+      "ref": "tools/time/reminders",
+      "action": "list",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "calendar",
+      "label": "Coming events",
+      "kind": "connector",
+      "ref": "google-calendar",
+      "action": "upcoming",
+      "args": {},
+      "optional": true,
+      "onError": "continue",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show the week",
+      "kind": "notify",
+      "title": "Your week",
+      "text": "{{steps.week.answer}}\nNext holiday: {{steps.holidays.answer || \"not known\"}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "review",
+      "label": "Write the review",
+      "kind": "brain",
+      "prompt": "Write a weekly review: wins, slips, money, what next week holds, and three priorities taken from the open tasks. At most twelve short lines. Use only what is in the data.",
+      "data": "Tasks: {{steps.week.answer}}\nMoney: {{steps.money.answer || \"nothing in the books\"}}\nReminders open: {{steps.reminders.count || \"none\"}}\nComing events: {{steps.calendar || \"calendar not connected\"}}\nHolidays: {{steps.holidays.answer || \"not known\"}}",
+      "private": true,
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "note",
+      "label": "Keep it as a note",
+      "kind": "tool",
+      "ref": "tools/productivity/notes-memory",
+      "action": "note_add",
+      "args": {
+        "title": "Week review {{now.date}}",
+        "text": "{{steps.review.text}}"
+      },
+      "risk": "write",
+      "undo": "Delete the note “Week review” of that day.",
+      "onError": "stop"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "My week in review did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

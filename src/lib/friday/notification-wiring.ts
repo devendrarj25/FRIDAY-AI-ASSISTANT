@@ -10,6 +10,7 @@
  */
 
 import { inspectSelf, type SelfProblem, type SelfReport } from "./brain/self-diagnosis";
+import { DOCTOR_ADDRESS } from "./doctor-sections";
 import { doctor, isProblem, isProblemCheck, isWarning, type DoctorCheck } from "./doctor-engine";
 
 /** What FRIDAY puts on screen when she needs the owner to understand a fault. */
@@ -21,6 +22,7 @@ function describeProblem(problem: SelfProblem): string {
   return lines.join("\n");
 }
 
+import { agentRunIn, agentRunRoute } from "./agents-sections";
 import { atlasNotices, newNoticeMemory } from "./atlas-notices";
 import { latestReliability, subscribeSelfAtlas } from "./self-atlas";
 import { githubUpdateState, onGithubUpdate, onGithubUpdateHealth } from "./github-updates";
@@ -28,7 +30,7 @@ import { networkMeter } from "./network";
 import { noticeGate, startNoticeGate } from "./notification-gate";
 import { selfProblemRaises } from "./notification-policy";
 import { notifications } from "./notifications";
-import { autonomousCore } from "./self/autonomous-core";
+import { autonomousCore, type CoreCycle } from "./self/autonomous-core";
 import { governance } from "./self/governance";
 import { systemMap } from "./system-map";
 import { installToastMirror } from "./toast-bridge";
@@ -38,7 +40,44 @@ import { announceBackgroundTask, type TaskUpdate } from "./voice-engine/voice-ta
 
 let wired = false;
 
+/** The tab each kind of notice is about, so it opens on the matter and not on the front of the page. */
+const SELF_APPROVALS = "/self-management?section=autonomy&part=approvals";
+const SELF_ATLAS = "/self-management?section=health&part=atlas";
+const SUBSYSTEM_PROBLEMS = "/status?section=subsystems&status=problems";
+const UPDATES = "/settings?section=updates";
+
 type Notice = Parameters<typeof notifications.push>[0];
+
+/** Where a notice about a task leads: the run itself when an agent did the work, else the Tasks page. */
+const graphRoute = (graph: TaskGraph): string => {
+  const run = graph.nodes.map((node) => agentRunIn(node.instruction)).find(Boolean);
+  return run ? agentRunRoute(run) : "/tasks";
+};
+
+/**
+ * What an idle pass has to say. One that broke off is a warning, under one id however often it repeats, and never good
+ * news; one that finished says something only when it put work in front of the owner.
+ */
+export function cycleNotice(cycle: CoreCycle): Notice | null {
+  if (cycle.failed)
+    return {
+      id: "core:cycle:failed",
+      level: "warn",
+      title: "Idle self-work failed",
+      detail: cycle.note,
+      source: "Autonomous core",
+      route: "/self-management?section=autonomy&part=core",
+    };
+  if (cycle.discovered <= 0) return null;
+  return {
+    id: `core:cycle:${cycle.at}`,
+    level: "info",
+    title: "FRIDAY prepared new improvements",
+    detail: cycle.note,
+    source: "Autonomous core",
+    route: "/self-management?section=improvements&part=proposals",
+  };
+}
 
 /** What an installed FRIDAY found about its own folder in the background (electron/github-sync.cjs checkFolder). */
 export interface FolderUpdateState {
@@ -178,7 +217,7 @@ export function announceGraphs(
         title: "Background task is waiting for you",
         detail: line,
         source: "Tasks",
-        route: "/tasks",
+        route: graphRoute(graph),
       });
       deps.speak({ taskId: `graph:${graph.id}`, kind: "needs-approval", text: line }, label);
       continue;
@@ -195,7 +234,7 @@ export function announceGraphs(
             : "Background task needs you — it failed",
         detail: `${graph.request.slice(0, 160)}\n${line}`,
         source: "Tasks",
-        route: "/tasks",
+        route: graphRoute(graph),
       });
     }
     if (deps.speak({ taskId: `graph:${graph.id}`, kind: outcome, text: line }, label)) {
@@ -220,7 +259,7 @@ export function doctorNotice(check: DoctorCheck): Notice | null {
       detail:
         "FRIDAY tried to restart it automatically and it did not come back. Repair Python in Setup & Doctor.",
       source: "Doctor",
-      route: "/doctor",
+      route: DOCTOR_ADDRESS.route({ section: "checks", item: "kernel" }),
       hasAction: true,
     };
   }
@@ -231,7 +270,7 @@ export function doctorNotice(check: DoctorCheck): Notice | null {
     title: `${check.label} — ${check.status}`,
     detail: check.detail || check.fix || "Open Setup & Doctor to repair.",
     source: "Doctor",
-    route: "/doctor",
+    route: DOCTOR_ADDRESS.route({ section: "checks", item: check.id }),
   };
 }
 
@@ -275,20 +314,21 @@ function startSources(): void {
   const atlasMemory = newNoticeMemory();
   subscribeSelfAtlas(() => {
     for (const notice of atlasNotices(latestReliability(), atlasMemory, Date.now())) {
-      notifications.push({ ...notice, source: "PC health", route: "/self-management" });
+      notifications.push({ ...notice, source: "PC health", route: SELF_ATLAS });
     }
   });
 
   /* --------------------------------------------------------- governance */
   governance.subscribe(() => {
-    for (const item of governance.getSnapshot().pending) {
+    for (const item of governance.waiting()) {
+      const agentRun = agentRunIn(item.id);
       notifications.push({
         id: `gov:${item.id}:${item.stage}`,
         level: "action",
         title: `Approval needed — ${item.title}`,
         detail: item.rationale,
         source: "Self-management",
-        route: "/self-management",
+        route: agentRun ? agentRunRoute(agentRun) : SELF_APPROVALS,
       });
     }
   });
@@ -304,7 +344,7 @@ function startSources(): void {
           title: `Task failed — ${task.title}`,
           detail: task.error ?? `${task.kind} ended as ${task.status}.`,
           source: "Tasks",
-          route: "/tasks",
+          route: "/tasks?section=queue",
         });
       }
     }
@@ -315,7 +355,7 @@ function startSources(): void {
         title: "A task is waiting for your decision",
         detail: approval.question,
         source: "Tasks",
-        route: "/tasks",
+        route: "/tasks?section=waiting",
       });
     }
   });
@@ -336,16 +376,8 @@ function startSources(): void {
   autonomousCore.subscribe(() => {
     const state = autonomousCore.getSnapshot();
     const cycle = state.cycles[0];
-    if (cycle && cycle.discovered > 0) {
-      notifications.push({
-        id: `core:cycle:${cycle.at}`,
-        level: "info",
-        title: "FRIDAY prepared new improvements",
-        detail: cycle.note,
-        source: "Autonomous core",
-        route: "/self-management",
-      });
-    }
+    const notice = cycle ? cycleNotice(cycle) : null;
+    if (notice) notifications.push(notice);
     for (const check of state.health) {
       if (check.ok) continue;
       notifications.push({
@@ -354,7 +386,7 @@ function startSources(): void {
         title: `${check.label} needs attention`,
         detail: check.detail,
         source: "Autonomous core",
-        route: "/status",
+        route: SUBSYSTEM_PROBLEMS,
       });
     }
   });
@@ -411,7 +443,7 @@ function startSources(): void {
           title: `${optional} optional item${optional === 1 ? "" : "s"} available in Setup & Doctor`,
           detail: "FRIDAY works without them. Open Setup & Doctor to add or review them.",
           source: "FRIDAY",
-          route: "/doctor",
+          route: DOCTOR_ADDRESS.route({ section: "checks", status: "optional" }),
           quiet: true,
         });
       } else {
@@ -440,7 +472,7 @@ function startSources(): void {
         ? "Downloaded and checked in the background. Open Settings → Updates and press Install. Nothing is installed without your go-ahead."
         : "Open Settings → Updates to download and install it. Nothing is installed without your go-ahead.",
       source: "Updates",
-      route: "/settings",
+      route: UPDATES,
     });
   });
 
@@ -455,7 +487,7 @@ function startSources(): void {
         detail:
           "The new version started healthy. Your data, installs and downloads were left as they were.",
         source: "Updates",
-        route: "/settings",
+        route: UPDATES,
       });
       return;
     }
@@ -465,7 +497,7 @@ function startSources(): void {
       level: "error",
       title: health.message,
       source: "Updates",
-      route: "/settings",
+      route: UPDATES,
     });
   });
   // An installed FRIDAY beside its own folder: the folder moved past the build, or GitHub moved past the folder.
@@ -479,7 +511,7 @@ function startSources(): void {
       level: "error",
       title: saved.message ?? "The last update did not start.",
       source: "Updates",
-      route: "/settings",
+      route: UPDATES,
     });
   });
 

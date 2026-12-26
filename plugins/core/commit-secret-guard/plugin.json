@@ -1,0 +1,161 @@
+{
+  "id": "commit-secret-guard",
+  "name": "Commit & Secret Guard",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "developer",
+  "summary": "Stops a commit or push that carries a key, a private file or a huge file",
+  "description": "Reads the changed files of the FRIDAY folder before FRIDAY commits or pushes and stops it when one holds a key, is private by its name or is far too big. It also looks at files as they are saved. It can only stop or warn, and keeps only file names, line numbers and the kind of key.",
+  "keywords": ["git", "commit", "secret", "api key", "env", "leak"],
+  "aliases": [
+    "plugins/installed/secret-leak-radar",
+    "plugins/installed/secret-filename-watch",
+    "plugins/installed/env-file-touch",
+    "plugins/installed/env-example-sync"
+  ],
+  "permissions": ["notify", "tools", "tools.guard", "fs.read"],
+  "uses": ["tools/developer/git-code#status", "tools/developer/git-code#show"],
+  "hooks": [
+    { "hook": "on-before-tool", "when": { "match": { "id": ["git-code", "/shell"] } } },
+    "on-file-change"
+  ],
+  "tools": [
+    {
+      "name": "check_changes",
+      "label": "Check my changes",
+      "summary": "Read every changed file for keys, private files and huge files",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "is it safe to commit",
+        "check my changes for secrets",
+        "commit karna safe hai kya",
+        "code me koi key to nahi",
+        "क्या कमिट करना सुरक्षित है"
+      ]
+    },
+    {
+      "name": "scan_folder",
+      "label": "Scan the folder",
+      "summary": "Read the FRIDAY folder for keys, private files and a forgotten .env.example",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "scan my folder for api keys",
+        "find leaked secrets",
+        "folder me api key dhundo",
+        "फोल्डर में पासवर्ड और की ढूंढो"
+      ]
+    },
+    {
+      "name": "guard_log",
+      "label": "What was stopped",
+      "summary": "The commits that were stopped or warned about",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["which commits did you stop", "kaun sa commit roka", "कौन सा कमिट रोका"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "allow_file",
+      "label": "Allow a file",
+      "summary": "Let one file through for some days, when what was found is no secret",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file"],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Its path in the FRIDAY folder",
+            "maxLength": 1000
+          },
+          "days": {
+            "type": "integer",
+            "description": "For how many days",
+            "minimum": 1,
+            "maximum": 365
+          }
+        }
+      },
+      "example": { "file": "src/sample.ts" },
+      "approvalPrompt": "Let {file} through the guard, although it looks like it holds a key?"
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "mode": {
+      "type": "choice",
+      "label": "When something is found",
+      "default": "Stop the commit",
+      "options": ["Stop the commit", "Only warn"]
+    },
+    "maxFileMb": {
+      "type": "number",
+      "label": "A file is too big from MB",
+      "default": 25,
+      "min": 1,
+      "max": 500
+    }
+  },
+  "samples": {
+    "on-before-tool": {
+      "id": "tools/developer/git-code",
+      "action": "commit",
+      "risk": "write",
+      "args": { "message": "fix: cart total" },
+      "at": 1767765600000
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

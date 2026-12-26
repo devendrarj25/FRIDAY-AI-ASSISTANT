@@ -88,7 +88,11 @@ export function GpuControls() {
           {shownVram && shownVram.freeMb !== null
             ? ` Video memory: ${(shownVram.freeMb / 1024).toFixed(1)} GB free of ${(shownVram.totalMb / 1024).toFixed(1)} GB${liveVram ? " (live)" : ""}.`
             : ""}
-          {state.fallback.active && state.fallback.text ? ` ${state.fallback.text}` : ""}
+          {state.fallback.active &&
+          state.fallback.text &&
+          !state.headline.includes(state.fallback.text)
+            ? ` ${state.fallback.text}`
+            : ""}
           {windowNote ? ` ${windowNote}` : ""}
         </p>
       ) : null}

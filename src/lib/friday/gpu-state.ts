@@ -81,7 +81,7 @@ export function useGpuState() {
     const api = bridge();
     if (!api?.gpuState) {
       setStatus("no-desktop");
-      return;
+      return "";
     }
     setStatus((current) => (current === "ready" ? current : "loading"));
     try {
@@ -94,9 +94,12 @@ export function useGpuState() {
         const migrated = await api.gpuSetMode?.({ graphics: "off" });
         if (migrated?.ok) setView(await api.gpuState({ fresh: true }));
       }
+      return "";
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      const why = failure instanceof Error ? failure.message : String(failure);
+      setError(why);
       setStatus("error");
+      return why;
     }
   }, []);
 
@@ -144,7 +147,13 @@ export function useGpuState() {
     status,
     error,
     message,
-    reload: () => load(true),
+    /** The owner asked: the answer is said, also when nothing changed. */
+    reload: async () => {
+      const failed = await load(true);
+      setMessage(
+        failed ? `The graphics card could not be read: ${failed}` : "Read again just now.",
+      );
+    },
     setMode,
     pinFastCard,
     restartNow,

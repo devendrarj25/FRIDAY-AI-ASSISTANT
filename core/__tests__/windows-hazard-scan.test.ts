@@ -90,6 +90,11 @@ const ALLOW: Allow[] = [
     reason: "The stand-in for the docker client; that one test is skipped on Windows.",
   },
   {
+    file: "core/__tests__/sandbox-container.test.ts",
+    rule: "shebang-stub",
+    reason: "The stand-in for the docker client; its suite is describe.skipIf(win32).",
+  },
+  {
     file: "core/__tests__/windows-hazard-scan.test.ts",
     rule: "shebang-stub",
     reason: "The scanner names the shebang pattern it rejects in other tests.",

@@ -6,6 +6,7 @@
  * their own poll loops.
  */
 
+import { collections } from "./collections";
 import { isDesktopApp } from "./desktop";
 import { library } from "./library-engine";
 import { publishLibrarySession } from "./library-awareness";
@@ -14,7 +15,11 @@ import { publishProjectWorkspaceSession } from "./project-workspace-awareness";
 
 export async function hydrateOwnerDesk(): Promise<void> {
   const desktop = isDesktopApp();
-  await Promise.all([library.refreshFromDesktop(), projectWorkspaces.refreshFromDesktop()]);
+  await Promise.all([
+    library.refreshFromDesktop(),
+    projectWorkspaces.refreshFromDesktop(),
+    ...(desktop ? [collections.load()] : []),
+  ]);
   for (const item of projectWorkspaces.list()) {
     projectWorkspaces.refreshLibrarySources(item.id);
   }

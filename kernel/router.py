@@ -2346,8 +2346,12 @@ class ModelRouter:
         owner_text: str | list | None = None,
         lane: str | None = None,
         compact: bool = False,
+        guest: bool = False,
     ) -> AsyncIterator[dict]:
         """Fan out to the chosen models, or auto-select with ordered fallback.
+
+        ``guest``: the words are somebody else's. The model gets the caller's system text alone, never the owner's
+        rule book or his memory.
 
         ``compact`` is the desktop's one retry after a model refused the turn as longer than its window: every
         candidate gets the compacted fit (half the window, no tools, only the last turn).
@@ -2451,7 +2455,9 @@ class ModelRouter:
         # A spoken turn's system text is the renderer's lean voice prompt: the full persona is not prepended again,
         # only a short core of the owner's identity rules, unless that prompt already carries them.
         spoken_with_prompt = surface == "voice" and bool(system)
-        if not (system and persona.strip()[:200] in system):
+        if guest:
+            context = None
+        elif not (system and persona.strip()[:200] in system):
             messages.append(
                 {"role": "system", "content": voice_identity_core(persona) if spoken_with_prompt else persona}
             )

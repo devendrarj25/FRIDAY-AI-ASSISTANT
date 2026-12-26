@@ -45,16 +45,19 @@ function Rows({ rows }: { rows: PcRow[] }) {
 
 /**
  * Live PC detection: what the main process measured about this PC (system, processor, memory, graphics and CUDA, disks,
- * network, power, health) and what the resource governor is doing about it. `compact` is the short form for the
- * Status page. Loading, offline and error (with Retry) are the shared page states; nothing here invents a number.
+ * network, power, health) and what the resource governor is doing about it. `only` keeps some of its sections, for a
+ * tab that shows one job. Loading, offline and error (with Retry) are the shared page states; nothing here invents a number.
  */
 export function PcStatusPanel({
   state,
-  compact = false,
+  only,
+  title = "This PC, measured now",
 }: {
   /** From `usePcStatus()`, called once by the page so its other numbers read the same facts. */
   state: PcStatusState;
-  compact?: boolean;
+  /** The ids of the sections to show (pcSections); all of them when left out. */
+  only?: readonly string[];
+  title?: string;
 }) {
   const { view, busy, refresh } = state;
   const facts = view.phase === "ready" ? view.facts : null;
@@ -62,13 +65,14 @@ export function PcStatusPanel({
   const health = healthView(facts);
   const pill = HEALTH_PILL[health.level];
   const sections = pcSections(facts, governor);
-  const shown = compact
-    ? sections.filter((s) => s.id === "memory" || s.id === "governor")
-    : sections;
+  const shown = only ? sections.filter((section) => only.includes(section.id)) : sections;
+
+  // One section alone is the whole panel: its title is the panel's, and the health box belongs to the full list.
+  const alone = only?.length === 1;
 
   return (
     <HudPanel
-      title="This PC, measured now"
+      title={title}
       hint={
         view.phase === "ready"
           ? pcSummaryLine(facts, governor)
@@ -93,26 +97,28 @@ export function PcStatusPanel({
         <ErrorState title="This PC could not be read" error={view.message} onRetry={refresh} />
       ) : (
         <div className="space-y-4">
-          <div
-            className="flex flex-wrap items-start gap-3 rounded-ctl border border-border bg-surface px-3 py-2"
-            data-pc-health={health.level}
-          >
-            <StatusPill label={pill.label} tone={pill.tone} />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm text-foreground">{health.title}</p>
-              {health.reasons.length > 0 ? (
-                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                  {health.reasons.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              ) : null}
+          {alone ? null : (
+            <div
+              className="flex flex-wrap items-start gap-3 rounded-ctl border border-border bg-surface px-3 py-2"
+              data-pc-health={health.level}
+            >
+              <StatusPill label={pill.label} tone={pill.tone} />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm text-foreground">{health.title}</p>
+                {health.reasons.length > 0 ? (
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                    {health.reasons.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             </div>
-          </div>
-          <div className={cn("grid gap-4", compact ? "md:grid-cols-2" : "lg:grid-cols-2")}>
+          )}
+          <div className={cn("grid gap-4", shown.length > 1 && "lg:grid-cols-2")}>
             {shown.map((section) => (
               <div key={section.id} data-pc-section={section.id}>
-                <p className="label-xs mb-2 text-primary">{section.title}</p>
+                {alone ? null : <p className="label-xs mb-2 text-primary">{section.title}</p>}
                 <Rows rows={section.rows} />
               </div>
             ))}

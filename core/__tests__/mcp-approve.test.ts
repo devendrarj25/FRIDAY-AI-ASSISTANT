@@ -209,6 +209,10 @@ describe("who can approve", () => {
     ["saveMcpServer", "connectors:mcp-save"],
     ["removeMcpServer", "connectors:mcp-remove"],
     ["mcpToolExposure", "connectors:mcp-exposure"],
+    ["mcpServerTools", "connectors:mcp-tools"],
+    ["setMcpTools", "connectors:mcp-tools-set"],
+    ["mcpServerExtras", "connectors:mcp-extras"],
+    ["readMcpExtra", "connectors:mcp-extra-read"],
   ] as const;
 
   it("answers FRIDAY's own window and refuses every other page", async () => {
@@ -337,7 +341,12 @@ describe("the page", () => {
   });
 
   it("is on the Connectors page", () => {
-    expect(read("src/routes/connectors.tsx")).toContain("<McpServersPanel />");
+    expect(read("src/components/friday/connectors/McpServersSection.tsx")).toMatch(
+      /<McpServersPanel\b/,
+    );
+    expect(read("src/components/friday/connectors/ConnectorsPage.tsx")).toMatch(
+      /<McpServersSection\b/,
+    );
   });
 
   it("never gives one tool's answer to another, and says when the bridge fails", async () => {

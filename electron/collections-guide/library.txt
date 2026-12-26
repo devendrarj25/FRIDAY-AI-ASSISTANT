@@ -1,0 +1,21 @@
+# Library, Folders and Projects
+
+## Library
+
+The Library keeps files you upload, files you attach in chat and files FRIDAY makes for you. Drop files on the page or press Upload. Details shows the words FRIDAY could read. Teach puts the words of a file into memory. Use in Auto keeps a file at hand in Auto mode. Tick several files to pack them into a zip or delete them.
+
+## Folders
+
+Folders shows the FRIDAY folder: every part of it, how many files it holds and whether FRIDAY indexes it. Change folder moves FRIDAY to another folder. Create missing puts back folders of the layout that are not there. Rescan reads the folder again.
+
+## Projects
+
+A project keeps its own instructions, knowledge, sources and files. One project is active at a time, and chat about it uses its instructions. Hands-off stops Auto mode and background agents from changing files in that project. Archive hides a project without deleting it.
+
+## File kahan rakhein
+
+Jo file FRIDAY ko deni hai use Library me daalo. Jo file apni jagah par rehni chahiye, use Collection me add karo: file wahin rehti hai aur FRIDAY use wahin se padhti hai.
+
+## Projects by chat
+
+Say "create a project called Site", "use the Site project", "note in the Site project: the gate opens at eight", "archive the Site project" or "stop using this project". Hinglish me: "mere projects dikhao", "Site project kholo".

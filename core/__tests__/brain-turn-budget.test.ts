@@ -96,7 +96,7 @@ describe("a spoken turn's routers and web search", () => {
   it("run together under one deadline, even when one router never answers", async () => {
     vi.spyOn(vectorIndex, "queryHits").mockResolvedValue([]);
     const { virtual: wall } = await onVirtualClock(() =>
-      coreBrain.cognize("kal ka kaam batao", { mode: "auto", surface: "voice" }),
+      coreBrain.cognize("kal mausam kaisa rahega", { mode: "auto", surface: "voice" }),
     );
     // Serial this would be 6 x 500 ms and one hang; together it is the deadline.
     expect(wall).toBeGreaterThanOrEqual(400);

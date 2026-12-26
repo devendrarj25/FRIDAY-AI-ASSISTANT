@@ -25,12 +25,15 @@ const require_ = createRequire(import.meta.url);
 const cleanup = require_(
   path.resolve(__dirname, "../../agents/core/downloads-cleanup/index.cjs"),
 ) as {
-  plan: (input?: Record<string, unknown>) => {
+  plan: (input?: Record<string, unknown>) => Promise<{
     ok: boolean;
     actionable?: boolean;
     candidates?: { path: string; name: string }[];
-  };
-  run: (input?: Record<string, unknown>) => Promise<{ ok: boolean; deleted?: string[] }>;
+  }>;
+  run: (
+    input?: Record<string, unknown>,
+    ctx?: { workspaceRoot: string },
+  ) => Promise<{ ok: boolean; deleted?: string[] }>;
 };
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -247,12 +250,12 @@ describe("the real agent path: a file is not deleted after Stop everything", () 
         },
       ],
       planAgent: async (_id, input) => {
-        const value = cleanup.plan(input);
+        const value = await cleanup.plan(input);
         return { ok: value.ok, value };
       },
       runAgent: async (_id, input) => {
         runs.push(JSON.stringify(input));
-        const value = await cleanup.run(input);
+        const value = await cleanup.run(input, { workspaceRoot: path.join(dir, "FRIDAY") });
         return { ok: value.ok, value };
       },
       getItem: (id) => governance.get(id),

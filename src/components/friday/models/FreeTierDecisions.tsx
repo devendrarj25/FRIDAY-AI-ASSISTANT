@@ -1,9 +1,8 @@
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/friday/ui";
+import { EmptyState, HudPanel } from "@/components/friday/ui";
 import { modelNameOf } from "@/lib/friday/model-row-data";
 import { ownerDecisions } from "@/lib/friday/models-limits";
-import { ModelPanel } from "./ModelPanel";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 
@@ -17,7 +16,7 @@ const names = (rows: ReturnType<typeof ownerDecisions>[number]["free"]) => {
 };
 
 /**
- * Limits > Manage > Free-tier decisions: what you told FRIDAY was free (Treat key as free tier, Mark this model free),
+ * Limits > Free-tier decisions: what you told FRIDAY was free (Treat key as free tier, Mark this model free),
  * read from the router's own price records. Read-only: the decisions are made and removed on the provider card in
  * Cloud > All cloud providers, so there is one place to change them.
  */
@@ -29,7 +28,7 @@ export function FreeTierDecisions() {
   const open = () => jump({ section: "cloud", open: "providers" });
 
   return (
-    <ModelPanel title="Free-tier decisions">
+    <HudPanel title="Free-tier decisions">
       <div className="space-y-3" data-free-tier-decisions="">
         {decisions.length === 0 ? (
           <EmptyState
@@ -75,6 +74,6 @@ export function FreeTierDecisions() {
           </>
         )}
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

@@ -23,7 +23,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
-const { killProcessTree } = require("./app-lifecycle.cjs");
+const { killProcessTree, trackOwned } = require("./app-lifecycle.cjs");
 
 const toolchain = require("./toolchain.cjs");
 const sandbox = require("./sandbox.cjs");
@@ -174,9 +174,11 @@ const which = async (cmd) => {
   return first ? first.trim() : null;
 };
 
-const semver = (text) => {
-  if (!text) return null;
-  const m = /(\d+\.\d+(?:\.\d+)?)/.exec(String(text).split(/\r?\n/)[0] || "");
+const semver = (answer) => {
+  if (!answer) return null;
+  // Java first names the options it was given ("Picked up JAVA_TOOL_OPTIONS: ...127.0.0.1").
+  const text = String(answer).replace(/^Picked up \w+:.*(?:\r?\n|$)/gm, "");
+  const m = /(\d+\.\d+(?:\.\d+)?)/.exec(text.split(/\r?\n/)[0] || "");
   return m ? m[1] : null;
 };
 
@@ -620,7 +622,7 @@ const TEMPLATES = {
   container: {
     label: "Container project",
     files: {
-      Dockerfile: 'FROM node:20-alpine\nWORKDIR /work\nCOPY . .\nCMD ["node", "index.mjs"]\n',
+      Dockerfile: `FROM ${engines.nodeContainerImage()}\nWORKDIR /work\nCOPY . .\nCMD ["node", "index.mjs"]\n`,
       "compose.yaml": "services:\n  app:\n    build: .\n    working_dir: /work\n",
       "index.mjs": "console.log('FRIDAY container sandbox ready on', process.version);\n",
       "README.md":
@@ -698,8 +700,10 @@ const TEMPLATES = {
   },
 };
 
+/** The folder of one project. Only a plain project id names one: anything else is a folder that never exists. */
 function projectDir(root, id) {
-  return path.join(paths(root).projects, id);
+  const name = /^[a-z0-9][a-z0-9-]{0,59}$/.test(String(id || "")) ? String(id) : ".unknown-project";
+  return path.join(paths(root).projects, name);
 }
 
 function describe(root, entry) {
@@ -716,6 +720,13 @@ function listProjects(root) {
 function createProject(root, { name, template = "blank", sourceRoot = null } = {}) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   const registry = loadRegistry(root);
+  const source = (TEMPLATES[template] || TEMPLATES.blank).copySource;
+  if (source && (!sourceRoot || !fs.existsSync(sourceRoot))) {
+    return {
+      ok: false,
+      error: "The FRIDAY source project could not be located for a source copy.",
+    };
+  }
   const base = slug(name);
   let id = base;
   let n = 2;
@@ -725,15 +736,7 @@ function createProject(root, { name, template = "blank", sourceRoot = null } = {
   fs.mkdirSync(dir, { recursive: true });
   const tpl = TEMPLATES[template] || TEMPLATES.blank;
 
-  if (tpl.copySource) {
-    if (!sourceRoot || !fs.existsSync(sourceRoot)) {
-      return {
-        ok: false,
-        error: "The FRIDAY source project could not be located for a source copy.",
-      };
-    }
-    sandbox.copyProject(sourceRoot, dir);
-  }
+  if (tpl.copySource) sandbox.copyProject(sourceRoot, dir);
   for (const [file, content] of Object.entries(tpl.files || {})) {
     const target = safeJoin(dir, file);
     if (fs.existsSync(target)) continue;
@@ -757,17 +760,26 @@ function createProject(root, { name, template = "blank", sourceRoot = null } = {
 }
 
 function removeProject(root, id, { keepFiles = false } = {}) {
-  const registry = loadRegistry(root).filter((p) => p.id !== id);
+  const before = loadRegistry(root);
+  const registry = before.filter((p) => p.id !== id);
+  if (registry.length === before.length)
+    return { ok: false, error: "That sandbox project is not in the list any more." };
   saveRegistry(root, registry);
+  let left = false;
   if (!keepFiles) {
     try {
       fs.rmSync(projectDir(root, id), { recursive: true, force: true });
     } catch {
-      /* locked files are left behind on purpose */
+      // A program still holds a file: what it holds stays in the folder, and the caller says so.
+      left = true;
     }
   }
-  pushHistory(root, { kind: "remove", projectId: id });
-  return { ok: true };
+  pushHistory(root, {
+    kind: "remove",
+    projectId: id,
+    ...(left ? { detail: "some files stayed" } : {}),
+  });
+  return { ok: true, left };
 }
 
 /** Copy an existing folder into a sandbox project (import). */
@@ -967,7 +979,24 @@ function deleteFile(root, id, relative) {
 
 /* ------------------------------------------------------------- execution */
 
+/** The runs going on now: runId -> { child, container }. A run leaves the list when its programs have ended. */
 const running = new Map();
+
+/**
+ * Ends a run with everything it started. The shell is not enough: the engine (firejail, bubblewrap) and the command are
+ * its children, and a container goes on when the program that started it is gone.
+ */
+function endRun({ child, container }) {
+  if (container) sandbox.removeContainer(container);
+  if (WIN) return killProcessTree(child.pid);
+  try {
+    // The run is a process group of its own (spawned detached).
+    process.kill(-child.pid, "SIGKILL");
+    return true;
+  } catch {
+    return killProcessTree(child.pid);
+  }
+}
 
 /**
  * Run a real command inside one sandbox project.
@@ -1002,10 +1031,18 @@ async function runCommand(root, options = {}, emit = () => {}) {
   }
 
   const network = options.network ?? config(root).network;
+  const container =
+    engineId === "docker" || engineId === "podman"
+      ? { bin: engineId, name: `friday-lab-${crypto.randomBytes(8).toString("hex")}` }
+      : null;
   const wrapped = engines.wrap(engineId, {
     command: line,
     dir: workdir,
-    image: options.image || config(root).image,
+    ...(container ? { name: container.name } : {}),
+    image:
+      options.image ||
+      config(root).image ||
+      (container ? sandbox.containerImage(engineId, pythonCommand) : undefined),
     network,
     // A container or WSL shell does not inherit the spawn environment: only the sandbox
     // markers cross, by name. The run folder is the one the guest works in (it maps to
@@ -1061,6 +1098,7 @@ async function runCommand(root, options = {}, emit = () => {}) {
       cwd: workdir,
       windowsHide: true,
       windowsVerbatimArguments: WIN,
+      detached: !WIN,
       // The host shell gets the scrubbed sandbox environment (locations and locale only), never
       // the API keys, tokens or passwords the main process holds. A run with network on also keeps
       // the proxy and certificate settings, so a package install works behind a proxy.
@@ -1078,7 +1116,9 @@ async function runCommand(root, options = {}, emit = () => {}) {
       },
     });
 
-    running.set(jobId, child);
+    trackOwned("sandbox", child, shell);
+    const mine = { child, container };
+    running.set(jobId, mine);
 
     const finish = (result) => {
       if (done) return;
@@ -1108,12 +1148,7 @@ async function runCommand(root, options = {}, emit = () => {}) {
     };
 
     const timer = setTimeout(() => {
-      try {
-        if (WIN) killProcessTree(child.pid);
-        else child.kill("SIGKILL");
-      } catch {
-        /* already gone */
-      }
+      endRun(mine);
       finish({ ok: false, timedOut: true, output: `${output}\ntimed out after ${timeoutMs}ms` });
     }, timeoutMs);
 
@@ -1131,16 +1166,10 @@ async function runCommand(root, options = {}, emit = () => {}) {
 }
 
 function cancelRun(runId) {
-  const child = running.get(runId);
-  if (!child) return { ok: false, error: "That run already finished." };
-  try {
-    if (WIN) killProcessTree(child.pid);
-    else child.kill("SIGKILL");
-  } catch {
-    /* ignore */
-  }
-  running.delete(runId);
-  return { ok: true };
+  const run = running.get(runId);
+  if (!run) return { ok: false, error: "That run already finished." };
+  // It leaves the list when it has ended, so a second press works on a run that is slow to go.
+  return endRun(run) ? { ok: true } : { ok: false, error: "It could not be ended." };
 }
 
 function activeRuns() {
@@ -1298,7 +1327,9 @@ function rollbackApply(root, record) {
       ? readJson(path.join(paths(root).backups, record, "apply.json"), null)
       : record;
   if (!info) return { ok: false, error: "That apply has no backup on disk." };
+  if (info.rolledBackAt) return { ok: false, error: "This was already rolled back." };
   const restored = [];
+  const failed = [];
   for (const rel of info.files || []) {
     const target = path.join(info.sourceRoot, rel);
     const backup = path.join(info.backupDir, rel);
@@ -1311,8 +1342,18 @@ function rollbackApply(root, record) {
       }
       restored.push(rel);
     } catch {
-      /* keep restoring the rest */
+      failed.push(rel);
     }
+  }
+  if (failed.length) {
+    return {
+      ok: false,
+      restored,
+      error: `${failed.length} of ${(info.files || []).length} file(s) could not be put back (${failed.slice(0, 3).join(", ")}). Close the program that uses them and roll back again.`,
+    };
+  }
+  if (fs.existsSync(path.join(info.backupDir, "apply.json"))) {
+    writeJson(path.join(info.backupDir, "apply.json"), { ...info, rolledBackAt: Date.now() });
   }
   pushHistory(root, {
     kind: "rollback",

@@ -1,0 +1,89 @@
+{
+  "id": "family-budget-reset",
+  "kind": "instructions",
+  "name": "Family budget reset",
+  "summary": "Finds where a family's money goes from two or three months of bank or UPI statements, ties the sums, names the five largest leaks and makes a budget for next month.",
+  "category": "finance",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["statement", "income"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "private": true,
+  "compute": "scripts/leaks.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "statement": {
+        "type": "string",
+        "description": "Bank or UPI statement as CSV or lines: date, name, amount"
+      },
+      "income": {
+        "type": "number",
+        "description": "Monthly income of the family",
+        "minimum": 0
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "statement": "2026-10-03 Swiggy 450\n2026-10-05 Netflix 649\n2026-10-06 Rent 18000\n2026-11-05 Netflix 649\n2026-11-06 Rent 18000",
+        "income": 60000
+      },
+      "expect": {
+        "total": 37748,
+        "months": 2,
+        "check": {
+          "ties": true
+        }
+      }
+    }
+  ],
+  "phrases": [
+    "find leaks in my spending",
+    "help me cut our expenses",
+    "घर का ख़र्च कम करना है",
+    "where does my money go every month",
+    "ghar ka kharcha kam karna hai",
+    "मेरा पैसा कहाँ जा रहा है",
+    "make a family budget from this statement",
+    "mera paisa kahan ja raha hai",
+    "परिवार का बजट बनाओ",
+    "kharcha kam karne ka plan banao"
+  ],
+  "triggers": [
+    "family budget",
+    "cut expenses",
+    "cut our expenses",
+    "money leaks",
+    "kharcha kam",
+    "kharche kam",
+    "ख़र्च कम",
+    "खर्च कम"
+  ],
+  "evals": [
+    {
+      "ask": "statement ke saath: kharcha kam karna hai",
+      "expect": ["heads tie to the lines", "five leaks at most", "a year's cost of each"]
+    },
+    {
+      "ask": "kharcha kam karna hai",
+      "expect": ["asks for the statement"]
+    },
+    {
+      "ask": "statement with a card bill payment",
+      "expect": ["does not count it twice"]
+    }
+  ],
+  "description": "Finds where a family's money goes from two or three months of bank or UPI statements, ties the sums, names the five largest leaks and makes a budget for next month. Use for cut our expenses, where does my money go, family budget, monthly savings plan, too many subscriptions.",
+  "allowedTools": [
+    "tools/documents/documents#csv_preview",
+    "tools/documents/spreadsheets#read",
+    "tools/documents/documents#pdf_text"
+  ]
+}

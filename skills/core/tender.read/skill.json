@@ -1,0 +1,21 @@
+{
+  "id": "tender.read",
+  "name": "Read a tender",
+  "summary": "Extract stated tender/RFP clauses (scope, eligibility, deadline, BOQ) from a document, URL or pasted text.",
+  "category": "documents",
+  "capabilities": ["fs.read", "web.access"],
+  "risk": "safe",
+  "inputs": ["path", "url", "filename", "text", "prompt"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": ["fs.read", "web.access"],
+  "phrases": [
+    "pull the eligibility and the deadline out of the tender text {file}",
+    "tender ke text se patrata aur aakhri tareekh nikalo {file}",
+    "टेंडर के टेक्स्ट से पात्रता और आखिरी तारीख निकालो {file}"
+  ],
+  "triggers": ["read a tender", "read this tender", "tender padho", "टेंडर पढ़ो"],
+  "description": "Reads what a tender or RFP really says about scope, eligibility, deadline and BOQ, from a file, a link or pasted text. A clause that is not there stays empty: nothing is guessed.",
+  "native": true
+}

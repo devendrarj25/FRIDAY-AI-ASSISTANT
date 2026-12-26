@@ -1,28 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { SETTINGS_SECTIONS } from "../../src/lib/friday/settings-sections";
 import { updatesSource } from "./helpers/updates-source";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
 describe("Settings section upgrade", () => {
   it("keeps Companion and Updates and does not edit the navigation registry", () => {
-    const page = read("src/routes/settings.tsx");
-    expect(page).toContain('key: "companion"');
-    expect(page).toContain('key: "updates"');
-    expect(page).toContain('key: "general"');
-    expect(page).toContain('key: "appearance"');
-    expect(page).toContain('key: "ai"');
-    expect(page).toContain('key: "autonomy"');
-    expect(page).toContain('key: "voice"');
-    expect(page).toContain('key: "memory"');
-    expect(page).toContain('key: "permissions"');
-    expect(page).toContain('key: "security"');
-    expect(page).toContain('key: "performance"');
-    expect(page).toContain('key: "notifications"');
-    expect(page).toContain('key: "backup"');
-    expect(page).toContain('key: "advanced"');
-    expect(page).not.toContain('from "@/lib/friday/navigation"');
+    const keys = SETTINGS_SECTIONS.map((section) => section.key);
+    for (const key of [
+      "companion",
+      "updates",
+      "general",
+      "appearance",
+      "text",
+      "ai",
+      "autonomy",
+      "voice",
+      "memory",
+      "permissions",
+      "security",
+      "performance",
+      "notifications",
+      "backup",
+      "advanced",
+    ])
+      expect(keys, key).toContain(key);
+    expect(read("src/routes/settings.tsx")).not.toContain('from "@/lib/friday/navigation"');
   });
 
   it("does not ship fake AI temperature or context bars", () => {
@@ -30,7 +36,9 @@ describe("Settings section upgrade", () => {
     expect(ai).not.toContain("0.35 · deterministic");
     expect(ai).not.toContain("32k of 64k tokens");
     expect(ai).toContain("ctxK");
-    expect(ai).toContain("rememberChats");
+    // The switch has one home; the AI section links to it.
+    expect(read("src/components/friday/settings/MemorySettings.tsx")).toContain("rememberChats");
+    expect(ai).toContain('setting: "Remember conversations automatically"');
   });
 
   it("wires General startup to the Electron login-item bridge", () => {
@@ -103,8 +111,7 @@ describe("Settings section upgrade", () => {
       expect(panel).toContain(group);
     }
     // Fonts and text have their own Settings section; Appearance only points to it.
-    expect(read("src/routes/settings.tsx")).toContain('key: "text"');
-    expect(read("src/routes/settings.tsx")).toContain("<TextSettings />");
+    expect(read("src/components/friday/settings/SettingsPage.tsx")).toContain("<TextSettings />");
     expect(panel).toContain('section: "text"');
     const reading = read("src/components/friday/settings/TextSettings.tsx");
     for (const label of [
@@ -176,7 +183,7 @@ describe("Settings section upgrade", () => {
   });
 
   it("does not leave Voice save or session-lock copy stuck", () => {
-    const voice = read("src/components/friday/settings/VoiceSettings.tsx");
+    const voice = voiceSettingsSource();
     const lock = read("src/components/friday/settings/SessionLock.tsx");
     const permissions = read("src/components/friday/settings/PermissionSettings.tsx");
     expect(voice).toContain(".finally(() => setBusy(false))");

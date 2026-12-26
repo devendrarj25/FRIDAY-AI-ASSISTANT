@@ -6,10 +6,11 @@
  * "no" and is routed to a notification. The real functions are cut out of electron/main.cjs and run here with their
  * collaborators replaced, because the entry point itself cannot be loaded.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { makeTemp, removeTemp } from "./helpers/temp-dir";
 
 const require_ = createRequire(import.meta.url);
 const gate = require_("../../electron/tool-gate.cjs") as {
@@ -28,6 +29,14 @@ const gate = require_("../../electron/tool-gate.cjs") as {
   createAutonomyReader: (readStored: () => unknown) => {
     read: () => { dial: string; halted: boolean };
     signalHalted: (value: unknown) => boolean;
+  };
+};
+const { createWorkflowPlans } = require_("../../electron/workflow-plan.cjs") as {
+  createWorkflowPlans: (options?: { now?: () => number }) => {
+    grant: (calls: { name: string; args: unknown }[], runId?: string) => void;
+    forget: (runId?: string) => void;
+    take: (keys: string[], args: unknown) => boolean;
+    clear: () => void;
   };
 };
 const toolAuthority = require_("../../electron/tool-authority.cjs") as {
@@ -58,9 +67,17 @@ function extract(signature: string): string {
 
 type Deps = Record<string, unknown>;
 function build<T>(source: string, name: string, deps: Deps): T {
-  const names = Object.keys(deps);
+  // Beside what a test gives: no plugin listens or stands on guard, and somebody is watching the call.
+  const world: Record<string, unknown> = {
+    plugins: { emitEvent: () => undefined, guardTool: async () => ({ ok: true }) },
+    unwatchedCall: { getStore: () => undefined },
+    ruleOfOldName: () => "",
+    otherRuleName: () => "",
+    ...deps,
+  };
+  const names = Object.keys(world);
   const factory = new Function(...names, `${source}\nreturn ${name};`);
-  return factory(...names.map((key) => deps[key])) as T;
+  return factory(...names.map((key) => world[key])) as T;
 }
 
 const RISK_RANK = { safe: 0, write: 1, exec: 2 };
@@ -74,6 +91,150 @@ const strictestStoredChoice = build<(keys: string[], policy: Record<string, stri
   "strictestStoredChoice",
   {},
 );
+
+/** The two things gateToolCall reads beside its own text: what the rules say, and the yes of a workflow's plan. */
+function weighing(deps: Deps) {
+  deps["workflowPlans"] ??= createWorkflowPlans();
+  deps["weighToolCall"] = build(
+    extract("function weighToolCall(name, risk, policyKeys = []) {"),
+    "weighToolCall",
+    deps,
+  );
+}
+
+describe("a rule on a shipped item that moved out of the owner's folder", () => {
+  it("still holds as it was, deny and ask alike, until he sets one for the id of today", () => {
+    const former = build<(key: string, policy: Record<string, string>) => string>(
+      extract("function otherRuleName(key, policy) {"),
+      "otherRuleName",
+      {
+        require: createRequire(resolve(__dirname, "../../electron/main.cjs")),
+        getWorkspaceRoot: () => "",
+      },
+    );
+    expect(former("plugins/core/bill-radar#add_bill", {})).toBe(
+      "plugins/installed/bill-radar#add_bill",
+    );
+    expect(former("plugin:workflows/core/x:on-error", {})).toBe(
+      "plugin:workflows/saved/x:on-error",
+    );
+    expect(former("bash", {})).toBe("");
+    const weigh = (policy: Record<string, string>) => {
+      const deps: Deps = {
+        strongerRisk,
+        strictestStoredChoice,
+        toolPolicy: () => policy,
+        otherRuleName: former,
+        toolAuthority: { decide: (name: string, _t: string, own: any) => own[name] ?? "ask" },
+        applyOwnerPermissionOverlay: (_k: string, _t: string, decision: string) => decision,
+        ownerAutonomyState: () => ({ dial: "balanced", halted: false }),
+        toolGate: { gateDecision: (given: unknown) => given },
+      };
+      return build<(name: string, risk: string, keys: string[]) => { stored: string }>(
+        extract("function weighToolCall(name, risk, policyKeys = []) {"),
+        "weighToolCall",
+        deps,
+      )("plugins/core/x#run", "write", ["plugins/core/x"]).stored;
+    };
+    expect(weigh({ "plugins/installed/x": "deny" })).toBe("deny");
+    expect(weigh({ "plugins/installed/x#run": "ask" })).toBe("ask");
+    expect(weigh({ "plugins/installed/x": "deny", "plugins/core/x": "ask" })).toBe("ask");
+    expect(weigh({})).toBe("");
+  });
+
+  /** The real function in a folder where `plugins/installed/x` is his copy of the shipped one. */
+  function besideHisCopy() {
+    const root = makeTemp("friday-rules-");
+    mkdirSync(resolve(root, "config"));
+    writeFileSync(
+      resolve(root, "config/capabilities.json"),
+      JSON.stringify({ schema: 2, forks: { "plugins/installed/x": { baseVersion: "1" } } }),
+    );
+    onTestFinished(() => removeTemp(root));
+    return build<(key: string, policy: Record<string, string>) => string>(
+      extract("function otherRuleName(key, policy) {"),
+      "otherRuleName",
+      {
+        require: createRequire(resolve(__dirname, "../../electron/main.cjs")),
+        getWorkspaceRoot: () => root,
+      },
+    );
+  }
+
+  it("a no holds for his own copy too, an Allow never does", () => {
+    const other = besideHisCopy();
+    const ships = "plugins/core/x#run";
+    expect(other("plugins/installed/x#run", { [ships]: "deny" })).toBe(ships);
+    expect(other("plugins/installed/x#run", { [ships]: "allow" })).toBe("");
+    expect(other("plugins/installed/y#run", { "plugins/core/y#run": "deny" })).toBe("");
+  });
+
+  it("is changed under the name it has, so there is one rule and an older version reads it", () => {
+    const set = (before: Record<string, string>, name: string, decision: string) => {
+      let handler: (
+        event: unknown,
+        name: string,
+        decision: string,
+      ) => { policy: unknown } = () => ({
+        policy: null,
+      });
+      build(
+        `${extract('ipcMain.handle("permissions:set-tool-policy", (_e, name, decision) => {')});`,
+        "undefined",
+        {
+          ipcMain: { handle: (_name: string, fn: typeof handler) => (handler = fn) },
+          toolPolicy: () => before,
+          toolAuthority,
+          readSettings: () => ({}),
+          writeSettingsAsync: () => undefined,
+          otherRuleName: besideHisCopy(),
+        },
+      );
+      return handler({}, name, decision).policy;
+    };
+    const [old, now] = ["workflows/saved/x", "workflows/core/x"];
+    expect(set({ [old]: "deny" }, now, "ask")).toEqual({ [old]: "ask" });
+    expect(set({ [old]: "deny" }, now, "default")).toEqual({});
+    expect(set({}, now, "deny")).toEqual({ [now]: "deny" });
+    // His copy gets a rule of its own.
+    expect(set({ "plugins/core/x": "deny" }, "plugins/installed/x", "ask")).toEqual({
+      "plugins/core/x": "deny",
+      "plugins/installed/x": "ask",
+    });
+  });
+});
+
+describe("a rule on an item that a bigger one took over", () => {
+  const now: Record<string, string> = {
+    "skills/custom/com-apology": "skills/core/message-writer",
+    "modules/automation/copy-plan": "modules/system/backup-centre",
+  };
+  const rule = build<(keys: string[], policy: Record<string, string>) => string>(
+    extract("function ruleOfOldName(keys, policy) {"),
+    "ruleOfOldName",
+    {
+      capabilityRoots: () => ({}),
+      capabilityIndex: { currentId: (_roots: unknown, id: string) => now[id] ?? id },
+    },
+  );
+  const writer = ["message-writer", "skills/core/message-writer"];
+  it("makes the bigger one ask, by the short id of a skill or the whole one, and nothing else", () => {
+    expect(rule(writer, { "com-apology": "deny" })).toBe("ask");
+    expect(rule(writer, { "skills/custom/com-apology": "ask" })).toBe("ask");
+    expect(
+      rule(["modules/system/backup-centre#run", "modules/system/backup-centre"], {
+        "modules/automation/copy-plan": "deny",
+      }),
+    ).toBe("ask");
+    expect(rule(writer, { "com-apology": "allow", "web.read": "deny" })).toBe("");
+    expect(rule(["web.read", "skills/core/web.read"], { "com-apology": "deny" })).toBe("");
+  });
+  it("comes after a rule on what ships today", () => {
+    expect(extract("function weighToolCall(name, risk, policyKeys = []) {")).toContain(
+      "strictestStoredChoice(keys, policy) || ruleOfOldName(keys, policy)",
+    );
+  });
+});
 
 type Verdict = {
   allowed: boolean;
@@ -115,9 +276,10 @@ function authorizer(options: {
   };
   deps["strongerRisk"] = strongerRisk;
   deps["strictestStoredChoice"] = strictestStoredChoice;
+  weighing(deps);
   deps["gateToolCall"] = build(
     extract(
-      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {',
+      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", planArgs } = {}) {',
     ),
     "gateToolCall",
     deps,
@@ -272,12 +434,15 @@ describe("authorizeToolCall in electron/main.cjs", () => {
     expect(body.match(/allowed: true/g)?.length).toBe(3);
     expect(body.match(/toolAuthority\.issue\(/g)?.length).toBe(1);
     const gateBody = extract(
-      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {',
+      'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", planArgs } = {}) {',
     );
-    expect(gateBody).toContain("toolGate.gateDecision(");
+    expect(gateBody).toContain("weighToolCall(");
     expect(gateBody).toContain("ownerAutonomyState()");
-    expect(gateBody).toContain("toolAuthority.decide(");
-    expect(gateBody).toContain("applyOwnerPermissionOverlay(");
+    const weighed = extract("function weighToolCall(name, risk, policyKeys = []) {");
+    expect(weighed).toContain("toolGate.gateDecision(");
+    expect(weighed).toContain("ownerAutonomyState()");
+    expect(weighed).toContain("toolAuthority.decide(");
+    expect(weighed).toContain("applyOwnerPermissionOverlay(");
     expect(gateBody).not.toContain("toolAuthority.issue(");
   });
 
@@ -328,6 +493,9 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
     haltAfterAsk?: boolean;
     policy?: Record<string, string>;
     answer?: { granted: boolean; remember: boolean; timedOut?: boolean };
+    plans?: ReturnType<typeof createWorkflowPlans>;
+    /** A call nobody is watching (a plugin that heard an event), and the one action the owner allowed it. */
+    alone?: { granted: string };
   }) {
     const asked: string[] = [];
     let halted = options.halted === true;
@@ -346,7 +514,11 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
       strongerRisk,
       strictestStoredChoice,
       log: () => undefined,
+      workflowPlans: options.plans ?? createWorkflowPlans(),
+      unwatchedCall: { getStore: () => options.alone },
+      toolModelBridge: { isPcControl: (name: string) => name.includes("desktop-control") },
     };
+    weighing(deps);
     const call = build<
       (
         name: string,
@@ -356,18 +528,105 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
       ) => Promise<Verdict & { halted?: boolean; asked?: boolean; timedOut?: boolean }>
     >(
       extract(
-        'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {',
+        'async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", planArgs } = {}) {',
       ),
       "gateToolCall",
       deps,
     );
     return { call, asked };
   }
+
+  it("the owner's yes to a workflow's list stands for exactly those calls, once each", async () => {
+    let now = 1_000;
+    const plans = createWorkflowPlans({ now: () => now });
+    const move = "tools/filesystem/files#move";
+    const args = { from: "a.pdf", to: "bills" };
+    const yes = () => plans.grant([{ name: move, args: { to: "bills", from: "a.pdf" } }]);
+
+    yes();
+    const { call, asked } = gater({ plans, answer: { granted: false, remember: false } });
+    expect(await call(move, "write", args)).toMatchObject({ allowed: true, asked: true });
+    expect(asked).toEqual([]);
+    // The same call a second time, another value and another action ask for themselves.
+    expect((await call(move, "write", args)).allowed).toBe(false);
+    yes();
+    expect((await call(move, "write", { ...args, to: "elsewhere" })).allowed).toBe(false);
+    expect((await call("tools/filesystem/files#delete", "exec", args)).allowed).toBe(false);
+    expect(asked).toHaveLength(3);
+    // A kernel call is matched by the values the owner read, not by the kernel's own.
+    expect(
+      await call("fs.move", "write", { src: "/x/a.pdf" }, { policyKeys: [move], planArgs: args }),
+    ).toMatchObject({ allowed: true });
+
+    // A stop, a rule that says no or "always ask", and time all win over the yes.
+    for (const options of [
+      { halted: true },
+      { policy: { [move]: "deny" } },
+      { policy: { [move]: "ask" } },
+    ]) {
+      yes();
+      const other = gater({ plans, answer: { granted: false, remember: false }, ...options });
+      expect((await other.call(move, "write", args)).allowed).toBe(false);
+      plans.clear();
+    }
+    yes();
+    now += 31 * 60_000;
+    expect((await call(move, "write", args)).allowed).toBe(false);
+
+    // A run that is over leaves no yes behind for somebody else's same call; the yes of another run stays.
+    plans.clear();
+    plans.grant([{ name: move, args }], "wf-1");
+    plans.grant([{ name: move, args }], "wf-2");
+    plans.forget("wf-1");
+    plans.forget("");
+    expect((await call(move, "write", args)).allowed).toBe(true);
+    expect((await call(move, "write", args)).allowed).toBe(false);
+    const handler = main.slice(main.indexOf('"workflows:run-save"'));
+    expect(handler.slice(0, 400)).toContain("if (run?.endedAt) workflowPlans.forget(run.runId);");
+  });
   const names: [string, string, string] = [
     "tools/filesystem/files#write",
     "skills/notes/summarise",
     "modules/office/report",
   ];
+
+  it("a call nobody is watching opens no question: only the one write the owner allowed runs", async () => {
+    const id = "tools/system/windows-settings#set_theme";
+    const alone = { granted: id };
+    const allowed = gater({ alone });
+    expect(await allowed.call(id, "write", {})).toMatchObject({ allowed: true, asked: true });
+    // Another action that this one starts, a program, or a control of the PC is not covered by that yes.
+    for (const [name, risk] of [
+      ["tools/system/windows-settings#set_volume", "write"],
+      [id, "exec"],
+    ] as const)
+      expect(await allowed.call(name, risk, {})).toMatchObject({
+        allowed: false,
+        needsOwner: true,
+      });
+    const pc = "tools/automation/desktop-control#type_text";
+    expect(await gater({ alone: { granted: pc } }).call(pc, "write", {})).toMatchObject({
+      allowed: false,
+      needsOwner: true,
+    });
+    expect(await gater({ alone: { granted: "" } }).call(id, "write", {})).toMatchObject({
+      allowed: false,
+    });
+    // What he set to ask, a deny and Stop everything stand above the yes; a read runs.
+    expect(await gater({ alone, policy: { [id]: "ask" } }).call(id, "write", {})).toMatchObject({
+      allowed: false,
+      needsOwner: true,
+    });
+    expect((await gater({ alone, policy: { [id]: "deny" } }).call(id, "write", {})).allowed).toBe(
+      false,
+    );
+    expect(await gater({ alone, halted: true }).call(id, "write", {})).toMatchObject({
+      allowed: false,
+      halted: true,
+    });
+    expect((await gater({ alone: { granted: "" } }).call(id, "safe", {})).allowed).toBe(true);
+    expect(allowed.asked).toEqual([]);
+  });
 
   it("Stop everything refuses a write or exec call at every dial, without a question", async () => {
     for (const name of names)
@@ -432,16 +691,88 @@ describe("the one gate for catalog toolkit actions, skills and modules", () => {
     expect(write.asked).toEqual(["tools/x#a"]);
   });
 
-  it("skills:invoke, modules:invoke and toolpacks:invoke all pass gateToolCall before they run anything", () => {
+  it("modules:invoke hands the module runtime this gate, for exactly the action and arguments of the run", async () => {
+    const start = main.indexOf('ipcMain.handle("modules:invoke"');
+    const source = main.slice(start, main.indexOf("\n);", start) + 3);
+    let handler: (event: unknown, id: string, input: unknown, options?: unknown) => unknown;
+    let ctx: {
+      allowDisabled: boolean;
+      test: boolean;
+      approve: (run: unknown) => Promise<{ allowed: boolean; reason?: string }>;
+    };
+    const gated: unknown[][] = [];
+    const moduleTools = require_("../../electron/module-tools.cjs");
+    const deps: Deps = {
+      moduleTools,
+      moduleRunner: () => undefined,
+      ipcMain: { handle: (_name: string, fn: typeof handler) => (handler = fn) },
+      fridayModules: {
+        find: () => null,
+        invoke: async (_roots: unknown, _id: string, _input: unknown, given: typeof ctx) => {
+          ctx = given;
+          return { ok: true };
+        },
+      },
+      capabilityRoots: () => ({}),
+      workflowCovers: () => false,
+      firstRunRisk: (_id: string, risk: string) => risk,
+      fromMainWindow: () => false,
+      moduleTrigger: () => "chat",
+      moduleFolders: async () => [],
+      recordCatalogRun: () => undefined,
+      gateToolCall: async (...call: unknown[]) => {
+        gated.push(call);
+        return { allowed: false, reason: "The owner said no." };
+      },
+    };
+    new Function(...Object.keys(deps), source)(...Object.values(deps));
+    await handler!({}, "modules/a/b", { action: "apply" }, { test: true });
+    // The runtime asks through `approve` before it runs (module-runtime.test.ts: a no leaves nothing behind), and what
+    // it gets is this gate's own answer.
+    const args = { folder: "C:/x" };
+    const verdict = await ctx!.approve({
+      item: { id: "modules/a/b", title: "B" },
+      action: { name: "apply", title: "Apply", risk: "write" },
+      args,
+    });
+    expect(verdict).toEqual({ allowed: false, reason: "The owner said no." });
+    expect(gated).toEqual([
+      [
+        "modules/a/b#apply",
+        "write",
+        args,
+        expect.objectContaining({ policyKeys: ["modules/a/b"] }),
+      ],
+    ]);
+    // Only a shipped action that leaves every change to the tools it names is asked about by those tools instead. An added
+    // module that says the same of itself is asked about here, and so is a shipped one that names no tool.
+    const manifestFile = resolve(__dirname, "../../modules/automation/hisab/manifest.json");
+    const names = JSON.parse(readFileSync(manifestFile, "utf8")).actions as Record<
+      string,
+      { risk?: string; uses?: string[] }
+    >;
+    const [viaTools] = Object.entries(names).find(([, a]) => a.risk === "write" && a.uses?.length)!;
+    const tierFor = async (origin: string, name: string) => {
+      gated.length = 0;
+      const item = { id: "modules/a/b", title: "B", origin, manifestFile };
+      await ctx!.approve({ item, action: { name, title: "Do", risk: "write" }, args });
+      return gated[0]![1];
+    };
+    expect(await tierFor("app", viaTools)).toBe("safe");
+    expect(await tierFor("workspace", viaTools)).toBe("write");
+    expect(await tierFor("app", "no_such_action")).toBe("write");
+    // A page that is not FRIDAY's own window cannot run an item that was never checked.
+    expect(ctx!.test).toBe(false);
+    expect(source).not.toContain("askOwnerForTool(");
+  });
+
+  it("skills:invoke and toolpacks:invoke pass gateToolCall before they run anything", () => {
     const handler = (channel: string) => {
       const start = main.indexOf(`ipcMain.handle("${channel}"`);
       expect(start, channel).toBeGreaterThan(-1);
       return main.slice(start, main.indexOf("\n});", start));
     };
-    for (const [channel, runner] of [
-      ["skills:invoke", "fridaySkills.invoke("],
-      ["modules:invoke", "fridayModules.invoke("],
-    ] as const) {
+    for (const [channel, runner] of [["skills:invoke", "fridaySkills.invoke("]] as const) {
       const body = handler(channel);
       expect(body).toContain("await gateToolCall(");
       expect(body.indexOf("await gateToolCall(")).toBeLessThan(body.indexOf(runner));

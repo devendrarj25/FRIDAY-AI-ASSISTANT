@@ -84,10 +84,12 @@ export function publishSandboxSession(patch: Partial<SandboxSession>): SandboxSe
 }
 
 export function registerSandboxRunner(
-  fn: (
-    command: string,
-    options: SandboxLabOptions,
-  ) => Promise<SandboxRunResult & { skipped?: boolean }>,
+  fn:
+    | ((
+        command: string,
+        options: SandboxLabOptions,
+      ) => Promise<SandboxRunResult & { skipped?: boolean }>)
+    | null,
 ): void {
   runner = fn;
 }
@@ -132,8 +134,8 @@ async function ensureProject(options: SandboxLabOptions = {}): Promise<{
 }
 
 /**
- * Run on the same sandbox project the Sandbox page uses. Returns
- * `{ skipped: true }` when the page has not registered (tests / kernel-only).
+ * Run on the same sandbox project the Sandbox page uses: through the page while it is open, so the owner sees the run
+ * there, and straight in the project when it is not.
  */
 export async function runSandboxLab(
   command: string,
@@ -146,7 +148,15 @@ export async function runSandboxLab(
   if (!project.ok || !project.id) {
     return { ok: false, error: project.error ?? "no sandbox project" };
   }
-  return execCommand({ id: project.id, command: line });
+  publishSandboxSession({ running: true, lastCommand: line });
+  const result = await execCommand({ id: project.id, command: line });
+  publishSandboxSession({
+    running: false,
+    lastExitOk: result.ok,
+    lastExitCode: "code" in result ? (result.code ?? null) : null,
+    output: ("output" in result && result.output) || result.error || "",
+  });
+  return result;
 }
 
 export async function runSandboxPlan(

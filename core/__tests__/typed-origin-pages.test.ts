@@ -23,15 +23,17 @@ function sendCalls(src: string): string[] {
 const TYPED_PAGES = [
   "src/lib/friday/hub-chat.ts",
   "src/lib/friday/import-chat.ts",
-  "src/routes/browser.tsx",
-  "src/routes/doctor.tsx",
-  "src/routes/install-manager.tsx",
-  "src/routes/library.tsx",
-  "src/routes/logs.tsx",
-  "src/routes/projects.tsx",
-  "src/routes/sandbox.tsx",
-  "src/routes/tasks.tsx",
-  "src/routes/terminal.tsx",
+  "src/components/friday/browser/use-browser.ts",
+  "src/components/friday/browser/PageMenu.tsx",
+  // Setup & Doctor, Logs and Terminal ask through this one hook.
+  "src/components/friday/use-page-ask.ts",
+  "src/components/friday/use-page-ask.ts",
+  "src/components/friday/library/AskCollection.tsx",
+  "src/components/friday/library/use-library.ts",
+  "src/components/friday/projects/use-projects.ts",
+  "src/components/friday/sandbox/ProjectRun.tsx",
+  "src/components/friday/sandbox/use-sandbox.ts",
+  "src/components/friday/tasks/TasksPage.tsx",
 ];
 
 describe("typed pages pass promptOrigin typed", () => {
@@ -65,7 +67,7 @@ describe("one shared panel button class", () => {
 
 describe("Library page keeps the typed origin and keeps file names out of the prompt", () => {
   it("every Library send is typed and no prompt carries a stored name", () => {
-    const src = read("src/routes/library.tsx");
+    const src = read("src/components/friday/library/use-library.ts");
     const calls = sendCalls(src);
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {

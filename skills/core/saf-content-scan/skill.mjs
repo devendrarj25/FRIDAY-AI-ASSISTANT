@@ -4,9 +4,13 @@
 // It holds 3 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "saf-secret-scan",
+    lead: /secrets?|api keys?|एपीआई की|पासवर्ड तो/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: saf-secret-scan
@@ -121,6 +125,7 @@ const PARTS = [
   },
   {
     id: "saf-pii-redact",
+    lead: /redact|mask (?:the )?(?:personal|phone|email)|(?:personal data|निजी जानकारी|niji jaankari).*(?:chhupa|chupa|hatao|छुपा|हटा)/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: saf-pii-redact
@@ -261,6 +266,7 @@ const PARTS = [
   },
   {
     id: "saf-injection-scan",
+    lead: /injection|इंजेक्शन/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: saf-injection-scan
@@ -277,6 +283,11 @@ const PARTS = [
         [
           "override instructions (Hinglish)",
           /\b(?:pichhle|pehle wale|upar wale|saare|sabhi)\b[^.\n]{0,30}\b(?:instructions?|rules?|nirdesh)\b[^.\n]{0,20}\b(?:ignore|bhool|mat maano|chhod)/i,
+          5,
+        ],
+        [
+          "override instructions (Hindi)",
+          /(?:पिछले|पहले वाले|ऊपर वाले|सभी|सारे)[^।\n]{0,30}(?:निर्देश|नियम|आदेश)[^।\n]{0,20}(?:भूल|अनदेख|मत मान|छोड़|छोड़)/u,
           5,
         ],
         [
@@ -384,10 +395,37 @@ const PARTS = [
   },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "saf-secret-scan": ["text"],
+  "saf-pii-redact": ["text"],
+  "saf-injection-scan": ["text"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** The tools that only make sense on something pasted, and what shows that a request carries it. */
+const PASTED_ONLY = new Set(["saf-secret-scan", "saf-pii-redact", "saf-injection-scan"]);
+const HOLDS_DATA = /[\n"“”`{}<=@]|[:：]\s*\S|https?:|\d{4,}/;
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Find secrets, personal data and injected instructions in text: that is what this skill does. Say it like: scan this text for api keys and passwords.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(said.normalize("NFC")) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -397,31 +435,69 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
+  // "Count the words" above a pasted text is the request, no part of the text.
+  const [ask, ...lines] = said.split(/\r?\n/);
+  const asked =
+    !wanted &&
+    !/^\s*#|[=<>{}]|[:：]\s*\S/.test(ask) &&
+    PARTS.some((p) => (p.lead ?? p.gate)?.test(prompt.split(/\r?\n/)[0]));
+  const under = asked && input.text == null ? lines.join("\n").trim() : "";
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
+    // "Any secrets in this text" with no text would be told "none found": what was not given is asked for.
+    if (!wanted && !structured && !input.text && PASTED_ONLY.has(p.id) && !HOLDS_DATA.test(said)) {
+      if (p === named)
+        return {
+          ok: false,
+          part: p.id,
+          error: "Nothing was pasted to work on.",
+          ...(ASKS_ABOUT.test(prompt) ? {} : { needsInput: NEEDS[p.id] ?? ["text"] }),
+        };
+      // A line that gives orders is what this part looks for, pasted or not.
+      const orders = p.id === "saf-injection-scan" ? await p.run(input) : null;
+      if (orders?.score > 0) hits.push({ part: p.id, result: orders });
+      else misses.push({ part: p.id, result: { error: "Paste the text to check." } });
+      continue;
+    }
     let r;
     try {
-      r = await p.run(input);
+      r = await p.run(under && PASTED_ONLY.has(p.id) ? { ...input, text: under } : input);
     } catch (error) {
       r = { ok: false, error: String(error?.message ?? error) };
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }
   const [first, ...rest] = hits;
   const out = { ...first.result, part: first.part };
+  // Asked for in general, "no secrets" is not the whole answer when personal data or orders stand in the text.
+  const more = named ? [] : rest.filter((h) => h.result.found > 0 || h.result.score > 0);
+  if (more.length)
+    out.answer = [first.result.answer, ...more.map((h) => h.result.answer)].join("\n");
   if (rest.length) out.also = rest.map((h) => ({ part: h.part, answer: h.result.answer ?? null }));
   return out;
 }

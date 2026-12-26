@@ -15,13 +15,14 @@ import {
   LIVE_PERSONA,
 } from "../../src/lib/friday/voice-engine/live-conversation-glue";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 
 describe("voice settings controls are wired to real handlers", () => {
   const picker = read("src/components/friday/settings/VoiceModePicker.tsx");
-  const settings = read("src/components/friday/settings/VoiceSettings.tsx");
+  const settings = voiceSettingsSource();
 
   it("the brain-for-voice mode is stored in voice.stageModes and says what it does", () => {
     expect(picker).toMatch(

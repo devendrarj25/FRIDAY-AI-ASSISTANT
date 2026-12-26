@@ -6,6 +6,7 @@
  * (handler, budget class, preload, page) and run the real main-process functions against fakes: no registry, no
  * network, no clock and nothing of this checkout.
  */
+import { installPart } from "./helpers/install-page-source";
 import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +19,7 @@ const root = path.resolve(__dirname, "../..");
 const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 const main = read("electron/main.cjs");
 const preload = read("electron/preload.cjs");
-const page = read("src/routes/install-manager.tsx");
+const page = installPart("LocalBuildsPanel.tsx");
 const table = require(path.join(root, "electron/ipc-budget-table.cjs")) as {
   CHANNEL_CLASS: Record<string, string>;
 };

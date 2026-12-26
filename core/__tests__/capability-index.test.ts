@@ -520,6 +520,13 @@ describe("manifest schema", () => {
 describe("registry rows and facts", () => {
   it("one row per capability with kind, source, activates, cost, runnable", () => {
     writeSkill("alpha");
+    // A folder put there by hand is off, whatever it says about itself, until FRIDAY's record names it.
+    expect(caps.rows(roots())[0]).toMatchObject({ enabled: false });
+    fs.writeFileSync(
+      path.join(workspace, "skills", "custom", "alpha", "skill.mjs"),
+      "export async function run() { return { ok: true }; }\n",
+    );
+    expect(caps.setEnabled(roots(), "skills/custom/alpha", true).ok).toBe(true);
     const rows = caps.rows(roots());
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({

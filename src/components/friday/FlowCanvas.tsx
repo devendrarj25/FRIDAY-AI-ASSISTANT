@@ -292,7 +292,8 @@ export function FlowCanvas({
         onConnect={onConnectEdge}
         onEdgeDoubleClick={onInsert}
         onSelectionChange={onSelection}
-        className="bg-background"
+        // The library sets a grey of its own later in the cascade.
+        className="!bg-background"
       >
         <MiniMap
           pannable
@@ -307,7 +308,7 @@ export function FlowCanvas({
           }}
         />
         <Controls showInteractive={false} />
-        <Background gap={16} />
+        <Background gap={16} bgColor="transparent" />
       </ReactFlow>
       <span className="sr-only">{selectedId}</span>
     </div>

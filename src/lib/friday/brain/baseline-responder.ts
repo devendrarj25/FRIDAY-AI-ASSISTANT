@@ -284,8 +284,26 @@ const unitFor = (token: string): Unit | null =>
 const round = (value: number): string =>
   Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 
+/** "5 feet 7 inch in cm", "2 hours 30 min to minutes": two parts of one amount. */
+const TWO_PARTS = new RegExp(
+  `(\\d+(?:\\.\\d+)?)\\s*([a-z]{1,12})\\s*(?:and\\s+|aur\\s+)?(\\d+(?:\\.\\d+)?)\\s*([a-z]{1,12})\\s*(?:to|in|into|ko|me|mein)\\s*([a-z]{1,12})\\b`,
+  "i",
+);
+
 /** Real unit + temperature conversion. Returns null when it is not a conversion. */
 export function convert(text: string): string | null {
+  const parts = TWO_PARTS.exec(text);
+  const [big, small, goal] = parts ? [parts[2]!, parts[4]!, parts[5]!].map(unitFor) : [];
+  if (
+    parts &&
+    big &&
+    small &&
+    goal &&
+    new Set([big.family, small.family, goal.family]).size === 1
+  ) {
+    const sum = Number(parts[1]) * big.base + Number(parts[3]) * small.base;
+    return `${round(Number(parts[1]))} ${big.label} ${round(Number(parts[3]))} ${small.label} is ${round(sum / goal.base)} ${goal.label}.`;
+  }
   const temp = text.match(
     new RegExp(
       `(${NUM.source})\\s*(?:°\\s*)?(c|celsius|f|fahrenheit|k|kelvin)\\b[^a-z]*(?:to|in|into)\\s*(?:°\\s*)?(c|celsius|f|fahrenheit|k|kelvin)\\b`,
@@ -328,7 +346,8 @@ const WHAT_CAN_YOU_DO =
   /\b(what can you do|what do you do|your (abilities|capabilities|features)|help me with|what are you able)\b/i;
 const BYE =
   /^(?:bye|goodbye|good\s*night|gn|see you|alvida|shubh ratri|अलविदा|शुभ रात्रि)[\s!.,।]*$/i;
-const ACK = /^(?:ok|okay|got it|theek hai|haan|ठीक|हाँ|ठीक है)[\s!.,।]*$/i;
+const ACK =
+  /^(?:(?:chalo|haan|acc?ha|ok)[\s,]+)?(?:ok|okay|okk+|got it|h+m+|acc?h+a+|theek hai|thik hai|sahi hai|haan(?: ji)?|ji|samajh gaya|samajh gayi|ठीक|हाँ|ठीक है|अच्छा|सही है|जी)[\s!.,।]*$/i;
 const SMALLTALK =
   /^(?:what(?:'| i)?s up|you there|क्या चल रहा है|aur batao|kya chal raha hai yaar)[\s!.,।]*$/i;
 /** What a clock question is made of: at least one word that asks for the time or the day, and nothing but small words around it. */
@@ -358,6 +377,59 @@ export function asksForClock(text: string): boolean {
     words.some((word) => CLOCK_CORE.test(word)) &&
     words.every((word) => CLOCK_CORE.test(word) || CLOCK_AROUND.has(word))
   );
+}
+
+const COUNTED: Record<string, number> = {
+  ek: 1,
+  do: 2,
+  teen: 3,
+  char: 4,
+  chaar: 4,
+  paanch: 5,
+  panch: 5,
+  chhe: 6,
+  saat: 7,
+  aath: 8,
+  nau: 9,
+  das: 10,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  एक: 1,
+  दो: 2,
+  तीन: 3,
+  चार: 4,
+  पाँच: 5,
+  पांच: 5,
+  छह: 6,
+  सात: 7,
+  आठ: 8,
+  नौ: 9,
+  दस: 10,
+};
+const DAY_AHEAD = [
+  /^(\S+)\s+(din|haft[ae]|दिन|हफ़?्ते)\s+(baad|pehle|बाद|पहले)\s+(?:(?:kaun\s*s[aei]|kya|kaunsi|कौन\s*सा|क्या)\s+)?(?:din|date|tarikh|taarikh|दिन|तारीख)\s+(?:hai|hoga|hogi|tha|thi|kya\s+hai|है|होगा|होगी|था|थी)$/iu,
+  /^(?:what|which)\s+(?:day|date)\s+(?:is|will\s+it\s+be|was(?:\s+it)?)\s+(?:it\s+)?(?:in\s+)?(\S+)\s+(days?|weeks?)(?:\s+(from\s+now|ago|from\s+today))?$/i,
+];
+/** "Teen din baad kaunsa din hai", "what day is it in 10 days". */
+export function dayAhead(text: string, now: number): string | null {
+  const hit = DAY_AHEAD.map((pattern) => pattern.exec(text)).find(Boolean);
+  if (!hit) return null;
+  const count = COUNTED[hit[1]!.toLowerCase()] ?? Number(hit[1]);
+  if (!Number.isInteger(count) || count < 1 || count > 3660) return null;
+  const back = /^(?:pehle|पहले|ago)$/iu.test(hit[3] ?? "");
+  const at = new Date(now);
+  at.setDate(
+    at.getDate() + count * (/^(?:haft|हफ|week)/iu.test(hit[2]!) ? 7 : 1) * (back ? -1 : 1),
+  );
+  return `${at.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}.`;
 }
 
 const CLOCK_IN = [
@@ -446,6 +518,8 @@ const NOT_THE_MACHINE = /\brecordings?\b|\blayouts?\b|\bfolder (?:tree|structure
 /** Things "start" and "open" name that are no program: a toolkit, a project command, a page or a folder owns them. */
 const NOT_AN_APP =
   /\b(?:stopwatch|pomodoro|timer|countdown|alarm|recording|screen record\w*|backup|tests?|lint|typecheck|scripts?|service|container|\S+ settings?|folder|layout|query|scan|slideshow|download|downloads)\b/i;
+/** "Run it", "close that": a word that points names no program. */
+const POINTS = /^(?:it|this|that|them|these|those|(?:this|that)\s+one)$/i;
 const OPEN_APP =
   /^(?:please\s+)?(open|launch|start|run)\s+(?:the\s+)?([a-z0-9 ._-]{2,40}?)(?:\s+(?:app|application|for me|please))?[\s.!]*$/i;
 const CLOSE_APP =
@@ -476,7 +550,7 @@ const MACHINE_ASK =
 
 /** "Is anything wrong?" — answered from her own live self-inspection. */
 const SELF_CHECK =
-  /\b(what(?:'s| is) wrong|any (problems|issues|errors)|are you (ok|okay|healthy)|health check|diagnose (yourself|the app|the system)|status of (the )?(app|system|yourself)|system status|kya problem|sab theek)\b/i;
+  /\b(what(?:'s| is) wrong|any (problems|issues|errors)|are you (ok|okay|healthy)|health check|diagnose (yourself|the app|the system)|status of (the )?(app|system|yourself)|system status|kya problem|sab (?:kuch )?(?:theek|thik)|friday (?:ka |ki )?(?:status|haal|health)|(?:tum |friday )(?:theek|thik|ok) (?:ho|hai))\b/i;
 
 /**
  * "Why can't you talk in voice?", "tumhari voice check karo", "can you hear me?"
@@ -546,6 +620,23 @@ const OPEN_ENDED =
  */
 const OTHER_WORK =
   /\b(?:merge|join|split|compress|shrink|rotate|crop|resize|trim|download|record|encrypt|lock|unlock|protect|watermark|rename|sort|jod|jodo|kaat|kato|chhota|sign|extract|clean|cut)\b/i;
+
+/** "Update aaya hai kya", "is there a new version of FRIDAY": what the last check found. */
+const UPDATE_NEWS =
+  /^(?:friday\s+)?(?:ka\s+|ke\s+liye\s+)?(?:koi\s+)?(?:nay[aie]\s+)?(?:updates?|version)\s+(?:aaya|aayi|aaye|aya|available)(?:\s+(?:hai|hain|kya))*[.!]*$|^(?:is|are)\s+there\s+(?:an?\s+|any\s+)?(?:new\s+)?(?:updates?|versions?)(?:\s+(?:for|of)\s+(?:you|friday|the app))?[.!]*$|^(?:कोई\s+)?(?:नया\s+)?अपडेट\s+आया\s+है(?:\s+क्या)?[.!।]*$/iu;
+
+async function updateNews(): Promise<string> {
+  const { updateStore } = await import("../update-store");
+  const { lastCheck: found, lastFailure: failed } = updateStore.get();
+  const where = "Settings, Updates";
+  if (!found?.ok)
+    return failed
+      ? `The last check for an update did not work: ${failed.error.replace(/[.\s]+$/, "")}. Try again in ${where}.`
+      : `I have not checked for an update since I started. Press Check in ${where}.`;
+  if (found.updateAvailable)
+    return `Yes: ${found.label || `FRIDAY ${found.version ?? ""}`.trim()} is there${found.currentVersion ? `, you have ${found.currentVersion}` : ""}. You install it in ${where}.`;
+  return `No, you have the newest version${found.currentVersion ? ` (${found.currentVersion})` : ""}.`;
+}
 
 /* ------------------------------------------------------- the owner's own list */
 
@@ -643,6 +734,8 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
   const chat = text
     .replace(/^(?:hey|hi|hello|ok(?:ay)?)?[\s,]*friday[\s,:-]+/i, "")
     .replace(/[?？]+\s*$/u, "")
+    // "Thanks yaar", "kya haal hai friday": who is spoken to says nothing about the line.
+    .replace(/(?<=\S)[\s,]+(?:friday|yaar|yar|bhai|dear|फ्राइडे|यार|भाई)(?=[\s!.,।]*$)/iu, "")
     .trim();
 
   // 1. conversational basics — one short line, no status, no proactive glue.
@@ -719,6 +812,8 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
     return reply("capabilities", capabilitySummary(), 0.9);
   }
 
+  if (UPDATE_NEWS.test(chat)) return live(async () => updateNews(), 0.9);
+
   // 1b. other questions about herself, in English and Hinglish: each one is handed to the module that owns
   // the facts, so nothing is guessed and nothing is changed without approval.
   {
@@ -790,6 +885,8 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
     return reply("knowledge", work.text, 0.92);
   }
 
+  const ahead = dayAhead(chat, session?.now ?? Date.now());
+  if (ahead) return reply("datetime", ahead, 0.95);
   const elsewhere = clockElsewhere(chat);
   if (elsewhere) return reply("datetime", elsewhere, 0.95);
   if (asksForClock(chat)) {
@@ -1305,17 +1402,24 @@ function matchAction(
   }
 
   const open = text.match(OPEN_APP);
-  if (open?.[2] && !OPEN_ENDED.test(text) && !NOT_AN_APP.test(open[2])) {
+  // "Run karne se vajan kam hota hai kya" is talk about running: no program has a sentence for a name.
+  if (
+    open?.[2] &&
+    !POINTS.test(open[2]) &&
+    !OPEN_ENDED.test(text) &&
+    !NOT_AN_APP.test(open[2]) &&
+    !HINDI_GRAMMAR.test(open[2])
+  ) {
     const target = open[2].trim();
     return { tool: "app.launch", args: { target }, risk: "exec", label: `open ${target}` };
   }
   const close = text.match(CLOSE_APP);
-  if (close?.[2]) {
+  if (close?.[2] && !POINTS.test(close[2])) {
     const target = close[2].trim();
     return { tool: "app.close", args: { title: target }, risk: "exec", label: `close ${target}` };
   }
   const focus = text.match(FOCUS_APP);
-  if (focus?.[2]) {
+  if (focus?.[2] && !POINTS.test(focus[2])) {
     const target = focus[2].trim();
     return { tool: "app.focus", args: { title: target }, risk: "exec", label: `focus ${target}` };
   }

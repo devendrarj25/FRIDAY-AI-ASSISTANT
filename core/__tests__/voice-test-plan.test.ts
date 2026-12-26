@@ -22,6 +22,7 @@ import {
 import { modelCatalog } from "../../src/lib/friday/model-catalog";
 import { voiceEngineById } from "../../src/lib/friday/voice-engine/voice-engine-registry";
 import { LOCAL_VOICE_STYLES } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (file: string) => readFileSync(resolve(__dirname, "../..", file), "utf8");
 
@@ -178,7 +179,7 @@ describe("ear list", () => {
   });
 
   it("keeps every local voice style in the local voice picker", () => {
-    const source = read("src/components/friday/settings/VoiceSettings.tsx");
+    const source = voiceSettingsSource();
     expect(source).toContain("LOCAL_VOICE_CHOICES");
     for (const style of LOCAL_VOICE_STYLES.filter(Boolean)) {
       expect(

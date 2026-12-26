@@ -3,7 +3,7 @@
  *
  * FRIDAY ships useful, real, executable capabilities out of the box: skills she
  * can invoke, tools she may use, agents that do background work, plugins that
- * register extra tools, modules and scheduled workflows.
+ * register extra tools and modules.
  *
  * Nothing here is decorative and nothing is duplicated:
  *   • the packs themselves come from the one canonical catalog (marketplace.ts);
@@ -42,55 +42,19 @@ export const SEED_VERSION = 3;
  * FRIDAY never grants herself an exec permission the owner did not choose.
  */
 export const ESSENTIAL_SLUGS: Record<Exclude<CapabilityTree, "models">, string[]> = {
-  skills: [
-    "text.summarise",
-    "text.keywords",
-    "json.transform",
-    "csv.parse",
-    "data.stats",
-    "web.readable",
-    "web.extract-links",
-    "web.rss",
-    "files.find-duplicates",
-    "files.tree",
-    "code.review",
-    "git.repo-status",
-    "system.disk-usage",
-    "system.process-report",
-    "net.latency",
-    "docs.markdown-outline",
-    "time.schedule-plan",
-    "memory.digest",
-  ],
+  // Skills ship built in (skills/core); what the eighteen seeded before did is in them and in Tools.
+  skills: [],
   // Tools ship built in as toolkits (tools/<category>/<toolkit>), their safe actions on: nothing to seed.
   tools: [],
-  agents: [
-    "research-agent",
-    "writer-agent",
-    "planner-agent",
-    "monitor-agent",
-    "learning-agent",
-    "data-agent",
-  ],
-  modules: ["rag-index", "prompt-library", "speech-notes"],
-  plugins: [
-    "uuid-kit",
-    "hash-kit",
-    "json-tools",
-    "text-tools",
-    "time-tools",
-    "math-kit",
-    "password-kit",
-    "env-doctor",
-  ],
-  workflows: [
-    "morning-briefing",
-    "workspace-cleanup",
-    "research-brief",
-    "disk-guard",
-    "inbox-triage",
-    "model-warmup",
-  ],
+  // Agents ship built in (agents/core and agents/system); a second, smaller set would stand there as the owner's own.
+  agents: [],
+  // The other modules ship built in, off. The three seeded before this one were names without code.
+  modules: ["usage-analytics"],
+  // The everyday plugins ship built in (plugins/core), and what the eight seeded before did is in the toolkits.
+  plugins: [],
+  // Workflows ship built in, each switched off until the owner turns it on: nothing to seed, and nothing that starts by
+  // itself on a new PC. The empty ones an older FRIDAY seeded go to the backup (electron/workflow-seeds.cjs).
+  workflows: [],
 };
 
 const essentialKey = (pack: MarketPack) => `${pack.tree}:${pack.slug}`;

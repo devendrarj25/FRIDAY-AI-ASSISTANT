@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { FolderOpen, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
-import { StatusPill } from "@/components/friday/ui";
-import { ModelPanel } from "./ModelPanel";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { desktopApi } from "@/lib/friday/desktop";
 import { formatGb, models as engine } from "@/lib/friday/models-engine";
 import type { useModels } from "@/lib/friday/use-models";
@@ -60,6 +60,18 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
     setName("");
   };
 
+  const remove = async (m: (typeof state.imported)[number]) => {
+    const yes = await askConfirm({
+      title: `Take ${m.name} off your models?`,
+      lines: ["FRIDAY stops listing it. The file stays where it is on this PC."],
+      confirmLabel: "Remove",
+      destructive: true,
+    });
+    if (!yes) return;
+    engine.removeImport(m.id);
+    toast(`${m.name} is off your models`);
+  };
+
   const tone = (m: (typeof state.imported)[number]) =>
     m.state === "ready"
       ? "accent"
@@ -70,7 +82,7 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
           : "muted";
 
   return (
-    <ModelPanel title="Add your own model" hint="GGUF · Safetensors · ONNX · PyTorch">
+    <HudPanel title="Add your own model" hint="GGUF · Safetensors · ONNX · PyTorch">
       <div className="space-y-3">
         <div
           onDragOver={(event) => {
@@ -139,6 +151,13 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
             <Button
               size="sm"
               disabled={!path.trim() || !desktop}
+              title={
+                !desktop
+                  ? "Importing needs the desktop app"
+                  : path.trim()
+                    ? "Check this file and add it to your models"
+                    : "Paste a file or folder path first"
+              }
               onClick={() => {
                 addAll([path], name.trim());
                 setPath("");
@@ -186,7 +205,7 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
                         variant="ghost"
                         aria-label="Remove imported model"
                         title="Remove imported model"
-                        onClick={() => engine.removeImport(m.id)}
+                        onClick={() => remove(m)}
                       >
                         <Trash2 className="size-3.5 text-destructive" />
                       </Button>
@@ -211,6 +230,6 @@ export function ImportPanel({ state }: { state: ReturnType<typeof useModels> }) 
           )}
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

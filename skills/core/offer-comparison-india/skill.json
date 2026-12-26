@@ -1,0 +1,110 @@
+{
+  "id": "offer-comparison-india",
+  "kind": "instructions",
+  "name": "Offer comparison India",
+  "summary": "Compares two or more Indian job offers as money that is really left in a year, with variable pay, bond, notice period, city cost and growth.",
+  "category": "career",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["offers"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/compare.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "offers": {
+        "type": "array",
+        "description": "Each offer: name, ctc, variable, variableChance, joining, rent, commute, basicPercent",
+        "items": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "today": "2026-10-01",
+        "offers": [
+          {
+            "name": "A",
+            "ctc": 1200000
+          },
+          {
+            "name": "B",
+            "ctc": 1400000,
+            "variable": 200000,
+            "rent": 18000
+          }
+        ]
+      },
+      "expect": {
+        "better": "A",
+        "surer": "A"
+      }
+    },
+    {
+      "input": {
+        "today": "2026-10-01",
+        "prompt": "compare offers: TCS 12 lakh vs Infosys 14 lakh"
+      },
+      "expect": {
+        "better": "INFOSYS"
+      }
+    }
+  ],
+  "phrases": [
+    "compare these two job offers",
+    "kaunsa offer lu",
+    "कौन सा ऑफर लूँ",
+    "which job offer should i take",
+    "do offers compare karo",
+    "दोनों ऑफर की तुलना करो",
+    "{first} vs {second} which offer is better",
+    "job offer me kya puchu",
+    "जॉब ऑफर में क्या पूछूँ",
+    "questions to ask before accepting an offer"
+  ],
+  "triggers": [
+    "job offers",
+    "job offer",
+    "compare offers",
+    "kaunsa offer",
+    "offer letter",
+    "कौन सा ऑफर",
+    "जॉब ऑफर"
+  ],
+  "aliases": ["skills/custom/car-job-compare", "skills/custom/car-offer-questions"],
+  "replaces": ["skills/custom/car-job-compare", "skills/custom/car-offer-questions"],
+  "parts": [
+    {
+      "id": "car-job-compare",
+      "name": "Job compare table"
+    },
+    {
+      "id": "car-offer-questions",
+      "name": "Offer review questions"
+    }
+  ],
+  "evals": [
+    {
+      "ask": "TCS 12 lakh vs Infosys 14 lakh with 2 lakh variable, rent 18000",
+      "expect": ["shows both without variable", "names what decides"]
+    },
+    {
+      "ask": "kaunsa offer lu",
+      "expect": ["asks for the CTC of both"]
+    },
+    {
+      "ask": "offer letter me bond hai 2 lakh",
+      "expect": ["bond, does it shrink", "no legal promise"]
+    }
+  ],
+  "description": "Compares two or more Indian job offers as money that is really left in a year, with variable pay, bond, notice period, city cost and growth. Shows when the answer would change and the questions to ask before signing. Use for which offer should I take, compare job offers, CTC comparison, offer letter questions.",
+  "allowedTools": ["tools/documents/documents#pdf_text", "tools/documents/documents#docx_text"]
+}

@@ -1,6 +1,6 @@
 import { Square } from "lucide-react";
 import { IdleReleaseTabs, KeepLoadedButton } from "@/components/friday/ModelResidencyControls";
-import { EmptyState, MetricBar, StatusPill } from "@/components/friday/ui";
+import { EmptyState, HudPanel, MetricBar, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { Button } from "@/components/ui/button";
 import { useKeepLoaded, useRuntimeStatus } from "@/lib/friday/capability-runtime";
@@ -11,7 +11,6 @@ import { fridayGpuUse } from "@/lib/friday/pc-status";
 import { GPU_COMPUTE_ROLES, useSystemSample } from "@/lib/friday/use-live-metrics";
 import { EngineChips } from "../local/EngineChips";
 import { refreshLoaded } from "../local/local-actions";
-import { ModelPanel } from "../ModelPanel";
 import { useModelsPage } from "../use-models-page";
 
 const normalTag = (id: string) =>
@@ -19,6 +18,9 @@ const normalTag = (id: string) =>
     .trim()
     .toLowerCase()
     .replace(/:latest$/, "");
+
+/** What the governor holds that is no chat model, in the owner's words. */
+const RESIDENT_NAMES: Record<string, string> = { "speech-worker": "Speech engine (hears you)" };
 
 /** The governor lists a resident model by engine tag; the page knows it by catalogue id. */
 function matchResident(id: string, resident: readonly ResidentRow[]): ResidentRow | null {
@@ -34,7 +36,7 @@ function matchResident(id: string, resident: readonly ResidentRow[]): ResidentRo
 }
 
 /**
- * Block "runtime" (Local > Daily): what is loaded on this PC right now. The engines row comes first (state and a quick
+ * Block "runtime" (Local): what is loaded on this PC right now. The engines row comes first (state and a quick
  * Start), then every loaded model with its size, where it sits (GPU or CPU), context and idle timer, and Unload and Keep
  * loaded. Short, Normal and Long set how long an idle model stays. VRAM and storage bars close the block; a bar says
  * "estimate" when the numbers are the preview's and not read from this PC.
@@ -55,11 +57,13 @@ export function LiveRuntime() {
     runtimes: Object.values(state.runtimes),
     resident,
     keptIds: keep.ids,
-    nameOf: (id) => modelById.get(id)?.name ?? id,
+    nameOf: (id) => modelById.get(id)?.name ?? RESIDENT_NAMES[id] ?? id,
     ctxOf: (id) => modelById.get(id)?.ctxK ?? 0,
     matchResident,
     isKnownResident: (row) => modelByTag(row.id) !== null,
   });
+  const loaded = rows.filter((row) => modelById.has(row.id)).length;
+  const others = rows.length - loaded;
   const preview = state.bridge !== "desktop";
   const estimate = preview || !state.system.probedAt;
   const bars = memoryBars({
@@ -71,9 +75,9 @@ export function LiveRuntime() {
   });
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Live Runtime"
-      hint={`${rows.length} loaded`}
+      hint={`${loaded} loaded${others ? `, ${others} other in memory` : ""}`}
       actions={<IdleReleaseTabs />}
       bodyClassName="@container space-y-3"
     >
@@ -183,6 +187,6 @@ export function LiveRuntime() {
           </p>
         ) : null}
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

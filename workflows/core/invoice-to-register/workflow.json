@@ -1,0 +1,247 @@
+{
+  "schema": 2,
+  "id": "invoice-to-register",
+  "name": "Bill PDF to books",
+  "version": "2.0.0",
+  "summary": "Reads a bill you received, checks its GSTIN, lets you correct the figures, notes it in your books and files the PDF by month and vendor.",
+  "description": "Reads a bill you received, checks its GSTIN, lets you correct the figures, notes it in your books and files the PDF by month and vendor.",
+  "category": "money",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["bill pdf", "vendor bill", "purchase invoice"],
+  "phrases": [
+    "read this bill and add it to my books",
+    "file this bill pdf",
+    "put the bill pdf into my accounts",
+    "ye bill padh ke hisab me daalo",
+    "bill ki pdf ko sahi jagah rakho",
+    "bill pdf ki entry kar do",
+    "यह बिल पढ़कर हिसाब में डालो",
+    "बिल की पीडीएफ सही जगह रखो",
+    "बिल पीडीएफ की एंट्री कर दो"
+  ],
+  "aliases": [
+    "workflows/saved/invoice-filename-hisab",
+    "workflows/saved/gmail-receipt-label-plan",
+    "workflows/saved/pdf-copy-plan-books"
+  ],
+  "example": "Bills/scan1.pdf becomes 2026-12 Sharma Traders.pdf, 11,800 noted.",
+  "inputs": [
+    {
+      "name": "file",
+      "label": "The bill (PDF)",
+      "type": "file",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "file",
+      "folder": "Bills",
+      "pattern": "*.pdf",
+      "quietSeconds": 20
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "text",
+      "label": "Read the PDF",
+      "kind": "tool",
+      "ref": "tools/documents/pdf-studio",
+      "action": "page_text",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "scan",
+      "label": "Read it as a picture",
+      "kind": "tool",
+      "ref": "tools/documents/pdf-studio",
+      "action": "ocr",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "if": {
+        "value": "{{steps.text.text}}",
+        "op": "empty"
+      },
+      "postcondition": "a scan needs an OCR program",
+      "onError": "stop"
+    },
+    {
+      "id": "bill",
+      "label": "Find the figures",
+      "kind": "brain",
+      "prompt": "This is a bill the owner received. Give the vendor, the invoice number, its GSTIN, the total to pay and the date as YYYY-MM-DD. Leave a text empty when it is not in the data. Never guess.",
+      "data": "{{steps.text.text || steps.scan.text}}",
+      "private": true,
+      "output": {
+        "vendor": "text",
+        "number": "text",
+        "gstin": "text",
+        "total": "number",
+        "date": "text"
+      },
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "gst",
+      "label": "Check the GSTIN",
+      "kind": "tool",
+      "ref": "tools/knowledge/india-codes",
+      "action": "validate",
+      "args": {
+        "value": "{{steps.bill.gstin}}",
+        "kind": "gstin"
+      },
+      "risk": "safe",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.bill.gstin}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.bill.fallback}}",
+            "op": "no"
+          }
+        ]
+      },
+      "onError": "continue"
+    },
+    {
+      "id": "show",
+      "label": "Show what was read",
+      "kind": "notify",
+      "title": "Bill read",
+      "text": "{{steps.text.text || steps.scan.text}}\n{{steps.gst.answer}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "check",
+      "label": "Check the figures",
+      "kind": "ask",
+      "question": "Check the bill. GSTIN: {{steps.gst.answer || \"none was read\"}}",
+      "fields": [
+        {
+          "name": "vendor",
+          "label": "Vendor",
+          "type": "text",
+          "required": true,
+          "default": "{{steps.bill.vendor}}"
+        },
+        {
+          "name": "total",
+          "label": "Total in rupees",
+          "type": "number",
+          "required": true,
+          "default": "{{steps.bill.total}}"
+        },
+        {
+          "name": "number",
+          "label": "Invoice number",
+          "type": "text",
+          "default": "{{steps.bill.number}}"
+        },
+        {
+          "name": "day",
+          "label": "Date of the bill",
+          "type": "text",
+          "default": "{{steps.bill.date}}",
+          "help": "Like 2026-12-20. Left empty it is today."
+        },
+        {
+          "name": "category",
+          "label": "Category",
+          "type": "text",
+          "default": "business"
+        },
+        {
+          "name": "short",
+          "label": "Short name for the file",
+          "type": "text",
+          "help": "Letters and numbers, without / or :. Left empty it is “bill”."
+        }
+      ],
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "entry",
+      "label": "Note it in the books",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "add_expense",
+      "args": {
+        "text": "{{steps.check.total}} {{steps.check.vendor}}",
+        "payee": "{{steps.check.vendor}}",
+        "category": "{{steps.check.category || \"business\"}}",
+        "day": "{{steps.check.day || now.date}}",
+        "side": "expense",
+        "note": "Invoice {{steps.check.number || \"without a number\"}}"
+      },
+      "risk": "write",
+      "undo": "Take the entry out of the books.",
+      "undoStep": {
+        "ref": "tools/productivity/money-desk",
+        "action": "fix_entry",
+        "args": {
+          "entry": "{{result.row.id}}",
+          "remove": true
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "file",
+      "label": "File the PDF",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "Bills/{{now.month}}/{{now.month}} {{steps.check.short || \"bill\"}} {{steps.check.total}}.pdf"
+      },
+      "risk": "write",
+      "undo": "Move the PDF back.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "Bills/{{now.month}}/{{now.month}} {{steps.check.short || \"bill\"}} {{steps.check.total}}.pdf",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it is done",
+      "kind": "notify",
+      "title": "Bill noted and filed",
+      "text": "It is in your books and in Bills/{{now.month}}.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Bill PDF to books did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

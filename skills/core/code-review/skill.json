@@ -1,0 +1,186 @@
+{
+  "id": "code-review",
+  "name": "Code review helper",
+  "summary": "Reviews pasted code or a diff: security, errors, speed, types, SQL, names and tangled functions",
+  "category": "developer",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["part", "code", "sql", "filename", "focus", "prompt"],
+  "version": 2,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "part": {
+        "type": "string",
+        "enum": [
+          "code-any-narrow",
+          "code-complexity-hotspots",
+          "code-env-audit",
+          "code-error-taxonomy",
+          "code-license-header",
+          "code-naming-pass",
+          "code-owasp-static",
+          "code-perf-checklist",
+          "code-refactor-plan",
+          "code-sql-review",
+          "code-stale-comments",
+          "code-todo-triage"
+        ],
+        "description": "Pick one tool by name; left out, the words decide"
+      },
+      "code": {
+        "type": "string",
+        "description": "The code or a diff"
+      },
+      "sql": {
+        "type": "string",
+        "description": "SQL to review"
+      },
+      "filename": {
+        "type": "string",
+        "description": "File name, for the language"
+      },
+      "focus": {
+        "type": "string",
+        "enum": ["security", "sql", "errors", "speed", "types", "comments"],
+        "description": "Look only for this"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The request in your own words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "code": "const password = \"hunter2hunter2\";\ntry { go(); } catch (e) {}",
+        "filename": "a.js"
+      },
+      "expect": {
+        "verdict": "stop: fix the serious ones first",
+        "lines": 2
+      }
+    },
+    {
+      "input": {
+        "sql": "UPDATE users SET active = 0;"
+      },
+      "expect": {
+        "language": "sql",
+        "verdict": "stop: fix the serious ones first"
+      }
+    }
+  ],
+  "phrases": [
+    "review this code",
+    "is code ka review karo",
+    "इस कोड का रिव्यू करो",
+    "find security problems in this code",
+    "is code me security problem dekho",
+    "इस कोड में सिक्योरिटी की दिक़्क़त देखो",
+    "is this sql query safe",
+    "ye sql theek hai kya",
+    "यह एसक्यूएल ठीक है क्या",
+    "which function should i refactor first"
+  ],
+  "triggers": [
+    "code review helper",
+    "code review",
+    "review this code",
+    "review my code",
+    "sql review",
+    "refactor plan",
+    "complexity hotspots",
+    "owasp",
+    "todo triage",
+    "stale comments",
+    "typescript any",
+    "naming consistency",
+    "license header"
+  ],
+  "aliases": [
+    "skills/custom/code-any-narrow",
+    "skills/custom/code-complexity-hotspots",
+    "skills/custom/code-env-audit",
+    "skills/custom/code-error-taxonomy",
+    "skills/custom/code-license-header",
+    "skills/custom/code-naming-pass",
+    "skills/custom/code-owasp-static",
+    "skills/custom/code-perf-checklist",
+    "skills/custom/code-refactor-plan",
+    "skills/custom/code-sql-review",
+    "skills/custom/code-stale-comments",
+    "skills/custom/code-todo-triage"
+  ],
+  "replaces": [
+    "skills/custom/code-any-narrow",
+    "skills/custom/code-complexity-hotspots",
+    "skills/custom/code-env-audit",
+    "skills/custom/code-error-taxonomy",
+    "skills/custom/code-license-header",
+    "skills/custom/code-naming-pass",
+    "skills/custom/code-owasp-static",
+    "skills/custom/code-perf-checklist",
+    "skills/custom/code-refactor-plan",
+    "skills/custom/code-sql-review",
+    "skills/custom/code-stale-comments",
+    "skills/custom/code-todo-triage"
+  ],
+  "parts": [
+    {
+      "id": "code-any-narrow",
+      "name": "TypeScript any finder"
+    },
+    {
+      "id": "code-complexity-hotspots",
+      "name": "Branch-complexity hotspots"
+    },
+    {
+      "id": "code-env-audit",
+      "name": "Environment-variable audit"
+    },
+    {
+      "id": "code-error-taxonomy",
+      "name": "Error-handling taxonomy"
+    },
+    {
+      "id": "code-license-header",
+      "name": "License header check"
+    },
+    {
+      "id": "code-naming-pass",
+      "name": "Naming consistency notes"
+    },
+    {
+      "id": "code-owasp-static",
+      "name": "OWASP-inspired static checklist"
+    },
+    {
+      "id": "code-perf-checklist",
+      "name": "Performance checklist"
+    },
+    {
+      "id": "code-refactor-plan",
+      "name": "Refactor planning notes"
+    },
+    {
+      "id": "code-sql-review",
+      "name": "SQL review checklist"
+    },
+    {
+      "id": "code-stale-comments",
+      "name": "Stale comment finder"
+    },
+    {
+      "id": "code-todo-triage",
+      "name": "TODO triage"
+    }
+  ],
+  "description": "Reads pasted code (JavaScript, TypeScript, Python, SQL) or a diff and lists what a reviewer would stop at, each with its line, why it matters and the way out: secrets, injection, swallowed errors, slow loops, any types, SQL without WHERE, debug lines and old comments. Finds the functions that are hardest to follow and gives a plan to split them, the environment settings the code reads and names that break the style. Reads text only: it runs nothing and changes nothing."
+}

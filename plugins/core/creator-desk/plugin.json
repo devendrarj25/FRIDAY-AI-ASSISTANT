@@ -1,0 +1,239 @@
+{
+  "id": "creator-desk",
+  "name": "Creator Desk",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "media",
+  "summary": "Your upload calendar, title checks, and a check with captions for each new export",
+  "description": "Keeps every video from idea to published with its date, says what runs late, rates a title, and offers to check a new export in Downloads before the upload and to write its captions. It uploads and posts nothing.",
+  "keywords": ["youtube", "video", "upload", "title", "captions", "calendar"],
+  "permissions": ["notify", "tools", "senses.downloads"],
+  "uses": ["tools/media/creator-kit#upload_check", "tools/media/av-studio#subtitles"],
+  "hooks": ["on-download", "on-schedule"],
+  "schedule": [{ "id": "daily", "at": "10:19" }],
+  "tools": [
+    {
+      "name": "add_video",
+      "label": "Add a video",
+      "summary": "Put a video on the calendar with its stage and day",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "description": "Working title", "maxLength": 140 },
+          "date": {
+            "type": "string",
+            "description": "The day it goes out, like 2027-01-20",
+            "maxLength": 20
+          },
+          "stage": {
+            "type": "string",
+            "description": "Where it stands",
+            "enum": ["idea", "script", "record", "edit", "ready"]
+          },
+          "place": {
+            "type": "string",
+            "description": "Where it goes",
+            "enum": ["youtube", "shorts", "reels"]
+          }
+        }
+      },
+      "example": { "title": "5 phone settings that save your battery" },
+      "phrases": [
+        "add a video idea {title}",
+        "plan video {title} for {date}",
+        "video idea likho {title}",
+        "{title} video {date} ko daalna hai",
+        "वीडियो आइडिया लिखो {title}"
+      ]
+    },
+    {
+      "name": "upload_calendar",
+      "label": "Upload calendar",
+      "summary": "The videos in work, their days and what runs late",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "show my upload calendar",
+        "which video is next",
+        "mera upload calendar dikhao",
+        "agla video kaun sa hai",
+        "मेरा अपलोड कैलेंडर दिखाओ"
+      ]
+    },
+    {
+      "name": "move_on",
+      "label": "Move a video on",
+      "summary": "Move a video to its next stage, or to the one you name",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "description": "Which video", "maxLength": 140 },
+          "stage": {
+            "type": "string",
+            "description": "The stage",
+            "enum": ["idea", "script", "record", "edit", "ready", "published"]
+          }
+        }
+      },
+      "example": { "title": "5 phone settings" },
+      "phrases": [
+        "the video {title} is {stage} now",
+        "{title} video publish ho gaya",
+        "{title} next stage me daalo",
+        "{title} वीडियो अगले चरण में डालो"
+      ]
+    },
+    {
+      "name": "check_title",
+      "label": "Check a title",
+      "summary": "Rate a video title: length, clarity, shouting and bait",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "description": "The title", "maxLength": 400 }
+        }
+      },
+      "example": { "title": "How I edit a vlog in 20 minutes" },
+      "phrases": [
+        "is this a good title {title}",
+        "rate my title {title}",
+        "ye title kaisa hai {title}",
+        "यह टाइटल कैसा है {title}"
+      ]
+    },
+    {
+      "name": "check_export",
+      "label": "Check an export",
+      "summary": "Check a video file before the upload: size, shape, sound, black frames",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The video file; empty for the newest one in Downloads",
+            "maxLength": 1000
+          },
+          "target": {
+            "type": "string",
+            "description": "Where it goes",
+            "enum": ["youtube", "shorts", "reels"]
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "check my exported video",
+        "is the video ready to upload {path}",
+        "video upload karne layak hai kya",
+        "वीडियो अपलोड के लिए जांचो"
+      ]
+    },
+    {
+      "name": "drop_video",
+      "label": "Drop a video",
+      "summary": "Take a video off the calendar; files stay",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "description": "Which video", "maxLength": 140 }
+        }
+      },
+      "example": { "title": "old idea" },
+      "phrases": [
+        "drop the video {title}",
+        "{title} video list se hata do",
+        "{title} वीडियो सूची से हटा दो"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "make_captions",
+      "label": "Write captions",
+      "summary": "Write a subtitle file from the speech of a video, on this PC",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "description": "The video file", "maxLength": 1000 }
+        }
+      },
+      "example": { "path": "Downloads/vlog.mp4" }
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "perWeek": {
+      "type": "number",
+      "label": "Videos a week I aim for",
+      "default": 1,
+      "min": 0,
+      "max": 14
+    },
+    "notice": { "type": "boolean", "label": "Tell me when a video runs late", "default": true }
+  },
+  "samples": {
+    "on-download": {
+      "name": "diwali-vlog-final.mp4",
+      "ext": "mp4",
+      "bytes": 52428800,
+      "path": "Downloads/diwali-vlog-final.mp4",
+      "at": 1767765600000
+    }
+  },
+  "selfTest": { "export": "selfTest", "input": {} },
+  "timeoutMs": 60000
+}

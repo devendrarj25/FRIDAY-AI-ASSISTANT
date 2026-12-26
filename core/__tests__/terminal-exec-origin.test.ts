@@ -189,7 +189,9 @@ describe("the Terminal page marks its own commands", () => {
   const terminalTs = readFileSync(resolve(__dirname, "../../src/lib/friday/terminal.ts"), "utf8");
 
   it("only the typed-command runner sets the owner mark, and FRIDAY's own shell runs say agent", () => {
-    expect(ops).toMatch(/executeReal[\s\S]{0,400}this\.spawn\(command, \{ origin: "owner" \}\)/);
+    expect(ops).toMatch(
+      /executeReal[\s\S]{0,400}this\.spawn\(command, \{ origin: "owner"[^{}]*(?:\{ shell \}[^{}]*\{\}[^{}]*)?\}\)/,
+    );
     expect(ops).toContain('{ ...options, origin: "agent" }');
     expect(terminalTs).toMatch(/origin\?: "agent" \| "owner"/);
     expect(ops.match(/origin: "owner"/g)).toHaveLength(1);

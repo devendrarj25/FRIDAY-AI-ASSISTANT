@@ -342,8 +342,20 @@ describe("the lifecycle channels", () => {
     >(extract("function toolCheckAnswer(id, tested, marked) {"), "toolCheckAnswer");
     const id = "tools/custom/a";
     expect(
-      answerOf(id, { ok: true }, { ok: true, enabledActions: ["go"], waitingActions: [] }),
-    ).toEqual({ ok: true, id, enabledActions: ["go"], waitingActions: [] });
+      answerOf(
+        id,
+        { ok: true },
+        { ok: true, enabled: true, enabledActions: ["go"], waitingActions: [] },
+      ),
+    ).toEqual({ ok: true, id, enabled: true, enabledActions: ["go"], waitingActions: [] });
+    // Passed and still off is said as such, never as "enabled".
+    expect(
+      answerOf(
+        "skills/custom/a",
+        { ok: true },
+        { ok: true, enabled: false, waiting: true, reason: "It waits for you." },
+      ),
+    ).toMatchObject({ ok: true, enabled: false, waiting: true, reason: "It waits for you." });
     const back = { ok: true, restored: { version: "1.0.0" }, enabledActions: ["go"] };
     expect(answerOf(id, { ok: false, error: "x" }, back)).toMatchObject({
       ok: false,

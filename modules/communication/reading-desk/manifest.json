@@ -1,0 +1,358 @@
+{
+  "schema": 2,
+  "name": "reading-desk",
+  "title": "Reading Desk",
+  "version": "2.0.0",
+  "author": "Devendra Singh Meena",
+  "category": "personal",
+  "icon": "book",
+  "summary": "Pages saved to read later with their gist, the news of your feeds, a pick for the free minutes, and a proper citation.",
+  "description": "Shows what you saved to read with its length and gist, keeps the text on this PC so it can be read offline, finds words in all of it, and picks what fits into ten free minutes. Your news feeds stand beside it, and a page or paper gets a citation in APA, MLA or BibTeX. Only a page you name is fetched.",
+  "permissions": [],
+  "entry": "index.cjs",
+  "enabled": false,
+  "keywords": [
+    "read later",
+    "reading list",
+    "feeds",
+    "citation",
+    "article",
+    "padhna hai",
+    "पढ़ना",
+    "लेख"
+  ],
+  "phrases": [
+    "open the reading desk",
+    "show everything i saved to read with its length",
+    "what is new in my feeds and my reading list",
+    "reading desk kholo",
+    "jo padhne ke liye save kiya hai sab dikhao",
+    "mere feeds aur reading list me naya kya hai",
+    "रीडिंग डेस्क खोलो",
+    "जो पढ़ने के लिए सेव किया है सब दिखाओ",
+    "मेरे फीड और पढ़ने की सूची में नया क्या है"
+  ],
+  "home": { "action": "overview", "view": "sum" },
+  "workflows": ["workflows/core/topic-watch"],
+  "actions": {
+    "overview": {
+      "title": "What waits to be read",
+      "summary": "Saved pages, their length, and the newest of your feeds.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "show": {
+            "type": "string",
+            "title": "Pages",
+            "description": "Which ones.",
+            "enum": ["unread", "read", "all"],
+            "default": "unread"
+          },
+          "feeds": {
+            "type": "boolean",
+            "title": "Feeds too",
+            "description": "Needs the internet.",
+            "default": true
+          }
+        }
+      },
+      "example": { "show": "unread", "feeds": false },
+      "uses": ["plugins/core/reading-queue#reading_list", "tools/knowledge/news-feeds#read"]
+    },
+    "save": {
+      "title": "Save a page",
+      "summary": "Its text is kept on this PC to read offline.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["link"],
+        "properties": {
+          "link": {
+            "type": "string",
+            "title": "Address",
+            "description": "Starts with https.",
+            "maxLength": 2000,
+            "examples": ["https://example.com/article"]
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "description": "Why you want to read it.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": { "link": "https://example.com/article" },
+      "uses": ["plugins/core/reading-queue#save_link"],
+      "phrases": [
+        "put {link} on the reading desk",
+        "{link} reading desk me rakho",
+        "{link} को रीडिंग डेस्क में रखो"
+      ]
+    },
+    "open": {
+      "title": "Read a saved page",
+      "summary": "Part by part.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "words": {
+            "type": "string",
+            "title": "Page",
+            "description": "Words of its title. Left empty: the oldest unread one.",
+            "maxLength": 200
+          },
+          "part": {
+            "type": "integer",
+            "title": "Part",
+            "description": "Long pages come in parts.",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 1
+          }
+        }
+      },
+      "example": { "part": 1 },
+      "uses": ["plugins/core/reading-queue#reading_list", "plugins/core/reading-queue#read_saved"]
+    },
+    "choose": {
+      "title": "Something for my free time",
+      "summary": "The saved page that fits.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes",
+            "description": "How long you have.",
+            "minimum": 1,
+            "maximum": 600,
+            "default": 15
+          }
+        }
+      },
+      "example": { "minutes": 15 },
+      "uses": ["plugins/core/reading-queue#what_to_read"],
+      "phrases": [
+        "which saved page fits my free {minutes} minutes",
+        "mere paas {minutes} minute hain konsa saved page padhu",
+        "मेरे पास {minutes} मिनट हैं कौन सा सेव किया पेज पढ़ूं"
+      ]
+    },
+    "find": {
+      "title": "Find in what I saved",
+      "summary": "Words in all saved pages.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["words"],
+        "properties": {
+          "words": {
+            "type": "string",
+            "title": "Words",
+            "description": "What you look for.",
+            "maxLength": 200,
+            "examples": ["solar power"]
+          }
+        }
+      },
+      "example": { "words": "solar power" },
+      "uses": ["plugins/core/reading-queue#find_in_reading"],
+      "phrases": [
+        "find {words} in all the pages i saved",
+        "mere saved pages me {words} dhundo",
+        "मेरे सेव किए पन्नों में {words} ढूंढो"
+      ]
+    },
+    "done": {
+      "title": "I read it",
+      "summary": "Marks a page as read.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["words"],
+        "properties": {
+          "words": {
+            "type": "string",
+            "title": "Page",
+            "description": "Words of its title.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": { "words": "article" },
+      "uses": ["plugins/core/reading-queue#mark_read"]
+    },
+    "remove": {
+      "title": "Remove a page",
+      "summary": "With its text.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["words"],
+        "properties": {
+          "words": {
+            "type": "string",
+            "title": "Page",
+            "description": "Words of its title.",
+            "maxLength": 200
+          }
+        }
+      },
+      "example": { "words": "article" },
+      "uses": ["plugins/core/reading-queue#drop_link"]
+    },
+    "feed": {
+      "title": "Follow a feed",
+      "summary": "RSS or Atom; its newest items show above.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Address of the feed",
+            "description": "Starts with https.",
+            "maxLength": 2000,
+            "examples": ["https://example.com/feed.xml"]
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "What you call it.",
+            "maxLength": 120
+          }
+        }
+      },
+      "example": { "url": "https://example.com/feed.xml" },
+      "uses": ["tools/knowledge/news-feeds#add_feed"]
+    },
+    "cite": {
+      "title": "Make a citation",
+      "summary": "For a paper by title or DOI, or for a saved page.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what"],
+        "properties": {
+          "what": {
+            "type": "string",
+            "title": "Paper or page",
+            "description": "A DOI, a paper's title, or words of a saved page.",
+            "maxLength": 400,
+            "examples": ["10.1038/nature12373"]
+          },
+          "kind": {
+            "type": "string",
+            "title": "It is a",
+            "description": "Where to look.",
+            "enum": ["paper", "saved page"],
+            "default": "paper"
+          }
+        }
+      },
+      "example": { "what": "10.1038/nature12373", "kind": "paper" },
+      "uses": ["tools/knowledge/papers#cite", "plugins/core/reading-queue#reading_list"]
+    }
+  },
+  "views": [
+    {
+      "id": "form-overview",
+      "type": "form",
+      "title": "What waits to be read",
+      "action": "overview",
+      "submit": "Show"
+    },
+    { "id": "say-overview", "type": "text", "title": "", "action": "overview", "source": "answer" },
+    {
+      "id": "sum",
+      "type": "tiles",
+      "title": "Reading",
+      "action": "overview",
+      "tiles": [
+        { "label": "Pages", "value": "count" },
+        { "label": "Minutes in all", "value": "minutes" },
+        { "label": "Under 5 minutes", "value": "short" },
+        { "label": "New in feeds", "value": "news" }
+      ]
+    },
+    {
+      "id": "li",
+      "type": "table",
+      "title": "Saved pages",
+      "action": "overview",
+      "source": "items",
+      "columns": [
+        { "key": "title", "label": "Page" },
+        { "key": "minutes", "label": "Minutes" },
+        { "key": "gist", "label": "Gist" },
+        { "key": "site", "label": "From" },
+        { "key": "state", "label": "State" }
+      ],
+      "empty": "Nothing is saved. Put an address in “Save a page”."
+    },
+    {
+      "id": "nw",
+      "type": "table",
+      "title": "Newest in your feeds",
+      "action": "overview",
+      "source": "headlines",
+      "columns": [
+        { "key": "title", "label": "Headline" },
+        { "key": "feed", "label": "Feed" },
+        { "key": "at", "label": "When" }
+      ],
+      "empty": "No feed is followed, or nothing is new."
+    },
+    { "id": "say-save", "type": "text", "title": "", "action": "save", "source": "answer" },
+    { "id": "say-open", "type": "text", "title": "", "action": "open", "source": "answer" },
+    { "id": "tx", "type": "text", "title": "Text", "action": "open", "source": "text" },
+    { "id": "say-choose", "type": "text", "title": "", "action": "choose", "source": "answer" },
+    { "id": "say-find", "type": "text", "title": "", "action": "find", "source": "answer" },
+    {
+      "id": "fd",
+      "type": "table",
+      "title": "Found",
+      "action": "find",
+      "source": "found",
+      "columns": [
+        { "key": "title", "label": "Page" },
+        { "key": "text", "label": "There" }
+      ],
+      "empty": "Those words are in no saved page."
+    },
+    { "id": "say-done", "type": "text", "title": "", "action": "done", "source": "answer" },
+    { "id": "say-remove", "type": "text", "title": "", "action": "remove", "source": "answer" },
+    { "id": "say-feed", "type": "text", "title": "", "action": "feed", "source": "answer" },
+    { "id": "say-cite", "type": "text", "title": "", "action": "cite", "source": "answer" },
+    {
+      "id": "ci",
+      "type": "table",
+      "title": "Citation",
+      "action": "cite",
+      "source": "citations",
+      "columns": [
+        { "key": "style", "label": "Style" },
+        { "key": "text", "label": "Citation" }
+      ],
+      "empty": "Nothing to cite."
+    }
+  ],
+  "selfTest": { "export": "selfTest", "input": {} }
+}

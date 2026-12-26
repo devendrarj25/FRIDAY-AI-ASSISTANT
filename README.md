@@ -108,7 +108,7 @@ The module map, the provider matrix and the test evidence are in [docs/FRIDAY_VO
 
 ### 🧩 Flow Studio
 
-A live chart of any chat or voice turn, or a diagram you attach, that you can edit. One graph feeds the List, Blocks, graph and code views. You can drag boxes, reconnect wires and insert a step, and export the chart as Mermaid, DOT, D2, JSON Canvas, SVG, PDF or PNG. Its toolbar carries the same autonomy dial as the Auto mode bar. Where it lives: `src/lib/friday/flow-*.ts` and `src/components/friday/FlowStudio.tsx`; the **Workflows** page also has a Visual Builder tab.
+A live chart of any chat or voice turn, or a diagram you attach, that you can edit. One graph feeds the List, Blocks, graph and code views. You can drag boxes, reconnect wires and insert a step, and export the chart as Mermaid, DOT, D2, JSON Canvas, SVG, PDF or PNG. Its toolbar carries the same autonomy dial as the Auto mode bar. Where it lives: `src/lib/friday/flow-*.ts` and `src/components/friday/FlowStudio.tsx`; the **Workflows** page has its own Builder, and a drawing can become its steps.
 
 ### 🧠 Models and routing
 
@@ -126,10 +126,10 @@ A live chart of any chat or voice turn, or a diagram you attach, that you can ed
 
 | Page | What it does |
 | --- | --- |
-| **Library** | Your uploads, notes and indexed files, in plain folders you can open. |
+| **Library** | Your uploads, notes and indexed files, in plain folders you can open, and **collections**: sets of files, folders and pages FRIDAY answers from, naming the file. |
 | **Memory** | Long-term memory under your FRIDAY folder. A fact fades only when it is old and unused; your own facts, pinned notes and verified facts are never archived by that. Forgetting something removes it from every saved copy. |
-| **Brain** | Inspect retrieval and planner traces. It is not a second chat box. |
-| **Self-Management** | The approval queue for risky requests. |
+| **Brain** | What she did in the last turn, your rule book, her personality and what she knows. It is not a second chat box. |
+| **Self-Management** | FRIDAY's health, her proposals, autonomy, tests and the approval queue for risky requests. |
 | **FRIDAY Status** and **Hardware** | The live wiring overlay, and measured CPU, RAM and graphics adapters. |
 
 ### 🔌 Skills, tools, agents, plugins, workflows, modules, connectors and MCP
@@ -138,18 +138,19 @@ What ships in this checkout (counted from the files by `npm run docs:sync`, so t
 
 | Kind | Count | Counted from |
 | --- | --- | --- |
-| Skills | 243 `skill.json` | `skills/` |
-| Tools | 81 `tool.json` | `tools/` |
-| Agents | 122 `manifest.json` | `agents/` |
-| Plugins | 107 `plugin.json` | `plugins/` |
-| Workflows | 117 `workflow.json` | `workflows/` |
-| Modules | 76 `manifest.json` | `modules/` |
+| Skills | 96 `skill.json` | `skills/` |
+| Tools | 83 `tool.json` | `tools/` |
+| Agents | 30 `manifest.json` | `agents/` |
+| Plugins | 29 `plugin.json` | `plugins/` |
+| Workflows | 56 `workflow.json` | `workflows/` |
+| Modules | 17 `manifest.json` | `modules/` |
 
 | What | Where | Detail |
 | --- | --- | --- |
-| ✨ **Skills, Plugins, Modules, Agents, Workflows, Tools** | Sidebar, **Capabilities** group (**Models** is in it too) | Capability packs that ship in `skills/`, `plugins/`, `modules/`, `agents/`, `workflows/` and `tools/`, each listed with its health. Import format: [docs/FRIDAY_IMPORT_FORMAT.md](docs/FRIDAY_IMPORT_FORMAT.md). The skill and agent list: [docs/FRIDAY_SKILLS.md](docs/FRIDAY_SKILLS.md). |
-| 🔗 **Connectors** | **Connectors** page | Link outside services. "Connected" means a live verify call succeeded. |
-| 🧪 **MCP** | **Connectors** page | FRIDAY is an MCP server and an MCP client through one module. The server is off until you turn it on, listens on loopback only, and a client needs your approval for its scopes. See [docs/FRIDAY_MCP.md](docs/FRIDAY_MCP.md). |
+| ✨ **Agents, Skills, Tools, Plugins, Modules, Workflows** | Sidebar, **Capabilities** group | What FRIDAY can do, one page for each kind with a test, versions, runs and what waits for you. You can add your own, or have her write one. Import format: [docs/FRIDAY_IMPORT_FORMAT.md](docs/FRIDAY_IMPORT_FORMAT.md). The skill and agent list: [docs/FRIDAY_SKILLS.md](docs/FRIDAY_SKILLS.md). |
+| ⏰ **Automations** | Sidebar, **Capabilities** group | Everything that starts by itself: times, events, reminders and work setups, with pause. |
+| 🔗 **Connectors** | **Connectors & MCP** page | Link outside services. "Connected" means a live verify call succeeded. You can also write to FRIDAY from Telegram, Slack or Discord; this is off by default and was not tried with a real account. |
+| 🧪 **MCP** | **Connectors & MCP** page | FRIDAY is an MCP server and an MCP client through one module. The server is off until you turn it on, listens on loopback only, and a client needs your approval for its scopes. See [docs/FRIDAY_MCP.md](docs/FRIDAY_MCP.md). |
 | 🌐 **FRIDAY Browser, Devices, n8n Automation** | **Connectivity** group | The in-app browser (a submit, login or purchase click still asks), Android, Bluetooth and LAN devices, and an n8n instance you already host. |
 
 ### 📱 Companion
@@ -189,7 +190,7 @@ All four were designed to be safe to run again. A failed optional download is a 
 
 ### 🛠️ Workshop pages
 
-**Friday Hub**, **Import & Build**, **Setup & Doctor**, **Install Manager** (described above), **Tasks**, **Projects & Workspaces**, **Folders**, **Sandbox**, **Terminal** and **Logs** are the **Operations** group of the sidebar: build and release tools, mixed intake of code and capability packs, task and project lists, the selected FRIDAY folder, an isolated sandbox, a terminal and the logs. **Settings** sits in the footer of the shell, not in the sidebar.
+**Friday Hub**, **Import & Build**, **Setup & Doctor**, **Install Manager** (described above), **Tasks**, **Projects & Workspaces**, **Folders**, **Sandbox**, **Terminal** and **Logs** are the **Operations** group of the sidebar: build and release tools, mixed intake of code and capability packs, your to-dos with everything that waits for your yes, projects, FRIDAY's folders, an isolated sandbox, a terminal and the logs. **Settings** sits in the footer of the shell, not in the sidebar.
 
 ## 🧱 How it fits together
 

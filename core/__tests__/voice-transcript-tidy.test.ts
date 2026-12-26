@@ -9,6 +9,7 @@ import {
   type TidyOptions,
 } from "../../src/lib/friday/voice-engine/transcript-tidy";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 type Case = {
   name: string;
@@ -165,9 +166,7 @@ describe("FRIDAY Tidy wiring", () => {
 
   it("the setting is on by default and shown in the voice settings", () => {
     expect(DEFAULT_PREFERENCES.voice.tidyDictation).toBe(true);
-    expect(read("../../src/components/friday/settings/VoiceSettings.tsx")).toContain(
-      "prefs.voice.tidyDictation !== false",
-    );
+    expect(voiceSettingsSource()).toContain("prefs.voice.tidyDictation !== false");
   });
 
   it("only the words shown are tidied, only when the setting is not off, and never the Brain command", () => {

@@ -3,7 +3,7 @@ import { useRouter } from "@tanstack/react-router";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { EmptyState, FilterTabs, LoadingState, StatusPill } from "@/components/friday/ui";
+import { EmptyState, FilterTabs, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { useKeepLoaded } from "@/lib/friday/capability-runtime";
 import { desktopApi, type CoreStatus } from "@/lib/friday/desktop";
@@ -22,7 +22,6 @@ import {
 } from "@/lib/friday/models-local";
 import { useLivePoll } from "@/lib/friday/use-live-poll";
 import { ModelChipPill } from "../ModelChipPill";
-import { ModelPanel } from "../ModelPanel";
 import { ModelRow, ModelRowList } from "../ModelRow";
 import { useModelsJump } from "../use-models-jump";
 import { useModelsPage } from "../use-models-page";
@@ -74,9 +73,7 @@ function CoreRow() {
         size="sm"
         variant="link"
         className="h-auto p-0"
-        onClick={() =>
-          router.navigate({ to: "/settings", search: { section: "general" } as never })
-        }
+        onClick={() => router.navigate({ to: "/settings", search: { section: "brain" } as never })}
       >
         Open Brain settings
       </Button>
@@ -85,7 +82,7 @@ function CoreRow() {
 }
 
 /**
- * Block "installed" (Local > Daily): what is on this PC, the one place that manages it. Every row is the shared ModelRow:
+ * Block "installed" (Local): what is on this PC, the one place that manages it. Every row is the shared ModelRow:
  * Load or Update as the primary button, and Test, Details, Load or Unload, Keep loaded, Benchmark, Official source, Hide and
  * Delete in More. Ears, voices and the speech helpers are in the Voice tab; picking the chat model is the Chat tab's job.
  */
@@ -177,7 +174,7 @@ export function InstalledModels() {
     );
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Installed models"
       hint={`${kindCounts.all} on this PC`}
       actions={
@@ -242,6 +239,6 @@ export function InstalledModels() {
           Open Chat
         </Button>
       </p>
-    </ModelPanel>
+    </HudPanel>
   );
 }

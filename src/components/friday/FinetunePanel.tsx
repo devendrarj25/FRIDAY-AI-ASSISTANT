@@ -4,12 +4,14 @@
  * the plain base model. Everything runs on this PC. It needs the installed desktop app.
  */
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { Cpu } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { EmptyState, HudPanel, StatusPill } from "@/components/friday/ui";
+import { EmptyState, HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { modelRegistry } from "@/lib/friday/brain/model-registry";
+import { askConfirm } from "@/lib/friday/ask-owner";
 import { desktopApi } from "@/lib/friday/desktop";
 import { kernelApi } from "@/lib/friday/kernel-api";
 import { gateFromGovernor, rowsFromExperiences } from "@/lib/friday/learn-from-me";
@@ -111,6 +113,8 @@ export function FinetunePanel() {
       });
       if (out.started) toast.success("Training started on this PC");
       else toast.message(out.reason ?? "Training did not start");
+    } catch (failure) {
+      toast.error(failure instanceof Error ? failure.message : String(failure));
     } finally {
       setBusy(false);
       refresh();
@@ -118,10 +122,24 @@ export function FinetunePanel() {
   };
 
   const act = async (label: string, run: () => Promise<{ ok: boolean; error?: string }>) => {
-    const out = await run();
-    if (out.ok) toast.success(label);
-    else toast.error(out.error ?? "That did not work");
+    try {
+      const out = await run();
+      if (out.ok) toast.success(label);
+      else toast.error(out.error ?? "That did not work");
+    } catch (failure) {
+      toast.error(failure instanceof Error ? failure.message : String(failure));
+    }
     refresh();
+  };
+
+  const remove = async (adapter: FinetuneAdapter) => {
+    const yes = await askConfirm({
+      title: "Delete this adapter?",
+      lines: [adapter.id, "Its files go from this PC. The base model stays."],
+      confirmLabel: "Delete",
+      destructive: true,
+    });
+    if (yes) await act("Adapter removed", () => removeAdapter(adapter.id));
   };
 
   return (
@@ -135,7 +153,7 @@ export function FinetunePanel() {
       ) : error ? (
         <ErrorState title="Fine-tune status could not be read" error={error} onRetry={refresh} />
       ) : !view ? (
-        <p className="text-meta-sm text-muted-foreground">Checking this PC…</p>
+        <LoadingState label="Checking this PC…" rows={3} />
       ) : (
         <div className="grid gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -151,8 +169,15 @@ export function FinetunePanel() {
           </p>
           {adaptersEnabled && classesAccepted.length ? null : (
             <p className="text-meta-sm text-muted-foreground">
-              Training is off. Turn on learning and allow a data class under Settings, Brain, Learn
-              from me.
+              Training is off. Turn on learning and allow a data class under{" "}
+              <Link
+                to="/settings"
+                search={{ section: "brain" } as never}
+                className="text-primary underline-offset-2 hover:underline"
+              >
+                Settings, Learn from me
+              </Link>
+              .
             </p>
           )}
           <label className="flex flex-wrap items-center gap-2 text-meta-sm text-muted-foreground">
@@ -180,6 +205,7 @@ export function FinetunePanel() {
                 classesAccepted.length === 0 ||
                 examples < MIN_EXAMPLES
               }
+              title="Files the training in the approval gate; it starts after your yes"
               onClick={() => propose()}
             >
               Propose training
@@ -235,14 +261,7 @@ export function FinetunePanel() {
                     >
                       Use
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        if (window.confirm(`Delete adapter ${adapter.id}?`))
-                          void act("Adapter removed", () => removeAdapter(adapter.id));
-                      }}
-                    >
+                    <Button size="sm" variant="ghost" onClick={() => remove(adapter)}>
                       Remove
                     </Button>
                   </span>

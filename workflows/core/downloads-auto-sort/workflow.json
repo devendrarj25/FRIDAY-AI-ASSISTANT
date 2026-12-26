@@ -1,0 +1,574 @@
+{
+  "schema": 2,
+  "id": "downloads-auto-sort",
+  "name": "Downloads auto-sort",
+  "version": "2.0.0",
+  "summary": "Looks at each new download, warns about a risky one and files the rest by its kind. Undo puts it back.",
+  "description": "Looks at each new download, warns about a risky one and files the rest by its kind. Undo puts it back.",
+  "category": "files",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["sort downloads", "new download"],
+  "phrases": [
+    "sort this download",
+    "file new downloads by their kind",
+    "put my new download in the right folder",
+    "naya download sahi folder me daalo",
+    "download ko sort karo",
+    "jo download hua usko jagah pe rakho",
+    "नया डाउनलोड सही फोल्डर में डालो",
+    "डाउनलोड को सॉर्ट करो",
+    "जो डाउनलोड हुआ उसे जगह पर रखो"
+  ],
+  "aliases": [
+    "workflows/saved/downloads-hygiene-chain",
+    "workflows/saved/music-download-inventory"
+  ],
+  "example": "invoice.pdf goes to Downloads/Documents; free-gift.pdf.exe stays, with a warning.",
+  "inputs": [
+    {
+      "name": "file",
+      "label": "The download",
+      "type": "file",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "download",
+      "minGapMinutes": 0
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "look",
+      "label": "Look at it from the outside",
+      "kind": "tool",
+      "ref": "tools/system/file-safety",
+      "action": "inspect_file",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "risky",
+      "label": "Is it risky?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.look.level}}",
+        "op": "equals",
+        "than": "danger"
+      },
+      "then": [
+        {
+          "id": "warn",
+          "label": "Warn",
+          "kind": "notify",
+          "title": "Do not open {{steps.look.name}}",
+          "text": "{{steps.look.summary}} {{steps.look.reasons.0}}",
+          "level": "warn",
+          "ref": "notify",
+          "risk": "safe"
+        },
+        {
+          "id": "stay",
+          "label": "It stays where it is",
+          "kind": "stop",
+          "message": "It was left where it is.",
+          "silent": true,
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "type",
+      "label": "What it really is",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "identify",
+      "args": {
+        "path": "{{input.file}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "to_documents",
+      "label": "Move it to Documents",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "downloads/Documents/{{steps.look.name}}"
+      },
+      "risk": "write",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".pdf|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".doc|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".docx|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".odt|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".rtf|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".txt|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".md|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".epub|"
+          }
+        ]
+      },
+      "undo": "Move it back to Downloads.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "downloads/Documents/{{steps.look.name}}",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "to_spreadsheets",
+      "label": "Move it to Spreadsheets",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "downloads/Spreadsheets/{{steps.look.name}}"
+      },
+      "risk": "write",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".xls|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".xlsx|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".csv|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".ods|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".tsv|"
+          }
+        ]
+      },
+      "undo": "Move it back to Downloads.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "downloads/Spreadsheets/{{steps.look.name}}",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "to_pictures",
+      "label": "Move it to Pictures",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "downloads/Pictures/{{steps.look.name}}"
+      },
+      "risk": "write",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".jpg|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".jpeg|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".png|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".webp|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".gif|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".heic|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".svg|"
+          }
+        ]
+      },
+      "undo": "Move it back to Downloads.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "downloads/Pictures/{{steps.look.name}}",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "to_videos",
+      "label": "Move it to Videos",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "downloads/Videos/{{steps.look.name}}"
+      },
+      "risk": "write",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".mp4|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".mkv|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".mov|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".webm|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".avi|"
+          }
+        ]
+      },
+      "undo": "Move it back to Downloads.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "downloads/Videos/{{steps.look.name}}",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "to_music",
+      "label": "Move it to Music",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "downloads/Music/{{steps.look.name}}"
+      },
+      "risk": "write",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".mp3|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".m4a|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".wav|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".flac|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".ogg|"
+          }
+        ]
+      },
+      "undo": "Move it back to Downloads.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "downloads/Music/{{steps.look.name}}",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "to_archives",
+      "label": "Move it to Archives",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "downloads/Archives/{{steps.look.name}}"
+      },
+      "risk": "write",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".zip|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".rar|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".7z|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".tar|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".gz|"
+          }
+        ]
+      },
+      "undo": "Move it back to Downloads.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "downloads/Archives/{{steps.look.name}}",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "to_programs",
+      "label": "Move it to Programs",
+      "kind": "tool",
+      "ref": "tools/filesystem/files",
+      "action": "move",
+      "args": {
+        "from": "{{input.file}}",
+        "to": "downloads/Programs/{{steps.look.name}}"
+      },
+      "risk": "write",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".exe|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".msi|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".msix|"
+          },
+          {
+            "value": "{{steps.look.name}}|",
+            "op": "contains",
+            "than": ".iso|"
+          }
+        ]
+      },
+      "undo": "Move it back to Downloads.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "move",
+        "args": {
+          "from": "downloads/Programs/{{steps.look.name}}",
+          "to": "{{input.file}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say where it is",
+      "kind": "notify",
+      "title": "{{steps.look.name}} is filed",
+      "text": "{{steps.look.summary}} Undo in the run puts it back.",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.to_documents}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.to_spreadsheets}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.to_pictures}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.to_videos}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.to_music}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.to_archives}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.to_programs}}",
+            "op": "not-empty"
+          }
+        ]
+      },
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "stays",
+      "label": "No folder for it",
+      "kind": "notify",
+      "title": "{{steps.look.name}} stays in Downloads",
+      "text": "FRIDAY has no folder for this kind of file ({{steps.type.kind || \"kind not known\"}}).",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.to_documents}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.to_spreadsheets}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.to_pictures}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.to_videos}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.to_music}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.to_archives}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.to_programs}}",
+            "op": "empty"
+          }
+        ]
+      },
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Downloads auto-sort did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

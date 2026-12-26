@@ -4,7 +4,7 @@
  * The in-app way to the real uninstaller. FRIDAY asks once in a native dialog, closes, and the uninstaller runs
  * (electron/app-uninstall.cjs). Keep my data leaves the data folder, installations and downloads where they are, so a
  * reinstall continues from them; Erase all data removes the whole folder when FRIDAY made it. To repair or reinstall,
- * install the full installer again from the list above: it keeps your data. The portable build has no uninstaller.
+ * install the full installer again from Download and install: it keeps your data. The portable build has no uninstaller.
  */
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -67,7 +67,7 @@ export function RepairAndRemove() {
     <HudPanel
       title="Repair and remove"
       icon={Trash2}
-      hint="Uninstall from inside FRIDAY. To repair or reinstall, install the full installer again from the list above: your data stays."
+      hint="Uninstall from inside FRIDAY. To repair or reinstall, install the full installer again from Download and install: your data stays."
       actions={
         <StatusPill
           label={

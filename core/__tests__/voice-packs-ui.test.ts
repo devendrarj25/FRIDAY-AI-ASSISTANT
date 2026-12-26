@@ -26,6 +26,7 @@ import {
 } from "../../src/lib/friday/preferences";
 import type { Job, PackRunState } from "../../src/lib/friday/models-engine";
 import { modelsSource } from "./helpers/models-sources";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 
@@ -339,7 +340,7 @@ describe("wiring", () => {
     const models = modelsSource();
     expect(models.match(/<VoicePacksCard\b/g)?.length).toBe(1);
     expect(models).toContain("@/components/friday/VoicePacksCard");
-    const voice = read("src/components/friday/settings/VoiceSettings.tsx");
+    const voice = voiceSettingsSource();
     expect(voice).toContain("Voice language packs");
     expect(voice).toMatch(/install Hindi, English or Hinglish in one click/);
     expect(voice).toMatch(/navigate\(\{ to: "\/models" \}\)/);
@@ -378,7 +379,7 @@ describe("How often she asks yes or no (voice.confirmLevel)", () => {
   });
 
   it("has a Settings > Voice row wired to setVoice, with the honest hint, and is in the flow registry", () => {
-    const row = read("src/components/friday/settings/VoiceSettings.tsx");
+    const row = voiceSettingsSource();
     expect(row).toContain("How often she asks yes or no");
     expect(row).toMatch(/value=\{sanitizeConfirmLevel\(prefs\.voice\.confirmLevel\)\}/);
     expect(row).toMatch(/preferences\.setVoice\(\{ confirmLevel: sanitizeConfirmLevel\(/);

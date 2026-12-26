@@ -8,8 +8,9 @@ This is the one place that lists every skill and system agent FRIDAY ships, and 
 ## How skills work
 
 - A skill is a small pure function that runs in the sandbox: offline, no files, no processes, `safe`, no permission (the four exceptions below ask for one). Every skill listed here ships enabled, except the four that ask for web access or file reading (`web.read`, `web.search`, `docs.extract`, `tender.read`); those stay off until you enable them.
-- A **tool-rich skill** (`skills/core/`) holds several related tools. A request that names one tool runs it. Otherwise every tool whose topic fits the words runs, the first answer leads and the others are listed under `also`. `part` picks one tool. A tool with nothing to do answers "not for this request" and is left out of the answer.
-- A **template skill** (`skills/custom/`) is a ready outline for a job (a cover letter, a meal plan, a code review). The 94 saved workflows call them by id, so they stay separate.
+- A **tool-rich skill** holds several related tools. A request that names one tool runs it. Otherwise every tool whose topic fits the words runs, the first answer leads and the others are listed under `also`. `part` picks one tool. A tool with nothing to do answers "not for this request" and is left out of the answer.
+- A **template skill** is a ready outline for a job (a cover letter, a meal plan, a code review). The shipped workflows call them by id, so they stay separate.
+- Every skill that ships lies in `skills/core/` (the five native ones of the PC in `skills/system/`). `skills/custom/` is yours: what you add or edit goes there, and no update writes in it. An id from before (`skills/custom/<name>`) still finds the skill.
 - Manifests carry optional `triggers`, the phrases that should reach the skill.
 
 ## How FRIDAY chooses skills
@@ -34,335 +35,179 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 
 <!-- docs-engine: generated skill list. Edit scripts/docs-engine.cjs, not this. -->
 
-243 skills ship: 29 tool-rich skills in `skills/core/` and 214 template skills in `skills/custom/`; 24 system agents in `agents/system/` use them.
+91 skills ship in `skills/core/`: 42 tool-rich skills and 49 template skills; 20 system agents in `agents/system/` use them.
 
-### Tool-rich skills (`skills/core/`)
+### Tool-rich skills
 
 | Skill | Id | Category | Tools inside | Phrases that reach it |
 | --- | --- | --- | --- | --- |
-| Date and time tools | `cal-date-time` | calendar | Date calculator, Working days, Age calculator, Timestamp converter, Time zone converter | days between, working days, workdays, business days, date of birth, birthday |
-| Calendar and planner | `cal-planner` | calendar | Calendar event file, Day planner blocks, Cron explainer | ics file, calendar file, calendar event, cron, crontab, cron schedule |
+| Business papers | `business-papers` | law | Contractor kickoff checklist, Invoice terms bullets, IP inventory template, Recording-consent note, Privacy-notice headings, Records retention table, RFP clarifying questions | payment terms, invoice terms, privacy notice, privacy policy likho, write a privacy policy, contractor checklist |
+| Date and time tools | `cal-date-time` | calendar | Hours between two times, Date calculator, Working days, Age calculator, Timestamp converter, Time zone converter, Time difference with cities | days between, working days, workdays, business days, date of birth, birthday |
+| Calendar and planner | `cal-planner` | calendar | Calendar event file, Day planner blocks, Cron explainer, Timebox plan | ics file, calendar file, calendar event, cron, crontab, cron schedule |
+| Code change kit | `code-change-kit` | coding | API contract checklist, Changelog drafter, Commit message drafter, Dependency list summarizer, Diff stats summarizer, gitignore coverage notes, Pull-request checklist, SemVer bump suggestion, Test-case prompt builder | commit message, changelog draft, changelog from, semver, next version, version bump |
+| Code review helper | `code-review` | developer | TypeScript any finder, Branch-complexity hotspots, Environment-variable audit, Error-handling taxonomy, License header check, Naming consistency notes, OWASP-inspired static checklist, Performance checklist, Refactor planning notes, SQL review checklist, Stale comment finder, TODO triage | code review helper, code review, review this code, review my code, sql review, refactor plan |
+| Contract red flags | `contract-redflags` | law | NDA section outline | contract dekho, review contract, check contract, contract red flags, nda, non-disclosure |
 | Extract and compare | `dat-extract-tools` | data | Extract entities, List compare, Frequency count, Key-value to JSON | extract emails, extract links, extract phone numbers, find all, compare lists, common items |
-| Table and statistics | `dat-table-tools` | data | CSV profile, Table converter, Number statistics | csv, tsv, markdown table, convert table, column types, statistics |
-| Color contrast | `dev-color-contrast` | developer | — | contrast, wcag, color contrast, colour contrast |
+| Table and statistics | `dat-table-tools` | data | CSV profile, Table converter, Number statistics, CSV to Markdown, Column summary, Repeated ids, Histogram, Compare two id lists, Empty cells, Moving average, Outliers by z-score, Step by step change, Column types | csv columns, tsv table, markdown table, convert table, column types, statistics |
 | Command and Windows help | `dev-command-help` | dev | Command explainer, Git recipes, Windows reference | explain command, explain this command, this command, what does this command do, git undo, undo last commit |
-| Decode and hash | `dev-decode-tools` | dev | Token decoder, UUID inspector, Hash check | jwt, base64, decode token, uuid, guid, sha256 |
+| Decode and hash | `dev-decode-tools` | dev | Token decoder, UUID inspector, Hash check, New UUID | jwt, base64, decode token, uuid, guid, sha256 |
 | Encode and numerals | `dev-encode-tools` | dev | Text encoder, Roman numerals, Number words | url encode, url decode, base64 encode, encode base64, html entities, hex encode |
-| JSON tools | `dev-json-tools` | dev | JSON repair, JSON path query | json, repair json, fix json, json path, jq, json repair |
+| JSON tools | `dev-json-tools` | dev | JSON repair, JSON path query, JSON keys | json, repair json, fix json, json path, jq, json repair |
 | Project file checks | `dev-project-checks` | dev | Env file audit, Commit message lint, Version compare | .env, dotenv, env file, commit message, conventional commit, compare version |
-| Regex and diff | `dev-text-tools` | dev | Regex tester, Text diff | regex, regular expression, text diff, compare two texts, diff, regex tester |
-| Text tools | `doc-text-tools` | doc | Text cleaner, Word count and reading time, Naming case converter, Markdown contents list | word count, reading time, character count, snake case, camel case, kebab case |
-| Writing analysis | `doc-writing-analysis` | writing | SEO on-page check, Meeting actions, Readability, Summary, Keywords | readability, reading level, flesch, keywords, key terms, summarize |
-| Investment and tax | `fin-invest-tax` | finance | CAGR and ROI, Break-even, Inflation, India income tax | cagr, roi, return on investment, break even, inflation, purchasing power |
+| Regex and diff | `dev-text-tools` | dev | Regex tester, Text diff, Regex explainer | regex, regular expression, text diff, compare two texts, text difference, regex tester |
+| Text tools | `doc-text-tools` | doc | Text cleaner, Word count and reading time, Naming case converter, Markdown contents list, Checklist from text, Safe file name | word count, reading time, character count, snake case, camel case, kebab case |
+| Writing analysis | `doc-writing-analysis` | writing | SEO on-page check, Meeting actions, Readability, Summary, Keywords, Cliche hunt, Quotes in a text, Reading ease | readability, reading level, flesch, keywords, key terms, summarize |
+| Investment and tax | `fin-invest-tax` | finance | CAGR and ROI, Break-even, Inflation, India income tax, CAGR, Growth year by year | cagr, roi, return on investment, break even, inflation, purchasing power |
 | Health and fitness | `health-calc` | health | BMI, Calories, Heart-rate zones, Running pace, Water intake | bmi, body mass index, calorie, calories, bmr, tdee |
-| Finance calculator | `in-finance-calc` | india | EMI calculator, Fixed deposit calculator, Bill splitter, Percentage calculator | emi, sip, loan, lumpsum, fixed deposit, fd |
-| Indian ID check | `in-id-check` | india | — | pan, gstin, ifsc, aadhaar, pan number, upi id |
+| Home planner | `home-planner` | home | Appliance lifespan notes, Budget envelopes, Weekly chore roster, Cleaning cadence, Trip packing list, Plant watering table, Water-use sketch | chore roster, chores roster, cleaning schedule, cleaning cadence, budget envelopes, money envelopes |
+| Finance calculator | `in-finance-calc` | india | EMI calculator, Fixed deposit calculator, Recurring deposit and PPF, Bill splitter, Percentage calculator | emi, sip, loan emi, lumpsum, fixed deposit, fd maturity |
 | GST and invoice | `in-tax-invoice` | india | GST calculator, Invoice total, Rupees in words | gst, cgst, sgst, igst, invoice, rupees in words |
-| Hinglish detector | `lang-hinglish-detect` | language | — | hinglish, which language, detect language |
-| Trip and home cost | `life-calc` | life | Trip cost, Electricity cost | trip cost, fuel cost, petrol cost, mileage, road trip, electricity bill |
+| Job application kit | `job-application-kit` | career | 30-60-90 outline, About-section blurb, Cover letter skeleton, Portfolio outline, Reference request draft, STAR resume bullet, STAR story expander | cover letter, tailor my resume, resume bullet, my resume, mera resume, resume banao |
+| Kitchen helper | `kitchen-helper` | cooking | Baker's percentages, Cook-time sketch, Recipe grocery merge, Leftover idea list, Seven-day meal slots, Mise en place list, Recipe scaler, Spice pairing notes, Pantry substitution notes, Servings split, Leftover meal slots, Pantry grocery merge | recipe scaler, scale recipe, scale the recipe, meal plan, meal slots, weekly menu |
+| Lesson from a chapter | `lesson-from-chapter` | study | Text concept map, Cornell notes split, Flashcards from pairs, Glossary builder, Quiz stubs from bullets | chapter padhao, chapter notes, teach me this chapter, notes from this chapter, cornell notes, concept map |
+| Trip and home cost | `life-calc` | life | Trip cost, Electricity cost, Walking time, Trip budget a day, Tip table, Packing weight | trip cost, fuel cost, petrol cost, mileage, road trip, electricity bill |
+| Market study numbers | `market-study` | markets | Portfolio allocation mixer, Beta and volatility glossary, Bollinger band explainer, Break-even after costs, Candlestick pattern explainer, Dollar-cost average schedule, Dividend yield calculator, Trade expectancy math, MACD explainer, Max drawdown from a curve, Order-type glossary, P/E and PEG helper, Position size calculator, Two-series return correlation, Risk/reward ratio, RSI formula explainer, Sharpe ratio from returns, Simple moving average, Support and resistance from highs/lows, Tax-lot terminology | rsi, macd, bollinger, moving average, sma, max drawdown |
 | Math tools | `math-tools` | math | Calculator, Number theory, Combinatorics, Equation solver, Geometry, Fractions and ratios | calculator, square root, gcd, hcf, lcm, prime number |
-| Unit and size converter | `ops-convert` | ops | Unit converter, Data size converter, Download time, Number base converter | unit converter, unit conversion, convert units, data size, gib, download time |
+| Meeting notes summariser | `meeting-notes` | productivity | Minutes heading set | meeting notes summariser, meeting notes, minutes of meeting, meeting minutes, action items, meeting transcript |
+| Message writer | `message-writer` | communication | Thank you message, Apology message, Polite chase email, Email draft from bullets, Follow-up email, Intro blurb, Meeting request draft, Short async update, Stand-up status | write a mail, write an email, write a mail to, draft an email, draft a message, email draft |
+| Mock interview | `mock-interview` | career | Interview question list | mock interview, interview lo, interview practice, interview questions, interview ki taiyari, interview prep |
+| Offer comparison India | `offer-comparison-india` | career | Job compare table, Offer review questions | job offers, job offer, compare offers, kaunsa offer, offer letter, कौन सा ऑफर |
+| Unit and size converter | `ops-convert` | ops | Unit converter, Data size converter, Download time, Number base converter, Site units, Kitchen units | unit converter, unit conversion, convert units, data size, gib, download time |
 | File and path check | `ops-file-path-check` | ops | File type check, Windows path check | file extension, double extension, windows path, path too long, reserved name, is this file safe |
 | Log and error doctor | `ops-log-doctor` | ops | Log triage, Exit code decoder | exit code, error code, errorlevel, return code, log triage, analyze log |
 | Network lookup | `ops-network-tools` | ops | Port lookup, IP address inspector, CIDR calculator, HTTP status explainer | port number, what port, which port, ip address, private ip, subnet |
-| Content safety scan | `saf-content-scan` | safety | Secret scan, PII redactor, Injection scan | secret, api key, redact, personal data, pii, prompt injection |
-| Link safety check | `saf-link-check` | safety | Link risk check, URL cleaner | phishing, suspicious link, is this link safe, clean url, tracking parameters, utm |
-| Password strength check | `saf-password-check` | safety | — | password strength, strong password, is my password, password safe |
-| Study planner | `study-tools` | study | Spaced repetition, Grade converter, Exam plan, Pomodoro plan | spaced repetition, flashcard, sm-2, cgpa, gpa, percentage to cgpa |
+| Rent agreement review | `rent-agreement-review` | law | Rental question list | rent agreement, rental agreement, lease agreement, leave and licence, kiraya agreement, kiraye ka agreement |
+| Content safety scan | `saf-content-scan` | safety | Secret scan, PII redactor, Injection scan | for secrets, api keys, redact, personal data, pii, prompt injection |
+| Link safety check | `saf-link-check` | safety | Link risk check, URL cleaner, Scam message check | phishing, suspicious link, is this link safe, clean url, tracking parameters, utm |
+| Site papers | `site-papers` | construction | Daily site log template, Project phase checklist, RFI and submittal checklist, Electrical isolation checklist, General site safety checklist, Working-at-height checklist, Change-order fields | site log, daily site report, site diary, rfi, change order, variation order |
+| Site quantity estimator | `site-quantity-estimator` | construction | Brick and block count, Concrete volume estimator, Material cost rollup, Drywall sheet count, Excavation volume, Formwork area takeoff, Lumber cut list, Paint coverage estimator, Rebar length takeoff, Roofing squares estimator, Slope and grade calculator, Simple span educational aid, Stair rise/run helper, Tile quantity with waste, Waste factor planner | concrete volume, concrete for, cement bags, brick count, bricks for, eent lagegi |
+| Study tools | `study-tools` | study | Spaced repetition, Grade converter, Exam plan, Pomodoro plan, Pomodoro blocks, Review dates | spaced repetition, flashcard, sm-2, cgpa, gpa, percentage to cgpa |
+| Wellbeing planner | `wellbeing-planner` | health | First-aid kit checklist, Food-label decode, Habit tracker grid, Hydration reminder math, Screen-break schedule, Sleep-debt sketch, Stretch sequence, Symptom log template, Vaccine record template, Workout split template | sleep debt, workout split, workout plan, stretch sequence, stretching routine, screen break |
 
-### Template skills (`skills/custom/`)
+### Template skills
 
-#### career (10)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| 30-60-90 outline | `car-30-60-90` | Outline a 30/60/90 plan with learn / deliver / improve buckets. |
-| About-section blurb | `car-about-blurb` | Write a 40–60 word about blurb from role, years, and focus you type. |
-| Cover letter skeleton | `car-cover-letter` | Skeleton cover letter: why this role, proof, and close — from notes you paste. |
-| Interview question list | `car-interview-prep` | Build a prep list mixing canned behavioural questions with terms from the role paste. |
-| Job compare table | `car-job-compare` | Compare two roles on pay band, commute, growth, and fit using notes you type. |
-| Offer review questions | `car-offer-questions` | Questions to ask before answering an offer (scope, pay timing, equipment) — not negotiation theatre. |
-| Portfolio outline | `car-portfolio` | Outline a portfolio: 3–5 pieces with problem, what you did, and proof. |
-| Reference request draft | `car-reference-ask` | Draft a short ask for a reference, naming the role and why you thought of them. |
-| STAR resume bullet | `car-resume-bullet` | Turn a STAR story (situation, task, action, result) into one resume bullet. |
-| STAR story expander | `car-star-story` | Expand four short lines into a spoken STAR story with suggested timing. |
-
-#### coding (22)
+#### creator (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| TypeScript any finder | `code-any-narrow` | List lines that use `any` or `as any` so you can plan narrowing. |
-| API contract checklist | `code-api-contract` | Check a pasted OpenAPI/route sketch for method, path, auth, error shape, and examples. |
-| Changelog drafter | `code-changelog` | Group pasted bullets into Added / Changed / Fixed / Security for a Keep-a-Changelog draft. |
-| Commit message drafter | `code-commit-message` | Draft a Conventional Commit subject and body from a pasted diff or bullet list. |
-| Branch-complexity hotspots | `code-complexity-hotspots` | Score each function by if/for/while/case count as a crude cyclomatic stand-in. |
-| Dependency list summarizer | `code-dep-audit` | Parse a pasted package.json dependencies block or requirements.txt into a name/version table. |
-| Diff stats summarizer | `code-diff-stats` | Count files, plus-lines, and minus-lines in a unified diff paste. |
-| Environment-variable audit | `code-env-audit` | List process.env / os.environ / %VAR% usages in pasted code. |
-| Error-handling taxonomy | `code-error-taxonomy` | Count throw/catch/retry patterns in pasted code and list empty catches. |
-| gitignore coverage notes | `code-gitignore-notes` | Compare a pasted gitignore with a file list and list paths that still look committable. |
-| License header check | `code-license-header` | See whether the first 15 lines of a paste contain a copyright/license needle. |
-| Naming consistency notes | `code-naming-pass` | Collect identifiers and flag mixed camelCase / snake_case in one paste. |
-| OWASP-inspired static checklist | `code-owasp-static` | Cheap static hints: eval, innerHTML, hardcoded secrets, SQL concat — not a penetration test. |
-| Performance checklist | `code-perf-checklist` | Look for N+1 awaits, unbounded maps, and JSON.parse in loops in pasted code. |
-| Pull-request checklist | `code-pr-checklist` | Standard PR hygiene list ticked against a pasted description or diff header. |
-| Refactor planning notes | `code-refactor-plan` | Skim pasted code for long functions, duplication hints, and a sequenced refactor plan. |
-| Regex explainer | `code-regex-explain` | Break a regex into tokens and optionally test it against a sample string in the sandbox. |
-| SemVer bump suggestion | `code-semver-bump` | Suggest major/minor/patch from changelog language against a starting SemVer. |
-| SQL review checklist | `code-sql-review` | Flag SELECT *, missing WHERE on UPDATE/DELETE, and string-concat filters in pasted SQL. |
-| Stale comment finder | `code-stale-comments` | List TODO/FIXME/HACK comments and commented-out code-looking lines. |
-| Test-case prompt builder | `code-test-cases` | Turn a function spec or pasted code into happy-path, edge, and error test case bullets. |
-| TODO triage | `code-todo-triage` | Group TODO/FIXME comments by keyword urgency (security, bug, later). |
+| Shorts from long video | `shorts-from-long` | Finds the parts of a long video that stand alone and prepares them as shorts |
+| YouTube video kit | `youtube-video-kit` | Topic to hook, timed script, shots, five titles, description, tags and chapters |
 
-#### communication (10)
+#### data (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Apology draft | `com-apology` | Draft a short apology with what happened, impact, and the next step you name. |
-| Polite chase email | `com-ask-update` | Draft a short, polite chase for an overdue reply with optional due context. |
-| Difficult-conversation outline | `com-difficult-talk` | Outline a hard conversation: facts, feeling, request, and check-in question. |
-| Email draft from bullets | `com-email-draft` | Turn bullets into a short email with subject, greeting, body, and close. |
-| Follow-up email | `com-follow-up` | Draft a follow-up that restates the last ask and offers a clear next action. |
-| Intro blurb | `com-intro-blurb` | Build a 3-line introduction from name, role, and what you help with. |
-| Meeting request draft | `com-meeting-ask` | Draft a meeting-request email with purpose, length, and two time options you type. |
-| Short async update | `com-slack-update` | Compress bullets into a 4-line async update suitable for chat (not posted). |
-| Stand-up status | `com-status-update` | Format yesterday / today / blockers lines for a stand-up update. |
-| Thank-you note | `com-thanks` | Draft a thank-you note naming the specific help and one concrete result. |
+| Data story | `data-story` | Turns a table into three findings with charts, numbers and honest caveats |
+| Spreadsheet detective | `spreadsheet-detective` | Finds why a sheet is wrong: text numbers, broken totals, doubles, mixed dates |
 
-#### construction (22)
+#### developer (5)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Brick and block count | `con-brick-count` | Count masonry units from wall area, unit face size, joint gap, and waste. |
-| Concrete volume estimator | `con-concrete-volume` | Rectangular slab/footing volume from length, width, and depth, with a unit tag. |
-| Material cost rollup | `con-cost-rollup` | Sum line items written as `qty unitCost description` and report a subtotal. |
-| Daily site log template | `con-daily-site-log` | Turn rough daily notes into a structured site log: weather, workforce, work done, delays, safety. |
-| Drywall sheet count | `con-drywall-sheets` | Sheet count from wall/ceiling area, one sheet's area, and waste. |
-| Excavation volume | `con-excavation-volume` | Cut volume with an optional bulking percent for hauled material. |
-| Formwork area takeoff | `con-formwork-area` | Contact area for a rectangular pour: base optional, sides from openSides count. |
-| Lumber cut list | `con-lumber-cut-list` | Bin packed cut lengths onto stock boards and report leftover per board. |
-| Paint coverage estimator | `con-paint-coverage` | Litres of paint from wall area, coats, coverage per litre, and a waste percent. |
-| Project phase checklist | `con-phase-checklist` | Emit a default site phase list (mobilise → close-out) scaled to a week count. |
-| Rebar length takeoff | `con-rebar-takeoff` | Total rebar length from bar count, each length, and an optional lap percent. |
-| RFI and submittal checklist | `con-rfi-checklist` | Prompt list for a complete RFI: drawing ref, spec clause, question, options, needed-by date. |
-| Roofing squares estimator | `con-roofing-squares` | Roofing squares from plan area, a pitch multiplier, and waste. |
-| Electrical isolation checklist | `con-safety-electrical` | Lock-out / tag-out style prompts for temporary electrical work on a site. |
-| General site safety checklist | `con-safety-general` | Tick a generic site-safety list (access, PPE, first aid, housekeeping) against pasted notes. |
-| Working-at-height checklist | `con-safety-heights` | Reference checklist for ladders, scaffolds, edges, and harness use — not a permit. |
-| Slope and grade calculator | `con-slope-grade` | Percent grade, ratio, and angle from rise and run. |
-| Simple span educational aid | `con-span-aid` | Compare a span/depth ratio to rough rules of thumb for timber or steel — educational only. |
-| Stair rise/run helper | `con-stair-rise-run` | Split a total rise into riser count and check a 2R+G rule-of-thumb. |
-| Tile quantity with waste | `con-tile-waste` | Tile count from room area, one tile's area, and a waste factor for cuts. |
-| Construction unit conversions | `con-unit-convert` | Convert length, area, or volume between mm, m, ft, in, m², ft², m³, and yd³. |
-| Waste factor planner | `con-waste-factor` | Gross order quantity from a net takeoff and a waste percent. |
+| API builder | `api-builder` | Designs an API contract first, checks it, then builds handler, tests and errors |
+| Bug hunter | `bug-hunter` | Finds a bug the calm way: reproduce, halve, one cause, smallest fix, a test |
+| Color contrast | `dev-color-contrast` | WCAG contrast ratio of two colors |
+| Release guide | `release-checklist` | Gets a version out safely: number, notes, checks and the way back |
+| Repo onboarding | `repo-onboarding` | Gets you into a new code base: run it, map it, make a first safe change |
 
-#### cooking (10)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Baker's percentages | `ckn-baker-ratio` | Convert flour-relative weights into baker's percentages (flour = 100%). |
-| Cook-time sketch | `ckn-cook-time` | Rough roast minutes from kg at 30–40 min/kg plus rest — educational, not a food-safety timer. |
-| Recipe grocery merge | `ckn-grocery-merge` | Merge several recipe ingredient dumps into one shopping list with crude counts. |
-| Leftover idea list | `ckn-leftover-ideas` | Suggest reuse ideas (wrap, fried rice, soup) based on leftover keywords you type. |
-| Seven-day meal slots | `ckn-meal-week` | Distribute dish names across 7 days lunch/dinner so leftovers can repeat once. |
-| Mise en place list | `ckn-mise-en-place` | Split a recipe into prep (chop, measure) versus cook steps from verb hints. |
-| Recipe scaler | `ckn-scale-recipe` | Scale ingredient amounts in 'qty unit name' lines from one yield to another. |
-| Spice pairing notes | `ckn-spice-pair` | Static pairing notes (cumin-coriander, chilli-lime, garlic-parsley) for a spice you name. |
-| Pantry substitution notes | `ckn-sub-pantry` | Static common substitutions (buttermilk, egg wash, starch) when you name an ingredient. |
-| Servings split | `ckn-yield-split` | Split a pot into per-person portions from total servings and headcount. |
-
-#### data (10)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Number column summary | `dat-column-summary` | Summarise a pasted number list: count, min, max, mean, median, and sum. |
-| Dedupe key list | `dat-dedupe-keys` | Return unique keys from a pasted list and the ones that were duplicated. |
-| Histogram bins | `dat-histogram-bins` | Bin a numeric series into equal-width counts so you can see the shape of the data. |
-| Join-key compare | `dat-join-keys` | Compare two id lists and report keys only in A, only in B, and in both. |
-| JSON key paths | `dat-json-keys` | List dotted key paths from a pasted JSON object so nested fields are visible. |
-| Missing-field report | `dat-missing-report` | Scan CSV-like rows and report empty cells per column so you can see gaps. |
-| Simple moving average | `dat-moving-average` | Compute a simple moving average of a numeric series for a window you choose. |
-| Z-score outlier flags | `dat-outlier-z` | Flag values whose absolute z-score is above a threshold in a numeric series. |
-| Percent-change series | `dat-percent-change` | Compute period-to-period percent change for a numeric series. |
-| CSV schema guess | `dat-schema-infer` | Guess column types (number, date-like, text) from a pasted CSV sample. |
-
-#### developer (1)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Code review helper | `code-review` | Review a source file or diff for risky patterns: hardcoded secrets, shell injection, missing error handling, long functions and TODO debt. |
-
-#### documents (2)
+#### documents (4)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
 | Extract document text | `docs.extract` | Read real text and rows out of CSV, XLSX, DOCX and text-based PDFs, or pasted document text. |
+| Exam form photo kit | `exam-form-photo-kit` | Makes a photo, signature or PDF fit an Indian exam or government form to the exact KB and pixels. |
+| Government form helper | `govt-form-helper` | Prepares the papers for common Indian government forms. |
 | Read a tender | `tender.read` | Extract stated tender/RFP clauses (scope, eligibility, deadline, BOQ) from a document, URL or pasted text. |
 
-#### health-education (10)
+#### finance (7)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| First-aid kit checklist | `hlt-first-aid-kit` | Static home first-aid kit checklist (gauze, tape, gloves, …) for packing a box. |
-| Food-label decode | `hlt-food-label` | Parse kcal / protein / sugar numbers from a pasted label block into a small table. |
-| Habit tracker grid | `hlt-habit-tracker` | Build a 7-day habit grid from habit names so you can print or copy it. |
-| Hydration reminder math | `hlt-hydration-plan` | Educational glass-count sketch from a kg body-weight figure you type (not a prescription). |
-| Screen-break schedule | `hlt-screen-break` | Build a 20-20-20 style break schedule from a work-block length in minutes. |
-| Sleep-debt sketch | `hlt-sleep-debt` | Compare logged sleep hours against a target and show the gap for the week. |
-| Stretch sequence | `hlt-stretch-flow` | Suggest a timed stretch sequence from a minute budget (neck, hips, hamstrings). |
-| Symptom log template | `hlt-symptom-log` | Blank symptom log (time, what you noticed, food/sleep context) — not a diagnosis. |
-| Vaccine record template | `hlt-vaccine-record` | Blank personal immunisation record table — you fill dates; FRIDAY does not store medical claims. |
-| Workout split template | `hlt-workout-split` | Map a day-count onto a simple push/pull/legs or full-body split template. |
+| Capital gains India | `capital-gains-india` | Works out Indian capital gains from a broker CSV or one property sale. |
+| Family budget reset | `family-budget-reset` | Finds where a family's money goes from two or three months of bank or UPI statements, ties the sums, names the five largest leaks and makes a budget for next month. |
+| Freelancer tax and GST | `freelancer-tax-gst` | Answers a freelancer's or small business owner's tax questions in India with dated limits. |
+| Insurance policy reader | `insurance-policy-reader` | Reads an Indian health or other insurance policy and tells what it really covers. |
+| Income tax return prep | `itr-prep-india` | Prepares an Indian income tax return without filing it. |
+| Loan prepay advisor | `loan-prepay-advisor` | Shows what a loan prepayment really saves in India. |
+| Salary slip explainer | `salary-slip-explainer` | Explains an Indian payslip or CTC in plain words. |
 
-#### home (10)
+#### health (1)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Appliance lifespan notes | `hom-appliance-life` | Look up typical residential lifespan ranges for common appliances from a static table. |
-| Budget envelopes | `hom-budget-envelopes` | Split a monthly cash amount into named envelopes by percent or equal shares. |
-| Weekly chore roster | `hom-chore-roster` | Spread chore names across seven days so each day has a short list. |
-| Cleaning cadence | `hom-cleaning-cadence` | Turn a room list into daily / weekly / monthly cleaning cadence suggestions. |
-| Leftover meal slots | `hom-meal-slots` | Slot leftover names into lunch/dinner for the next few days so food gets used. |
-| Trip packing list | `hom-packing-list` | Build a packing list from trip nights plus climate (hot, cold, rain). |
-| Pantry grocery merge | `hom-pantry-list` | Merge recipe ingredient lines into a unique grocery list with crude counts. |
-| Plant watering table | `hom-plant-water` | Build a watering interval table from plant names tagged dry, average, or wet. |
-| Kitchen unit convert | `hom-unit-kitchen` | Convert common kitchen amounts (cups, tbsp, ml, grams of water) you type. |
-| Water-use sketch | `hom-water-use` | Rough household water litres from counts of showers, loads, and dishes you type. |
+| Health report explainer | `health-report-explainer` | Explains a lab report by its own ranges and prepares questions for the doctor |
 
-#### legal-templates (10)
+#### india (1)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Change-order fields | `law-change-order` | Fields for a simple change order (what changed, price, time, approval). |
-| Contractor kickoff checklist | `law-contractor-list` | Kickoff checklist for a contractor (scope, dates, confidentiality, invoice cadence). |
-| Invoice terms bullets | `law-invoice-terms` | Draft payment-term bullets (due days, late note, method) from numbers you type. |
-| IP inventory template | `law-ip-inventory` | Blank inventory of what you created (code, docs, marks) versus third-party material. |
-| Rental question list | `law-lease-questions` | Questions to ask before signing a rental (deposit, repairs, notice) — not a lease. |
-| Recording-consent note | `law-meeting-consent` | Short meeting-recording consent paragraph you can paste into an agenda (not a statute). |
-| NDA section outline | `law-nda-outline` | Outline typical NDA headings (parties, purpose, exclusions, term) as a study scaffold. |
-| Privacy-notice headings | `law-privacy-outline` | Headings commonly seen in a small privacy notice (what you collect, why, keep, rights). |
-| Records retention table | `law-retention` | A study table of example retention buckets (receipts, contracts, HR) — not your jurisdiction's law. |
-| RFP clarifying questions | `law-rfp-questions` | Turn TBD / missing fields in an RFP paste into a clarifying-question list. |
+| Indian ID check | `in-id-check` | Check PAN, GSTIN, IFSC, UPI, Aadhaar numbers |
 
-#### markets (22)
+#### language (1)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Portfolio allocation mixer | `mkt-allocation-mix` | Parse name/weight lines, renormalise weights to 100%, and flag rows that do not add up. |
-| Beta and volatility glossary | `mkt-beta-terms` | Define beta, idiosyncratic vs systematic risk, and optionally compute sample variance of pasted returns. |
-| Bollinger band explainer | `mkt-bollinger-explainer` | Explain middle SMA ± k·stddev bands and compute them from a pasted close list. |
-| Break-even after costs | `mkt-break-even` | Illustrative break-even price after a flat fee on a long or short study position. |
-| CAGR calculator | `mkt-cagr` | Compound annual growth rate from a start value, end value, and year count. |
-| Candlestick pattern explainer | `mkt-candlestick-patterns` | Classify one OHLC bar as hammer, shooting star, doji, marubozu, or ordinary — historical pattern language only. |
-| Compound growth table | `mkt-compound-growth` | Year-by-year compound amount from principal, rate, years, and compounds per year. |
-| Dollar-cost average schedule | `mkt-dca-schedule` | Split a total cash amount across N equal buys and show shares per slice at a study price. |
-| Dividend yield calculator | `mkt-dividend-yield` | Turn price and annual dividend into yield and an optional payout ratio from EPS. |
-| Trade expectancy math | `mkt-expectancy` | Expectancy = winRate×avgWin − (1−winRate)×/avgLoss/ on historical averages you type. |
-| MACD explainer | `mkt-macd-explainer` | Describe MACD line, signal, and histogram, and compute a simple EMA-based MACD from pasted closes. |
-| Max drawdown from a curve | `mkt-max-drawdown` | Walk a pasted equity or price series and report peak-to-trough max drawdown. |
-| Order-type glossary | `mkt-order-types` | Define market, limit, stop, stop-limit, and TIF terms from a pasted question — never place one. |
-| P/E and PEG helper | `mkt-pe-ratio` | Price-to-earnings and optional PEG from a growth percent you supply. |
-| Position size calculator | `mkt-position-size` | Compute a share/unit count from account capital, percent risked, entry, and stop — no order is sent. |
-| Two-series return correlation | `mkt-return-correlation` | Pearson correlation of two equal-length return lists you paste. |
-| Risk/reward ratio | `mkt-risk-reward` | Distance to stop versus distance to target, as a ratio you can study before a thesis. |
-| RSI formula explainer | `mkt-rsi-explainer` | Explain Wilder RSI and, when a close series is pasted, compute a Wilder RSI value. |
-| Sharpe ratio from returns | `mkt-sharpe` | Sample Sharpe = (mean excess return) / stdev of pasted period returns. |
-| Simple moving average | `mkt-sma-from-series` | Average the last N pasted numbers and list the trailing SMA window. |
-| Support and resistance from highs/lows | `mkt-support-resistance` | Cluster pasted high/low prices into crude support and resistance bands. |
-| Tax-lot terminology | `mkt-tax-lot-terms` | Explain FIFO, LIFO, HIFO and specific identification against a pasted lot list — no tax filing. |
+| Hinglish detector | `lang-hinglish-detect` | Detect Hindi, Hinglish or English language |
 
-#### office (10)
+#### law (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Action tracker table | `off-action-tracker` | Turn a bullet list of tasks into a markdown table with owner, due, and status columns. |
-| Agenda builder | `off-agenda-builder` | Build a timed meeting agenda from a list of topics and a total minute budget. |
-| Checklist from text | `off-checklist-from-text` | Turn sentences or commas into a numbered markdown checklist with unchecked boxes. |
-| Safe filename slug | `off-filename-slug` | Turn a title into a lowercase, filesystem-safe slug with an optional extension. |
-| Formal letter skeleton | `off-letter-skeleton` | Draft a formal letter skeleton with salutation, purpose, body slots, and close. |
-| Memo outline | `off-memo-outline` | Turn rough notes into a one-page memo outline with purpose, facts, ask, and next step. |
-| Minutes heading set | `off-minutes-headings` | Produce standard meeting-minutes headings (attendance, agenda, decisions, actions). |
-| Sign-off block options | `off-sign-off-block` | Offer several sign-off lines for email or letters at different formality levels. |
-| CSV to markdown table | `off-table-markdown` | Convert pasted CSV or TSV rows into a GitHub-flavoured markdown table. |
-| Version note stamp | `off-version-stamp` | Build a short version / what's-new stamp from a version string and change bullets. |
+| Consumer complaint | `consumer-complaint` | Builds an Indian consumer complaint step by step with dates. |
+| RTI writer | `rti-writer` | Writes a precise Right to Information application and the first appeal in India. |
 
-#### productivity (1)
+#### office (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Meeting notes summariser | `meeting-notes` | Turn a raw transcript or rough notes into a structured summary: decisions, action items with owners, open questions and follow-up dates. |
+| Action tracker | `off-action-tracker` | Reads tasks out of notes: who, by when, how far, the late ones first |
+| Meeting agenda | `off-agenda-builder` | Shares the minutes of a meeting among its topics, decisions first |
 
-#### reasoning (22)
-
-| Skill | Id | What it does |
-| --- | --- | --- |
-| Assumption audit | `rsn-assumption-audit` | List statements that look like assumptions (we assume, must, always) and ask for evidence. |
-| Cognitive bias checklist | `rsn-bias-check` | Scan a pasted argument for phrasing that often rides confirmation, sunk cost, or anchoring. |
-| Decision-focused agenda | `rsn-decision-agenda` | Turn topics into an agenda with a decision question and a minute split. |
-| Decision record template | `rsn-decision-record` | Fill an ADR-style record: context, options, decision, consequences from pasted notes. |
-| Priority and urgency triage | `rsn-eisenhower` | Sort tasks into urgent-important, schedule, delegate, and drop using keywords or U/I tags. |
-| Feedback draft (observation/feeling/request) | `rsn-feedback-draft` | Reshape a complaint into observation, feeling, need, request — a draft you still edit. |
-| Five-whys root cause | `rsn-five-whys` | Walk a problem statement through five why-layers, using extra pasted lines as answers if present. |
-| Goal and key-result splitter | `rsn-goal-kr` | Separate a north-star goal from measurable KR-looking lines (numbers, %, by-date). |
-| Habit loop planner | `rsn-habit-loop` | Cue / routine / reward / craving slots from a pasted habit description. |
-| Negotiation prep checklist | `rsn-negotiation-prep` | BATNA, reservation, target, concessions, and questions for the other side. |
-| Incident post-mortem template | `rsn-post-mortem` | Bucket incident notes into timeline, impact, root cause, fix, and follow-up. |
-| Pre-mortem | `rsn-pre-mortem` | Assume the plan failed and list failure modes, signals, and mitigations from pasted fears. |
-| Pros and cons matrix | `rsn-pros-cons` | Split pasted notes into pro / con / unsure columns using leading +/-/? or keywords. |
-| Risk register template | `rsn-risk-register` | Parse `risk / likelihood / impact / mitigation` rows into a register with L×I when numeric. |
-| Second-order effects | `rsn-second-order` | For each pasted action line, prompt a first-order and second-order consequence slot. |
-| Socratic question set | `rsn-socratic` | Generate clarifying, evidence, alternative, and implication questions for a pasted claim. |
-| Stakeholder map | `rsn-stakeholder-map` | Parse `name, interest, influence` rows into a low/high influence–interest grid. |
-| Study plan builder | `rsn-study-plan` | Spread pasted topics across a day count with a minutes-per-day budget. |
-| SWOT from notes | `rsn-swot` | Bucket lines into strengths, weaknesses, opportunities, threats using headings or keywords. |
-| Timebox focus plan | `rsn-timebox-plan` | Chunk a task list into sequential timeboxes of N minutes (default 25). |
-| Trade-off table | `rsn-tradeoff-table` | Build an option × criterion table from option lines and a comma-separated criteria list. |
-| Weighted option scoring | `rsn-weighted-score` | Score options from lines `option, criterion, weight, score` and sum weight×score. |
-
-#### security-hygiene (10)
+#### reasoning (5)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| 2FA rollout checklist | `sec-2fa-plan` | Order-of-operations checklist for turning on 2FA (mail, bank, password manager first). |
-| 3-2-1 backup plan | `sec-backup-321` | Fill a 3-2-1 backup plan template (3 copies, 2 media, 1 off-site) from locations you name. |
-| Device lock checklist | `sec-device-lock` | Checklist for screen lock, OS updates, and full-disk encryption being on. |
-| Password hygiene checklist | `sec-password-hygiene` | Checklist for unique passwords, a manager, and no reused logins — static advice. |
-| App permission questions | `sec-permission-review` | Questions for reviewing app permissions (camera, files, location) on a device you name. |
-| Phishing red flags | `sec-phishing-flags` | Flag urgency, mismatched links, and credential asks in a pasted message. |
-| Public Wi-Fi checklist | `sec-public-wifi` | Static public-Wi-Fi hygiene (no banking, prefer known hotspot, update later). |
-| Recovery-code storage plan | `sec-recovery-codes` | Plan for storing 2FA recovery codes offline (printed, password manager, not chat). |
-| Sharing-link review | `sec-share-link` | Questions to ask before sending a share link (who, expiry, edit vs view). |
-| Update cadence table | `sec-update-cadence` | Suggested check cadence for OS, browser, and phone (weekly / monthly). |
+| Decision coach | `decision-coach` | Takes a hard choice from fog to a decision: options, doubts, effects, a record |
+| Goal planner | `goal-planner` | Turns a wish into a goal with numbers, a habit, the people it needs and a pace check |
+| Risk review | `risk-review` | Looks for trouble before it comes, ranks it, and learns from what went wrong |
+| Priority sorter | `rsn-eisenhower` | Sorts tasks into now, give it a day, hand over and drop |
+| Option scores | `rsn-weighted-score` | Adds up options against what matters and says what would turn the result |
 
-#### study (10)
+#### research (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Citation list stub | `std-cite-list` | Normalise pasted source lines into a plain bibliography list (author-year-ish). |
-| Text concept map | `std-concept-map` | Indent pasted links (A -> B) into a text concept map. |
-| Cornell notes split | `std-cornell` | Split notes into cues, details, and a summary line in Cornell layout. |
-| Exam-week checklist | `std-exam-checklist` | Static exam-week checklist (sleep, materials, logistics) plus your subject list. |
-| Flashcards from pairs | `std-flashcards` | Turn term:definition lines into a flashcard list you can quiz later. |
-| Glossary builder | `std-glossary` | Collect unique terms (capitalised or tagged) from notes into a glossary stub. |
-| Pomodoro session blocks | `std-pomodoro` | Lay out focus/break blocks for a study window (25/5 by default). |
-| Quiz stubs from bullets | `std-quiz-mcq` | Turn bullet facts into short multiple-choice stubs with one correct line and two placeholders. |
-| Prioritised reading list | `std-reading-list` | Rank reading items by optional priority tags (must / should / later) in the line. |
-| Spaced-repeat dates | `std-spaced-rep` | Suggest review dates at 1, 3, 7, and 21 days from a start date you type. |
+| Literature review | `literature-review` | Takes 10 to 30 papers to a search log, a matrix, the gaps and a clean source list |
+| Research paper reader | `research-paper-reader` | Reads a paper in three passes: what it claims, what backs it, what to doubt |
 
-#### travel (10)
+#### safety (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Walk-time from km | `trv-city-hours` | Estimate walking minutes from kilometres at 5 km/h, plus a buffer percent. |
-| Trip daily budget | `trv-daily-budget` | Divide a trip cash budget by days and split into stay / food / local transport sketches. |
-| Three-block day plan | `trv-day-plan` | Sort pasted attractions into morning, afternoon, and evening blocks by list order. |
-| Travel document checklist | `trv-doc-checklist` | Educational document checklist (passport validity, tickets, insurance copy) — not visa advice. |
-| Day itinerary skeleton | `trv-itinerary` | Turn a city-plus-days note into a blank morning/afternoon/evening itinerary. |
-| Climate packing extras | `trv-pack-climate` | Add climate-specific packing extras (hot / cold / rain / altitude) to a base list. |
-| Traveller phrase card | `trv-phrase-card` | Static courtesy phrases (please, thanks, help, water) for a few language codes. |
-| Timezone hour offsets | `trv-timezone-span` | Show hour offsets from UTC for a short static list of city timezones you name. |
-| Tip percent table | `trv-tip-table` | Build a tip amount table for 10/12/15/18/20 percent on a bill you type. |
-| Packing weight sum | `trv-weight-pack` | Sum item weights you list as name:grams so you can compare to an airline cap. |
+| Cyber fraud first hour | `cyber-fraud-first-hour` | Guides the first hour after money was stolen by UPI, card, net banking or a scam call in India. |
+| Password strength check | `saf-password-check` | Rate a password without ever repeating it |
+
+#### security (2)
+
+| Skill | Id | What it does |
+| --- | --- | --- |
+| Digital safety check | `digital-safety-check` | Makes phone, PC and accounts safe in the right order: codes, locks, updates, sharing |
+| Backup rule check | `sec-backup-321` | Holds your backup places against the 3-2-1 rule and names what is missing |
+
+#### study (3)
+
+| Skill | Id | What it does |
+| --- | --- | --- |
+| Answer writing coach | `answer-writing-coach` | Marks an exam answer against a rubric, shows what lost marks and writes a better version |
+| Doubt solver | `doubt-solver-steps` | Solves a maths or physics doubt step by step, hint first, and checks the answer |
+| Exam war plan | `exam-war-plan` | Turns a syllabus and an exam date into a dated plan that fits your real hours |
+
+#### travel (2)
+
+| Skill | Id | What it does |
+| --- | --- | --- |
+| Trip planner India | `trip-planner-india` | Plans real days for a trip: opening hours, travel time, rain, cost, papers, packing |
+| Traveller phrases | `trv-phrase-card` | Ten sentences for a trip in thirteen languages, with how to say them |
 
 #### web (2)
 
@@ -371,48 +216,43 @@ On the Skills page: install (Marketplace, GitHub, zip, folder, git URL), enable,
 | Read a page | `web.read` | Open a URL and return its readable text and links through FRIDAY's built-in browser engine. |
 | Web search | `web.search` | Search the public web and return ranked titles, URLs and snippets through FRIDAY's built-in browser engine. |
 
-#### writing (10)
+#### work (2)
 
 | Skill | Id | What it does |
 | --- | --- | --- |
-| Forty-word blurb | `wrt-blurb` | Compress pasted text into a roughly forty-word blurb for a card or listing. |
-| Cliche hunt | `wrt-cliche-hunt` | Flag tired phrases (at the end of the day, think outside the box, …) in a draft. |
-| FAQ from notes | `wrt-faq` | Turn note lines into question/answer pairs when a line looks like a question. |
-| Headline options | `wrt-headlines` | Produce eight short headline options from a topic sentence or blurb. |
-| Piece outline | `wrt-outline` | Nest pasted bullets into a hierarchical outline (I / A / 1) for an essay or brief. |
-| Quoted-text list | `wrt-quote-list` | Extract quoted phrases from a draft so you can check attribution later. |
-| Reading ease estimate | `wrt-reading-grade` | Estimate Flesch-style reading ease from sentence and syllable proxies. |
-| Thesis split | `wrt-thesis-split` | Split a paragraph into claim, evidence lines, and a so-what closer. |
-| Tighten sentences | `wrt-tighten` | Shorten long sentences by dropping filler phrases and reporting the word delta. |
-| Tone rewrite options | `wrt-tone-options` | Offer the same message in formal, plain, and warm tones so you can pick one. |
+| Negotiation coach | `negotiation-coach` | Prepares a salary, rent, price or hard talk: range, first line, steps, role play |
+| Presentation builder | `presentation-builder` | Builds a deck from the story up: one claim a slide, notes, and a check before it is made |
+
+#### writing (2)
+
+| Skill | Id | What it does |
+| --- | --- | --- |
+| Hindi and Hinglish writer | `hindi-hinglish-writer` | Writes natural Hindi or Hinglish in the right tone, letters and applications too |
+| Writing coach | `writing-coach` | Outlines, tightens and sharpens your text: headlines, blurbs, FAQs, letters, memos |
 
 ### System agents (`agents/system/`)
 
 | Agent | Id | Skills it uses |
 | --- | --- | --- |
-| Builder desk | `builder-desk` | `category:construction` |
-| Career desk | `career-desk` | `category:career` |
-| Code desk | `code-desk` | `category:coding`, `category:developer`, `category:web`, `category:dev` |
-| Communication desk | `comms-desk` | `category:communication`, `category:writing` |
-| Data desk | `data-desk` | `dat-table-tools`, `doc-text-tools`, `lang-hinglish-detect`, `dat-extract-tools` |
-| Dev helper | `dev-helper` | `dev-json-tools`, `dev-text-tools`, `dev-decode-tools`, `dev-project-checks`, `dev-color-contrast`, `dev-encode-tools`, `dev-command-help` |
-| Home desk | `home-desk` | `category:home` |
-| India desk | `india-desk` | `in-tax-invoice`, `in-finance-calc`, `in-id-check` |
-| Kitchen desk | `kitchen-desk` | `category:cooking` |
-| Legal desk | `legal-desk` | `category:legal-templates` |
-| Life desk | `life-desk` | `health-calc`, `study-tools`, `life-calc` |
-| Log doctor | `log-doctor` | `ops-log-doctor`, `ops-network-tools`, `ops-file-path-check` |
-| Logic desk | `logic-desk` | `category:reasoning` |
-| Markets desk | `markets-desk` | `category:markets`, `category:finance` |
-| Math desk | `math-desk` | `math-tools`, `fin-invest-tax` |
-| Office desk | `office-desk` | `category:office`, `category:documents`, `category:productivity` |
-| Privacy guard | `privacy-guard` | `saf-content-scan`, `saf-link-check`, `saf-password-check` |
-| Security desk | `security-desk` | `category:security-hygiene`, `category:safety` |
-| Skill desk | `skill-desk` | `*` |
-| Study desk | `study-desk` | `category:study`, `category:health-education` |
-| System desk | `system-desk` | `ops-convert`, `ops-network-tools`, `ops-file-path-check` |
-| Time planner | `time-planner` | `cal-date-time`, `cal-planner` |
-| Travel desk | `travel-desk` | `category:travel` |
-| Writing desk | `writing-desk` | `doc-text-tools`, `lang-hinglish-detect`, `doc-writing-analysis` |
+| Researcher | `Answers from the web with sources` |  |
+| Security Guard | `Checks files, links, messages and this PC` | `saf-link-check`, `saf-content-scan`, `saf-password-check` |
+| PC Mechanic | `Finds out what is wrong with this PC` | `ops-log-doctor` |
+| Paperwork Helper | `Forms, applications and agreements` |  |
+| Money Keeper | `Keeps the owner's books` |  |
+| File Librarian | `Keeps the owner's folders in order` |  |
+| Checker | `Looks at another agent's result with fresh eyes` | `saf-content-scan` |
+| Job Hunter | `Matches jobs to the owner's resume` |  |
+| Travel Planner | `Plans trips from real distances and weather` | `category:travel` |
+| Creator Producer | `Prepares a video for publishing` |  |
+| Tax and GST Clerk | `Prepares tax and GST figures` | `in-tax-invoice`, `fin-invest-tax`, `in-id-check`, `in-finance-calc` |
+| Site and Tender Engineer | `Quantities, bills and tender papers` |  |
+| Data Analyst | `Reads a sheet and says what stands out` |  |
+| Chief of Staff | `Runs the owner's day` |  |
+| Everyday Helper | `Sums, dates, home, health and thinking` | `*` |
+| Study Coach | `Teaches, tests and plans revision` |  |
+| Automation Builder | `Turns a repeated chore into steps` |  |
+| Document Maker | `Turns notes into finished documents` |  |
+| Repo Watcher | `Watches the owner's GitHub repository` |  |
+| Software Engineer | `Works on a project in small checked steps` | `dev-json-tools`, `dev-text-tools`, `dev-decode-tools`, `dev-project-checks`, `dev-command-help`, `category:coding`, `category:developer` |
 
 <!-- docs-engine: end generated skill list -->

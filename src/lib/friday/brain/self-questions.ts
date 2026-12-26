@@ -57,7 +57,7 @@ const RULES: [SelfTopic, RegExp][] = [
   ],
   [
     "atlas",
-    /\b(kaun\s*si|kis|which)\s+(exe|version|build)\b|\b(tumhara|tumhari|aapka|aapki|friday\s+ka|friday\s+ki|your|friday'?s)\s+(version|build|exe|root|folder|install|installation|database|logs?|backups?|config)\b|\bwhat version (are you|is this)\b/i,
+    /\b(kaun\s*si|kis|which)\s+(exe|version|build)\b|\b(tumhara|tumhari|aapka|aapki|friday\s+ka|friday\s+ki|your|friday'?s)\s+(version|build|exe|root|folder|install|installation|database|logs?|backups?|config)\b|\bwhat version (are you|is this)\b|^\s*(?:friday\s+)?(?:ka\s+|ki\s+)?(?:kaun\s*s[aei]|kya|which)\s+version\s+(?:hai|chal\s+rah[ai]\s+hai|use\s+ho\s+rah[ai]\s+hai)\b/i,
   ],
   [
     "disk",

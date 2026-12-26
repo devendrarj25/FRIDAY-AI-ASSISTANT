@@ -10,7 +10,7 @@
  *     → owner approval of the exact install plan
  *     → install into the correct FRIDAY area (real importer, real disk)
  *     → health test by executing it
- *     → register in the capability registry, activate / deactivate / configure
+ *     → register in the capability registry, switch on and off
  *
  * Nothing here invents an install. Every real operation goes through the
  * desktop bridge that already exists (import:scan / verify / apply, plugins,
@@ -50,6 +50,8 @@ export type HubResource = {
   version: string | null;
   /** Where it lives inside the FRIDAY folder once installed. */
   path: string | null;
+  /** The items it brought (`skills/custom/x`), so their check, switch and page are the real ones. */
+  ids?: string[];
   dependencies: string[];
   capabilities: string[];
   permission: "open" | "ask" | "owner-only";
@@ -57,6 +59,7 @@ export type HubResource = {
   health: HubHealth;
   healthMessage: string;
   active: boolean;
+  /** Names and values typed here before the package's own settings were shown: read only, nothing uses them. */
   config: Record<string, string>;
   /** Exact install plan shown before approval. */
   plan: { dir: string; files: number }[];
@@ -99,6 +102,46 @@ type Scan = {
   };
 };
 
+/** What FRIDAY's own check of one item says (capabilities:verify). */
+export type HubCheck = {
+  id?: string;
+  ok?: boolean;
+  enabled?: boolean;
+  waiting?: boolean;
+  reason?: string;
+  error?: string;
+};
+
+/** The health of a package from the checks of its items: every word comes from a check that ran. Pure. */
+export function healthOf(checks: readonly HubCheck[]): { health: HubHealth; message: string } {
+  const name = (check: HubCheck) =>
+    String(check.id ?? "item")
+      .split("/")
+      .pop();
+  const why = (check: HubCheck) => {
+    const line = String(check.error || "no reason given")
+      .split("\n")[0]!
+      .trim();
+    return line.length > 160 ? `${line.slice(0, 160)}…` : line;
+  };
+  const failed = checks.filter((check) => !check.ok);
+  if (failed.length)
+    return {
+      health: failed.length === checks.length ? "failed" : "degraded",
+      message: `${failed.length} of ${checks.length} did not pass: ${failed
+        .slice(0, 3)
+        .map((check) => `${name(check)} (${why(check)})`)
+        .join(", ")}`,
+    };
+  const waiting = checks.filter((check) => check.waiting || check.enabled === false);
+  return {
+    health: "ready",
+    message: waiting.length
+      ? `Passed its own test. ${waiting.map(name).join(", ")} waits for you to turn it on.`
+      : `Passed its own test and is on.`,
+  };
+}
+
 type Bridge = {
   pickImportZip?: () => Promise<{ ok: boolean; file?: string; cancelled?: boolean }>;
   pickImportFolder?: () => Promise<{ ok: boolean; folder?: string; cancelled?: boolean }>;
@@ -124,7 +167,14 @@ type Bridge = {
     restartRequired?: boolean;
     error?: string;
     placed?: { dir: string; files: number }[];
+    capabilities?: string[];
+    verification?: HubCheck[];
   }>;
+  verifyCapability?: (id: string) => Promise<HubCheck>;
+  setCapabilityEnabled?: (
+    id: string,
+    enabled: boolean,
+  ) => Promise<{ ok?: boolean; error?: string } | boolean>;
   rollbackImport?: (backup: string) => Promise<{ ok: boolean; error?: string }>;
   revealImport?: (target: string) => Promise<boolean>;
   listPlugins?: () => Promise<unknown>;
@@ -150,7 +200,14 @@ type Bridge = {
   hubExtract?: (
     scanId: string,
     groups: string[],
-  ) => Promise<{ ok: boolean; error?: string; applied?: number; backup?: string }>;
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    applied?: number;
+    backup?: string;
+    capabilities?: string[];
+    verification?: HubCheck[];
+  }>;
   hubWorkbench?: (
     scanId: string,
     name: string,
@@ -353,7 +410,7 @@ export function detectDependencies(paths: string[]): string[] {
 
 type Listener = () => void;
 
-class HubEngine {
+export class HubEngine {
   private state: HubState = { resources: [], busy: false, message: "" };
   private listeners = new Set<Listener>();
   private loaded = false;
@@ -477,8 +534,8 @@ class HubEngine {
         ? {
             status: "installed",
             installedAt: now(),
-            backup: result.backup ?? null,
-            active: true,
+            backup: result.backup ?? resource.backup,
+            ...this.checked(resource, result),
           }
         : { status: "awaiting-approval" },
       result.ok
@@ -486,6 +543,24 @@ class HubEngine {
         : { level: "error", text: result.error || "install failed" },
     );
     return result;
+  }
+
+  /** What an install brought and how its items did in their check, as the main process answered. */
+  private checked(
+    resource: HubResource,
+    result: { capabilities?: string[]; verification?: HubCheck[] },
+  ): Partial<HubResource> {
+    const ids = [...new Set([...(resource.ids ?? []), ...(result.capabilities ?? [])])];
+    const checks = result.verification ?? [];
+    if (!checks.length) return { ids, active: ids.length === 0 };
+    const { health, message } = healthOf(checks);
+    return {
+      ids,
+      health,
+      healthMessage: message,
+      verifiedAt: now(),
+      active: checks.some((check) => check.ok && check.enabled !== false && !check.waiting),
+    };
   }
 
   /** Open the staged import as a real isolated sandbox project. */
@@ -584,7 +659,7 @@ class HubEngine {
         license?: { spdx_id?: string };
         description?: string;
       } | null;
-      const branch = repo.branch ?? meta?.default_branch ?? "main";
+      let branch = repo.branch ?? meta?.default_branch ?? "main";
       const tree = (await fetchTimeout(
         `https://api.github.com/repos/${repo.owner}/${repo.repo}/git/trees/${branch}?recursive=1`,
       ).then((r) => (r.ok ? r.json() : null))) as {
@@ -593,9 +668,11 @@ class HubEngine {
       const paths = (tree?.tree ?? []).filter((n) => n.type === "blob").map((n) => n.path);
       const kind = detectKind(paths, { name: repo.repo, label: meta?.description ?? "" });
       const notes = [
-        meta?.license?.spdx_id ? `license ${meta.license.spdx_id}` : "license not declared",
+        ...(meta
+          ? [meta.license?.spdx_id ? `license ${meta.license.spdx_id}` : "license not declared"]
+          : ["GitHub did not answer what it is, so its licence is not known"]),
         `source github.com/${repo.owner}`,
-        `${paths.length} file(s) on ${branch}`,
+        ...(tree ? [`${paths.length} file(s) on ${branch}`] : []),
       ];
 
       this.patch(resource.id, {
@@ -610,8 +687,20 @@ class HubEngine {
       // Desktop: download the real archive and stage it so the plan is exact.
       const api = bridge();
       if (api?.downloadImport && api.scanImport) {
-        const zip = `${origin}/archive/refs/heads/${branch}.zip`;
-        const dl = await api.downloadImport(zip, `${repo.repo}-${branch}.zip`);
+        const fetchZip = (name: string) =>
+          api.downloadImport!(
+            `${origin}/archive/refs/heads/${name}.zip`,
+            `${repo.repo}-${name.replace(/[^\w.-]+/g, "-")}.zip`,
+          );
+        let dl = await fetchZip(branch);
+        // The branch was a guess (GitHub did not say): the other usual name is tried once.
+        if (!dl.ok && !repo.branch && !meta?.default_branch) {
+          const second = await fetchZip("master");
+          if (second.ok) {
+            branch = "master";
+            dl = second;
+          }
+        }
         if (!dl.ok || !dl.file) throw new Error(dl.error ?? "download failed");
         await this.stageScan(resource.id, dl.file, repo.repo);
       } else {
@@ -669,7 +758,10 @@ class HubEngine {
     kindOfSource: HubSource,
     label?: string,
   ): Promise<HubResource | null> {
-    const name = label ?? (source.split(/[\\/]/).pop() || "import");
+    const name = (label ?? (source.split(/[\\/]/).pop() || "import")).replace(
+      /\.(zip|tgz|tar|tar\.gz)$/i,
+      "",
+    );
     const existing = this.conflictOf("unknown", name, source);
     if (existing) {
       this.commit({ message: `${name} is already in the Hub — remove it first to re-import.` });
@@ -757,7 +849,7 @@ class HubEngine {
         {
           status: "installed",
           installedAt: now(),
-          active: true,
+          ...this.checked(resource, applied),
           backup: applied.backup ?? null,
           restartRequired: Boolean(applied.restartRequired),
           path: applied.placed?.[0]?.dir ?? resource.path,
@@ -765,7 +857,8 @@ class HubEngine {
         { level: "ok", text: `installed ${applied.applied ?? 0} file(s)` },
       );
       await api.scanWorkspace?.(true).catch(() => undefined);
-      await this.healthTest(id);
+      // Its items were just tested by the install; anything else is looked at now.
+      if (!applied.verification?.length) await this.healthTest(id);
       return true;
     } catch (error) {
       this.patch(
@@ -790,30 +883,39 @@ class HubEngine {
     this.patch(id, { health: "testing" }, { level: "info", text: "health test running" });
     const api = bridge();
     let health: HubHealth = "unknown";
-    let message = "no runtime available to test against";
+    let message: string;
     try {
       if (!api) {
-        message = "desktop app required for a real health test";
+        message = "Testing it needs the FRIDAY desktop app.";
+      } else if (resource.ids?.length && api.verifyCapability) {
+        const checks: HubCheck[] = [];
+        for (const item of resource.ids)
+          checks.push({ ...(await api.verifyCapability(item)), id: item });
+        ({ health, message } = healthOf(checks));
+        this.patch(id, {
+          active: checks.some((check) => check.ok && check.enabled !== false && !check.waiting),
+        });
       } else if (resource.kind === "plugin" && api.loadPlugin) {
         const loaded = await api.loadPlugin(resource.name);
         const ok = typeof loaded === "boolean" ? loaded : Boolean(loaded?.ok);
         health = ok ? "ready" : "degraded";
-        message = ok ? "plugin loaded by the plugin host" : "plugin host refused to load it";
+        message = ok
+          ? "The plugin host loaded it."
+          : (typeof loaded === "object" && loaded?.error) || "The plugin host refused to load it.";
       } else if (resource.kind === "model" && api.modelHealth) {
         const probe = await api.modelHealth(resource.name);
         const ok = typeof probe === "boolean" ? probe : Boolean(probe?.ok);
         health = ok ? "ready" : "degraded";
-        message = ok ? "model answered a probe" : "model did not answer a probe";
-      } else if ((resource.kind === "tool" || resource.kind === "runtime") && api.detectTools) {
-        await api.detectTools(true);
-        health = "ready";
-        message = "toolchain re-detected after install";
-      } else if (api.scanWorkspace) {
-        await api.scanWorkspace(true);
+        message = ok
+          ? "The model answered."
+          : (typeof probe === "object" && probe?.error) || "The model did not answer.";
+      } else {
+        // Files with nothing to run (documents, resources, source): being in place is all that can be said.
+        await api.scanWorkspace?.(true);
         health = resource.path ? "ready" : "degraded";
         message = resource.path
-          ? `present in ${resource.path} and registered`
-          : "installed but no destination recorded";
+          ? `Its files are in ${resource.path}. It has nothing of its own to run.`
+          : "Installed, but no destination was recorded.";
       }
     } catch (error) {
       health = "failed";
@@ -828,40 +930,71 @@ class HubEngine {
   }
 
   /** Reject a pending resource, or uninstall an installed one via rollback. */
-  async remove(id: string): Promise<void> {
+  async remove(id: string): Promise<{ ok: boolean; error?: string }> {
     const resource = this.get(id);
-    if (!resource) return;
+    if (!resource) return { ok: false, error: "It is not in the Hub any more." };
     const api = bridge();
     if (resource.backup && api?.rollbackImport) {
-      await api.rollbackImport(resource.backup).catch(() => undefined);
+      const undone = await api.rollbackImport(resource.backup).catch((error: unknown) => ({
+        ok: false,
+        error: String((error as Error).message ?? error),
+      }));
+      if (!undone.ok) {
+        // The files are still there, so the row stays and says so.
+        const error = undone.error || "The old files could not be put back.";
+        this.patch(id, {}, { level: "error", text: `not removed: ${error}` });
+        return { ok: false, error };
+      }
+      await api.scanWorkspace?.(true).catch(() => undefined);
     }
     this.commit({ resources: this.state.resources.filter((r) => r.id !== id) });
+    return { ok: true };
   }
 
-  setActive(id: string, active: boolean): void {
+  /** Switches every item of the package, on its own real switch, so its page and the brain say the same. */
+  async setActive(id: string, active: boolean): Promise<{ ok: boolean; error?: string }> {
     const resource = this.get(id);
-    if (!resource) return;
-    if (resource.kind === "plugin") {
-      void bridge()
-        ?.setPluginEnabled?.(resource.name, active)
-        .catch(() => undefined);
+    if (!resource) return { ok: false, error: "It is not in the Hub any more." };
+    const api = bridge();
+    const items = resource.ids?.length
+      ? resource.ids
+      : resource.kind === "plugin"
+        ? [resource.name]
+        : [];
+    const refused: string[] = [];
+    for (const item of items) {
+      try {
+        const answer = resource.ids?.length
+          ? await api?.setCapabilityEnabled?.(item, active)
+          : await api?.setPluginEnabled?.(item, active);
+        if (
+          answer === false ||
+          (answer && typeof answer === "object" && "ok" in answer && answer.ok === false)
+        )
+          refused.push(
+            (answer &&
+              typeof answer === "object" &&
+              "error" in answer &&
+              String(answer.error || "")) ||
+              item,
+          );
+      } catch (error) {
+        refused.push(String((error as Error).message ?? error));
+      }
+    }
+    if (refused.length) {
+      const error = refused[0]!;
+      this.patch(id, {}, { level: "error", text: `not switched: ${error}` });
+      return { ok: false, error };
     }
     this.patch(id, { active }, { level: "info", text: active ? "activated" : "deactivated" });
+    return { ok: true };
   }
 
-  configure(id: string, patch: Record<string, string>): void {
+  async reveal(id: string): Promise<boolean> {
     const resource = this.get(id);
-    if (!resource) return;
-    this.patch(
-      id,
-      { config: { ...resource.config, ...patch } },
-      { level: "info", text: `configured ${Object.keys(patch).join(", ")}` },
-    );
-  }
-
-  reveal(id: string): void {
-    const resource = this.get(id);
-    if (resource?.path) void bridge()?.revealImport?.(resource.path);
+    if (!resource?.path) return false;
+    return (await bridge()?.revealImport?.(resource.path)) === true;
   }
 
   clearMessage(): void {

@@ -5,8 +5,8 @@
   "category": "safety",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "url", "prompt"],
-  "version": 1,
+  "inputs": ["part", "url", "prompt", "text"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -25,7 +25,9 @@
     "link risk",
     "link check",
     "url risk",
-    "check this link"
+    "check this link",
+    "scam message",
+    "fraud message"
   ],
   "parts": [
     {
@@ -35,7 +37,68 @@
     {
       "id": "web-url-clean",
       "name": "URL cleaner"
+    },
+    {
+      "id": "sec-phishing-flags",
+      "name": "Scam message check"
     }
   ],
-  "description": "Reads a link and judges it; never opens it. It holds 2 tools and picks the right one from what you ask. Link risk check: Reads a link and looks for phishing signals: name@host tricks, bare IP hosts, punycode look-alikes, link shorteners, odd domain endings, famous brand names on someone else's domain and login or verify wording. It never opens the link. URL cleaner: Rewrites links for sharing and checking: removes tracking parameters (utm, fbclid, gclid and similar), unwraps known redirect wrappers (Google, Facebook, Outlook safelinks, Reddit, YouTube) and flags look-alike tricks: user@ in the address, punycode hosts, bare IP addresses, link shorteners, plain http. It only rewrites text; it never opens the link."
+  "description": "Reads a link and judges it; never opens it. It holds 3 tools and picks the right one from what you ask. Link risk check: Reads a link and looks for phishing signals: name@host tricks, bare IP hosts, punycode look-alikes, link shorteners, odd domain endings, famous brand names on someone else's domain and login or verify wording. It never opens the link. URL cleaner: Rewrites links for sharing and checking: removes tracking parameters (utm, fbclid, gclid and similar), unwraps known redirect wrappers (Google, Facebook, Outlook safelinks, Reddit, YouTube) and flags look-alike tricks: user@ in the address, punycode hosts, bare IP addresses, link shorteners, plain http. It only rewrites text; it never opens the link. It also does: scam message check.",
+  "aliases": ["skills/custom/sec-phishing-flags"],
+  "replaces": ["skills/custom/sec-phishing-flags"],
+  "phrases": [
+    "is this link safe {url}",
+    "is this message a scam",
+    "clean the tracking from this url {url}",
+    "ye link safe hai kya {url}",
+    "ye message fraud hai kya check karo",
+    "is url se tracking hatao {url}",
+    "यह लिंक सुरक्षित है क्या {url}",
+    "यह मैसेज फ्रॉड है क्या चेक करो",
+    "इस यूआरएल से ट्रैकिंग हटाओ {url}",
+    "check this message is it a scam {text}",
+    "ye message scam to nahi {text}"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["saf-url-risk", "web-url-clean", "sec-phishing-flags"]
+      },
+      "url": {
+        "type": "string",
+        "description": "The web address."
+      },
+      "text": {
+        "type": "string",
+        "description": "The message, or what the caller said."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "url": "https://example.com/?utm_source=x"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "input": {
+        "part": "sec-phishing-flags",
+        "text": "Your KYC expired. Share OTP immediately or your account will be blocked."
+      },
+      "expect": {
+        "verdict": "very likely a fraud"
+      }
+    }
+  ]
 }

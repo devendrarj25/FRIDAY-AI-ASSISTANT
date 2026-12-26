@@ -1,0 +1,165 @@
+{
+  "schema": 2,
+  "id": "research-brief",
+  "name": "Research brief",
+  "version": "2.0.0",
+  "summary": "Looks a topic up in several sources, writes a dated brief with its links and saves it as a Word file.",
+  "description": "Looks a topic up in several sources, writes a dated brief with its links and saves it as a Word file.",
+  "category": "work",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["research brief", "topic research"],
+  "phrases": [
+    "write me a research brief on a topic",
+    "look into this topic and make a brief",
+    "research this and save it as a document",
+    "is topic pe research karke brief do",
+    "topic pe research report bana do",
+    "research karke word file bana do",
+    "इस टॉपिक पर रिसर्च करके रिपोर्ट दो",
+    "विषय पर रिसर्च रिपोर्ट बना दो",
+    "रिसर्च करके वर्ड फाइल बना दो"
+  ],
+  "aliases": ["workflows/saved/research-brief-local", "workflows/templates/research-brief"],
+  "example": "Topic: heat pumps in Rajasthan. Six sources, one page.",
+  "inputs": [
+    {
+      "name": "topic",
+      "label": "The topic or question",
+      "type": "text",
+      "required": true
+    }
+  ],
+  "triggers": [],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "web",
+      "label": "Search and read the web",
+      "kind": "tool",
+      "ref": "tools/browser/web",
+      "action": "research",
+      "args": {
+        "query": "{{input.topic}}",
+        "depth": 1
+      },
+      "risk": "safe",
+      "retry": {
+        "times": 2,
+        "waitSeconds": 5
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "papers",
+      "label": "Look for papers",
+      "kind": "tool",
+      "ref": "tools/knowledge/papers",
+      "action": "search",
+      "args": {
+        "query": "{{input.topic}}",
+        "limit": 5
+      },
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "draft",
+      "label": "Write the brief",
+      "kind": "brain",
+      "prompt": "Write a brief on the topic: the answer first, then the findings, each with the link it comes from. Mark a claim that stands in one source only with (one source). Say what is not known. Use only the data.",
+      "data": "Topic: {{input.topic}}\nWeb: {{steps.web}}\nPapers: {{steps.papers.answer || \"none found\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "check",
+      "label": "Check it against the sources",
+      "kind": "brain",
+      "prompt": "Check every claim of the brief against the sources. Give the brief again with claims the sources do not carry taken out. Do not add anything.",
+      "data": "Brief: {{steps.draft.text}}\nSources: {{steps.web}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show it",
+      "kind": "notify",
+      "title": "Brief: {{input.topic}}",
+      "text": "{{steps.draft.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "file",
+      "label": "Save it",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Research/{{now.date}} brief.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "{{input.topic}}",
+          "blocks": [
+            {
+              "type": "paragraph",
+              "text": "Looked up on {{now.date}}."
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Brief"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.check.text || steps.draft.text}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Sources"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.web}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Papers"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.papers.answer || \"None found.\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Research brief did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

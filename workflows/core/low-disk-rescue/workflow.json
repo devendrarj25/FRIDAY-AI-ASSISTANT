@@ -1,0 +1,230 @@
+{
+  "schema": 2,
+  "id": "low-disk-rescue",
+  "name": "Low disk rescue",
+  "version": "2.0.0",
+  "summary": "When the drive is almost full: what fills it, and the temp files go to the Recycle Bin after your yes.",
+  "description": "When the drive is almost full: what fills it, and the temp files go to the Recycle Bin after your yes.",
+  "category": "pc",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["disk full", "low disk", "free space"],
+  "phrases": [
+    "my disk is almost full, help",
+    "my drive is nearly full, make room",
+    "rescue my full c drive",
+    "disk full ho gayi jagah banao",
+    "c drive bhar gaya hai kuch karo",
+    "pc me jagah khaali karo",
+    "डिस्क भर गई है जगह बनाओ",
+    "सी ड्राइव भर गया है कुछ करो",
+    "पीसी में जगह खाली करो"
+  ],
+  "aliases": [
+    "workflows/saved/disk-hotspot-chain",
+    "workflows/saved/cache-trim-plan",
+    "workflows/saved/temp-file-pass",
+    "workflows/saved/recycle-bin-hint-pass",
+    "workflows/saved/coverage-artifact-review",
+    "workflows/schedules/disk-guard"
+  ],
+  "example": "C: 94 % full. Temp files 6.2 GB: to the Recycle Bin?",
+  "inputs": [
+    {
+      "name": "full",
+      "label": "Speak up when the drive is fuller than (percent)",
+      "type": "number",
+      "default": 90,
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "daily 1pm"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "drives",
+      "label": "Free space",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "drives",
+      "args": {},
+      "risk": "safe",
+      "retry": {
+        "times": 2,
+        "waitSeconds": 5
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "fine",
+      "label": "Is there space enough, and nobody asked?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{trigger.when}}",
+            "op": "not-empty"
+          },
+          {
+            "value": "{{steps.drives.drives.0.usedPercent}}",
+            "op": "less",
+            "than": "{{input.full}}"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "quiet",
+          "label": "Enough space",
+          "kind": "stop",
+          "message": "The drive has enough space.",
+          "silent": true,
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "temp",
+      "label": "Temp files",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "temp_report",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "bin",
+      "label": "Recycle Bin",
+      "kind": "tool",
+      "ref": "tools/filesystem/recycle-bin",
+      "action": "size",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "big",
+      "label": "Biggest files in Downloads",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "largest_files",
+      "args": {
+        "path": "downloads",
+        "top": 5,
+        "minMB": 50
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "show",
+      "label": "Show what fills it",
+      "kind": "notify",
+      "title": "{{steps.drives.drives.0.drive}} is {{steps.drives.drives.0.usedPercent}} % full",
+      "text": "Free: {{steps.drives.drives.0.free}}\nTemp files: {{steps.temp.total || \"not read\"}}\nRecycle Bin: {{steps.bin.size || steps.bin.total || \"not read\"}}\nBiggest download: {{steps.big.files.0.path || \"none over 50 MB\"}} {{steps.big.files.0.size}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "ok",
+      "label": "Clean the temp files",
+      "kind": "ask",
+      "question": "Send temp files older than some days to the Recycle Bin?",
+      "fields": [
+        {
+          "name": "clean",
+          "label": "Clean them",
+          "type": "yesno",
+          "required": true,
+          "default": true
+        },
+        {
+          "name": "days",
+          "label": "Older than (days)",
+          "type": "number",
+          "required": true,
+          "default": 7
+        }
+      ],
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "yes",
+      "label": "Did you say yes?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.ok.clean}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "clean",
+          "label": "Clean the temp files",
+          "kind": "tool",
+          "ref": "tools/filesystem/disk-analyzer",
+          "action": "clean_temp",
+          "args": {
+            "olderThanDays": "{{steps.ok.days}}"
+          },
+          "risk": "write",
+          "undo": "The files are in the Recycle Bin; restore them there.",
+          "onError": "stop"
+        },
+        {
+          "id": "after",
+          "label": "Free space now",
+          "kind": "tool",
+          "ref": "tools/filesystem/disk-analyzer",
+          "action": "drives",
+          "args": {},
+          "risk": "safe",
+          "onError": "stop"
+        },
+        {
+          "id": "tell",
+          "label": "Say what it brought",
+          "kind": "notify",
+          "title": "{{steps.after.drives.0.free}} free now",
+          "text": "{{steps.clean.note}} It gets free for good when you empty the Recycle Bin.",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "no",
+          "label": "Left as it is",
+          "kind": "stop",
+          "message": "Nothing was cleaned.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Low disk rescue did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

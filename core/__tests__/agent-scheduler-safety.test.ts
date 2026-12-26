@@ -17,7 +17,9 @@ import {
   type GovItem,
 } from "../../src/lib/friday/self/governance";
 import {
+  fillApprovalPrompt,
   reviewEnabledAgents,
+  withdrawForGoneAgents,
   type AgentPlanValue,
   type AgentSchedulerHost,
 } from "../../src/lib/friday/self/agent-scheduler";
@@ -229,7 +231,7 @@ describe("the yes covers the targets that were shown", () => {
 describe("a yes given after a restart is used once, and only for the same item", () => {
   // A restart leaves the filed item in the queue with no live answer waiting for it.
   function restart(): void {
-    (governance as unknown as { waiting: Map<string, unknown> }).waiting.clear();
+    (governance as unknown as { answers: Map<string, unknown> }).answers.clear();
   }
 
   it("runs the item when it is filed again, without asking a second time", async () => {
@@ -348,5 +350,48 @@ describe("contracts the live path uses that no test named before", () => {
     expect(idempotencyKey("delete", "D:\\a.bin", "x")).not.toBe(
       idempotencyKey("delete", "D:\\b.bin", "x"),
     );
+  });
+});
+
+describe("a question that outlived its agent", () => {
+  const ask = (agent: string) => {
+    const id = `gov:agent:${agent}:C:\\a.pdf:2026-12-01`;
+    void governance.submit({
+      id,
+      kind: "system",
+      title: agent,
+      rationale: "",
+      risk: "review",
+      apply: async () => ({ ok: true, detail: "" }),
+    });
+    return id;
+  };
+
+  it("is taken back after an update replaced the agent; one that is still asked now stays", async () => {
+    const old = ask("agents/core/config-backup-reminder");
+    const kept = ask("agents/core/cache-trim");
+    await waitFor(() => governance.waiting().length === 2, "both questions");
+    // Asked in this session: whoever waits for the answer still gets it.
+    withdrawForGoneAgents(["agents/core/cache-trim"]);
+    expect(itemOf(old).stage).toBe("waiting-approval");
+    // After a restart nobody waits for it any more.
+    const saved = governance.list().map((item) => ({ ...item }));
+    governance.resetForTests();
+    (governance as unknown as { items: GovItem[] }).items = saved;
+    withdrawForGoneAgents(["agents/core/cache-trim"]);
+    expect(itemOf(old).stage).toBe("rejected");
+    expect(itemOf(old).logs.at(-1)?.line).toContain("not here any more");
+    expect(itemOf(kept).stage).toBe("waiting-approval");
+  });
+
+  it("says the size and the place in the question", () => {
+    expect(
+      fillApprovalPrompt("{count} copies ({reclaim}) from {folder} to {dest}", {
+        candidates: [{ path: "a" }],
+        reclaim: "3 MB",
+        folder: "Docs",
+        dest: "E:\\Backup",
+      }),
+    ).toBe("1 copies (3 MB) from Docs to E:\\Backup");
   });
 });

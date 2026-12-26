@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "prompt", "log", "code"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -27,7 +27,8 @@
     "this log",
     "log file",
     "find errors",
-    "error log"
+    "error log",
+    "एग्ज़िट कोड"
   ],
   "parts": [
     {
@@ -39,5 +40,48 @@
       "name": "Exit code decoder"
     }
   ],
-  "description": "Finds what went wrong in a log or an exit code. It holds 2 tools and picks the right one from what you ask. Log triage: Reads a pasted setup, build, npm, pip, winget or app log and says what went wrong: the first error, the distinct error patterns with counts, non-zero exit codes, failure markers, a likely class (network, permission, disk, missing file, version, installer) and what to try. Numbers, paths and ids are normalised so the same failure printed twice counts once. Runs offline on the text you paste; it never opens files or runs commands. Exit code decoder: Looks up exit codes and HRESULTs: winget (0x8A150014 no packages found, 0x8A15002B no applicable update), MSI (1603 fatal error, 3010 restart required, 1618 another install running), common Win32 and NTSTATUS codes, curl, git, Node and signals, and robocopy bit flags. Signed numbers are converted to hex. Only documented codes are listed: an unknown number is reported as unknown, never guessed."
+  "description": "Finds what went wrong in a log or an exit code. It holds 2 tools and picks the right one from what you ask. Log triage: Reads a pasted setup, build, npm, pip, winget or app log and says what went wrong: the first error, the distinct error patterns with counts, non-zero exit codes, failure markers, a likely class (network, permission, disk, missing file, version, installer) and what to try. Numbers, paths and ids are normalised so the same failure printed twice counts once. Runs offline on the text you paste; it never opens files or runs commands. Exit code decoder: Looks up exit codes and HRESULTs: winget (0x8A150014 no packages found, 0x8A15002B no applicable update), MSI (1603 fatal error, 3010 restart required, 1618 another install running), common Win32 and NTSTATUS codes, curl, git, Node and signals, and robocopy bit flags. Signed numbers are converted to hex. Only documented codes are listed: an unknown number is reported as unknown, never guessed.",
+  "phrases": [
+    "find the errors in this log",
+    "what does exit code {code} mean",
+    "why did this build log fail",
+    "is log me error dhundo",
+    "exit code {code} ka matlab batao",
+    "ye build log fail kyun hua",
+    "इस लॉग में एरर ढूंढो",
+    "एग्ज़िट कोड {code} का मतलब बताओ",
+    "यह बिल्ड लॉग फेल क्यों हुआ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["ops-log-triage", "ops-exit-code"]
+      },
+      "log": {
+        "type": "string",
+        "description": "The log text."
+      },
+      "code": {
+        "description": "The code."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "code": 3010
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

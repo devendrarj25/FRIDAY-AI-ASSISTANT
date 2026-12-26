@@ -115,9 +115,11 @@ export function LocalRunners({ comfy = true }: { comfy?: boolean } = {}) {
                     {live.line}
                   </p>
                 ) : null}
-                <p className="mt-1 text-note text-muted-foreground" title={note || lines.check}>
-                  {note || lines.check}
-                </p>
+                {note || actions.has("install") || actions.has("download") ? (
+                  <p className="mt-1 text-note text-muted-foreground" title={note || lines.check}>
+                    {note || lines.check}
+                  </p>
+                ) : null}
                 <p
                   className="mt-1 text-note text-muted-foreground"
                   title={releaseNote[runner.id] || pinLine}

@@ -4,9 +4,13 @@
 // It holds 3 small tools (parts). A request that names one runs it; otherwise every tool whose topic matches the
 // request runs, the first answer is the main result and the others are listed under "also". Pass part to pick one.
 
+/** Text tools take the words as they are: nothing the owner pasted is changed. */
+const heard = (text) => text;
+
 const PARTS = [
   {
     id: "dev-token-decode",
+    lead: /decode|\bjwt\b/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: dev-token-decode
@@ -147,6 +151,7 @@ const PARTS = [
   },
   {
     id: "dev-uuid-inspect",
+    lead: /inspect (?:this |my )?(?:uuid|guid)|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/,
     gate: null,
     run: (() => {
       // FRIDAY · skill: dev-uuid-inspect
@@ -233,6 +238,7 @@ const PARTS = [
   },
   {
     id: "ops-hash-check",
+    lead: /\b(?:sha-?(?:1|256|384|512)|hash|checksum)\b/,
     gate: /hash|sha|checksum|digest|verify/,
     run: (() => {
       // FRIDAY · skill: ops-hash-check
@@ -257,8 +263,25 @@ const PARTS = [
       const toBase64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 
       async function run(input = {}) {
-        const text = input?.text ?? input?.content;
         const prompt = String(input?.prompt ?? "");
+        // "sha256 of hello", "hello ka sha256", "sha256: hello"; "of this text" names no text.
+        const named =
+          /(?:sha-?(?:1|256|384|512)|hash|checksum)\s*(?:sum\s*)?(?:of|for|:)\s*["“]?([^\n"”]+|[\s\S]+)["”]?$/i.exec(
+            prompt,
+          )?.[1] ??
+          /^\s*["“]?(.+?)["”]?\s+(?:ka|का)\s+(?:sha-?(?:1|256|384|512)|hash|checksum)/i.exec(
+            prompt,
+          )?.[1];
+        const text =
+          input?.text ??
+          input?.content ??
+          (named &&
+          !/^(?:this|that|the|a|my|is|is)?\s*(?:text|file|string|message|download)\b|^(?:this|it)$/i.test(
+            named.trim(),
+          ) &&
+          !/^[a-f0-9]{40,}$/i.test(named.trim())
+            ? named.trim()
+            : undefined);
         const expected = String(
           input?.expected ?? input?.hash ?? (prompt.match(/\b[a-f0-9]{40,128}\b/i) ?? [""])[0],
         )
@@ -283,6 +306,7 @@ const PARTS = [
           }
           return {
             ok: false,
+            needsInput: ["text"],
             error:
               "Give the text to hash. To hash a file, run Get-FileHash <file> -Algorithm SHA256 in PowerShell.",
           };
@@ -312,12 +336,69 @@ const PARTS = [
       return run;
     })(),
   },
+  {
+    id: "dev-uuid-new",
+    only: true,
+    lead: /(?:generate|create|make|new|give me|bana\w*|naya|chahiye|बनाओ).*\b(?:uuid|guid)s?\b|\b(?:uuid|guid)s?\b.*(?:bana\w*|chahiye|generate|बनाओ)/,
+    async run(input) {
+      const count = Math.max(
+        1,
+        Math.min(
+          50,
+          Number(
+            input.count ?? /(\d+)\s+(?:\w+\s+)?(?:uuid|guid)/i.exec(input.prompt ?? "")?.[1] ?? 1,
+          ),
+        ),
+      );
+      const uuids = Array.from({ length: count }, () => globalThis.crypto.randomUUID());
+      return { ok: true, answer: uuids.join("\n"), uuids, version: 4 };
+    },
+  },
 ];
 
-const PLAIN = new Set(["prompt", "text", "previous"]);
+/** How the same things are said in Hindi and Hinglish, in the words the tools below read. */
+const SPOKEN = [
+  [/जेडब्ल्यूटी|जेडब्लूटी/gi, "jwt"],
+  [/टोकन/gi, "token"],
+  [/डिकोड/gi, "decode"],
+  [/^([\s\S]+?)\s+का\s+(?:एसएचए|शा)[ -]?(?:256|२५६)?\s*(?:हैश)?.*$/gi, "sha256 of $1"],
+  [/(?:नया|एक)?\s*यूयूआईडी बनाओ/gi, "naya uuid banao"],
+  [/यूयूआईडी/gi, "uuid"],
+];
+/** Only the request itself: nothing that is pasted under it or behind a colon is changed. */
+function inOneTongue(text) {
+  const at = text.search(/\n|：|(?<!https?|\b[a-z]):(?!\d\d(?!\d))/i);
+  const ask = (at < 0 ? text : text.slice(0, at)).normalize("NFC");
+  const known = SPOKEN.reduce((line, [from, to]) => line.replace(from, to), ask);
+  return at < 0 ? known : known + text.slice(at);
+}
+
+/** What to ask for when the tool that was meant lacks something. */
+const NEEDS = {
+  "dev-token-decode": ["token"],
+  "ops-hash-check": ["text"],
+};
+/** "What is a cron schedule" asks what it is, not for one to be read. */
+const ASKS_ABOUT =
+  /^\s*(?:what (?:is|are)|what's|how do(?:es)?|why)\b(?!.*\b(?:my|mine|this|these)\b)|(?:kya|क्या) (?:hai|hota|hoti|होता|होती)\s*\??\s*$/;
+
+/** What to say when no tool could answer: the one that named a real fault speaks, else what this skill does and how to ask. */
+const ABOUT =
+  "Decode JWT and base64, inspect UUIDs, check hashes: that is what this skill does. Say it like: sha256 of hello.";
+function whatFits(misses) {
+  const said = [...new Set(misses.map((miss) => miss.result?.error).filter(Boolean))];
+  const fault = said.find((line) => !/^(?:Give|Say|Need|Try|Paste|No )/.test(line));
+  return fault ?? (said.length === 1 ? said[0] : ABOUT);
+}
+
+// `agent` names who asks; it is no value for a tool.
+const PLAIN = new Set(["prompt", "text", "previous", "agent"]);
 
 export async function run(input = {}) {
   const wanted = input?.part != null ? String(input.part) : "";
+  const said = String(input?.prompt ?? "");
+  // What is asked may be said in Hindi or Hinglish; `heard` puts it into the words the tools below read.
+  if (said && !wanted) input = { ...input, prompt: heard(inOneTongue(said)) };
   const prompt = String(input?.prompt ?? input?.text ?? "").toLowerCase();
   const structured = Object.keys(input ?? {}).some((k) => !PLAIN.has(k));
   const chosen = wanted ? PARTS.filter((p) => p.id === wanted) : PARTS;
@@ -327,10 +408,19 @@ export async function run(input = {}) {
       error: `Unknown part "${wanted}". Parts: ${PARTS.map((p) => p.id).join(", ")}.`,
     };
   }
+  // The tool whose own words stand in the request leads, and when it lacks something it asks: no other one answers for it.
+  const leads = wanted ? [] : PARTS.filter((p) => p.lead?.test(prompt));
+  const named = leads.find((p) => p.only) ?? leads[0] ?? null;
+  const order = named?.only
+    ? [named]
+    : named
+      ? [named, ...chosen.filter((p) => p !== named)]
+      : chosen;
   const hits = [];
   const misses = [];
-  for (const p of chosen) {
-    if (!wanted && p.gate && !structured && !p.gate.test(prompt)) continue;
+  for (const p of order) {
+    if (p !== named && !wanted && (p.only || (p.gate && !structured && !p.gate.test(prompt))))
+      continue;
     let r;
     try {
       r = await p.run(input);
@@ -339,14 +429,17 @@ export async function run(input = {}) {
     }
     if (r && r.ok === true) hits.push({ part: p.id, result: r });
     else misses.push({ part: p.id, result: r });
+    if (p === named && !hits.length) {
+      const lacks = ASKS_ABOUT.test(prompt) ? [] : (NEEDS[p.id] ?? []);
+      const needsInput = r?.needsInput ?? (typeof lacks === "function" ? lacks(prompt) : lacks);
+      return { ...(r ?? {}), ok: false, part: p.id, ...(needsInput.length ? { needsInput } : {}) };
+    }
   }
   if (!hits.length) {
     if (wanted) return { ...(misses[0]?.result ?? { ok: false }), ok: false, part: wanted };
     return {
       ok: false,
-      error: misses.length
-        ? misses.map((m) => `${m.part}: ${m.result?.error ?? "not for this request"}`).join(" | ")
-        : `Nothing in this request fits: ${PARTS.map((p) => p.id).join(", ")}.`,
+      error: whatFits(misses),
       parts: PARTS.map((p) => p.id),
     };
   }

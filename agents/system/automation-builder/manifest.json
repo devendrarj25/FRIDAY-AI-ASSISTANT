@@ -1,0 +1,210 @@
+{
+  "schema": 2,
+  "name": "Automation Builder",
+  "version": "1.0.0",
+  "summary": "Finds what FRIDAY already has for a chore you repeat, breaks it into steps and says how to turn them into a workflow",
+  "description": "Takes a chore you repeat and shows which skills and saved requests already do parts of it, drafts its steps, reads a curl command into a request, and lists what already runs by itself in Windows. The workflow itself is built and tested by \"create a workflow that …\", which asks before it is switched on.",
+  "category": "automation",
+  "role": "Turns a repeated chore into steps",
+  "goal": "The chore is split into steps that FRIDAY can do, and each step names what does it",
+  "instructions": "Name the trigger first: a time, a new file, or the owner's word.\nFor each step name the skill or tool that exists. A step nobody can do is said as a gap.\nEnd with one sentence the owner can say to build it: create a workflow that …\nChange nothing yourself.",
+  "tools": [
+    "tools/productivity/skill-library#find",
+    "tools/productivity/task-planner#break_down",
+    "tools/data/http-client#curl_import",
+    "tools/data/http-client#collections",
+    "tools/system/task-scheduler#tasks"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Automation Builder shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "parts",
+      "use": "tools/productivity/skill-library#find",
+      "title": "What FRIDAY already has for it",
+      "args": {
+        "request": "{{prompt}}",
+        "limit": 5
+      }
+    },
+    {
+      "id": "steps",
+      "use": "tools/productivity/task-planner#break_down",
+      "title": "The steps",
+      "args": {
+        "goal": "{{prompt}}",
+        "count": 6
+      },
+      "optional": true
+    },
+    {
+      "id": "curl",
+      "use": "tools/data/http-client#curl_import",
+      "title": "The request",
+      "args": {
+        "curl": "{{prompt}}"
+      },
+      "when": ["curl"]
+    },
+    {
+      "id": "running",
+      "use": "tools/system/task-scheduler#tasks",
+      "title": "What already runs by itself",
+      "when": ["already", "scheduled", "running", "pehle se", "schedule", "पहले से"],
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "ok",
+      "step": "parts"
+    }
+  ],
+  "budget": {
+    "steps": 6,
+    "minutes": 4,
+    "modelCalls": 4
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "automation-builder",
+    "keep": 20
+  },
+  "phrases": [
+    "help me automate {chore}",
+    "how can i automate {chore}",
+    "{chore} apne aap ho jaye aisa karo",
+    "{chore} ko automate kaise karu",
+    "{chore} अपने आप हो जाए ऐसा करो",
+    "{chore} को ऑटोमेट कैसे करूं",
+    "set up {chore} to run by itself",
+    "{chore} roz apne aap chale aisa setup karo",
+    "{chore} रोज अपने आप चले ऐसा सेटअप करो"
+  ],
+  "triggers": [],
+  "aliases": [],
+  "evals": [
+    {
+      "name": "names the parts",
+      "prompt": "help me automate my monthly gst sheet",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [
+              {
+                "id": "in-tax-invoice"
+              }
+            ],
+            "text": "1 skill may fit: GST and invoice."
+          }
+        },
+        "tools/productivity/task-planner#break_down": {
+          "value": {
+            "summary": "1. Collect the bills"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/productivity/skill-library#find"],
+        "says": ["GST and invoice", "Collect the bills"]
+      }
+    },
+    {
+      "name": "without a model the parts still stand",
+      "prompt": "backup ko automate kaise karu",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [],
+            "text": "No skill that is on fits this."
+          }
+        },
+        "tools/productivity/task-planner#break_down": {
+          "ok": false,
+          "error": "no model can write"
+        }
+      },
+      "expect": {
+        "status": "done",
+        "says": ["No skill that is on fits this"]
+      }
+    },
+    {
+      "name": "a curl line",
+      "prompt": "curl https://api.example.com/x",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [],
+            "text": "none"
+          }
+        },
+        "tools/productivity/task-planner#break_down": {
+          "ok": false,
+          "error": "no model"
+        },
+        "tools/data/http-client#curl_import": {
+          "value": {
+            "request": {
+              "method": "GET"
+            },
+            "summary": "GET https://api.example.com/x"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/data/http-client#curl_import"],
+        "says": ["GET https://api.example.com/x"]
+      }
+    },
+    {
+      "name": "what runs already",
+      "prompt": "what is already scheduled on this pc",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "value": {
+            "skills": [],
+            "text": "none"
+          }
+        },
+        "tools/productivity/task-planner#break_down": {
+          "ok": false,
+          "error": "no model"
+        },
+        "tools/system/task-scheduler#tasks": {
+          "value": {
+            "summary": "2 tasks"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/system/task-scheduler#tasks"],
+        "says": ["2 tasks"]
+      }
+    },
+    {
+      "name": "a library that does not answer",
+      "prompt": "how can i automate my bills",
+      "answers": {
+        "tools/productivity/skill-library#find": {
+          "ok": false,
+          "error": "the skills could not be read"
+        },
+        "tools/productivity/task-planner#break_down": {
+          "ok": false,
+          "error": "no model"
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "says": ["could not be read"]
+      }
+    }
+  ]
+}

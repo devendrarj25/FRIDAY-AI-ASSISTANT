@@ -7,15 +7,17 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { CAPABILITY_PAGES, capabilityPage } from "./helpers/capability-page-source";
 
-const SECTIONS = ["agents", "skills", "tools", "modules", "workflows", "plugins"] as const;
 const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), "utf8");
 
 describe("capability live sync", () => {
-  it.each(SECTIONS)("%s page reads the shared capability registry", (section) => {
-    const source = read(`src/routes/${section}.tsx`);
+  it.each(CAPABILITY_PAGES)("%s page reads the shared capability registry", (kind) => {
+    const { source, onKit } = capabilityPage(kind);
     expect(source).toContain('from "@/lib/friday/capability-trees"');
-    expect(source).toContain(`useCapabilities("${section}")`);
+    // On the shared page the list is read once, for the kind the route names.
+    expect(source).toContain(onKit ? "useCapabilities(kind)" : `useCapabilities("${kind}")`);
+    if (onKit) expect(source.split("= useCapabilities(")).toHaveLength(2);
   });
 
   it("the shared hook re-lists on the capabilities:changed event", () => {

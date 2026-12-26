@@ -1,0 +1,1155 @@
+{
+ "about": "What the owner says about modules in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
+ "items": [
+  {
+   "id": "modules/custom/disk-usage",
+   "name": "Disk usage",
+   "phrases": [
+    "what takes space in {folder}",
+    "{folder} me jagah kya le raha hai",
+    "{folder} में जगह क्या ले रहा है"
+   ],
+   "keywords": [
+    "folder size report"
+   ]
+  },
+  {
+   "id": "modules/custom/csv-profile",
+   "name": "CSV profile",
+   "phrases": [
+    "profile the csv {file}",
+    "{file} csv ki profile banao",
+    "{file} सीएसवी की प्रोफाइल बनाओ"
+   ],
+   "keywords": [
+    "csv columns report"
+   ]
+  },
+  {
+   "id": "modules/custom/bill-book",
+   "name": "Bill book",
+   "phrases": [
+    "show my bill book",
+    "meri bill book dikhao",
+    "मेरी बिल बुक दिखाओ"
+   ],
+   "keywords": [
+    "bill book"
+   ]
+  },
+  {
+   "id": "modules/custom/photo-report",
+   "name": "Photo report",
+   "phrases": [
+    "report on the photos of {folder}",
+    "{folder} ki photos ki report",
+    "{folder} की फोटो की रिपोर्ट"
+   ],
+   "keywords": [
+    "photo folder report"
+   ]
+  },
+  {
+   "id": "modules/automation/bills-and-renewals",
+   "name": "Bills and Renewals",
+   "phrases": [
+    "open bills and renewals",
+    "show every bill and renewal in one table",
+    "what do all my subscriptions cost a year",
+    "bills aur renewals kholo",
+    "saare bill aur renewal ek table me dikhao",
+    "meri saari subscriptions saal ka kitna leti hain",
+    "बिल और रिन्यूअल खोलो",
+    "सारे बिल और रिन्यूअल एक टेबल में दिखाओ",
+    "मेरी सारी सब्सक्रिप्शन साल का कितना लेती हैं"
+   ],
+   "keywords": [
+    "bills",
+    "emi",
+    "renewal",
+    "due dates",
+    "subscriptions",
+    "insurance",
+    "बिल",
+    "किस्त"
+   ]
+  },
+  {
+   "id": "modules/automation/creator-studio",
+   "name": "Creator Studio",
+   "phrases": [
+    "open the creator studio",
+    "show all my videos in work with their stages",
+    "get my video ready for upload",
+    "creator studio kholo",
+    "meri saari videos aur unki stage dikhao",
+    "video ko upload ke liye taiyar karo",
+    "क्रिएटर स्टूडियो खोलो",
+    "मेरी सारी वीडियो और उनकी स्टेज दिखाओ",
+    "वीडियो को अपलोड के लिए तैयार करो"
+   ],
+   "keywords": [
+    "youtube",
+    "video queue",
+    "shorts",
+    "thumbnail",
+    "captions",
+    "reels",
+    "यूट्यूब",
+    "वीडियो"
+   ]
+  },
+  {
+   "id": "modules/automation/document-desk",
+   "name": "Document Desk",
+   "phrases": [
+    "open the document desk",
+    "make this photo ready for a form",
+    "cut my photo and signature for an online form",
+    "document desk kholo",
+    "form ke liye photo aur signature taiyar karo",
+    "photo ko form ke size me kaato",
+    "डॉक्यूमेंट डेस्क खोलो",
+    "फॉर्म के लिए फोटो और साइन तैयार करो",
+    "फोटो को फॉर्म के साइज में काटो"
+   ],
+   "keywords": [
+    "pdf",
+    "join pdf",
+    "scan",
+    "form photo",
+    "signature size",
+    "compress to kb",
+    "convert document",
+    "कागज़",
+    "फोटो साइज"
+   ]
+  },
+  {
+   "id": "modules/automation/hisab",
+   "name": "Hisab",
+   "phrases": [
+    "open my hisab",
+    "give me my money month in one view",
+    "show the full hisab of this month",
+    "mera hisab kholo",
+    "is mahine ka poora hisab dikhao",
+    "paise ka pura hisaab ek jagah dikhao",
+    "मेरा हिसाब खोलो",
+    "इस महीने का पूरा हिसाब दिखाओ",
+    "पैसों का पूरा हिसाब एक जगह दिखाओ"
+   ],
+   "keywords": [
+    "hisab kitab",
+    "month money",
+    "spending overview",
+    "budget",
+    "udhaar",
+    "kharcha",
+    "हिसाब",
+    "खर्चा"
+   ]
+  },
+  {
+   "id": "modules/automation/invoice-gst-register",
+   "name": "Invoice and GST Register",
+   "phrases": [
+    "open the invoice and gst register",
+    "how much gst do i owe this month in all",
+    "show my sales and purchase bills with gst",
+    "invoice aur gst register kholo",
+    "is mahine kitna gst dena hai total batao",
+    "sale aur purchase bill gst ke saath dikhao",
+    "इनवॉइस और जीएसटी रजिस्टर खोलो",
+    "इस महीने कुल कितना जीएसटी देना है बताओ",
+    "बिक्री और खरीद बिल जीएसटी के साथ दिखाओ"
+   ],
+   "keywords": [
+    "gst",
+    "invoice register",
+    "input tax",
+    "gstin",
+    "gstr",
+    "purchase bill",
+    "जीएसटी",
+    "इनवॉइस"
+   ]
+  },
+  {
+   "id": "modules/automation/job-board",
+   "name": "Job Board",
+   "phrases": [
+    "open the job board",
+    "show all my job applications with their stage",
+    "which applications need a follow up",
+    "job board kholo",
+    "meri saari job applications aur unki stage dikhao",
+    "kaun si application me follow up karna hai",
+    "जॉब बोर्ड खोलो",
+    "मेरे सारे नौकरी के आवेदन और उनकी स्टेज दिखाओ",
+    "किन आवेदनों में फॉलो अप करना है बताओ"
+   ],
+   "keywords": [
+    "job",
+    "application",
+    "interview",
+    "cv",
+    "resume",
+    "naukri",
+    "career",
+    "नौकरी",
+    "इंटरव्यू"
+   ]
+  },
+  {
+   "id": "modules/automation/site-register",
+   "name": "Site Register",
+   "phrases": [
+    "open the site register",
+    "show my construction sites with labour and bills",
+    "what happened on my sites this week",
+    "site register kholo",
+    "meri saari sites ka haal dikhao labour aur bill ke saath",
+    "site par is hafte kya hua",
+    "साइट रजिस्टर खोलो",
+    "मेरी सारी साइट का हाल दिखाओ मजदूर और बिल के साथ",
+    "साइट पर इस हफ्ते क्या हुआ"
+   ],
+   "keywords": [
+    "construction",
+    "site report",
+    "ra bill",
+    "boq",
+    "drawing revision",
+    "labour",
+    "nirman",
+    "साइट",
+    "निर्माण"
+   ]
+  },
+  {
+   "id": "modules/automation/study-room",
+   "name": "Study Room",
+   "phrases": [
+    "open the study room",
+    "show my study plan with due cards and exams",
+    "what should i revise for my exams today",
+    "study room kholo",
+    "aaj ki padhai ka plan aur cards dikhao",
+    "exam ke liye aaj kya revise karna hai",
+    "स्टडी रूम खोलो",
+    "आज की पढ़ाई का प्लान और कार्ड दिखाओ",
+    "परीक्षा के लिए आज की पढ़ाई दिखाओ"
+   ],
+   "keywords": [
+    "study",
+    "exam",
+    "flash cards",
+    "revision",
+    "padhai",
+    "quiz",
+    "पढ़ाई",
+    "परीक्षा"
+   ]
+  },
+  {
+   "id": "modules/communication/meeting-room",
+   "name": "Meeting Room",
+   "phrases": [
+    "open the meeting room",
+    "show all open actions from my meetings by person",
+    "who still has to do what from my meetings",
+    "meeting room kholo",
+    "meetings ke saare baaki kaam vyakti ke hisab se dikhao",
+    "meetings me kisko kya karna hai dikhao",
+    "मीटिंग रूम खोलो",
+    "मीटिंग के सारे बाकी काम व्यक्ति के हिसाब से दिखाओ",
+    "मीटिंग में किसको क्या करना है दिखाओ"
+   ],
+   "keywords": [
+    "meeting",
+    "minutes",
+    "mom",
+    "action items",
+    "notes",
+    "baithak",
+    "मीटिंग",
+    "बैठक"
+   ]
+  },
+  {
+   "id": "modules/communication/reading-desk",
+   "name": "Reading Desk",
+   "phrases": [
+    "open the reading desk",
+    "show everything i saved to read with its length",
+    "what is new in my feeds and my reading list",
+    "reading desk kholo",
+    "jo padhne ke liye save kiya hai sab dikhao",
+    "mere feeds aur reading list me naya kya hai",
+    "रीडिंग डेस्क खोलो",
+    "जो पढ़ने के लिए सेव किया है सब दिखाओ",
+    "मेरे फीड और पढ़ने की सूची में नया क्या है"
+   ],
+   "keywords": [
+    "read later",
+    "reading list",
+    "feeds",
+    "citation",
+    "article",
+    "padhna hai",
+    "पढ़ना",
+    "लेख"
+   ]
+  },
+  {
+   "id": "modules/developer/data-workbench",
+   "name": "Data Workbench",
+   "phrases": [
+    "open {path} in the data workbench",
+    "what is in the data file {path}",
+    "profile the table {path}",
+    "{path} data workbench me kholo",
+    "{path} data file me kya hai",
+    "{path} ke columns aur blanks batao",
+    "{path} डेटा वर्कबेंच में खोलो",
+    "{path} डेटा फाइल में क्या है",
+    "{path} के कॉलम और खाली खाने बताओ"
+   ],
+   "keywords": [
+    "csv",
+    "excel",
+    "table",
+    "data file",
+    "pivot",
+    "sqlite",
+    "json",
+    "डेटा",
+    "टेबल"
+   ]
+  },
+  {
+   "id": "modules/developer/project-doctor",
+   "name": "Project Doctor",
+   "phrases": [
+    "check up my project in {folder}",
+    "what is missing in the project {folder}",
+    "how healthy is the project {folder}",
+    "{folder} project ki jaanch karo",
+    "{folder} project me kya kami hai",
+    "{folder} project ka score batao",
+    "{folder} प्रोजेक्ट की जांच करो",
+    "{folder} प्रोजेक्ट में क्या कमी है",
+    "{folder} प्रोजेक्ट का स्कोर बताओ"
+   ],
+   "keywords": [
+    "project check",
+    "project health",
+    "code project",
+    "repo check",
+    "stack",
+    "प्रोजेक्ट"
+   ]
+  },
+  {
+   "id": "modules/system/backup-centre",
+   "name": "Backup Centre",
+   "phrases": [
+    "open the backup centre",
+    "what is protected and what is not",
+    "show all my backups and how old they are",
+    "backup centre kholo",
+    "kaun se folder ka backup hai aur kaun se ka nahi",
+    "backup kitna purana hai sabka dikhao",
+    "बैकअप सेंटर खोलो",
+    "किस फोल्डर का बैकअप है और किसका नहीं",
+    "सभी बैकअप कितने पुराने हैं दिखाओ"
+   ],
+   "keywords": [
+    "backup",
+    "last backup",
+    "checksum",
+    "restore test",
+    "copy safe",
+    "बैकअप"
+   ]
+  },
+  {
+   "id": "modules/system/folder-studio",
+   "name": "Folder Studio",
+   "phrases": [
+    "give me a full report of the folder {folder}",
+    "what takes the space in {folder}",
+    "why is {folder} so big",
+    "{folder} me jagah kya le raha hai",
+    "{folder} folder ki poori report do",
+    "{folder} itna bada kyun hai",
+    "{folder} में जगह क्या ले रहा है",
+    "{folder} फ़ोल्डर की पूरी रिपोर्ट दो",
+    "{folder} इतना बड़ा क्यों है"
+   ],
+   "keywords": [
+    "folder report",
+    "folder size",
+    "disk usage",
+    "duplicates",
+    "big files",
+    "empty folders",
+    "jagah",
+    "जगह"
+   ]
+  },
+  {
+   "id": "modules/system/pc-health",
+   "name": "PC Health",
+   "phrases": [
+    "open pc health",
+    "give my pc a full health report",
+    "show the health score of my pc with all checks",
+    "pc health kholo",
+    "mere pc ki poori health report do",
+    "pc ka health score saare check ke saath dikhao",
+    "पीसी हेल्थ खोलो",
+    "मेरे पीसी की पूरी हेल्थ रिपोर्ट दो",
+    "पीसी का हेल्थ स्कोर सभी जांच के साथ दिखाओ"
+   ],
+   "keywords": [
+    "pc health",
+    "computer health",
+    "score",
+    "slow pc",
+    "cleanup",
+    "windows check",
+    "पीसी हेल्थ",
+    "कंप्यूटर"
+   ]
+  },
+  {
+   "id": "modules/system/personal-papers",
+   "name": "Personal Papers",
+   "phrases": [
+    "open my personal papers",
+    "which of my documents end soon",
+    "where did i keep my important papers",
+    "mere personal papers kholo",
+    "mere kaun se kagaz khatam hone wale hain",
+    "mere zaroori kagaz kahan rakhe hain",
+    "मेरे निजी कागज़ खोलो",
+    "मेरे कौन से कागज़ खत्म होने वाले हैं",
+    "मेरे ज़रूरी कागज़ कहाँ रखे हैं"
+   ],
+   "keywords": [
+    "documents",
+    "passport",
+    "expiry",
+    "warranty",
+    "licence",
+    "kagaz",
+    "papers",
+    "कागज़ात",
+    "दस्तावेज़",
+    "पासपोर्ट"
+   ]
+  }
+ ],
+ "requests": [
+  {
+   "say": "what modules do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "tumhare paas kaun se modules hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "सभी मॉड्यूल दिखाओ",
+   "lang": "hi",
+   "do": "list"
+  },
+  {
+   "say": "which modules are off",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "kitne modules on hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "how many modules do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "turn off the disk usage module",
+   "lang": "en",
+   "do": "disable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "disk usage module band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल बंद करो",
+   "lang": "hi",
+   "do": "disable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "turn on the csv profile module",
+   "lang": "en",
+   "do": "enable",
+   "item": "csv-profile"
+  },
+  {
+   "say": "csv profile wala module chalu kar do",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "csv-profile"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल चालू करो",
+   "lang": "hi",
+   "do": "enable",
+   "item": "disk-usage"
+  },
+  {
+   "say": "module bill-book on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "bill-book"
+  },
+  {
+   "say": "what does the csv profile module do",
+   "lang": "en",
+   "do": "describe",
+   "item": "csv-profile"
+  },
+  {
+   "say": "bill book module kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "bill-book"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल क्या करता है",
+   "lang": "hi",
+   "do": "describe",
+   "item": "disk-usage"
+  },
+  {
+   "say": "run the disk usage module",
+   "lang": "en",
+   "do": "run",
+   "item": "disk-usage"
+  },
+  {
+   "say": "photo report module chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "photo-report"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल चलाओ",
+   "lang": "hi",
+   "do": "run",
+   "item": "disk-usage"
+  },
+  {
+   "say": "why is the disk usage module off",
+   "lang": "en",
+   "do": "why",
+   "item": "disk-usage"
+  },
+  {
+   "say": "csv profile module band kyun hai",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "csv-profile"
+  },
+  {
+   "say": "why did the bill book module fail",
+   "lang": "en",
+   "do": "why",
+   "item": "bill-book"
+  },
+  {
+   "say": "bill book module kyun fail hua",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "bill-book"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल क्यों बंद है",
+   "lang": "hi",
+   "do": "why",
+   "item": "disk-usage"
+  },
+  {
+   "say": "test the photo report module",
+   "lang": "en",
+   "do": "test",
+   "item": "photo-report"
+  },
+  {
+   "say": "photo report module test karo",
+   "lang": "hinglish",
+   "do": "test",
+   "item": "photo-report"
+  },
+  {
+   "say": "test module disk-usage",
+   "lang": "en",
+   "do": "test",
+   "item": "disk-usage"
+  },
+  {
+   "say": "fix the disk usage module",
+   "lang": "en",
+   "do": "repair",
+   "item": "disk-usage"
+  },
+  {
+   "say": "csv profile module theek karo",
+   "lang": "hinglish",
+   "do": "repair",
+   "item": "csv-profile"
+  },
+  {
+   "say": "fix my modules",
+   "lang": "en",
+   "do": "repair-all"
+  },
+  {
+   "say": "delete the bill book module",
+   "lang": "en",
+   "do": "remove",
+   "item": "bill-book"
+  },
+  {
+   "say": "bill book module hatao",
+   "lang": "hinglish",
+   "do": "remove",
+   "item": "bill-book"
+  },
+  {
+   "say": "डिस्क यूसेज मॉड्यूल हटाओ",
+   "lang": "hi",
+   "do": "remove",
+   "item": "disk-usage"
+  },
+  {
+   "say": "which modules did you use today",
+   "lang": "en",
+   "do": "history"
+  },
+  {
+   "say": "aaj kaun se modules use kiye",
+   "lang": "hinglish",
+   "do": "history"
+  },
+  {
+   "say": "which module failed today",
+   "lang": "en",
+   "do": "failed"
+  },
+  {
+   "say": "show the versions of the disk usage module",
+   "lang": "en",
+   "do": "versions",
+   "item": "disk-usage"
+  },
+  {
+   "say": "roll back the disk usage module",
+   "lang": "en",
+   "do": "rollback",
+   "item": "disk-usage"
+  },
+  {
+   "say": "csv profile module ko rollback karo",
+   "lang": "hinglish",
+   "do": "rollback",
+   "item": "csv-profile"
+  },
+  {
+   "say": "export the photo report module",
+   "lang": "en",
+   "do": "export",
+   "item": "photo-report"
+  },
+  {
+   "say": "photo report module export karo",
+   "lang": "hinglish",
+   "do": "export",
+   "item": "photo-report"
+  },
+  {
+   "say": "make a copy of the csv profile module",
+   "lang": "en",
+   "do": "duplicate",
+   "item": "csv-profile"
+  },
+  {
+   "say": "update the bill book module",
+   "lang": "en",
+   "do": "update",
+   "item": "bill-book"
+  },
+  {
+   "say": "update my modules",
+   "lang": "en",
+   "do": "update-all"
+  },
+  {
+   "say": "pin the disk usage module",
+   "lang": "en",
+   "do": "pin",
+   "item": "disk-usage"
+  },
+  {
+   "say": "reset the csv profile module",
+   "lang": "en",
+   "do": "reset",
+   "item": "csv-profile"
+  },
+  {
+   "say": "show the code of the csv profile module",
+   "lang": "en",
+   "do": "show-code",
+   "item": "csv-profile"
+  },
+  {
+   "say": "change my csv profile module to answer in hindi",
+   "lang": "en",
+   "do": "edit",
+   "item": "csv-profile"
+  },
+  {
+   "say": "csv profile module me hindi jawab add karo",
+   "lang": "hinglish",
+   "do": "edit",
+   "item": "csv-profile"
+  },
+  {
+   "say": "create a module that counts the words of a text",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek module banao jo text ke shabd gine",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक मॉड्यूल बनाओ जो टेक्स्ट के शब्द गिने",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "create a module that keeps a list of my borrowed books",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek module banao jo udhaar ki kitabon ki list rakhe",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक मॉड्यूल बनाओ जो उधार की किताबों की सूची रखे",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "make a new module",
+   "lang": "en",
+   "do": "create-ask"
+  },
+  {
+   "say": "naya module banao",
+   "lang": "hinglish",
+   "do": "create-ask"
+  },
+  {
+   "say": "नया मॉड्यूल बनाओ",
+   "lang": "hi",
+   "do": "create-ask"
+  },
+  {
+   "say": "is my new module ready",
+   "lang": "en",
+   "do": "forge-status"
+  },
+  {
+   "say": "install modules from https://github.com/owner/repo",
+   "lang": "en",
+   "do": "import"
+  },
+  {
+   "say": "open the modules page",
+   "lang": "en",
+   "do": "open"
+  },
+  {
+   "say": "disable all modules",
+   "lang": "en",
+   "do": "disable-all"
+  },
+  {
+   "say": "stop the disk usage module",
+   "lang": "en",
+   "do": "stop",
+   "item": "disk-usage"
+  },
+  {
+   "say": "what takes space in Downloads",
+   "lang": "en",
+   "pick": "disk-usage"
+  },
+  {
+   "say": "Downloads me jagah kya le raha hai",
+   "lang": "hinglish",
+   "pick": "disk-usage"
+  },
+  {
+   "say": "Downloads में जगह क्या ले रहा है",
+   "lang": "hi",
+   "pick": "disk-usage"
+  },
+  {
+   "say": "profile the csv sales.csv",
+   "lang": "en",
+   "pick": "csv-profile"
+  },
+  {
+   "say": "sales.csv csv ki profile banao",
+   "lang": "hinglish",
+   "pick": "csv-profile"
+  },
+  {
+   "say": "show my bill book",
+   "lang": "en",
+   "pick": "bill-book"
+  },
+  {
+   "say": "meri bill book dikhao",
+   "lang": "hinglish",
+   "pick": "bill-book"
+  },
+  {
+   "say": "मेरी बिल बुक दिखाओ",
+   "lang": "hi",
+   "pick": "bill-book"
+  },
+  {
+   "say": "report on the photos of Pictures",
+   "lang": "en",
+   "pick": "photo-report"
+  },
+  {
+   "say": "Pictures ki photos ki report",
+   "lang": "hinglish",
+   "pick": "photo-report"
+  },
+  {
+   "say": "Pictures की फोटो की रिपोर्ट",
+   "lang": "hi",
+   "pick": "photo-report"
+  },
+  {
+   "say": "run the disk usage module on D:\\Work",
+   "lang": "en",
+   "pick": "disk-usage"
+  },
+  {
+   "say": "why is the folder Downloads so big",
+   "lang": "en",
+   "pick": "folder-studio"
+  },
+  {
+   "say": "Downloads folder ki poori report do",
+   "lang": "hinglish",
+   "pick": "folder-studio"
+  },
+  {
+   "say": "Downloads फ़ोल्डर की पूरी रिपोर्ट दो",
+   "lang": "hi",
+   "pick": "folder-studio"
+  },
+  {
+   "say": "show all my backups and how old they are",
+   "lang": "en",
+   "pick": "backup-centre"
+  },
+  {
+   "say": "backup kitna purana hai sab dikhao",
+   "lang": "hinglish",
+   "pick": "backup-centre"
+  },
+  {
+   "say": "सभी बैकअप कितने पुराने हैं दिखाओ",
+   "lang": "hi",
+   "pick": "backup-centre"
+  },
+  {
+   "say": "give me the full health report of my pc",
+   "lang": "en",
+   "pick": "pc-health"
+  },
+  {
+   "say": "mere pc ki poori health report dikhao",
+   "lang": "hinglish",
+   "pick": "pc-health"
+  },
+  {
+   "say": "मेरे पीसी की पूरी हेल्थ रिपोर्ट दिखाओ",
+   "lang": "hi",
+   "pick": "pc-health"
+  },
+  {
+   "say": "which of my documents end soon",
+   "lang": "en",
+   "pick": "personal-papers"
+  },
+  {
+   "say": "mere kaun se kagaz khatam hone wale hain",
+   "lang": "hinglish",
+   "pick": "personal-papers"
+  },
+  {
+   "say": "मेरे कौन से कागज़ खत्म होने वाले हैं",
+   "lang": "hi",
+   "pick": "personal-papers"
+  },
+  {
+   "say": "how healthy is the project projects/shop",
+   "lang": "en",
+   "pick": "project-doctor"
+  },
+  {
+   "say": "projects/shop project me kya kami hai",
+   "lang": "hinglish",
+   "pick": "project-doctor"
+  },
+  {
+   "say": "projects/shop प्रोजेक्ट में क्या कमी है",
+   "lang": "hi",
+   "pick": "project-doctor"
+  },
+  {
+   "say": "open sales.csv in the data workbench",
+   "lang": "en",
+   "pick": "data-workbench"
+  },
+  {
+   "say": "sales.csv data workbench me kholo",
+   "lang": "hinglish",
+   "pick": "data-workbench"
+  },
+  {
+   "say": "sales.csv डेटा वर्कबेंच में खोलो",
+   "lang": "hi",
+   "pick": "data-workbench"
+  },
+  {
+   "say": "show the full hisab of this month",
+   "lang": "en",
+   "pick": "hisab"
+  },
+  {
+   "say": "is mahine ka poora hisab dikhao",
+   "lang": "hinglish",
+   "pick": "hisab"
+  },
+  {
+   "say": "इस महीने का पूरा हिसाब दिखाओ",
+   "lang": "hi",
+   "pick": "hisab"
+  },
+  {
+   "say": "show every bill and renewal in one table",
+   "lang": "en",
+   "pick": "bills-and-renewals"
+  },
+  {
+   "say": "saare bill aur renewal ek table me dikhao",
+   "lang": "hinglish",
+   "pick": "bills-and-renewals"
+  },
+  {
+   "say": "सारे बिल और रिन्यूअल एक टेबल में दिखाओ",
+   "lang": "hi",
+   "pick": "bills-and-renewals"
+  },
+  {
+   "say": "open the invoice and gst register",
+   "lang": "en",
+   "pick": "invoice-gst-register"
+  },
+  {
+   "say": "invoice aur gst register kholo",
+   "lang": "hinglish",
+   "pick": "invoice-gst-register"
+  },
+  {
+   "say": "इनवॉइस और जीएसटी रजिस्टर खोलो",
+   "lang": "hi",
+   "pick": "invoice-gst-register"
+  },
+  {
+   "say": "make this photo ready for a form",
+   "lang": "en",
+   "pick": "document-desk"
+  },
+  {
+   "say": "form ke liye photo aur signature taiyar karo",
+   "lang": "hinglish",
+   "pick": "document-desk"
+  },
+  {
+   "say": "फॉर्म के लिए फोटो और साइन तैयार करो",
+   "lang": "hi",
+   "pick": "document-desk"
+  },
+  {
+   "say": "what should i revise for my exams today",
+   "lang": "en",
+   "pick": "study-room"
+  },
+  {
+   "say": "exam ke liye aaj kya revise karna hai",
+   "lang": "hinglish",
+   "pick": "study-room"
+  },
+  {
+   "say": "परीक्षा के लिए आज की पढ़ाई दिखाओ",
+   "lang": "hi",
+   "pick": "study-room"
+  },
+  {
+   "say": "show all open actions from my meetings by person",
+   "lang": "en",
+   "pick": "meeting-room"
+  },
+  {
+   "say": "meetings ke saare baaki kaam vyakti ke hisab se dikhao",
+   "lang": "hinglish",
+   "pick": "meeting-room"
+  },
+  {
+   "say": "मीटिंग के सारे बाकी काम व्यक्ति के हिसाब से दिखाओ",
+   "lang": "hi",
+   "pick": "meeting-room"
+  },
+  {
+   "say": "show all my videos in work with their stages",
+   "lang": "en",
+   "pick": "creator-studio"
+  },
+  {
+   "say": "meri saari videos aur unki stage dikhao",
+   "lang": "hinglish",
+   "pick": "creator-studio"
+  },
+  {
+   "say": "मेरी सारी वीडियो और उनकी स्टेज दिखाओ",
+   "lang": "hi",
+   "pick": "creator-studio"
+  },
+  {
+   "say": "show my construction sites with labour and bills",
+   "lang": "en",
+   "pick": "site-register"
+  },
+  {
+   "say": "meri saari sites ka haal dikhao labour aur bill ke saath",
+   "lang": "hinglish",
+   "pick": "site-register"
+  },
+  {
+   "say": "साइट रजिस्टर खोलो",
+   "lang": "hi",
+   "pick": "site-register"
+  },
+  {
+   "say": "show all my job applications with their stage",
+   "lang": "en",
+   "pick": "job-board"
+  },
+  {
+   "say": "kaun si application me follow up karna hai",
+   "lang": "hinglish",
+   "pick": "job-board"
+  },
+  {
+   "say": "मेरे सारे नौकरी के आवेदन और उनकी स्टेज दिखाओ",
+   "lang": "hi",
+   "pick": "job-board"
+  },
+  {
+   "say": "show everything i saved to read with its length",
+   "lang": "en",
+   "pick": "reading-desk"
+  },
+  {
+   "say": "jo padhne ke liye save kiya hai sab dikhao",
+   "lang": "hinglish",
+   "pick": "reading-desk"
+  },
+  {
+   "say": "जो पढ़ने के लिए सेव किया है सब दिखाओ",
+   "lang": "hi",
+   "pick": "reading-desk"
+  }
+ ],
+ "talk": [
+  "list the modules in this python course",
+  "how many modules does this course have",
+  "module 3 ka exam kab hai",
+  "is there a module on thermodynamics in the syllabus",
+  "run the login module past me",
+  "show me python modules",
+  "the lunar module landed in 1969",
+  "npm module not found error",
+  "solar module price per watt",
+  "first module bahut kathin tha",
+  "मॉड्यूल 2 की परीक्षा कब है",
+  "सोलर मॉड्यूल कितने का है",
+  "इस कोर्स में कितने मॉड्यूल हैं",
+  "node module ka size bada hai",
+  "the camera module of my phone broke",
+  "which module should I study first",
+  "memory module for my laptop",
+  "english module ke notes chahiye",
+  "airbag module fault in my car",
+  "module ka hindi matlab",
+  "my teacher skipped a module",
+  "module leader ne bulaya",
+  "a kernel module in linux",
+  "typescript module resolution is confusing",
+  "good morning friday",
+  "chai pi li",
+  "I am tired",
+  "what is love",
+  "the abs module costs 20000",
+  "training module kab khatam hoga",
+  "my backup singer is late today",
+  "the study room in the library was full",
+  "our meeting room is on the second floor",
+  "hisab barabar ho gaya bhai",
+  "he keeps his personal papers in a bank locker",
+  "the document desk at the bank was closed",
+  "साइट पर जाना है आज",
+  "नौकरी मिल गई आखिरकार",
+  "pc health matters to everyone at work",
+  "kal exam hai bhagwan bachaye",
+  "the bills in the paper are about farmers",
+  "the creator of this song is my friend"
+ ]
+}

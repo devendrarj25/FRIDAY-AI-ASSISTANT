@@ -16,13 +16,11 @@ import {
   analyseIntent,
   identity,
   pipelineStages,
-  suggestionSeeds,
   updateTargets,
   type AgentId,
   type IntentId,
   type MemoryLayer,
   type StageId,
-  type SuggestionKind,
 } from "./brain-catalog";
 import {
   apiIdFor,
@@ -94,13 +92,40 @@ import { flowStudio } from "./flow-studio-store";
 import { forgetEverywhere } from "./brain/memory-fabric";
 import { looksSensitive, packTurnContext, profileFacts } from "./brain/memory-policy";
 import { memory as memoryStore, type MemoryTier } from "./self/memory-engine";
-import { coreBrain, TOOL_NAME_WORDS, type Cognition, type LateTools } from "./brain/core-brain";
+import {
+  coreBrain,
+  TOOL_NAME_WORDS,
+  type Cognition,
+  type LateTools,
+  type LaterRun,
+} from "./brain/core-brain";
+import {
+  CAPABILITY_WORDS,
+  capabilityRoute,
+  asksOfAll,
+  helpSubject,
+  NAMED_ORDER,
+  OPENS_PAGE,
+  type CapabilityKindTree,
+} from "./brain/capability-words";
+import {
+  manageSection,
+  sectionNamed,
+  sectionWaits,
+  type SectionResult,
+  type SectionTurn,
+} from "./brain/section-managers";
 import type { ToolManagementResult } from "./brain/tool-manager";
+import { ownerLine, verbLast } from "./brain/owner-line";
+import { meant, namedIn, resetTalk, talkAbout, talkGoesOn } from "./brain/talk-focus";
+import type { ReviewFinding } from "./self/self-review";
 import { considerCollaboration, type CollaborationDecision } from "./brain/multi-model";
 import { noteUnderstanding, recordCollaboration, recordDecision } from "./brain/decision-trace";
 import type { OfferedAction } from "./brain/tool-proposals";
+import type { AgentWait } from "./brain/capability-hosts";
 import { withSettingsOrigin } from "./brain/settings-intents";
 import { baselineRespond, type BaselineReply } from "./brain/baseline-responder";
+import { isStopEverything, stopEverythingFromVoice } from "./assistant-conduct";
 import { everydayPlan } from "./everyday";
 import { shapeReply, type TalkLevel, type Warmth } from "./response-policy";
 import { understandTurn, toUnderstandingTrace } from "./brain/intent-engine";
@@ -384,6 +409,7 @@ import { autonomy } from "./self/autonomy";
 import {
   handleQueueCommand,
   considerLongTask,
+  longTaskAsk,
   considerDesktopTask,
   registerTaskRunners,
 } from "./self/task-runners";
@@ -408,6 +434,7 @@ import {
 import { parseImageRequest, runImageRequest } from "./image-command";
 import {
   desktopApi,
+  isDesktopApp,
   kernelCall,
   checkForUpdates,
   applyUpdate as applyDesktopUpdate,
@@ -670,12 +697,8 @@ export type MemoryHit = {
 
 export type MemoryRecord = MemoryHit & { at: number; pinned: boolean };
 
-export type Suggestion = {
+export type Suggestion = ReviewFinding & {
   id: string;
-  kind: SuggestionKind;
-  title: string;
-  rationale: string;
-  impact: "low" | "medium" | "high";
   state: "pending" | "applied" | "dismissed";
   at: number;
 };
@@ -946,7 +969,7 @@ const layerForTier = (tier: MemoryTier, scope?: string): MemoryLayer => {
 
 const seedMemory = (): MemoryRecord[] => [
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "long-term",
     title: "Owner",
     snippet: `${identity.owner} (${identity.handle}) created and publishes this FRIDAY project. Disclose only when asked who owns or made FRIDAY.`,
@@ -955,7 +978,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: true,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "long-term",
     title: "Tone",
     snippet: identity.voice + ". Short answers first, detail on request.",
@@ -964,7 +987,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: true,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "long-term",
     title: "Approval rule",
     snippet: "Never run write or exec tools without an explicit yes from the user.",
@@ -973,7 +996,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: true,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "project",
     title: "FRIDAY desk",
     snippet:
@@ -983,7 +1006,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: false,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "project",
     title: "Code style",
     snippet: "TypeScript strict, small modules, no hardcoded colours — semantic tokens only.",
@@ -992,7 +1015,7 @@ const seedMemory = (): MemoryRecord[] => [
     pinned: false,
   },
   {
-    id: nextId("mem"),
+    id: nextId("recall"),
     layer: "knowledge",
     title: "Models manager",
     snippet: "27 providers, catalog installs pull from official vendor sources only.",
@@ -1233,10 +1256,13 @@ export function planRepair(input: {
 }
 
 /** What a new tool should do, said as the answer to that question; null when he asks something else or drops it. */
-function toolGoalOf(text: string): string | null {
+function toolGoalOf(text: string, tree: CapabilityKindTree): string | null {
   const said = text
     .trim()
-    .replace(/^(?:one\s+|a\s+tool\s+)?(?:that|which|to|jo|it\s+should)\s+/i, "");
+    .replace(
+      /^(?:one\s+|an?\s+(?:tool|skill|plugin|agent|workflow|module)\s+)?(?:that|which|to|jo|it\s+should)\s+/i,
+      "",
+    );
   if (said.split(/\s+/).length < 2 || /\?\s*$/.test(text)) return null;
   if (
     /^(?:no|nahi|nahin|cancel|leave|forget|never\s?mind|rehne|chhodo|what|how|why|who|when|where)\b/i.test(
@@ -1244,9 +1270,25 @@ function toolGoalOf(text: string): string | null {
     )
   )
     return null;
-  return `create a tool that ${said}`;
+  return `create ${CAPABILITY_WORDS[tree].a} that ${said}`;
 }
+/** "Undo", "undo that", "wapas lao", "वापस करो": only right after a change made in words. */
+const UNDO_LINE =
+  /^\s*(?:(?:no|nahi|arre|oh|please|friday)[\s,]+)*(?:undo(?:\s+(?:that|this|it|the\s+last\s+(?:one|change)))?|(?:put|bring|get|take)\s+(?:it|that)\s+back|(?:ise\s+|use\s+|isko\s+|usko\s+)?(?:wapas|undo)(?:\s+(?:lao|la\s*do|kar\s*(?:o|do)|le\s*aao))|(?:इसे\s+|उसे\s+)?(?:वापस|अनडू)\s+(?:लाओ|ला\s*दो|करो|कर\s*दो|ले\s*आओ))[\s.!।]*$/iu;
+const ONLY_UNDO = /^\s*(?:undo|undo\s+kar\s*(?:o|do)|वापस\s+करो)[\s.!।]*$/iu;
+/** The stage of the flow chart a command about each kind is shown at. */
+const STAGE_OF_KIND: Record<CapabilityKindTree, string> = {
+  tools: "agents.tools",
+  skills: "agents.skills",
+  plugins: "agents.skills",
+  agents: "agents.registry",
+  workflows: "agents.workflows",
+  modules: "agents.modules",
+};
 /** "Can you …", "kya tum … kar sakti ho", "क्या तुम … कर सकती हो". */
+/** "Resume friday", "kaam wapas shuru karo", "काम फिर से शुरू करो": the end of a Stop everything. */
+const RESUME_WORK =
+  /^\s*(?:friday[,\s]+)?(?:resume(?:\s+(?:friday|work|everything|all))?|start\s+work(?:ing)?\s+again|(?:kaam|काम)\s+(?:karna\s+|करना\s+)?(?:wapas|phir\s+se|fir\s+se|dobara|वापस|फिर\s+से)\s+(?:shuru|chalu|शुरू|चालू)\s+(?:karo|kar\s+do|करो|कर\s+दो)|(?:phir|fir)\s+se\s+(?:kaam\s+)?shuru\s+(?:karo|kar\s+do|ho\s+jao))[\s.!।]*$/iu;
 const ABILITY_ASK =
   /^\s*(?:friday[,\s]+)?(?:can|could)\s+you\b|^\s*kya\s+(?:tum|aap)\b.*\bsak(?:ti|te|ta)\s+ho\b|^\s*क्या\s+(?:तुम|आप)\s.*सक(?:ती|ते|ता)\s+हो/iu;
 /** Any one of a kind ("download a video", "edit photos"), not one the owner named. */
@@ -1292,6 +1334,8 @@ class BrainStore {
   private repairedRuns = new Set<string>();
   /** Runs whose prompt carried SENSITIVE text: a repair pass keeps their private route and `ownerText`. */
   private privateRuns = new Map<string, string>();
+  /** The last turn that was a command about FRIDAY's own things ("turn off rule 3"): done is done, nothing to learn. */
+  private commandRun: string | null = null;
   /** The one live draft (a text-only guess made before the owner finished). It never owns the run lane. */
   private draft: {
     id: string;
@@ -1328,6 +1372,12 @@ class BrainStore {
   private failedTool: { runId: string; text: string } | null = null;
   /** The run that asked what a new tool should do: the next line says it. */
   private toolGoalAskedIn: string | null = null;
+  /** What the owner is making there: a tool, a skill, an agent … */
+  private goalKind: CapabilityKindTree = "tools";
+  /** An agent showed what it would change, or asked for one value: the very next line may answer that run. */
+  private agentWait: { after: string; wait: AgentWait } | null = null;
+  /** The turn that switched, rolled back or removed something: "undo" on the next line takes that back. */
+  private changedIn: string | null = null;
 
   private desktopListenersReady = false;
   // Guards against a desktop request that never reports back: without it the
@@ -1433,6 +1483,7 @@ class BrainStore {
       return;
     }
     this.updateOffer(runId, key, { state: "running" });
+    if (offer.agentRun) return this.runAgentOffer(runId, offer.agentRun, offer);
     const { runOffer } = await import("./brain/tool-proposals");
     const out = await runOffer(offer);
     this.updateOffer(
@@ -1445,6 +1496,51 @@ class BrainStore {
       ok: out.ok,
       runId,
     });
+  }
+
+  /** "Do it" under what an agent showed: that very run goes on, the main process asks, and its own report is said. */
+  private async runAgentOffer(runId: string, agentRun: string, offer: OfferedAction) {
+    if (this.agentWait?.wait.runId === agentRun) this.agentWait = null;
+    let done: ToolManagementResult | null = null;
+    let note = "that list no longer waits. Ask the agent again.";
+    try {
+      const { acceptOffer } = await import("./brain/tool-manager");
+      done = await acceptOffer(agentRun, { runId });
+    } catch (error) {
+      note = String((error as Error)?.message ?? error).slice(0, 300);
+    }
+    this.updateOffer(
+      runId,
+      offer.key,
+      done?.ok ? { state: "done" } : { state: "failed", note: done?.text.slice(0, 300) ?? note },
+    );
+    if (!done) return;
+    this.followUp(done.shown ?? done.text, {
+      label: offer.label,
+      ok: done.ok,
+      runId,
+      ...(done.wait ? { wait: done.wait } : {}),
+      ...(done.privateOutput
+        ? {
+            ownerOnly: [{ label: done.privateLabel ?? offer.label, text: done.privateOutput }],
+          }
+        : {}),
+    });
+  }
+
+  /** What the agents of a reply wait for: a button under it, and his next line may answer it in words. */
+  private async noteWaits(runId: string, waits: readonly AgentWait[], after = runId) {
+    // Two lists at once: a bare yes would not say which one, so only their buttons start them.
+    this.agentWait = waits.length === 1 ? { after, wait: waits[0]! } : null;
+    const { agentOfferOf, withOffer } = await import("./brain/tool-proposals");
+    const extras = this.state.turnExtras[runId] ?? {};
+    let offers = extras.offers ?? [];
+    for (const wait of waits) {
+      const offer = agentOfferOf(wait);
+      if (offer) offers = withOffer(offers, offer);
+    }
+    if (offers.length !== (extras.offers?.length ?? 0))
+      this.keepTurnExtras(runId, { ...extras, offers });
   }
 
   subscribe = (l: () => void) => {
@@ -1577,7 +1673,8 @@ class BrainStore {
     this.state.agentsEnabled = { ...baseAgents(), ...(saved.agentsEnabled ?? {}) };
     this.state.memory = saved.memory?.length ? saved.memory : seedMemory();
     this.state.messages = (saved.messages ?? []).slice(-200);
-    this.state.suggestions = saved.suggestions ?? [];
+    // A suggestion without a key was a sample of an older version, not something she found.
+    this.state.suggestions = (saved.suggestions ?? []).filter((row) => row.key);
     this.state.schedule = (saved.schedule?.length ? saved.schedule : seedSchedule()).map((job) => ({
       ...job,
       lastRun: honestLastRun(job.lastRun),
@@ -1600,7 +1697,6 @@ class BrainStore {
     if (this.state.memory.length === 0) this.state.memory = seedMemory();
 
     if (this.state.schedule.length === 0) this.state.schedule = seedSchedule();
-    if (this.state.suggestions.length === 0) this.seedSuggestions();
     if (this.state.messages.length === 0) {
       const line = openingLine(Date.now());
       if (line) {
@@ -1758,6 +1854,17 @@ class BrainStore {
     this.chatHandlers.tool = toolHandler;
     window.friday.onChatTool?.(toolHandler);
     window.friday.onChatTool?.((event) => this.noteDraftEvent({ kind: "tool", event }));
+    window.friday.onChatModelLoading?.((event) => {
+      if (event.requestId !== this.activeRequestId) return;
+      this.armWatchdog();
+      const run = this.state.runs.find((item) => item.id === this.state.activeRunId);
+      const execute = run?.stages.find((stage) => stage.id === "execute");
+      if (!execute) return;
+      const seconds = Math.ceil((event.etaMs ?? 0) / 1000);
+      execute.state = "running";
+      execute.detail = `Loading ${event.model}${seconds > 0 ? `, about ${seconds} s` : ""}`;
+      this.emit(false);
+    });
     window.friday.onChatToolProposal?.((event) => void this.noteOffer(event));
     const doneHandler = (event: ChatEventOf<"onChatDone">) => {
       if (event.requestId !== this.activeRequestId) return;
@@ -2349,7 +2456,7 @@ class BrainStore {
 
   remember(layer: MemoryLayer, title: string, snippet: string, pinned = false) {
     this.state.memory = [
-      { id: nextId("mem"), layer, title, snippet, score: 0.9, at: Date.now(), pinned },
+      { id: nextId("recall"), layer, title, snippet, score: 0.9, at: Date.now(), pinned },
       ...this.state.memory,
     ].slice(0, 200);
     this.push("ok", `memory written — [${layer}] ${title}`);
@@ -2541,6 +2648,11 @@ class BrainStore {
     this.clarifiedAt = null;
     // The context is metadata: only a real attachment (`extra`) can keep a question out of the quick lane.
     const context = scrubSendContext(rawOptions.context);
+    // The kill switch never waits for a turn to end, and is no turn of its own: it would stop itself.
+    if (rawOptions.promptOrigin !== "content" && isStopEverything(text)) {
+      this.stopAsked(text, surface);
+      return { accepted: true, reason: "accepted", message: null, ...carry };
+    }
     if (this.state.activeRunId) {
       const laneOk =
         rawOptions.lane !== "full" &&
@@ -2593,7 +2705,8 @@ class BrainStore {
       message: null,
       lane: "full",
       ...carry,
-      ...(this.state.activeRunId ? { runId: this.state.activeRunId } : {}),
+      // The run stands first in the list even when it was answered at once and is over already.
+      ...(this.state.runs[0] ? { runId: this.state.runs[0].id } : {}),
     };
   }
 
@@ -2743,14 +2856,24 @@ class BrainStore {
     const history = this.state.messages.map((m) => ({ role: m.role, text: m.text }));
     const tContext = Date.now();
     affect.observePrompt(text);
+    // Text FRIDAY composed from a transcript, a page or a file is answered and never read as a command.
+    const content = options.promptOrigin === "content";
+    // His line in the spelling every grammar reads, and with the name in place of "usko" and "the second one".
+    const typed = content ? text : ownerLine(text);
+    if (!content) talkGoesOn();
+    const pointed = content ? null : meant(typed);
+    const said = pointed && "line" in pointed ? pointed.line : typed;
     const understanding = understandTurn({
-      text,
+      text: said,
       history,
       endpoint: surface === "voice" ? "voice" : "chat",
     });
     const ctx = understanding.context;
     const contextMs = Date.now() - tContext;
     const work = ctx.resolved;
+    // The note behind his words ("(Context: previous request was …)") is for a model. A handler that answers by the words
+    // of a line would answer the request before once more.
+    const bare = work.startsWith(`${said}\n(`) ? said : work;
     const understood = understanding.resolvedIntent;
     const understandMs = contextMs;
     try {
@@ -2859,10 +2982,24 @@ class BrainStore {
       return;
     }
 
-    // Text FRIDAY composed from a transcript, a page or a file is answered and never read as a command: no plan, queue,
-    // setting, install, desktop or tool handler sees it.
-    const content = options.promptOrigin === "content";
-    const planned = content ? null : everydayPlan(work);
+    // No plan, queue, setting, install, desktop or tool handler sees composed text (`content`).
+    // Only words typed in this window lift it; a heard, sent or composed line never does.
+    if (
+      options.promptOrigin === "typed" &&
+      RESUME_WORK.test(text) &&
+      autonomy.getSnapshot().halted
+    ) {
+      stampUnderstanding("work resumed — no model");
+      autonomy.resume();
+      void this.answerFromBaseline(run, {
+        handled: true,
+        kind: "action",
+        text: "I may work again. What was paused stays paused until you start it, and I still ask before I change something.",
+        confidence: 1,
+      });
+      return;
+    }
+    const planned = content ? null : everydayPlan(bare);
     if (planned) {
       stampUnderstanding("everyday plan — no model");
       void this.answerFromBaseline(run, {
@@ -2893,7 +3030,12 @@ class BrainStore {
     this.toConfirm = null;
 
     // The two last steps of a turn, in order: the handlers that answer without a model, then the Core Brain.
-    const toBrain = (managedTool?: ToolManagementResult, line = work) => {
+    const toBrain = (
+      managedTool?: ToolManagementResult,
+      line = work,
+      // A section's own request (a filled prompt).
+      own?: SectionTurn,
+    ) => {
       const desktop = typeof window !== "undefined" ? window.friday : undefined;
 
       if (desktop?.sendChat) {
@@ -2922,6 +3064,15 @@ class BrainStore {
           ...(options.turnSensitive ? { turnSensitive: true } : {}),
           ...(managedTool ? { managedTool } : {}),
           ...(options.promptOrigin ? { promptOrigin: options.promptOrigin } : {}),
+          ...(own?.extra
+            ? {
+                extra: [options.extra, own.extra].filter(Boolean).join("\n\n"),
+                ownerText: [options.ownerText, own.ownerText].filter(Boolean).join("\n\n"),
+              }
+            : {}),
+          // A saved prompt asks for an answer: its text is not read as an order to switch, write or remove something.
+          ...(own ? { promptOrigin: "content" as const } : {}),
+          ...(own?.sensitive ? { turnSensitive: true } : {}),
         });
         this.emit(false);
         return;
@@ -2966,7 +3117,7 @@ class BrainStore {
         return;
       }
 
-      const doctorReply = handleDoctorCommand(work);
+      const doctorReply = handleDoctorCommand(bare);
       if (doctorReply) {
         stampUnderstanding("doctor command — no model");
         void this.answerFromBaseline(run, {
@@ -2978,7 +3129,7 @@ class BrainStore {
         return;
       }
 
-      const modelsReply = handleModelsCommand(work);
+      const modelsReply = handleModelsCommand(bare);
       if (modelsReply) {
         stampUnderstanding("models question — no model");
         void this.answerFromBaseline(run, {
@@ -2990,7 +3141,7 @@ class BrainStore {
         return;
       }
 
-      const imageRequest = parseImageRequest(work);
+      const imageRequest = parseImageRequest(bare);
       if (imageRequest) {
         stampUnderstanding("draw a picture — no chat model");
         void runImageRequest(imageRequest).then((text) =>
@@ -2999,7 +3150,7 @@ class BrainStore {
         return;
       }
 
-      const installerReply = handleInstallerCommand(work);
+      const installerReply = handleInstallerCommand(bare);
       if (installerReply) {
         stampUnderstanding("installer command — no model");
         void this.answerFromBaseline(run, {
@@ -3017,12 +3168,16 @@ class BrainStore {
         hasDesktop &&
         (desktopAsk(work) || isConsequential(work)) &&
         !(isDestructive(work) && autonomy.getSnapshot().approvalLevel === "full");
-      if (!orders) {
+      // A line the background queue would take may be just what a skill or an agent is made for.
+      const job = hasDesktop && !orders && longTaskAsk(work);
+      if (!orders && !job) {
         answerOrder();
         return;
       }
       void import("./brain/tool-turn")
-        .then(({ toolkitTakes }) => toolkitTakes(text, !desktopAsk(work)))
+        .then(({ toolkitTakes, capabilityTakes }) =>
+          job ? capabilityTakes(text) : toolkitTakes(text, !desktopAsk(work)),
+        )
         .catch(() => false)
         .then((taken) => {
           if (!this.isLive(run)) return;
@@ -3061,7 +3216,7 @@ class BrainStore {
 
       // The settings reader sees where the line came from: a spoken or unmarked yes never applies a change that needs the screen.
       const baseline = withSettingsOrigin(options.promptOrigin, () =>
-        baselineRespond(work, {
+        baselineRespond(bare, {
           ongoing: ctx.ongoing,
           social: this.momentForGreeting(care.feeling.label),
         }),
@@ -3116,6 +3271,39 @@ class BrainStore {
       toBrain(undefined, asked.line);
       return;
     }
+    const waiting = this.agentWait;
+    this.agentWait = null;
+    if (waiting && waiting.after === this.state.runs[1]?.id) {
+      void this.manageToolTurn(run, [said, work], surface, {
+        otherwise: answerOrThink,
+        phrase: toBrain,
+        answered: () => stampUnderstanding("the owner's answer to an agent, or a command"),
+        wait: waiting.wait,
+      });
+      return;
+    }
+    const changed = this.changedIn;
+    this.changedIn = null;
+    if (changed && changed === this.state.runs[1]?.id && UNDO_LINE.test(text)) {
+      void this.manageToolTurn(run, [text, work], surface, {
+        otherwise: answerOrThink,
+        phrase: toBrain,
+        answered: () => stampUnderstanding("the last change taken back"),
+        undo: true,
+      });
+      return;
+    }
+    // The word alone some lines after a change: an older change is not guessed at, and nothing else is meant by it.
+    if (hasDesktop && ONLY_UNDO.test(text)) {
+      stampUnderstanding("undo with nothing to take back — no model");
+      void this.answerFromBaseline(run, {
+        handled: true,
+        kind: "action",
+        text: 'There is nothing to take back: your last request has changed nothing. An older change is taken back by its name ("turn the weather tool on"), and one that waits for your yes can be refused in Self-management.',
+        confidence: 1,
+      });
+      return;
+    }
     // "Why did it fail" right after a tool that did not work is about that tool, not the terminal's last command.
     const failed = this.failedTool;
     if (failed && WHY_FAILED.test(text) && failed.runId === this.state.runs[1]?.id) {
@@ -3125,17 +3313,44 @@ class BrainStore {
     }
     // "Create a tool" - "What should it do?" - "turn celsius into fahrenheit": the answer is the order.
     const goal =
-      this.toolGoalAskedIn === this.state.runs[1]?.id && !TOOL_NAME_WORDS.test(text)
-        ? toolGoalOf(text)
+      this.toolGoalAskedIn === this.state.runs[1]?.id && !TOOL_NAME_WORDS.test(said)
+        ? toolGoalOf(said, this.goalKind)
         : null;
     this.toolGoalAskedIn = null;
-    if (goal || TOOL_NAME_WORDS.test(work) || ABILITY_ASK.test(text)) {
-      void this.manageToolTurn(run, [goal ?? text, goal ?? work], surface, {
+    // "Wo band karo" with several just named, or none of that kind: which one is meant is not for her to guess.
+    if (!goal && pointed && "ask" in pointed && !sectionWaits()) {
+      stampUnderstanding("asks which one is meant — no model");
+      void this.answerFromBaseline(run, {
+        handled: true,
+        kind: "action",
+        text: pointed.ask,
+        confidence: 1,
+      });
+      return;
+    }
+    const wide =
+      hasDesktop && (asksOfAll(said) || helpSubject(said) !== "" || OPENS_PAGE.test(said));
+    if (
+      goal ||
+      TOOL_NAME_WORDS.test(work) ||
+      ABILITY_ASK.test(said) ||
+      sectionNamed(said) ||
+      wide ||
+      (NAMED_ORDER.test(said) && isDesktopApp())
+    ) {
+      void this.manageToolTurn(run, [goal ?? said, goal ?? work], surface, {
         otherwise: answerOrThink,
+        wide,
         phrase: (managed) => {
           stampUnderstanding("tool run — the model phrases its output");
           toBrain(managed);
         },
+        compose: (turn) => {
+          stampUnderstanding("a saved prompt, filled");
+          if (turn.extra) this.noteUntrusted(run.id);
+          toBrain(undefined, turn.prompt, turn);
+        },
+        attached: Boolean(options.ownerText),
         answered: () => stampUnderstanding("tool management — no model"),
       });
       return;
@@ -3144,8 +3359,8 @@ class BrainStore {
   }
 
   /**
-   * One tool command of the owner (tool-manager.ts), answered as it happened: no model is needed for a list, a state
-   * or a change, so the answer is the same with none reachable. Only the output of a tool he ran is handed to the
+   * One command of the owner about a tool, skill, plugin, agent, workflow or module (tool-manager.ts), answered as it
+   * happened: no model is needed for a list, a state or a change, so the answer is the same with none reachable. Only the output of a tool he ran is handed to the
    * model to phrase, when there is one. His own line is read first: the resolved one may carry a note about context.
    */
   private async manageToolTurn(
@@ -3156,24 +3371,86 @@ class BrainStore {
       otherwise: () => void;
       phrase: (managed: ToolManagementResult) => void;
       answered: () => void;
+      /** The turn goes on with the request a section wrote. */
+      compose?: (turn: SectionTurn) => void;
+      /** The line came with a file. */
+      attached?: boolean;
+      /** The run of an agent this line may answer. */
+      wait?: AgentWait;
+      /** This line asks to take the last change back. */
+      undo?: boolean;
+      /** What the line asks of all kinds at once: help with a subject, or what she did today. */
+      wide?: boolean;
     },
   ) {
-    let managed: ToolManagementResult | null = null;
+    let managed: SectionResult | null = null;
     let spoken = "";
+    let changing = false;
     try {
       // Loaded on first use, so the manager stays out of the first bundle.
       const manager = await import("./brain/tool-manager");
-      const work = lines.find((line) => manager.parseToolCommand(line)) ?? lines[0];
-      const command = manager.parseToolCommand(work);
+      if (next.wait)
+        managed = await manager.answerWait(next.wait, lines[0], {
+          voice: surface === "voice",
+          runId: run.id,
+        });
+      else if (next.undo)
+        managed = (await manager.undoLastChange()) ?? {
+          handled: true,
+          kind: "undo",
+          ok: true,
+          text: "There is nothing to take back: your last request has changed nothing. One that waits for your yes can be refused in Self-management.",
+        };
+      else if (sectionNamed(lines[0])) {
+        const turned = verbLast(lines[0]);
+        const section = await manageSection(turned ? [lines[0], turned, lines[1]] : lines, {
+          voice: surface === "voice",
+          runId: run.id,
+          ...(next.attached ? { attached: true } : {}),
+        });
+        if (!this.isLive(run)) return;
+        if (section?.turn && next.compose) {
+          next.compose(section.turn);
+          return;
+        }
+        if (section?.undo) {
+          manager.noteUndo(section.undo);
+          changing = true;
+        }
+        await manager.openWhatIsNamed(lines[0], section);
+        managed = section;
+      }
+      if (!managed && next.wide)
+        managed = await manager.manageCapabilitiesFromPrompt(lines[0], {
+          voice: surface === "voice",
+          runId: run.id,
+        });
+      if (managed) spoken = manager.spokenAnswer(managed);
+      const work = managed
+        ? lines[0]
+        : ([lines[0], verbLast(lines[0]) ?? "", lines[1]].find((line) =>
+            manager.parseCapabilityCommand(line),
+          ) ??
+          (await manager.withKindWord(lines[0])) ??
+          lines[0]);
+      const found = manager.parseCapabilityCommand(work);
+      const command = found?.command;
       // "Can you merge a.pdf and b.pdf" is a request; "can you download a video" asks what she is able to do.
       const polite =
         command?.kind === "can-do" && !command.explicit && !ANY_THING.test(command.ask);
-      if (command && !polite && !manager.installerOwns(work, command)) {
-        managed = await manager.manageToolsFromPrompt(work, {
+      if (
+        !managed &&
+        command &&
+        !polite &&
+        !(found.tree === "tools" && manager.installerOwns(work, command))
+      ) {
+        managed = await manager.manageCapabilitiesFromPrompt(work, {
           voice: surface === "voice",
           runId: run.id,
         });
         if (managed) spoken = manager.spokenAnswer(managed);
+        changing = Boolean(managed && manager.CHANGE_KINDS.has(managed.kind));
+        if (!managed && (command.kind === "can-do" || command.kind === "list")) resetTalk();
       }
     } catch (error) {
       this.push("warn", `tool manager unavailable: ${String(error)}`);
@@ -3185,8 +3462,24 @@ class BrainStore {
         next.otherwise();
         return;
       }
-      this.noteTurn(run, "agents.tools", `tool command: ${managed.kind}`);
-      if (managed.kind === "create-ask") this.toolGoalAskedIn = run.id;
+      this.noteTurn(
+        run,
+        STAGE_OF_KIND[managed.tree ?? "tools"],
+        `${managed.about ?? CAPABILITY_WORDS[managed.tree ?? "tools"].one} command: ${managed.kind}`,
+      );
+      if (changing && managed.ok) this.changedIn = run.id;
+      const named = namedIn(managed);
+      // A search that found nothing leaves nothing to point at: "run it" is not about the one before.
+      if (!named.length && (managed.kind === "can-do" || managed.kind === "list")) resetTalk();
+      talkAbout(named);
+      // The answer shows private words, so this chat line never reaches a cloud model or memory later.
+      if (managed.sensitive) this.privateRuns.set(run.id, "");
+      if (managed.kind !== "run") this.commandRun = run.id;
+      // A section that asked reads the next line itself (section-managers.ts).
+      if (managed.kind === "create-ask" && !managed.about) {
+        this.toolGoalAskedIn = run.id;
+        this.goalKind = managed.tree ?? "tools";
+      }
       if (managed.kind === "run" && !managed.ok)
         this.failedTool = { runId: run.id, text: managed.text };
       this.noteTurnExtras(run.id, {
@@ -3197,9 +3490,11 @@ class BrainStore {
               ],
             }
           : {}),
-        ...(managed.chips ? { chips: managed.chips } : {}),
+        // The button under the reply is bound to that one run, so it still works some lines later; a chip would not.
+        ...(managed.chips && !managed.offer ? { chips: managed.chips } : {}),
         ...(managed.links ? { links: managed.links } : {}),
       });
+      if (managed.wait) void this.noteWaits(run.id, [managed.wait]);
       if (managed.toolOutput) this.noteUntrusted(run.id);
       if (managed.toolOutput && typeof window !== "undefined" && window.friday?.sendChat) {
         next.phrase(managed);
@@ -3237,7 +3532,16 @@ class BrainStore {
    */
   followUp(
     text: string,
-    about: { label: string; ok: boolean; runId?: string; route?: string; spoken?: string },
+    about: {
+      label: string;
+      ok: boolean;
+      runId?: string;
+      route?: string;
+      spoken?: string;
+      /** The agent it is about waits for the owner. */
+      wait?: AgentWait;
+      ownerOnly?: { label: string; text: string }[];
+    },
   ): void {
     const line = stripDeliveryTags(text).trim();
     if (!line) return;
@@ -3258,10 +3562,15 @@ class BrainStore {
     }
     this.whenIdle(() => {
       if (about.runId && !this.state.messages.some((m) => m.runId === about.runId)) return;
+      const id = nextId("msg");
+      // A bubble of its own, so what it offers hangs under this line and not under an older one.
+      const own = about.wait || about.ownerOnly ? `late:${id}` : "";
       this.state.messages = [
         ...this.state.messages,
-        { id: nextId("msg"), role: "friday", text: line, at: Date.now() },
+        { id, role: "friday", text: line, at: Date.now(), ...(own ? { runId: own } : {}) },
       ];
+      if (about.ownerOnly) this.noteTurnExtras(own, { ownerOnly: about.ownerOnly });
+      if (about.wait) void this.noteWaits(own, [about.wait], this.state.runs[0]?.id ?? "");
       this.emit();
       if (!this.autoMode) return;
       void import("./voice-engine/voice-tasks")
@@ -3309,6 +3618,22 @@ class BrainStore {
             : `${tool.name}: ${lateValue(tool.value)}`;
         this.followUp(text, { ...about, label: tool.name, ok: tool.ok });
       }
+    });
+  }
+
+  /** An agent or another item that went on after its turn: how it ended is one line of its own. */
+  private async deliverLaterRun(run: Run, later: LaterRun) {
+    const out = await later.work.catch(() => null);
+    if (!out || autonomy.getSnapshot().halted) return;
+    this.whenIdle(() => {
+      if (run.state !== "done") return;
+      this.followUp(out.text, {
+        label: later.name,
+        ok: out.ok,
+        runId: run.id,
+        route: capabilityRoute(later.id),
+        ...(out.wait ? { wait: out.wait } : {}),
+      });
     });
   }
 
@@ -3404,6 +3729,10 @@ class BrainStore {
     };
     this.lastOffers = { runId: run.id, offers };
     if (cognition.lateTools) void this.deliverLateTools(run, cognition.lateTools);
+    for (const later of cognition.laterRuns ?? []) void this.deliverLaterRun(run, later);
+    // The phone shows no button here and its next line is another surface's: there the agent waits on its page.
+    if (cognition.waits?.length && !this.phoneCognizeSession)
+      void this.noteWaits(run.id, cognition.waits);
     const managed = cognition.managedTool;
     const sayManaged = () =>
       this.answerFromBaseline(run, {
@@ -3945,8 +4274,8 @@ class BrainStore {
         this.push("info", `baseline brain invoking skill ${skillId} — ${label}`);
         this.noteTurn(run, "agents.skills", `running ${label}`);
         noteObserve({ tool: skillId });
-        dispatchPluginHook("on-skill-run", { runId: run.id, skillId, label });
-        const result = await (window.friday?.invokeSkill?.(skillId, args) ??
+        const trigger = this.voiceRuns.has(run.id) ? "voice" : "chat";
+        const result = await (window.friday?.invokeSkill?.(skillId, args, { trigger }) ??
           Promise.resolve({ ok: false, error: "skills are only available in the desktop app" }));
         text = this.toolSentence(run, label, result as Record<string, unknown>);
         this.state.stats.toolCalls += 1;
@@ -4307,6 +4636,7 @@ class BrainStore {
     this.pendingAction?.(false);
     this.pendingAction = null;
     persistAndResetConversation();
+    resetTalk();
     this.state.messages = [];
     this.state.runs = [];
     this.state.activeRunId = null;
@@ -4369,6 +4699,23 @@ class BrainStore {
   /** The run a task owns, running or finished, so the conductor can find it again after a foreground stop. */
   ownedRun(taskId: string): Run | undefined {
     return this.state.runs.find((r) => r.owner?.kind === "task" && r.owner.taskId === taskId);
+  }
+
+  /** "Stop everything" written in the chat: the same kill switch as the button, and what it stopped as the answer. */
+  private stopAsked(text: string, surface: "voice" | "chat"): void {
+    this.stop("all");
+    const { now, settled } = stopEverythingFromVoice();
+    const say = (role: "user" | "friday", line: string) => {
+      this.state.messages = [
+        ...this.state.messages,
+        { id: nextId("msg"), role, text: line, at: Date.now(), source: surface },
+      ];
+      this.emit();
+    };
+    say("user", text);
+    say("friday", `${now} Nothing of mine starts again until you say "resume FRIDAY".`);
+    // What the kernel and the terminal answered a moment later, when it is more than was said.
+    void settled.then((line) => line !== now && say("friday", line)).catch(() => undefined);
   }
 
   /** Hear the answer of a quick-lane question (a short question asked beside a running task). */
@@ -4671,38 +5018,56 @@ class BrainStore {
 
   /* ------------------------------------------------------ self improvement */
 
-  private seedSuggestions() {
-    this.state.suggestions = suggestionSeeds.slice(0, 4).map((s) => ({
-      id: nextId("sug"),
-      ...s,
-      state: "pending" as const,
-      at: Date.now(),
-    }));
-  }
-
-  propose() {
-    const taken = new Set(this.state.suggestions.map((s) => s.title));
-    const pool = suggestionSeeds.filter((s) => !taken.has(s.title));
-    const pick = pool[Math.floor(Math.random() * pool.length)] ?? suggestionSeeds[0]!;
+  /**
+   * Looks at her own stores (self/self-review.ts) and lists what could be better. What is settled by now leaves the
+   * list; what the owner dismissed stays dismissed while it is still so.
+   */
+  async propose(): Promise<{ added: number; open: number }> {
+    const { reviewNow } = await import("./self/self-review");
+    const found = await reviewNow();
+    const known = new Map(this.state.suggestions.map((row) => [row.key, row]));
+    const fresh = found.filter((row) => known.get(row.key)?.state !== "pending");
+    const added = fresh.filter((row) => known.get(row.key)?.state !== "dismissed");
+    const now = Date.now();
     this.state.suggestions = [
-      { id: nextId("sug"), ...pick, state: "pending" as const, at: Date.now() },
-      ...this.state.suggestions,
-    ].slice(0, 12);
-    this.push("info", `self-review — proposed "${pick.title}" (waiting for your confirmation)`);
+      ...added.map((row) => ({ id: nextId("sug"), ...row, state: "pending" as const, at: now })),
+      ...this.state.suggestions.flatMap((row) => {
+        const still = found.find((entry) => entry.key === row.key);
+        if (row.state === "pending") return still ? [{ ...row, ...still }] : [];
+        if (row.state === "dismissed") return still ? [row] : [];
+        return added.some((entry) => entry.key === row.key) ? [] : [row];
+      }),
+    ].slice(0, 20);
+    const open = this.state.suggestions.filter((row) => row.state === "pending").length;
+    this.push(
+      "info",
+      `self-review — ${added.length ? `${added.length} new suggestion(s)` : "nothing new"}, ${open} open`,
+    );
     this.emit();
+    return { added: added.length, open };
   }
 
-  resolveSuggestion(id: string, apply: boolean) {
-    const s = this.state.suggestions.find((x) => x.id === id);
-    if (!s) return;
-    s.state = apply ? "applied" : "dismissed";
-    if (apply) {
-      this.remember("long-term", s.title, `Approved improvement: ${s.rationale}`);
-      this.push("ok", `applied improvement — ${s.title}`);
-    } else {
-      this.push("warn", `dismissed improvement — ${s.title}`);
-    }
+  /** The owner's answer to a suggestion. A yes carries its fix out; what comes back is what really happened. */
+  async resolveSuggestion(id: string, apply: boolean): Promise<{ ok: boolean; text: string }> {
+    const at = (state: Suggestion["state"]) => {
+      this.state.suggestions = this.state.suggestions.map((row) =>
+        row.id === id ? { ...row, state } : row,
+      );
+    };
+    const row = this.state.suggestions.find((entry) => entry.id === id);
+    if (!row) return { ok: false, text: "That suggestion is gone." };
+    let out = { ok: true, text: "Dismissed. It stays away while nothing changes." };
+    if (apply && row.fix) {
+      const { applyFix } = await import("./self/self-review");
+      out = await applyFix(row.fix).catch((error: unknown) => ({
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+      }));
+    } else if (apply) out = { ok: false, text: "This one is yours to look at." };
+    if (out.ok) at(apply ? "applied" : "dismissed");
+    this.push(out.ok ? "ok" : "warn", `${row.title} — ${out.text}`);
     this.emit();
+    return out;
   }
 
   /* ------------------------------------------------------------- schedule */
@@ -5076,7 +5441,7 @@ class BrainStore {
     if (stage.id === "persist" && this.state.settings.autoLearn && shouldWriteLessons()) {
       this.state.memory = [
         {
-          id: nextId("mem"),
+          id: nextId("recall"),
           layer: "conversation" as MemoryLayer,
           title: run.prompt.slice(0, 48),
           snippet: `${run.intentLabel} request handled by ${run.agents.map((a) => a.name).join(", ")}.`,
@@ -5181,11 +5546,13 @@ class BrainStore {
       if (this.state.settings.selfImprove) void coreBrain.reviewSelf();
       return;
     }
+    if (this.commandRun === run.id && ok) return;
     completeTurn({
       taskId: run.id,
       mode: this.autoMode ? "auto" : "manual",
       prompt: run.prompt,
       answer: run.answer,
+      ...(this.privateRuns.has(run.id) ? { private: true } : {}),
       ok,
       ms,
       modelIds:
@@ -5220,7 +5587,8 @@ class BrainStore {
     this.push("ok", `run ${run.id} complete in ${(run.ms / 1000).toFixed(1)}s`);
     this.speakReply(run.answer);
     dispatchPluginHook("on-turn-complete", { runId: run.id, ms: run.ms, ok: true });
-    if (this.state.settings.selfImprove && this.state.stats.requests % 3 === 0) this.propose();
+    if (this.state.settings.selfImprove && this.state.stats.requests % 3 === 0)
+      void this.propose().catch(() => undefined);
     this.stopTimer();
     this.completePhoneCognize("ok", run.answer);
     this.emit();

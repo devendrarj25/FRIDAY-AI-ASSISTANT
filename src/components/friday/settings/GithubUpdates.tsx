@@ -9,8 +9,6 @@
 import { UpdatesSection } from "@/components/friday/settings/updates/UpdatesSection";
 import type { UpdatesTab } from "@/components/friday/settings/updates/UpdatesContext";
 
-export function GithubUpdates({ initialTab }: { initialTab?: UpdatesTab }) {
-  return <UpdatesSection {...(initialTab ? { initialTab } : {})} />;
+export function GithubUpdates(props: { tab?: UpdatesTab; onTab: (tab: UpdatesTab) => void }) {
+  return <UpdatesSection {...props} />;
 }
-
-export default GithubUpdates;

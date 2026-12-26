@@ -20,6 +20,9 @@ describe("FRIDAY live workflow introspection", () => {
     expect(WORKFLOW_ASK.test("how do you decide which model to use")).toBe(true);
     expect(WORKFLOW_ASK.test("what happens when I send a message")).toBe(true);
     expect(WORKFLOW_ASK.test("write me a poem")).toBe(false);
+    // One of the owner's own workflows is another subject.
+    for (const line of ["why did the workflow fail", "run the workflow", "stop the bill workflow"])
+      expect(WORKFLOW_ASK.test(line), line).toBe(false);
   });
 
   it("routes the question through the shared brain, not a canned string", () => {
@@ -59,7 +62,9 @@ describe("FRIDAY live workflow introspection", () => {
       privacyLine: "nothing has been sent off this PC yet",
       privacyTiers: { safeTools: true, workspaceWrites: false, execApproval: true },
       health: { at: 1, checks: 12, problems: 0, warnings: 1, note: "" },
+      workflows: { on: ["Bill guard"], running: [], waiting: ["Backup"] },
     });
+    expect(text).toMatch(/Your workflows: on are Bill guard; waiting for you: Backup\./);
     expect(text).toMatch(/free only/);
     expect(text).toMatch(/llama3\.2/);
     expect(text).toMatch(/GitHub/);

@@ -1,0 +1,239 @@
+{
+  "id": "focus-guard",
+  "name": "Focus Guard",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "A focus session with a goal: it tells you what pulled you away and gives a score.",
+  "description": "“25 minutes for the thesis”: it sees which window is in front, says once when YouTube, a game or a chat pulls you away, and gives a score at the end. It never closes or hides a program and keeps no window title. Needs the Foreground window sense; the Idle sense makes the score fairer.",
+  "permissions": ["notify", "senses.window", "tools"],
+  "uses": ["tools/applications/work-setups#launch_setup"],
+  "insight": true,
+  "hooks": ["on-window", "on-away", "on-return", "on-app-start", "on-schedule"],
+  "keywords": ["focus", "pomodoro", "concentrate", "deep work", "distraction"],
+  "phrases": ["start a focus session", "focus session shuru karo", "फोकस सेशन शुरू करो"],
+  "settings": {
+    "minutes": {
+      "type": "number",
+      "label": "Usual length in minutes",
+      "default": 25,
+      "min": 5,
+      "max": 240
+    },
+    "distractions": {
+      "type": "text",
+      "label": "More things that distract me",
+      "help": "Words of a window, with commas: chess, news"
+    },
+    "notices": {
+      "type": "boolean",
+      "label": "Tell me when something pulls me away",
+      "default": true
+    }
+  },
+  "tools": [
+    {
+      "name": "start_focus",
+      "label": "Start focus",
+      "summary": "Start a focus session with a length and a goal",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How long.",
+            "minimum": 5,
+            "maximum": 240
+          },
+          "goal": {
+            "type": "string",
+            "description": "What for.",
+            "maxLength": 80
+          },
+          "allow": {
+            "type": "array",
+            "description": "Words of windows that are fine this time.",
+            "items": {
+              "type": "string",
+              "maxLength": 60
+            },
+            "maxItems": 20
+          },
+          "block": {
+            "type": "array",
+            "description": "More words of windows that distract.",
+            "items": {
+              "type": "string",
+              "maxLength": 60
+            },
+            "maxItems": 20
+          },
+          "setup": {
+            "type": "string",
+            "description": "A saved work setup to open first.",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {
+        "minutes": 25,
+        "goal": "thesis"
+      },
+      "phrases": [
+        "start a focus session of {minutes} minutes for {goal}",
+        "focus for {minutes} minutes on {goal}",
+        "{minutes} minute focus shuru karo {goal} ke liye",
+        "focus session shuru karo",
+        "{minutes} मिनट फोकस शुरू करो",
+        "फोकस सेशन शुरू करो"
+      ],
+      "keywords": ["focus session", "concentrate", "deep work"]
+    },
+    {
+      "name": "stop_focus",
+      "label": "Stop focus",
+      "summary": "End the focus session and give its score",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["stop the focus session", "focus session band karo", "फोकस सेशन बंद करो"]
+    },
+    {
+      "name": "extend_focus",
+      "label": "Longer",
+      "summary": "Add minutes to the running focus session",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How many more.",
+            "minimum": 5,
+            "maximum": 120
+          }
+        }
+      },
+      "example": {
+        "minutes": 10
+      },
+      "phrases": [
+        "add {minutes} minutes to my focus session",
+        "focus session {minutes} minute aur badhao",
+        "फोकस सेशन {minutes} मिनट और बढ़ाओ"
+      ]
+    },
+    {
+      "name": "snooze_focus",
+      "label": "A short break",
+      "summary": "Let the owner do anything for some minutes without a word",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "description": "How many.",
+            "minimum": 1,
+            "maximum": 30
+          }
+        }
+      },
+      "example": {
+        "minutes": 5
+      },
+      "phrases": [
+        "{minutes} minutes off from focus",
+        "focus se {minutes} minute ki chhutti",
+        "फोकस से {minutes} मिनट की छुट्टी"
+      ]
+    },
+    {
+      "name": "focus_status",
+      "label": "How it goes",
+      "summary": "Say how much of the focus session is left and its score so far",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "how much focus time is left",
+        "focus session kitna bacha hai",
+        "फोकस सेशन कितना बचा है"
+      ]
+    },
+    {
+      "name": "focus_report",
+      "label": "Focus report",
+      "summary": "Show the focus time of the last days, the scores and what pulled the owner away",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "How many days.",
+            "minimum": 1,
+            "maximum": 90
+          }
+        }
+      },
+      "example": {
+        "days": 7
+      },
+      "phrases": [
+        "show my focus report",
+        "how focused was I this week",
+        "is hafte mera focus kaisa raha",
+        "मेरा फोकस कैसा रहा इस हफ्ते"
+      ],
+      "keywords": ["focus score", "distractions"]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Focus Guard has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Focus Guard has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Focus Guard” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

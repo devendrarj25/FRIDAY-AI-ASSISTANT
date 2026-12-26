@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, LoadingState } from "@/components/friday/ui";
+import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { Input } from "@/components/ui/input";
 import { CLOUD_KINDS, cloudKindOf, countKinds, selectCloud } from "@/lib/friday/model-sections";
@@ -15,14 +15,13 @@ import { useClock } from "./limits/use-clock";
 import { allowlistStore, useAllowlist } from "./cloud/allowlist-store";
 import { SELECT_CLASS } from "./chat/chat-bits";
 import { ModelRowList } from "./ModelRow";
-import { ModelPanel } from "./ModelPanel";
 
 const PAGE = 24;
 
 const IDLE_NOTE = "No selection saved: every connected model your cost policy allows can be used.";
 
 /**
- * Cloud > Manage > Cloud models allowlist: choose which cloud models the router may use. Rows are the shared model
+ * Cloud > Cloud models allowlist: choose which cloud models the router may use. Rows are the shared model
  * row with its own checkbox; Select all free / paid / both, Confirm paid and Save selection are the owner's explicit
  * steps. A paid model in the list still waits for paid access (the Limits tab); the row says so and why. The page
  * writes the list only through the main process's allowlist handler, and never sets a paid flag itself.
@@ -119,7 +118,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
   const summary = allow.saved?.saved ? "Only the selected models are ever used." : IDLE_NOTE;
 
   return (
-    <ModelPanel title="Cloud models allowlist" hint="selected models are the allowlist">
+    <HudPanel title="Cloud models allowlist" hint="selected models are the allowlist">
       <div className="space-y-3" data-cloud-allowlist="">
         <p className="text-note text-muted-foreground" data-allow-note="">
           {summary}
@@ -265,6 +264,6 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
           </Button>
         ) : null}
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

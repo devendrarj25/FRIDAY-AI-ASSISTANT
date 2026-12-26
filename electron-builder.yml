@@ -74,49 +74,36 @@ extraResources:
     # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
     # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
     # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
+    # The owner's own folders (electron/friday-contract.cjs OWNER_SEGMENTS) never ship: what lies in one is his, or was left
+    # behind there by an update. FRIDAY's own items ship from the other folders.
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!ai/prompt-library/**"
-      - "!ai/rag-index/**"
-      - "!ai/speech-notes/**"
+      - "!custom/**"
+      - "!ai/**"
+      - "!system/usage-analytics/**"
   - from: skills
     to: skills
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
+    # Never ship a build machine's compiled Python cache (see modules).
+    # The owner's own folders never ship either (see modules).
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!custom/code.review/**"
-      - "!custom/csv.parse/**"
-      - "!custom/data.stats/**"
-      - "!custom/docs.markdown-outline/**"
-      - "!custom/files.find-duplicates/**"
-      - "!custom/files.tree/**"
-      - "!custom/git.repo-status/**"
-      - "!custom/json.transform/**"
-      - "!custom/memory.digest/**"
-      - "!custom/net.latency/**"
-      - "!custom/system.disk-usage/**"
-      - "!custom/system.process-report/**"
-      - "!custom/text.keywords/**"
-      - "!custom/text.summarise/**"
-      - "!custom/time.schedule-plan/**"
-      - "!custom/web.extract-links/**"
-      - "!custom/web.readable/**"
-      - "!custom/web.rss/**"
+      - "!custom/**"
+      - "!installed/**"
   - from: tools
     to: tools
     # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
     # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
     # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
+    # The owner's own folders never ship either (see modules).
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      - "!custom/**"
       - "!developer/log-tailer/**"
       - "!filesystem/fs-archive/**"
       - "!filesystem/fs-search/**"
@@ -124,43 +111,32 @@ extraResources:
       - "!system/clipboard/**"
   - from: agents
     to: agents
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
+    # Never ship a build machine's compiled Python cache (see modules).
+    # The owner's own folders never ship either (see modules).
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!installed/data-agent/**"
-      - "!installed/learning-agent/**"
-      - "!installed/monitor-agent/**"
-      - "!installed/planner-agent/**"
-      - "!installed/research-agent/**"
-      - "!installed/writer-agent/**"
+      - "!custom/**"
+      - "!installed/**"
   - from: plugins
     to: plugins
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
-    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
-    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
+    # Never ship a build machine's compiled Python cache (see modules).
+    # The owner's own folders never ship either (see modules).
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
-      - "!installed/env-doctor/**"
-      - "!installed/hash-kit/**"
-      - "!installed/json-tools/**"
-      - "!installed/math-kit/**"
-      - "!installed/password-kit/**"
-      - "!installed/text-tools/**"
-      - "!installed/time-tools/**"
-      - "!installed/uuid-kit/**"
+      - "!installed/**"
+      - "!disabled/**"
       - "!data/**"
   - from: workflows
     to: workflows
-    # The owner's runs, schedules and history are his own state, never part of the installer. The shipped templates
-    # (saved/) and the barrel stay.
+    # The owner's runs, schedules and history are his own state, never part of the installer.
+    # The owner's own folders never ship either (see modules).
     filter:
       - "**/*"
+      - "!saved/**"
       - "!active/**"
       - "!history/**"
       - "!schedules/**"
@@ -178,6 +154,7 @@ extraResources:
       - "**/*"
       - "!build-root.json"
       - "!capabilities.json"
+      - "!capability-packs.json"
       - "!connectors.json"
       - "!dev-changesets.json"
       - "!first-run.json"
@@ -188,9 +165,11 @@ extraResources:
       - "!friday-storage.json"
       - "!github.json"
       - "!install-extensions.user.json"
+      - "!mcp-servers.json"
       - "!provider-access.json"
       - "!provider-endpoints.json"
       - "!provider-keys.json"
+      - "!voice-ear-usage.json"
       - "!user/**"
       - "!security/**"
       # Runtime state the app writes into config/ when the FRIDAY folder is this checkout (.gitignore keeps the same).

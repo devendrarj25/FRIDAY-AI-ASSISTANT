@@ -29,7 +29,7 @@ export const AUTONOMY_LOOP = [
   "learn",
 ] as const;
 
-import { doctor, isProblem, type DoctorCheck } from "../doctor-engine";
+import { doctor, isProblemCheck, type DoctorCheck } from "../doctor-engine";
 import { browserAvailable, webSearch } from "../browser-engine";
 import { autonomy } from "./autonomy";
 import { governance, type GovRisk } from "./governance";
@@ -75,14 +75,14 @@ import { readLocalState, writeState } from "../persist";
 import { runtimeSnapshot } from "../capability-runtime";
 import type { GovernorStatusWithRunners, RunnerRow } from "../runner-status";
 import { inQuietHours } from "../settings-runtime";
-import { listWorkflowPacks, runWorkflowPack } from "../brain/workflow-forge";
-import { runDueWorkflows, type ScheduleHost, type ScheduleOutcome } from "./workflow-schedule";
 
 export type CoreCycle = {
   at: number;
   discovered: number;
   researched: number;
   note: string;
+  /** The pass broke off on an error; `note` says which. */
+  failed?: boolean;
 };
 
 export type CoreState = {
@@ -249,16 +249,6 @@ function defaultReviewHost(): ReviewHost {
   };
 }
 
-/** The workflows the schedule runner reads and runs, on the real stores. */
-function defaultScheduleHost(): ScheduleHost {
-  return {
-    list: listWorkflowPacks,
-    run: (id, options) => runWorkflowPack(id, { dryRun: options.dryRun }),
-    submit: (action) => governance.submit(action),
-    has: (id) => Boolean(governance.get(id)),
-  };
-}
-
 /** What the tool review reads. Nothing in it can change a tool. */
 export type ToolReviewHost = {
   now: () => number;
@@ -376,10 +366,9 @@ class AutonomousCore {
       // Planning agents runs real work on this PC, so on battery (when the owner paused idle work there) it waits.
       if (power.heavy) discovered += await this.checkAgents();
       discovered += this.mineFailures();
-      // Read-only and gated: the self-health review and the schedule runner share this idle pass and its timer.
+      // Read-only and gated: the self-health review shares this idle pass and its timer.
       await this.reviewSelf().catch(() => undefined);
       discovered += await this.reviewTools().catch(() => 0);
-      if (power.heavy) await this.runSchedules().catch(() => undefined);
       if (settings.autonomyEnabled && !power.heavy) powerNote = power.reason;
       if (settings.autonomyEnabled && power.heavy) {
         discovered += await this.checkHealth();
@@ -405,8 +394,9 @@ class AutonomousCore {
           : settings.autonomyEnabled
             ? powerNote
               ? `light pass only — ${powerNote}`
-              : "no new work — FRIDAY is healthy"
+              : "no new work found"
             : "idle agent pass — no actionable plans",
+      ...(failure ? { failed: true } : {}),
     };
     this.state.cycles = [cycle, ...this.state.cycles].slice(0, MAX_CYCLES);
     this.state.lastCycleAt = cycle.at;
@@ -423,7 +413,6 @@ class AutonomousCore {
   /* --------------------------------------------------------- self review */
 
   private reviewHost: ReviewHost | null = null;
-  private scheduleHost: ScheduleHost | null = null;
   /** Made on first use: this module and the notices module reach each other through the conduct rules. */
   private anticipation: AnticipationMemory | null = null;
 
@@ -431,10 +420,6 @@ class AutonomousCore {
   setReviewHost(host: ReviewHost | null): void {
     this.reviewHost = host;
     this.anticipation = null;
-  }
-
-  setScheduleHost(host: ScheduleHost | null): void {
-    this.scheduleHost = host;
   }
 
   /**
@@ -546,20 +531,11 @@ class AutonomousCore {
     return queued;
   }
 
-  /** Due workflows the owner enabled, on this same timer. Dry-run for safe ones; the rest go through governance. */
-  async runSchedules(now = Date.now()): Promise<ScheduleOutcome> {
-    const settings = autonomy.getSnapshot();
-    return runDueWorkflows(
-      this.scheduleHost ?? defaultScheduleHost(),
-      { halted: settings.halted, level: settings.approvalLevel },
-      now,
-    );
-  }
-
   /* -------------------------------------------------------------- agents */
 
   /** Plan enabled agents on this idle tick; file actionable work for approval. */
   async checkAgents(): Promise<number> {
+    if (autonomy.getSnapshot().halted) return 0;
     // At most four agents are planned per pass (the rest follow on the next, in rotation), one after another.
     return reviewEnabledAgents(this.agentHost ?? desktopAgentHost(), {
       cache: this.agentPlans,
@@ -574,7 +550,7 @@ class AutonomousCore {
   async checkHealth(): Promise<number> {
     const checks: CoreState["health"] = [];
     const doc = doctor.getSnapshot();
-    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblem(c.status));
+    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblemCheck(c));
 
     checks.push({
       id: "diagnostics",
@@ -682,7 +658,7 @@ class AutonomousCore {
 
   private researchTopics(): { id: string; query: string; title: string; reason: string }[] {
     const doc = doctor.getSnapshot();
-    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblem(c.status));
+    const problems = (doc.checks ?? []).filter((c: DoctorCheck) => isProblemCheck(c));
     return problems.slice(0, 4).map((check) => ({
       id: check.id,
       query: `${check.label} ${check.status} windows fix ${check.cause ?? ""}`.trim(),

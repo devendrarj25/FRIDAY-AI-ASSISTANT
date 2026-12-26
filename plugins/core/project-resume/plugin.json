@@ -1,0 +1,275 @@
+{
+  "id": "project-resume",
+  "name": "Project Resume",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.cjs",
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "developer",
+  "summary": "Brings you back into a project: open files, branch, last failure and your next step",
+  "description": "Remembers per project which files you had open, what failed last and the next step you left, and shows it when you come back or switch the project. For the FRIDAY folder it adds the branch, what is not committed, the kind of project, its scripts, tests and open TODOs. It runs and changes nothing.",
+  "keywords": ["project", "resume", "git", "branch", "todo", "next step"],
+  "aliases": [
+    "plugins/installed/project-type-detector",
+    "plugins/installed/package-scripts-brief",
+    "plugins/installed/package-name-stamp",
+    "plugins/installed/lockfile-kind",
+    "plugins/installed/lockfile-touch",
+    "plugins/installed/workspace-root-markers",
+    "plugins/installed/actions-workflow-names",
+    "plugins/installed/dockerfile-presence",
+    "plugins/installed/editorconfig-presence",
+    "plugins/installed/gitignore-presence",
+    "plugins/installed/license-presence",
+    "plugins/installed/readme-presence",
+    "plugins/installed/readme-freshness",
+    "plugins/installed/python-project-presence",
+    "plugins/installed/tsconfig-presence",
+    "plugins/installed/startup-config-presence",
+    "plugins/installed/git-head-stamp",
+    "plugins/installed/git-remote-names",
+    "plugins/installed/changelog-touch",
+    "plugins/installed/test-file-touch",
+    "plugins/installed/test-coverage-hint",
+    "plugins/installed/coverage-artifact-idle",
+    "plugins/installed/node-modules-presence-idle",
+    "plugins/installed/todo-radar",
+    "plugins/installed/todo-filename-idle",
+    "plugins/installed/json-syntax-watch",
+    "plugins/installed/markdown-save-headings",
+    "plugins/installed/line-ending-mix"
+  ],
+  "permissions": ["notify", "tools", "fs.read", "senses.window"],
+  "uses": ["tools/developer/git-code#status", "tools/developer/git-code#log"],
+  "hooks": [
+    "on-project-switch",
+    {
+      "hook": "on-window",
+      "when": {
+        "match": {
+          "app": [
+            "visual studio",
+            "vscodium",
+            "sublime",
+            "notepad++",
+            "android studio",
+            "webstorm",
+            "pycharm",
+            "intellij",
+            "phpstorm",
+            "clion",
+            "rider",
+            "eclipse",
+            "netbeans"
+          ]
+        }
+      }
+    },
+    {
+      "hook": "on-tool-run",
+      "when": { "match": { "id": ["dev-runner", "git-code", "/shell"], "ok": false } }
+    },
+    "on-return"
+  ],
+  "tools": [
+    {
+      "name": "resume_project",
+      "label": "Resume a project",
+      "summary": "What was open, what is not committed, what failed last and the next step",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Which project; empty for the last one",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "phrases": [
+        "where did i stop",
+        "resume my project {project}",
+        "kahan ruka tha main",
+        "{project} me kahan tak kaam hua",
+        "मैं कहां रुका था"
+      ]
+    },
+    {
+      "name": "next_step",
+      "label": "Leave a next step",
+      "summary": "Remember what to do next in a project",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string", "description": "The next step", "maxLength": 300 },
+          "project": {
+            "type": "string",
+            "description": "Which project; empty for the current one",
+            "maxLength": 60
+          }
+        }
+      },
+      "example": { "text": "write the login test" },
+      "phrases": [
+        "my next step is {text}",
+        "next step for {project} is {text}",
+        "agla kaam {text}",
+        "yaad rakhna aage {text} karna hai",
+        "अगला काम है {text}"
+      ]
+    },
+    {
+      "name": "step_done",
+      "label": "Step is done",
+      "summary": "Take the open next step off",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Which project; empty for the current one",
+            "maxLength": 80
+          }
+        }
+      },
+      "example": {},
+      "phrases": ["the next step is done", "wo kaam ho gaya", "अगला काम हो गया"]
+    },
+    {
+      "name": "list_projects",
+      "label": "Projects",
+      "summary": "The projects seen lately with their next steps",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "which projects am i working on",
+        "list my projects",
+        "mere projects dikhao",
+        "मेरे प्रोजेक्ट दिखाओ"
+      ]
+    },
+    {
+      "name": "project_facts",
+      "label": "Project facts",
+      "summary": "Kind of project, scripts, tests, workflows and what is missing in the FRIDAY folder",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "what kind of project is this",
+        "what is missing in this project",
+        "is project me kya kami hai",
+        "इस प्रोजेक्ट में क्या कमी है"
+      ]
+    },
+    {
+      "name": "open_todos",
+      "label": "Open TODOs",
+      "summary": "The TODO and FIXME notes in the code of the FRIDAY folder",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "show the todos in my code",
+        "list fixme notes",
+        "code me kitne todo hai",
+        "कोड के टूडू दिखाओ"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "forget_project",
+      "label": "Forget a project",
+      "summary": "Remove one project from the memory of this plugin; its files stay",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project"],
+        "properties": {
+          "project": { "type": "string", "description": "Which project", "maxLength": 80 }
+        }
+      },
+      "example": { "project": "old-shop" }
+    },
+    {
+      "name": "export_data",
+      "label": "Show its data",
+      "summary": "Everything this plugin keeps, and the file it lies in",
+      "risk": "safe",
+      "private": true,
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear its data",
+      "summary": "Forget everything this plugin kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Forget everything this plugin kept? This cannot be undone."
+    }
+  ],
+  "settings": {
+    "afterHours": {
+      "type": "number",
+      "label": "Show it after I was away for hours",
+      "default": 3,
+      "min": 1,
+      "max": 72
+    },
+    "notice": {
+      "type": "boolean",
+      "label": "Also as a notice when a next step is open",
+      "default": true
+    }
+  },
+  "samples": {
+    "on-window": {
+      "title": "cart.ts - shop - Visual Studio Code",
+      "app": "Visual Studio Code",
+      "at": 1767765600000
+    },
+    "on-return": { "at": 1767765600000, "awayMs": 20000000 }
+  },
+  "selfTest": { "export": "selfTest", "input": {} }
+}

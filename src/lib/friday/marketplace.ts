@@ -10,9 +10,12 @@
  * Packs can also come from a local `.json` pack file or a remote URL, so the
  * catalog is extensible without shipping a new build.
  */
+import { AGENT_BUILTIN, agentManifest } from "./marketplace-agents";
+import { USAGE_REPORT } from "./marketplace-modules";
+import { MARKET_SKILLS } from "./marketplace-skills";
+import { MARKET_WORKFLOWS } from "./marketplace-workflows";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import type { CapabilityTree } from "./capability-trees";
-import { fetchTimeout } from "./safe-fetch";
 
 export type MarketRisk = "safe" | "write" | "exec";
 
@@ -36,523 +39,14 @@ export interface MarketPack {
   /** Extra manifest fields (schedules, steps, model hints…). */
   manifest?: Record<string, unknown>;
   /**
-   * Tools only: the shipped toolkit (`tools/<category>/<toolkit>`) or toolkit action (`…#action`) this entry is.
-   * Installing it writes nothing; turning it on is a switch in Tools.
+   * The item that ships with FRIDAY this entry is, of any kind (`tools/<category>/<toolkit>`, `plugins/core/<slug>`,
+   * `skills/…`, `agents/…`, `workflows/…`, `modules/…`), or one action of a toolkit (`…#action`). An old id that the item
+   * took over works too. Installing it writes nothing; turning it on is the item's own switch.
    */
   builtin?: string;
 }
 
 export const capabilityId = (pack: MarketPack) => `${pack.tree}/${pack.segment}/${pack.slug}`;
-
-/* ------------------------------------------------------------------ skills */
-
-const skill = (
-  slug: string,
-  name: string,
-  description: string,
-  category: string,
-  permissions: string[],
-  risk: MarketRisk,
-  inputs: string[],
-  code: string,
-  tags: string[],
-): MarketPack => ({
-  slug,
-  tree: "skills",
-  segment: "custom",
-  name,
-  description,
-  category,
-  version: "1.0.0",
-  author: "FRIDAY Marketplace",
-  permissions,
-  risk,
-  tags,
-  inputs,
-  code,
-});
-
-const SKILLS: MarketPack[] = [
-  skill(
-    "text.summarise",
-    "Summarise text",
-    "Condense long text into the requested number of key sentences.",
-    "language",
-    [],
-    "safe",
-    ["text", "sentences"],
-    `export async function run(input) {
-  const text = String(input.text || "");
-  const want = Number(input.sentences) || 3;
-  const parts = text.split(/(?<=[.!?])\\s+/).filter(Boolean);
-  const scored = parts.map((s, i) => ({ s, i, score: s.split(/\\s+/).length + (i === 0 ? 8 : 0) }));
-  const top = scored.sort((a, b) => b.score - a.score).slice(0, want).sort((a, b) => a.i - b.i);
-  return { summary: top.map((t) => t.s).join(" "), sentences: parts.length };
-}`,
-    ["text", "summary"],
-  ),
-  skill(
-    "text.keywords",
-    "Extract keywords",
-    "Pull the most significant keywords and their frequency out of a document.",
-    "language",
-    [],
-    "safe",
-    ["text", "limit"],
-    `const STOP = new Set("the a an and or of to in for on with is are was were it this that as by at from be".split(" "));
-export async function run(input) {
-  const words = String(input.text || "").toLowerCase().match(/[a-z][a-z'-]{2,}/g) || [];
-  const counts = {};
-  for (const w of words) if (!STOP.has(w)) counts[w] = (counts[w] || 0) + 1;
-  const limit = Number(input.limit) || 15;
-  return { keywords: Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([word, n]) => ({ word, n })) };
-}`,
-    ["nlp", "text"],
-  ),
-  skill(
-    "text.translate-prep",
-    "Segment for translation",
-    "Split text into clean translation segments with character budgets.",
-    "language",
-    [],
-    "safe",
-    ["text", "maxChars"],
-    `export async function run(input) {
-  const max = Number(input.maxChars) || 400;
-  const out = []; let buffer = "";
-  for (const part of String(input.text || "").split(/(?<=[.!?])\\s+/)) {
-    if ((buffer + " " + part).trim().length > max) { if (buffer) out.push(buffer.trim()); buffer = part; }
-    else buffer += " " + part;
-  }
-  if (buffer.trim()) out.push(buffer.trim());
-  return { segments: out, count: out.length };
-}`,
-    ["text", "i18n"],
-  ),
-  skill(
-    "json.transform",
-    "Transform JSON",
-    "Pick, rename and flatten fields of a JSON payload with a mapping spec.",
-    "developer",
-    [],
-    "safe",
-    ["data", "map"],
-    `export async function run(input) {
-  const map = input.map || {};
-  const rows = Array.isArray(input.data) ? input.data : [input.data];
-  const value = (obj, pathStr) => String(pathStr).split(".").reduce((acc, k) => (acc == null ? acc : acc[k]), obj);
-  return { rows: rows.map((row) => Object.fromEntries(Object.entries(map).map(([to, from]) => [to, value(row, from)]))) };
-}`,
-    ["json", "data"],
-  ),
-  skill(
-    "csv.parse",
-    "Parse CSV",
-    "Parse CSV text into typed rows with header detection and stats.",
-    "data",
-    [],
-    "safe",
-    ["csv", "delimiter"],
-    `export async function run(input) {
-  const d = input.delimiter || ",";
-  const lines = String(input.csv || "").trim().split(/\\r?\\n/);
-  const header = (lines.shift() || "").split(d).map((h) => h.trim());
-  const rows = lines.map((line) => Object.fromEntries(line.split(d).map((cell, i) => {
-    const raw = cell.trim(); const num = Number(raw);
-    return [header[i] || "col" + i, raw !== "" && !Number.isNaN(num) ? num : raw];
-  })));
-  return { header, rows, count: rows.length };
-}`,
-    ["csv", "data"],
-  ),
-  skill(
-    "data.stats",
-    "Numeric statistics",
-    "Mean, median, min, max, standard deviation and outliers for a number list.",
-    "data",
-    [],
-    "safe",
-    ["values"],
-    `export async function run(input) {
-  const v = (input.values || []).map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
-  if (!v.length) return { count: 0 };
-  const mean = v.reduce((a, b) => a + b, 0) / v.length;
-  const sd = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length);
-  const mid = Math.floor(v.length / 2);
-  return { count: v.length, min: v[0], max: v[v.length - 1], mean, median: v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2, sd, outliers: v.filter((n) => Math.abs(n - mean) > 2 * sd) };
-}`,
-    ["analysis", "math"],
-  ),
-  skill(
-    "web.extract-links",
-    "Extract links from a page",
-    "Fetch a URL and return every unique link with its anchor text.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url"],
-    `export async function run(input) {
-  const res = await fetchTimeout(String(input.url));
-  const html = await res.text();
-  const seen = new Map();
-  for (const m of html.matchAll(/<a[^>]+href="([^"]+)"[^>]*>(.*?)<\\/a>/gis)) {
-    const href = m[1]; if (href.startsWith("#")) continue;
-    if (!seen.has(href)) seen.set(href, m[2].replace(/<[^>]+>/g, "").trim());
-  }
-  return { url: input.url, links: [...seen].map(([href, text]) => ({ href, text })) };
-}`,
-    ["web", "scrape"],
-  ),
-  skill(
-    "web.readable",
-    "Readable article text",
-    "Fetch a page and strip navigation, scripts and markup down to readable text.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url"],
-    `export async function run(input) {
-  const html = await (await fetchTimeout(String(input.url))).text();
-  const body = html.replace(/<(script|style|nav|footer|header)[\\s\\S]*?<\\/\\1>/gi, "");
-  const text = body.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\\s+/g, " ").trim();
-  const title = (html.match(/<title>(.*?)<\\/title>/i) || [])[1] || "";
-  return { title, words: text.split(" ").length, text: text.slice(0, 20000) };
-}`,
-    ["web", "reading"],
-  ),
-  skill(
-    "web.api-probe",
-    "Probe an HTTP endpoint",
-    "Call an endpoint and report status, latency, headers and a body preview.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url", "method", "body"],
-    `export async function run(input) {
-  const started = Date.now();
-  const res = await fetchTimeout(String(input.url), { method: input.method || "GET", body: input.body ?? undefined, headers: input.body ? { "content-type": "application/json" } : undefined });
-  const text = await res.text();
-  return { status: res.status, ok: res.ok, ms: Date.now() - started, headers: Object.fromEntries(res.headers), preview: text.slice(0, 2000) };
-}`,
-    ["api", "http"],
-  ),
-  skill(
-    "web.rss",
-    "Read an RSS feed",
-    "Parse an RSS or Atom feed into a clean list of items.",
-    "web",
-    ["web.access"],
-    "safe",
-    ["url", "limit"],
-    `export async function run(input) {
-  const xml = await (await fetchTimeout(String(input.url))).text();
-  const items = [...xml.matchAll(/<(item|entry)[\\s\\S]*?<\\/\\1>/gi)].map((m) => m[0]);
-  const pick = (block, tag) => (block.match(new RegExp("<" + tag + "[^>]*>([\\\\s\\\\S]*?)</" + tag + ">", "i")) || [])[1] || "";
-  return { items: items.slice(0, Number(input.limit) || 20).map((b) => ({
-    title: pick(b, "title").replace(/<!\\[CDATA\\[|\\]\\]>/g, "").trim(),
-    link: (pick(b, "link") || (b.match(/<link[^>]+href="([^"]+)"/i) || [])[1] || "").trim(),
-    date: (pick(b, "pubDate") || pick(b, "updated")).trim(),
-  })) };
-}`,
-    ["news", "feeds"],
-  ),
-  skill(
-    "files.find-duplicates",
-    "Find duplicate files",
-    "Hash every file in a folder and report byte-identical duplicates.",
-    "files",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readdirSync, readFileSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
-import { join } from "node:path";
-export async function run(input) {
-  const seen = new Map(); const dups = [];
-  const walk = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) { if (e.name !== "node_modules" && !e.name.startsWith(".")) walk(p); continue; }
-    if (statSync(p).size > 20_000_000) continue;
-    const h = createHash("sha1").update(readFileSync(p)).digest("hex");
-    if (seen.has(h)) dups.push({ original: seen.get(h), duplicate: p }); else seen.set(h, p);
-  } };
-  walk(String(input.folder));
-  return { scanned: seen.size, duplicates: dups };
-}`,
-    ["cleanup", "disk"],
-  ),
-  skill(
-    "files.tree",
-    "Folder tree report",
-    "Walk a folder and report size, file counts and the largest items.",
-    "files",
-    ["fs.read"],
-    "safe",
-    ["folder", "depth"],
-    `import { readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  const root = String(input.folder); const files = [];
-  const walk = (dir, d) => { if (d < 0) return; for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) { if (e.name !== "node_modules") walk(p, d - 1); }
-    else files.push({ path: p, size: statSync(p).size });
-  } };
-  walk(root, Number(input.depth) || 3);
-  const total = files.reduce((n, f) => n + f.size, 0);
-  return { root, files: files.length, bytes: total, largest: files.sort((a, b) => b.size - a.size).slice(0, 15) };
-}`,
-    ["disk", "report"],
-  ),
-  skill(
-    "files.bulk-rename",
-    "Bulk rename files",
-    "Rename files in a folder with a find/replace pattern (dry run by default).",
-    "files",
-    ["fs.write"],
-    "write",
-    ["folder", "find", "replace", "dryRun"],
-    `import { readdirSync, renameSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  const dir = String(input.folder); const dry = input.dryRun !== false;
-  const changes = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (!e.isFile()) continue;
-    const next = e.name.split(String(input.find)).join(String(input.replace ?? ""));
-    if (next === e.name) continue;
-    changes.push({ from: e.name, to: next });
-    if (!dry) renameSync(join(dir, e.name), join(dir, next));
-  }
-  return { dryRun: dry, changes };
-}`,
-    ["files", "batch"],
-  ),
-  skill(
-    "code.review",
-    "Static code review",
-    "Scan source files for TODOs, long functions, console noise and secrets.",
-    "developer",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readdirSync, readFileSync } from "node:fs";
-import { join, extname } from "node:path";
-const EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".cjs", ".mjs", ".py"]);
-export async function run(input) {
-  const findings = [];
-  const walk = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) { if (!["node_modules", "dist", ".git"].includes(e.name)) walk(p); continue; }
-    if (!EXT.has(extname(e.name))) continue;
-    const lines = readFileSync(p, "utf8").split("\\n");
-    lines.forEach((line, i) => {
-      if (/TODO|FIXME|HACK/.test(line)) findings.push({ file: p, line: i + 1, kind: "todo", text: line.trim().slice(0, 160) });
-      if (/(api[_-]?key|secret|password)\\s*[:=]\\s*["'][^"']{8,}/i.test(line)) findings.push({ file: p, line: i + 1, kind: "possible-secret", text: "redacted" });
-      if (line.length > 200) findings.push({ file: p, line: i + 1, kind: "long-line", text: line.slice(0, 60) + "…" });
-    });
-  } };
-  walk(String(input.folder));
-  return { findings, count: findings.length };
-}`,
-    ["quality", "audit"],
-  ),
-  skill(
-    "code.dependency-audit",
-    "Dependency audit",
-    "Read package.json and report dependency counts, ranges and risky wildcards.",
-    "developer",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readFileSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  const pkg = JSON.parse(readFileSync(join(String(input.folder), "package.json"), "utf8"));
-  const all = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-  const wildcards = Object.entries(all).filter(([, r]) => /^(\\*|latest|>=)/.test(String(r)));
-  return { name: pkg.name, total: Object.keys(all).length, dependencies: Object.keys(pkg.dependencies || {}).length, dev: Object.keys(pkg.devDependencies || {}).length, wildcards };
-}`,
-    ["npm", "audit"],
-  ),
-  skill(
-    "code.scaffold",
-    "Scaffold a module",
-    "Create a typed source file plus a matching test file from a template.",
-    "developer",
-    ["fs.write"],
-    "write",
-    ["folder", "name"],
-    `import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  const dir = String(input.folder); const name = String(input.name);
-  mkdirSync(dir, { recursive: true });
-  const src = join(dir, name + ".ts");
-  writeFileSync(src, "export function " + name + "() {\\n  return null;\\n}\\n", "utf8");
-  const test = join(dir, name + ".test.ts");
-  writeFileSync(test, 'import { describe, it, expect } from "vitest";\\nimport { ' + name + ' } from "./' + name + '";\\n\\ndescribe("' + name + '", () => {\\n  it("runs", () => { expect(' + name + '()).toBeNull(); });\\n});\\n', "utf8");
-  return { created: [src, test] };
-}`,
-    ["scaffold", "tests"],
-  ),
-  skill(
-    "git.repo-status",
-    "Git repository report",
-    "Read the local git metadata: branch, last commits and remote origin.",
-    "developer",
-    ["fs.read"],
-    "safe",
-    ["folder"],
-    `import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  const git = join(String(input.folder), ".git");
-  if (!existsSync(git)) return { repo: false };
-  const head = readFileSync(join(git, "HEAD"), "utf8").trim();
-  const branch = head.startsWith("ref:") ? head.split("/").pop() : head.slice(0, 8);
-  let origin = null;
-  try { origin = (readFileSync(join(git, "config"), "utf8").match(/url\\s*=\\s*(.+)/) || [])[1] || null; } catch {}
-  let commits = [];
-  try { commits = readFileSync(join(git, "logs", "HEAD"), "utf8").trim().split("\\n").slice(-5).map((l) => l.split("\\t").pop()); } catch {}
-  return { repo: true, branch, origin, recent: commits, refs: existsSync(join(git, "refs", "heads")) ? readdirSync(join(git, "refs", "heads")) : [] };
-}`,
-    ["git", "vcs"],
-  ),
-  skill(
-    "system.disk-usage",
-    "Disk usage snapshot",
-    "Report free and total space plus the biggest folders under a path.",
-    "system",
-    ["system.read", "fs.read"],
-    "safe",
-    ["folder"],
-    `import { statfsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
-export async function run(input) {
-  const root = String(input.folder || process.env.FRIDAY_ROOT || "");
-  if (!root) return { error: "A folder is required (no FRIDAY folder is selected)." };
-  let disk = null;
-  try { const s = statfsSync(root); disk = { totalBytes: s.blocks * s.bsize, freeBytes: s.bfree * s.bsize }; } catch {}
-  const folders = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => {
-    let bytes = 0;
-    try { for (const f of readdirSync(join(root, e.name), { withFileTypes: true })) if (f.isFile()) bytes += statSync(join(root, e.name, f.name)).size; } catch {}
-    return { name: e.name, bytes };
-  }).sort((a, b) => b.bytes - a.bytes).slice(0, 12);
-  return { root, disk, folders };
-}`,
-    ["disk", "system"],
-  ),
-  skill(
-    "system.process-report",
-    "Process & load report",
-    "Report platform, CPU load, memory pressure and uptime of this machine.",
-    "system",
-    ["system.read"],
-    "safe",
-    [],
-    `import os from "node:os";
-export async function run() {
-  return { platform: os.platform(), release: os.release(), cpus: os.cpus().length, loadavg: os.loadavg(),
-    memory: { totalBytes: os.totalmem(), freeBytes: os.freemem(), usedPct: Math.round((1 - os.freemem() / os.totalmem()) * 100) },
-    uptimeHours: Math.round(os.uptime() / 360) / 10, user: os.userInfo().username };
-}`,
-    ["system", "monitor"],
-  ),
-  skill(
-    "net.latency",
-    "Network latency check",
-    "Measure round-trip latency to a list of hosts and report the fastest.",
-    "network",
-    ["web.access"],
-    "safe",
-    ["urls"],
-    `export async function run(input) {
-  const urls = input.urls && input.urls.length ? input.urls : ["https://1.1.1.1", "https://www.google.com", "https://api.github.com"];
-  const results = [];
-  for (const url of urls) {
-    const t = Date.now();
-    try { await fetchTimeout(url, { method: "HEAD" }); results.push({ url, ms: Date.now() - t, ok: true }); }
-    catch (e) { results.push({ url, ms: Date.now() - t, ok: false, error: String(e.message || e) }); }
-  }
-  return { results, fastest: results.filter((r) => r.ok).sort((a, b) => a.ms - b.ms)[0] || null };
-}`,
-    ["network", "diagnostics"],
-  ),
-  skill(
-    "docs.markdown-outline",
-    "Markdown outline",
-    "Build a heading outline and reading time estimate for a markdown document.",
-    "documents",
-    [],
-    "safe",
-    ["markdown"],
-    `export async function run(input) {
-  const md = String(input.markdown || "");
-  const headings = [...md.matchAll(/^(#{1,6})\\s+(.*)$/gm)].map((m) => ({ level: m[1].length, text: m[2].trim() }));
-  const words = md.split(/\\s+/).filter(Boolean).length;
-  return { headings, words, readingMinutes: Math.max(1, Math.round(words / 220)) };
-}`,
-    ["docs", "markdown"],
-  ),
-  skill(
-    "docs.changelog",
-    "Draft a changelog entry",
-    "Turn a list of changes into a formatted Keep-a-Changelog section.",
-    "documents",
-    [],
-    "safe",
-    ["version", "changes"],
-    `export async function run(input) {
-  const groups = { added: [], changed: [], fixed: [], removed: [] };
-  for (const change of input.changes || []) {
-    const text = String(change);
-    const key = /^fix/i.test(text) ? "fixed" : /^remove|^drop/i.test(text) ? "removed" : /^add|^new/i.test(text) ? "added" : "changed";
-    groups[key].push(text);
-  }
-  const date = new Date().toISOString().slice(0, 10);
-  let out = "## [" + (input.version || "unreleased") + "] - " + date + "\\n";
-  for (const [key, items] of Object.entries(groups)) if (items.length) out += "\\n### " + key[0].toUpperCase() + key.slice(1) + "\\n" + items.map((i) => "- " + i).join("\\n") + "\\n";
-  return { markdown: out, groups };
-}`,
-    ["release", "docs"],
-  ),
-  skill(
-    "time.schedule-plan",
-    "Plan a schedule",
-    "Turn tasks with durations into a realistic time-blocked plan.",
-    "productivity",
-    [],
-    "safe",
-    ["tasks", "start"],
-    `export async function run(input) {
-  let cursor = new Date(input.start || Date.now());
-  const blocks = (input.tasks || []).map((task) => {
-    const minutes = Number(task.minutes) || 30;
-    const from = new Date(cursor); cursor = new Date(cursor.getTime() + minutes * 60000);
-    return { task: task.name || String(task), from: from.toISOString(), to: cursor.toISOString(), minutes };
-  });
-  return { blocks, endsAt: cursor.toISOString(), totalMinutes: blocks.reduce((n, b) => n + b.minutes, 0) };
-}`,
-    ["planning", "time"],
-  ),
-  skill(
-    "memory.digest",
-    "Daily digest",
-    "Build a short digest from notes, tasks and highlights of the day.",
-    "productivity",
-    [],
-    "safe",
-    ["notes", "tasks"],
-    `export async function run(input) {
-  const notes = input.notes || []; const tasks = input.tasks || [];
-  const done = tasks.filter((t) => t.done); const open = tasks.filter((t) => !t.done);
-  return { headline: done.length + " done · " + open.length + " open", done: done.map((t) => t.title || t), next: open.slice(0, 5).map((t) => t.title || t),
-    highlights: notes.slice(-5), generatedAt: new Date().toISOString() };
-}`,
-    ["memory", "summary"],
-  ),
-];
 
 /* ------------------------------------------------------------------- tools */
 
@@ -739,7 +233,8 @@ const agent = (
   permissions,
   risk,
   tags,
-  manifest,
+  manifest: agentManifest(slug, manifest),
+  ...(AGENT_BUILTIN[slug] ? { builtin: AGENT_BUILTIN[slug] } : {}),
 });
 
 const AGENTS: MarketPack[] = [
@@ -1035,14 +530,15 @@ const AGENTS: MarketPack[] = [
 
 /* ----------------------------------------------------------------- modules */
 
-const modulePack = (
+/** A module entry that one of FRIDAY's shipped toolkits already does: `builtin` names it, nothing is written. */
+const moduleInTools = (
   slug: string,
   segment: string,
   name: string,
   description: string,
-  permissions: string[],
   risk: MarketRisk,
   tags: string[],
+  builtin: string,
 ): MarketPack => ({
   slug,
   tree: "modules",
@@ -1052,177 +548,177 @@ const modulePack = (
   category: segment,
   version: "1.0.0",
   author: "FRIDAY Marketplace",
-  permissions,
+  permissions: [],
   risk,
   tags,
+  builtin,
 });
 
 const MODULES: MarketPack[] = [
-  modulePack(
+  moduleInTools(
     "rag-index",
     "ai",
-    "RAG index",
-    "Local embedding index over your documents for grounded answers.",
-    ["fs.read", "fs.write"],
-    "write",
-    ["rag", "memory"],
+    "Search inside documents",
+    "Find words inside your notes, PDFs and documents on this PC.",
+    "safe",
+    ["documents", "search"],
+    "tools/filesystem/pc-search#find_content",
   ),
-  modulePack(
+  moduleInTools(
     "vision-captioner",
     "ai",
-    "Vision captioner",
-    "Describe images and screenshots with a local vision model.",
-    ["fs.read"],
+    "Read a picture",
+    "Reads the text in a photo or a screenshot on this PC.",
     "safe",
-    ["vision", "ai"],
+    ["image", "ocr"],
+    "tools/media/image-studio#ocr",
   ),
-  modulePack(
+  moduleInTools(
     "speech-notes",
     "ai",
     "Speech notes",
-    "Transcribe recordings into searchable notes.",
-    ["fs.read", "fs.write"],
-    "write",
-    ["speech", "notes"],
+    "Turns a recording into text on this PC.",
+    "safe",
+    ["voice", "transcribe"],
+    "tools/media/media-studio#transcribe",
   ),
-  modulePack(
+  moduleInTools(
     "prompt-library",
     "ai",
-    "Prompt library",
-    "Reusable prompt templates with variables and versions.",
-    ["fs.read", "fs.write"],
+    "Saved texts and prompts",
+    "Keeps texts and prompts you use often, with blanks to fill in.",
     "write",
-    ["prompts"],
+    ["prompts", "snippets"],
+    "tools/productivity/snippets",
   ),
-  modulePack(
+  moduleInTools(
     "startup-manager",
     "system",
     "Startup manager",
-    "Review and control what launches with Windows.",
-    ["system.read", "system.write"],
+    "Shows and changes what starts with Windows.",
     "exec",
-    ["windows", "boot"],
+    ["windows", "startup"],
+    "tools/system/task-manager",
   ),
-  modulePack(
+  moduleInTools(
     "power-profiles",
     "system",
     "Power profiles",
-    "Switch power plans automatically by workload.",
-    ["system.write"],
-    "exec",
-    ["power", "windows"],
+    "Shows the Windows power plans and switches between them.",
+    "write",
+    ["windows", "power"],
+    "tools/system/windows-settings",
   ),
-  modulePack(
+  moduleInTools(
     "backup-vault",
     "system",
     "Backup vault",
-    "Versioned backups of the workspace with restore points.",
-    ["fs.read", "fs.write"],
+    "Backs up a folder, keeps the history and checks the copies.",
     "write",
-    ["backup"],
+    ["backup", "files"],
+    "tools/filesystem/backup-sync",
   ),
-  modulePack(
+  moduleInTools(
     "hotkeys",
     "automation",
-    "Global hotkeys",
-    "Bind global Windows hotkeys to FRIDAY actions.",
-    ["system.write"],
+    "Work setups",
+    "Opens the programs, folders and pages of one piece of work together, by its name.",
     "exec",
-    ["hotkeys", "automation"],
+    ["shortcuts", "windows"],
+    "tools/applications/work-setups",
   ),
-  modulePack(
+  moduleInTools(
     "routine-engine",
     "automation",
     "Routines",
-    "Time and event based routines that chain skills together.",
-    [],
-    "write",
-    ["routines", "automation"],
+    "Runs a program at a set time with the Windows task scheduler.",
+    "exec",
+    ["schedule", "automation"],
+    "tools/system/task-scheduler",
   ),
-  modulePack(
+  moduleInTools(
     "mail-bridge",
     "communication",
-    "Mail bridge",
-    "Read and send mail through IMAP/SMTP accounts you configure.",
-    ["web.access"],
+    "Mail writer",
+    "Writes a mail and opens it in your own mail program. It never sends one.",
     "write",
-    ["email"],
+    ["mail", "draft"],
+    "tools/productivity/language-studio",
   ),
-  modulePack(
+  moduleInTools(
     "calendar-sync",
     "communication",
-    "Calendar sync",
-    "Two-way sync with CalDAV and ICS calendars.",
-    ["web.access"],
-    "write",
-    ["calendar"],
+    "Calendar reader",
+    "Reads a calendar file (.ics) and lists what is coming.",
+    "safe",
+    ["calendar", "ics"],
+    "tools/time/reminders#read_ics",
   ),
-  modulePack(
+  moduleInTools(
     "chat-bridge",
     "communication",
-    "Chat bridge",
-    "Relay messages to Telegram, Slack or Discord webhooks.",
-    ["web.access"],
+    "Message drafts",
+    "Prepares a WhatsApp message, an SMS or a mail to a contact. You press send.",
     "write",
-    ["chat", "notify"],
+    ["chat", "contacts"],
+    "tools/productivity/contacts",
   ),
-  modulePack(
+  moduleInTools(
     "git-ops",
     "developer",
     "Git operations",
-    "Branch, commit, diff and push with guarded approvals.",
-    ["fs.write", "sandbox.exec"],
+    "Status, differences, history and guarded commits of a project.",
     "exec",
-    ["git"],
+    ["git", "code"],
+    "tools/developer/git-code",
   ),
-  modulePack(
+  moduleInTools(
     "ci-watch",
     "developer",
     "CI watcher",
-    "Track pipeline runs and surface failures as tasks.",
-    ["web.access"],
+    "Lists the latest workflow runs of a GitHub project.",
     "safe",
-    ["ci", "devops"],
+    ["ci", "github"],
+    "tools/developer/github#runs",
   ),
-  modulePack(
+  moduleInTools(
     "api-mock",
     "developer",
-    "API mock server",
-    "Serve mock endpoints from a spec while you build.",
-    ["web.access"],
+    "API tester",
+    "Sends a request to an API, keeps it in a collection and runs it again.",
     "write",
-    ["api", "testing"],
+    ["api", "http"],
+    "tools/data/http-client",
   ),
-  modulePack(
+  moduleInTools(
     "theme-packs",
     "ui",
-    "Theme packs",
-    "Extra HUD themes and accent palettes for the console.",
-    [],
-    "safe",
+    "Light and dark Windows",
+    "Switches Windows between its light and dark colours.",
+    "write",
     ["ui", "theme"],
+    "tools/system/windows-settings#set_theme",
   ),
-  modulePack(
+  moduleInTools(
     "dashboard-widgets",
     "ui",
-    "Dashboard widgets",
-    "Extra widgets for the main stage: charts, feeds and timers.",
-    [],
+    "Charts and maps",
+    "Draws a chart, a flowchart or a mind map from your numbers and words.",
     "safe",
-    ["ui", "widgets"],
+    ["ui", "charts"],
+    "tools/data/charts",
   ),
 ];
 
 /* ----------------------------------------------------------------- plugins */
 
-const plugin = (
+/** A plugin entry that one of FRIDAY's shipped toolkits already does better: `builtin` names it, nothing is written. */
+const pluginInTools = (
   slug: string,
   name: string,
   description: string,
-  permissions: string[],
-  risk: MarketRisk,
   tags: string[],
-  body: string,
+  builtin: string,
 ): MarketPack => ({
   slug,
   tree: "plugins",
@@ -1232,512 +728,322 @@ const plugin = (
   category: "plugin",
   version: "1.0.0",
   author: "FRIDAY Marketplace",
+  permissions: [],
+  risk: "safe",
+  tags,
+  builtin,
+});
+
+/** A real plugin: its plugin.json (`manifest`) and its index.cjs (`code`), for the host in electron/plugins.cjs. */
+const plugin = (
+  slug: string,
+  name: string,
+  description: string,
+  permissions: string[],
+  risk: MarketRisk,
+  tags: string[],
+  manifest: Record<string, unknown>,
+  code: string,
+): MarketPack => ({
+  slug,
+  tree: "plugins",
+  segment: "installed",
+  name,
+  description,
+  category: "plugin",
+  version: "2.0.0",
+  author: "FRIDAY Marketplace",
   permissions,
   risk,
   tags,
-  manifest: { entry: "index.cjs", hooks: ["register"] },
-  code: body,
+  manifest: { api: 2, entry: "index.cjs", ...manifest },
+  code,
 });
 
 const PLUGINS: MarketPack[] = [
   plugin(
-    "uuid-kit",
-    "UUID & ID kit",
-    "Generate UUIDs, nanoids and ULIDs as a callable tool.",
-    [],
-    "safe",
-    ["ids", "developer"],
-    `const { randomUUID, randomBytes } = require("node:crypto");
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("id.generate", ({ kind = "uuid", count = 1 } = {}) => ({
-    ok: true,
-    ids: Array.from({ length: Math.min(Number(count) || 1, 100) }, () =>
-      kind === "hex" ? randomBytes(16).toString("hex") : randomUUID()),
-  }));
-  ctx.log("uuid-kit ready");
-};`,
-  ),
-  plugin(
-    "hash-kit",
-    "Hash & encode kit",
-    "sha256/md5 hashing plus base64 and hex encoding tools.",
-    [],
-    "safe",
-    ["crypto", "developer"],
-    `const { createHash } = require("node:crypto");
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("hash.text", ({ text = "", algorithm = "sha256" } = {}) => ({
-    ok: true, algorithm, digest: createHash(algorithm).update(String(text)).digest("hex"),
-  }));
-  ctx.registerTool?.("encode.base64", ({ text = "", decode = false } = {}) => ({
-    ok: true, value: decode ? Buffer.from(String(text), "base64").toString("utf8") : Buffer.from(String(text)).toString("base64"),
-  }));
-};`,
-  ),
-  plugin(
-    "json-tools",
-    "JSON toolkit",
-    "Validate, pretty-print, diff and query JSON documents.",
-    [],
-    "safe",
-    ["json", "developer"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("json.format", ({ text = "", indent = 2 } = {}) => {
-    try { return { ok: true, value: JSON.stringify(JSON.parse(String(text)), null, Number(indent)) }; }
-    catch (e) { return { ok: false, error: String(e.message || e) }; }
-  });
-  ctx.registerTool?.("json.query", ({ data, path = "" } = {}) => ({
-    ok: true, value: String(path).split(".").filter(Boolean).reduce((a, k) => (a == null ? a : a[k]), data),
-  }));
-};`,
-  ),
-  plugin(
-    "text-tools",
-    "Text toolkit",
-    "Case conversion, slugify, diff and word counting tools.",
-    [],
-    "safe",
-    ["text"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("text.slug", ({ text = "" } = {}) => ({
-    ok: true, value: String(text).toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
-  }));
-  ctx.registerTool?.("text.count", ({ text = "" } = {}) => {
-    const words = String(text).split(/\\s+/).filter(Boolean);
-    return { ok: true, words: words.length, characters: String(text).length, lines: String(text).split("\\n").length };
-  });
-};`,
-  ),
-  plugin(
-    "time-tools",
-    "Time & timezone kit",
-    "Convert timestamps, compute durations and format dates for any timezone.",
-    [],
-    "safe",
-    ["time"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("time.convert", ({ value = Date.now(), timeZone = "Asia/Kolkata" } = {}) => ({
-    ok: true, iso: new Date(value).toISOString(),
-    local: new Intl.DateTimeFormat("en-IN", { timeZone, dateStyle: "full", timeStyle: "long" }).format(new Date(value)),
-  }));
-  ctx.registerTool?.("time.between", ({ from, to = Date.now() } = {}) => {
-    const ms = new Date(to).getTime() - new Date(from).getTime();
-    return { ok: true, ms, minutes: Math.round(ms / 60000), days: Math.round(ms / 86400000) };
-  });
-};`,
-  ),
-  plugin(
-    "math-kit",
-    "Math & units",
-    "Safe expression evaluation and unit conversions.",
-    [],
-    "safe",
-    ["math", "units"],
-    `const UNITS = { km: 1000, m: 1, cm: 0.01, mi: 1609.34, ft: 0.3048 };
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("math.eval", ({ expression = "" } = {}) => {
-    if (!/^[-+*/(). 0-9%]+$/.test(String(expression))) return { ok: false, error: "unsupported expression" };
-    try { return { ok: true, value: Function("return (" + expression + ")")() }; }
-    catch (e) { return { ok: false, error: String(e.message || e) }; }
-  });
-  ctx.registerTool?.("units.length", ({ value = 0, from = "m", to = "km" } = {}) => ({
-    ok: true, value: (Number(value) * (UNITS[from] || 1)) / (UNITS[to] || 1),
-  }));
-};`,
-  ),
-  plugin(
-    "qr-kit",
-    "QR & barcode payloads",
-    "Build QR payload strings for wifi, contacts, URLs and UPI.",
-    [],
-    "safe",
-    ["qr", "utility"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("qr.payload", ({ kind = "url", data = {} } = {}) => {
-    if (kind === "wifi") return { ok: true, payload: "WIFI:T:" + (data.security || "WPA") + ";S:" + data.ssid + ";P:" + data.password + ";;" };
-    if (kind === "upi") return { ok: true, payload: "upi://pay?pa=" + data.vpa + "&pn=" + encodeURIComponent(data.name || "") + "&am=" + (data.amount || "") };
-    return { ok: true, payload: String(data.url || data) };
-  });
-};`,
-  ),
-  plugin(
     "notify-webhook",
     "Webhook notifier",
-    "Send FRIDAY notifications to any webhook (Slack, Discord, Telegram).",
-    ["web.access"],
+    "Sends a message to your own webhook (Slack, Discord or any https address), when you ask or when a workflow fails.",
+    ["network"],
     "write",
     ["notify", "integration"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("notify.webhook", async ({ url, text = "" } = {}) => {
-    if (!url) return { ok: false, error: "url required" };
-    const res = await fetchTimeout(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, content: text }) });
-    return { ok: res.ok, status: res.status };
-  });
-};`,
+    {
+      hooks: [{ hook: "on-workflow-run", when: { onlyOnError: true } }],
+      settings: {
+        address: { type: "text", label: "Webhook address", help: "It must start with https://" },
+        failures: { type: "boolean", label: "Tell me when a workflow fails", default: false },
+      },
+      tools: [
+        {
+          name: "send",
+          summary: "Send a short message to the webhook",
+          risk: "write",
+          approvalPrompt: "Send “{text}” to your webhook?",
+          params: {
+            type: "object",
+            additionalProperties: false,
+            required: ["text"],
+            properties: { text: { type: "string", maxLength: 1500, description: "The message." } },
+          },
+          example: { text: "Hello from FRIDAY" },
+          phrases: [
+            "send {text} to my webhook",
+            "webhook par {text} bhejo",
+            "मेरे वेबहुक पर {text} भेजो",
+          ],
+          keywords: ["webhook", "slack", "discord", "notify"],
+        },
+      ],
+      selfTest: { export: "selfTest", input: {} },
+    },
+    `"use strict";
+
+/** The address the owner saved, or why there is nowhere to send to. */
+function target(settings) {
+  const address = String(settings.address || "").trim();
+  if (!address)
+    return { ok: false, needsSecret: true, error: "Save your webhook address in the settings of this plugin first." };
+  let url;
+  try {
+    url = new URL(address);
+  } catch {
+    return { ok: false, error: "That webhook address is not a web address." };
+  }
+  if (url.protocol !== "https:") return { ok: false, error: "A webhook address must start with https://" };
+  return { ok: true, url };
+}
+
+/** Slack reads "text", Discord reads "content"; each ignores the other's field. */
+const bodyOf = (text) => JSON.stringify({ text, content: text });
+
+async function send(text, settings) {
+  const words = String(text || "").trim().slice(0, 1500);
+  if (!words) return { ok: false, error: "Say what to send." };
+  const to = target(settings);
+  if (!to.ok) return to;
+  try {
+    const answer = await fetch(to.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: bodyOf(words),
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    });
+    return answer.ok
+      ? { ok: true, sent: true, host: to.url.host, status: answer.status }
+      : { ok: false, error: to.url.host + " answered " + answer.status + ", so the message was not taken." };
+  } catch (error) {
+    return { ok: false, offline: true, error: "The webhook could not be reached: " + String(error.message || error) };
+  }
+}
+
+module.exports = {
+  register(ctx) {
+    ctx.tools.register("send", (args, now) => send(args.text, now.settings));
+  },
+  "on-workflow-run": async (event, ctx) => {
+    if (!ctx.settings.failures) return { ok: true, sent: false };
+    const failed = event.batch.filter((run) => run.ok === false);
+    if (!failed.length) return { ok: true, sent: false };
+    const names = [...new Set(failed.map((run) => String(run.id).split("/").pop()))].slice(0, 5);
+    return send("FRIDAY: " + failed.length + " workflow run(s) failed: " + names.join(", "), ctx.settings);
+  },
+  selfTest: () => ({
+    ok:
+      target({}).needsSecret === true &&
+      target({ address: "http://example.com" }).ok === false &&
+      target({ address: "https://example.com/hook" }).ok === true &&
+      JSON.parse(bodyOf("a")).content === "a",
+  }),
+};
+`,
   ),
   plugin(
-    "csv-report",
-    "CSV report writer",
-    "Write query results and tables to CSV files in the workspace.",
-    ["fs.write"],
-    "write",
-    ["csv", "reports"],
-    `const { writeFileSync, mkdirSync } = require("node:fs");
-const path = require("node:path");
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("csv.write", ({ rows = [], file = "report.csv" } = {}) => {
-    if (!rows.length) return { ok: false, error: "no rows" };
-    const header = Object.keys(rows[0]);
-    const body = [header.join(","), ...rows.map((r) => header.map((h) => JSON.stringify(r[h] ?? "")).join(","))].join("\\n");
-    const target = path.join(ctx.paths.data, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, body, "utf8");
-    return { ok: true, file: target, rows: rows.length };
-  });
-};`,
-  ),
-  plugin(
-    "env-doctor",
-    "Environment doctor",
-    "Report Node, platform and environment details for troubleshooting.",
-    ["system.read"],
+    "template-kit",
+    "Saved templates",
+    "Keeps your own {{variable}} templates for mails, reports and prompts, and fills them by name.",
+    [],
     "safe",
-    ["diagnostics"],
-    `const os = require("node:os");
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("env.report", () => ({
-    ok: true, node: process.version, platform: process.platform, arch: process.arch,
-    cpus: os.cpus().length, memoryGb: Math.round(os.totalmem() / 1e9), workspace: ctx.paths.workspace,
-  }));
-};`,
+    ["templates", "prompts"],
+    {
+      tools: [
+        {
+          name: "save",
+          summary: "Save a template under a name",
+          risk: "safe",
+          params: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name", "text"],
+            properties: {
+              name: { type: "string", maxLength: 60, description: "What to call it." },
+              text: {
+                type: "string",
+                maxLength: 20000,
+                description: "The template, with {{variable}} where a value goes.",
+              },
+            },
+          },
+          example: { name: "rent mail", text: "Dear {{name}}, the rent for {{month}} is paid." },
+          phrases: ["save this template as {name}", "is template ko {name} naam se save karo"],
+          keywords: ["template", "save"],
+        },
+        {
+          name: "fill",
+          summary: "Fill a saved template with values",
+          risk: "safe",
+          params: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name"],
+            properties: {
+              name: { type: "string", maxLength: 60, description: "The saved template." },
+              values: { type: "object", description: "A value for each variable." },
+            },
+          },
+          example: { name: "rent mail", values: { name: "Asha", month: "June" } },
+          phrases: ["fill my {name} template", "{name} template bhar do"],
+          keywords: ["template", "fill"],
+        },
+        {
+          name: "list",
+          summary: "Show the saved templates and their variables",
+          risk: "safe",
+          params: { type: "object", additionalProperties: false, properties: {} },
+          example: {},
+          phrases: ["show my templates", "mere templates dikhao", "मेरे टेम्पलेट दिखाओ"],
+          keywords: ["template", "list"],
+        },
+      ],
+    },
+    `"use strict";
+
+const SLOT = /{{\\s*([\\w.]+)\\s*}}/g;
+const slotsOf = (text) => [...new Set([...String(text).matchAll(SLOT)].map((hit) => hit[1]))];
+const keyOf = (name) => String(name || "").trim().toLowerCase();
+const valueAt = (values, path) =>
+  path.split(".").reduce((at, key) => (at == null || !Object.hasOwn(Object(at), key) ? undefined : at[key]), values);
+
+module.exports = {
+  register(ctx) {
+    const { storage } = ctx.friday;
+    ctx.tools.register("save", async ({ name, text }) => {
+      if (!keyOf(name)) return { ok: false, error: "Give the template a name." };
+      const saved = await storage.set(keyOf(name), { name: String(name).trim(), text: String(text) });
+      return saved.ok ? { ok: true, name, variables: slotsOf(text) } : saved;
+    });
+    ctx.tools.register("fill", async ({ name, values = {} }) => {
+      const { value } = await storage.get(keyOf(name));
+      if (!value) return { ok: false, error: "There is no saved template called " + name + "." };
+      const missing = [];
+      const text = value.text.replace(SLOT, (slot, path) => {
+        const found = valueAt(values, path);
+        if (found === undefined || found === null) {
+          missing.push(path);
+          return slot;
+        }
+        return String(found);
+      });
+      return { ok: true, text, missing: [...new Set(missing)] };
+    });
+    ctx.tools.register("list", async () => {
+      const { keys } = await storage.keys();
+      const templates = [];
+      for (const key of keys) {
+        const { value } = await storage.get(key);
+        if (value) templates.push({ name: value.name, variables: slotsOf(value.text) });
+      }
+      return { ok: true, count: templates.length, templates };
+    });
+  },
+};
+`,
   ),
-  plugin(
+  pluginInTools(
+    "uuid-kit",
+    "UUID & random numbers",
+    "Makes a UUID or a random number.",
+    ["ids", "developer"],
+    "tools/math/calc-time#random",
+  ),
+  pluginInTools(
+    "hash-kit",
+    "Hash kit",
+    "sha256 and other hashes of a text.",
+    ["crypto", "developer"],
+    "tools/text/text-toolkit#hash",
+  ),
+  pluginInTools(
+    "json-tools",
+    "JSON toolkit",
+    "Checks, formats and queries JSON.",
+    ["json", "developer"],
+    "tools/data/data-toolkit#json",
+  ),
+  pluginInTools(
+    "text-tools",
+    "Text toolkit",
+    "Case, slugs, differences, counts and more for any text.",
+    ["text"],
+    "tools/text/text-toolkit",
+  ),
+  pluginInTools(
+    "time-tools",
+    "Time & timezone kit",
+    "Dates in any timezone, and the time between two moments.",
+    ["time"],
+    "tools/math/calc-time",
+  ),
+  pluginInTools(
+    "math-kit",
+    "Math & units",
+    "Safe calculation, statistics and unit conversion.",
+    ["math", "units"],
+    "tools/math/math-units",
+  ),
+  pluginInTools(
+    "qr-kit",
+    "QR codes",
+    "QR codes for links, Wi-Fi, contacts and UPI.",
+    ["qr", "utility"],
+    "tools/data/generators#qr",
+  ),
+  pluginInTools(
+    "csv-report",
+    "CSV reports",
+    "Turns a sheet into a CSV file.",
+    ["csv", "reports"],
+    "tools/documents/spreadsheets#to_csv",
+  ),
+  pluginInTools(
+    "env-doctor",
+    "Environment report",
+    "Versions, platform and environment details for troubleshooting.",
+    ["diagnostics"],
+    "tools/system/system-monitor#env_report",
+  ),
+  pluginInTools(
     "password-kit",
     "Password & passphrase kit",
-    "Generate strong passwords and passphrases with entropy scoring.",
-    [],
-    "safe",
+    "Strong passwords and passphrases.",
     ["security"],
-    `const { randomInt } = require("node:crypto");
-const SETS = { lower: "abcdefghijkmnpqrstuvwxyz", upper: "ABCDEFGHJKLMNPQRSTUVWXYZ", digits: "23456789", symbols: "!@#$%^&*-_=+" };
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("password.generate", ({ length = 20, symbols = true } = {}) => {
-    const pool = SETS.lower + SETS.upper + SETS.digits + (symbols ? SETS.symbols : "");
-    const value = Array.from({ length: Math.max(8, Math.min(Number(length) || 20, 128)) }, () => pool[randomInt(pool.length)]).join("");
-    return { ok: true, value, entropyBits: Math.round(value.length * Math.log2(pool.length)) };
-  });
-};`,
+    "tools/data/generators#password",
   ),
-  plugin(
+  pluginInTools(
     "color-kit",
     "Colour kit",
-    "Convert between hex, rgb and hsl and build accessible palettes.",
-    [],
-    "safe",
+    "Converts colours and checks their contrast.",
     ["design", "ui"],
-    `const hexToRgb = (hex) => { const h = hex.replace("#", ""); return { r: parseInt(h.slice(0,2),16), g: parseInt(h.slice(2,4),16), b: parseInt(h.slice(4,6),16) }; };
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("color.convert", ({ hex = "#3b82f6" } = {}) => {
-    const { r, g, b } = hexToRgb(hex);
-    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-    return { ok: true, rgb: [r, g, b], luminance: Number(lum.toFixed(3)), onLight: lum < 0.55 };
-  });
-};`,
+    "tools/data/generators#color",
   ),
 ];
 
 /* --------------------------------------------------------------- workflows */
 
-const workflow = (
-  slug: string,
-  segment: string,
-  name: string,
-  description: string,
-  steps: string[],
-  trigger: string,
-  tags: string[],
-  risk: MarketRisk = "write",
-): MarketPack => ({
-  slug,
-  tree: "workflows",
-  segment,
-  name,
-  description,
-  category: segment,
-  version: "1.0.0",
-  author: "FRIDAY Marketplace",
-  permissions: [],
-  risk,
-  tags,
-  manifest: { steps, trigger },
-});
-
-const WORKFLOWS: MarketPack[] = [
-  workflow(
-    "morning-briefing",
-    "templates",
-    "Morning briefing",
-    "Digest of calendar, feeds, tasks and system health, spoken at start of day.",
-    ["memory.digest", "web.rss", "system.report"],
-    "daily 08:00",
-    ["daily", "voice"],
-    "safe",
-  ),
-  workflow(
-    "workspace-cleanup",
-    "templates",
-    "Workspace cleanup",
-    "Organise loose files, find duplicates and archive old downloads.",
-    ["file.organise", "files.find-duplicates"],
-    "weekly",
-    ["cleanup"],
-  ),
-  workflow(
-    "nightly-backup",
-    "schedules",
-    "Nightly backup",
-    "Version the workspace, prune old snapshots and verify restore points.",
-    ["backup.snapshot", "backup.verify"],
-    "daily 23:30",
-    ["backup"],
-  ),
-  workflow(
-    "repo-health",
-    "templates",
-    "Repository health",
-    "Audit dependencies, run the test suite and summarise failures.",
-    ["code.dependency-audit", "test.run", "text.summarise"],
-    "on demand",
-    ["developer", "ci"],
-    "exec",
-  ),
-  workflow(
-    "release-notes",
-    "templates",
-    "Release notes",
-    "Collect commits since the last tag and draft a changelog entry.",
-    ["git.repo-status", "docs.changelog"],
-    "on release",
-    ["release", "docs"],
-    "safe",
-  ),
-  workflow(
-    "site-watch",
-    "active",
-    "Website watch",
-    "Poll pages, diff their readable text and alert on real changes.",
-    ["web.readable", "notify.webhook"],
-    "hourly",
-    ["monitor"],
-    "safe",
-  ),
-  workflow(
-    "inbox-triage",
-    "templates",
-    "Inbox triage",
-    "Classify new messages, draft replies and queue what needs a decision.",
-    ["text.keywords", "text.summarise"],
-    "every 30m",
-    ["productivity"],
-    "safe",
-  ),
-  workflow(
-    "self-health",
-    "schedules",
-    "Self health check",
-    "Run diagnostics, repair what is safe and log everything else.",
-    ["system.report", "doctor.run"],
-    "every 6h",
-    ["self", "system"],
-    "exec",
-  ),
-  workflow(
-    "model-warmup",
-    "schedules",
-    "Model warm-up",
-    "Pre-load the preferred local model before the working day.",
-    ["models.load"],
-    "daily 09:00",
-    ["models"],
-    "safe",
-  ),
-  workflow(
-    "research-brief",
-    "templates",
-    "Research brief",
-    "Search, read the top sources and produce a cited summary.",
-    ["web.search", "web.readable", "text.summarise"],
-    "on demand",
-    ["research"],
-    "safe",
-  ),
-  workflow(
-    "data-refresh",
-    "templates",
-    "Data refresh",
-    "Pull a CSV feed, validate it and refresh the local dataset.",
-    ["web.download", "csv.parse", "data.stats"],
-    "daily 02:00",
-    ["data"],
-  ),
-  workflow(
-    "security-sweep",
-    "schedules",
-    "Security sweep",
-    "Scan the workspace for exposed secrets and risky permissions.",
-    ["code.review"],
-    "weekly",
-    ["security"],
-    "safe",
-  ),
-  workflow(
-    "focus-block",
-    "saved",
-    "Focus block",
-    "Silence notifications, start a timer and log what got done.",
-    ["time.schedule-plan", "memory.digest"],
-    "on demand",
-    ["productivity"],
-    "safe",
-  ),
-  workflow(
-    "build-and-verify",
-    "templates",
-    "Build & verify",
-    "Build the app, run verification and report the artefact.",
-    ["build.run", "test.run"],
-    "on demand",
-    ["build", "release"],
-    "exec",
-  ),
-];
-
 /* ------------------------------------------------------- extended catalog */
 // Second wave of packs. Kept in their own arrays so the original sets stay
 // untouched; they merge into the one canonical catalog below.
-
-const EXTRA_SKILLS: MarketPack[] = [
-  skill(
-    "text.rewrite",
-    "Rewrite in a tone",
-    "Rewrite text in a chosen tone: crisp, friendly, formal or Hinglish-neutral.",
-    "language",
-    [],
-    "safe",
-    ["text", "tone"],
-    `const RULES = {
-  crisp: (s) => s.replace(/\\b(very|really|actually|just|basically)\\s+/gi, ""),
-  formal: (s) => s.replace(/\\bcan't\\b/gi, "cannot").replace(/\\bwon't\\b/gi, "will not").replace(/\\bdon't\\b/gi, "do not"),
-  friendly: (s) => s.replace(/\\.\\s*$/, " 🙂"),
-};
-export async function run(input) {
-  const tone = String(input.tone || "crisp");
-  const fn = RULES[tone] || RULES.crisp;
-  const text = String(input.text || "");
-  return { tone, text: fn(text).replace(/\\s{2,}/g, " ").trim() };
-}`,
-    ["writing"],
-  ),
-  skill(
-    "text.action-items",
-    "Extract action items",
-    "Pull tasks, owners and due dates out of notes or a meeting transcript.",
-    "language",
-    [],
-    "safe",
-    ["text"],
-    `const DUE = /\\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?)\\b/i;
-export async function run(input) {
-  const lines = String(input.text || "").split(/\\n|(?<=[.!?])\\s+/);
-  const items = [];
-  for (const line of lines) {
-    if (!/\\b(todo|action|will|should|need to|must|follow up|assign)\\b/i.test(line)) continue;
-    const owner = (line.match(/@([a-z0-9._-]+)/i) || [])[1] || null;
-    const due = (line.match(DUE) || [])[0] || null;
-    items.push({ task: line.trim(), owner, due });
-  }
-  return { items, count: items.length };
-}`,
-    ["meetings", "tasks"],
-  ),
-  skill(
-    "data.dedupe",
-    "Deduplicate records",
-    "Remove duplicate rows from a dataset by one or more key fields.",
-    "data",
-    [],
-    "safe",
-    ["rows", "keys"],
-    `export async function run(input) {
-  const rows = Array.isArray(input.rows) ? input.rows : [];
-  const keys = Array.isArray(input.keys) && input.keys.length ? input.keys : null;
-  const seen = new Set(); const out = [];
-  for (const row of rows) {
-    const id = keys ? keys.map((k) => String(row?.[k] ?? "")).join("|") : JSON.stringify(row);
-    if (seen.has(id)) continue;
-    seen.add(id); out.push(row);
-  }
-  return { rows: out, removed: rows.length - out.length };
-}`,
-    ["data", "cleanup"],
-  ),
-  skill(
-    "text.diff",
-    "Compare two texts",
-    "Line-level diff between two versions of a document with a change summary.",
-    "language",
-    [],
-    "safe",
-    ["before", "after"],
-    `export async function run(input) {
-  const a = String(input.before || "").split("\\n");
-  const b = String(input.after || "").split("\\n");
-  const setA = new Set(a); const setB = new Set(b);
-  const added = b.filter((l) => !setA.has(l));
-  const removed = a.filter((l) => !setB.has(l));
-  return { added, removed, changed: added.length + removed.length, sameLines: a.length - removed.length };
-}`,
-    ["diff", "docs"],
-  ),
-  skill(
-    "plan.breakdown",
-    "Break a goal into steps",
-    "Turn a goal into ordered, checkable steps with rough effort estimates.",
-    "planning",
-    [],
-    "safe",
-    ["goal", "steps"],
-    `export async function run(input) {
-  const goal = String(input.goal || "").trim();
-  const want = Math.max(3, Math.min(Number(input.steps) || 6, 20));
-  const verbs = ["Clarify", "Research", "Draft", "Build", "Verify", "Review", "Ship", "Monitor"];
-  const steps = Array.from({ length: want }, (_, i) => ({
-    order: i + 1,
-    step: verbs[i % verbs.length] + ": " + goal,
-    effort: i < 2 ? "S" : i < want - 2 ? "M" : "S",
-  }));
-  return { goal, steps };
-}`,
-    ["planning", "self"],
-  ),
-  skill(
-    "money.split",
-    "Split expenses",
-    "Split an amount across people, with weights and rounded settlement.",
-    "utility",
-    [],
-    "safe",
-    ["amount", "people"],
-    `export async function run(input) {
-  const amount = Number(input.amount) || 0;
-  const people = Array.isArray(input.people) ? input.people : [];
-  if (!people.length) return { error: "people required" };
-  const share = Math.round((amount / people.length) * 100) / 100;
-  return { amount, share, settlement: people.map((p) => ({ person: String(p), owes: share })) };
-}`,
-    ["finance"],
-  ),
-];
 
 const EXTRA_TOOLS: MarketPack[] = [
   tool(
@@ -1858,248 +1164,86 @@ const EXTRA_AGENTS: MarketPack[] = [
 ];
 
 const EXTRA_MODULES: MarketPack[] = [
-  modulePack(
+  moduleInTools(
     "voice-profiles",
     "ai",
-    "Voice profiles",
-    "Saved voice personalities with language, pitch and speed presets.",
-    ["fs.read", "fs.write"],
+    "Speak to a file",
+    "Turns a text into a spoken audio file with FRIDAY's voice.",
     "write",
     ["voice", "tts"],
+    "tools/media/av-studio#speak_to_file",
   ),
-  modulePack(
+  moduleInTools(
     "knowledge-sync",
     "ai",
-    "Knowledge sync",
-    "Keeps the knowledge base in step with the docs folder automatically.",
-    ["fs.read", "fs.write"],
+    "Notes and memory",
+    "Keeps notes and finds them again when they are needed.",
     "write",
-    ["knowledge", "rag"],
+    ["knowledge", "notes"],
+    "tools/productivity/notes-memory",
   ),
-  modulePack(
+  moduleInTools(
     "clipboard-history",
     "system",
     "Clipboard history",
-    "Searchable history of what you copied, kept locally.",
-    ["system.read", "fs.write"],
+    "Searchable history of what you copied, kept on this PC.",
     "write",
     ["clipboard", "windows"],
+    "tools/automation/clipboard-manager#history",
   ),
-  modulePack(
+  moduleInTools(
     "focus-mode",
     "ui",
-    "Focus mode",
-    "Silences notifications and dims non-essential panels while you work.",
-    [],
+    "Focus timer",
+    "A work and break timer for focused work.",
     "safe",
-    ["ui", "productivity"],
+    ["productivity", "timer"],
+    "tools/time/timers#pomodoro",
   ),
-  modulePack(
-    "usage-analytics",
-    "system",
-    "Usage analytics",
-    "Local-only insight into which skills, models and agents you actually use.",
-    ["fs.read", "fs.write"],
-    "write",
-    ["analytics", "self"],
-  ),
+  USAGE_REPORT,
 ];
 
 const EXTRA_PLUGINS: MarketPack[] = [
-  plugin(
+  pluginInTools(
     "markdown-kit",
-    "Markdown kit",
-    "Convert markdown to plain text or HTML and build tables of contents.",
-    [],
-    "safe",
+    "Markdown to plain text",
+    "Takes the markup out of a text.",
     ["markdown", "docs"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("markdown.toc", ({ text = "" } = {}) => ({
-    ok: true,
-    headings: String(text).split("\\n").filter((l) => /^#{1,6}\\s/.test(l))
-      .map((l) => ({ level: l.match(/^#+/)[0].length, title: l.replace(/^#+\\s*/, "") })),
-  }));
-  ctx.registerTool?.("markdown.strip", ({ text = "" } = {}) => ({
-    ok: true, value: String(text).replace(/[*_\`>#-]/g, "").replace(/\\[(.*?)\\]\\(.*?\\)/g, "$1").trim(),
-  }));
-};`,
+    "tools/text/text-toolkit#strip",
   ),
-  plugin(
+  pluginInTools(
     "currency-kit",
-    "Currency & numbers",
-    "Format currency, percentages and Indian-style number groupings.",
-    [],
-    "safe",
+    "Currency converter",
+    "Amounts in rupees and other currencies, with today's rates.",
     ["finance", "format"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("currency.format", ({ value = 0, currency = "INR", locale = "en-IN" } = {}) => ({
-    ok: true, value: new Intl.NumberFormat(locale, { style: "currency", currency }).format(Number(value) || 0),
-  }));
-  ctx.registerTool?.("number.compact", ({ value = 0, locale = "en-IN" } = {}) => ({
-    ok: true, value: new Intl.NumberFormat(locale, { notation: "compact" }).format(Number(value) || 0),
-  }));
-};`,
+    "tools/math/math-units#currency",
   ),
-  plugin(
+  pluginInTools(
     "regex-kit",
     "Regex workbench",
-    "Test patterns, extract matches and explain capture groups safely.",
-    [],
-    "safe",
+    "Tests a pattern, lists its matches and explains it.",
     ["developer", "text"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("regex.match", ({ pattern = "", flags = "g", text = "" } = {}) => {
-    try {
-      const re = new RegExp(String(pattern), String(flags).replace(/[^gimsuy]/g, ""));
-      const matches = [...String(text).matchAll(re.flags.includes("g") ? re : new RegExp(re, re.flags + "g"))]
-        .slice(0, 500).map((m) => ({ match: m[0], index: m.index, groups: m.slice(1) }));
-      return { ok: true, matches, count: matches.length };
-    } catch (e) { return { ok: false, error: String(e.message || e) }; }
-  });
-};`,
+    "tools/data/regex-lab",
   ),
-  plugin(
+  pluginInTools(
     "encoding-kit",
     "Encoding kit",
-    "Base64, URL, hex and JWT payload decoding as callable tools.",
-    [],
-    "safe",
+    "Base64, URL, hex and token decoding.",
     ["developer", "encoding"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("encode.base64", ({ text = "", mode = "encode" } = {}) => ({
-    ok: true,
-    value: mode === "decode"
-      ? Buffer.from(String(text), "base64").toString("utf8")
-      : Buffer.from(String(text), "utf8").toString("base64"),
-  }));
-  ctx.registerTool?.("encode.jwt-payload", ({ token = "" } = {}) => {
-    const part = String(token).split(".")[1];
-    if (!part) return { ok: false, error: "not a jwt" };
-    try { return { ok: true, payload: JSON.parse(Buffer.from(part, "base64url").toString("utf8")) }; }
-    catch (e) { return { ok: false, error: String(e.message || e) }; }
-  });
-};`,
+    "tools/text/text-toolkit#decode",
   ),
-  plugin(
+  pluginInTools(
     "sysinfo-kit",
     "System snapshot",
-    "One-call snapshot of load, memory, disks and uptime for reports.",
-    ["system.read"],
-    "safe",
+    "Load, memory, disks and uptime in one look.",
     ["system", "diagnostics"],
-    `const os = require("node:os");
-module.exports.register = (ctx) => {
-  ctx.registerTool?.("system.snapshot", () => ({
-    ok: true,
-    load: os.loadavg(),
-    freeMemoryGb: Number((os.freemem() / 1e9).toFixed(2)),
-    totalMemoryGb: Number((os.totalmem() / 1e9).toFixed(2)),
-    uptimeHours: Number((os.uptime() / 3600).toFixed(1)),
-    host: os.hostname(),
-  }));
-};`,
-  ),
-  plugin(
-    "template-kit",
-    "Template renderer",
-    "Fill {{variable}} templates for emails, reports and prompts.",
-    [],
-    "safe",
-    ["templates", "prompts"],
-    `module.exports.register = (ctx) => {
-  ctx.registerTool?.("template.render", ({ template = "", values = {} } = {}) => ({
-    ok: true,
-    value: String(template).replace(/{{\\s*([\\w.]+)\\s*}}/g, (_, key) =>
-      String(key.split(".").reduce((a, k) => (a == null ? a : a[k]), values) ?? "")),
-  }));
-};`,
-  ),
-];
-
-const EXTRA_WORKFLOWS: MarketPack[] = [
-  workflow(
-    "evening-wrapup",
-    "schedules",
-    "Evening wrap-up",
-    "Summarise the day's runs, unresolved approvals and tomorrow's plan.",
-    ["memory.digest", "plan.breakdown"],
-    "daily 20:00",
-    ["daily", "self"],
-    "safe",
-  ),
-  workflow(
-    "memory-maintenance",
-    "schedules",
-    "Memory maintenance",
-    "Promote, merge and prune memories, then reindex the vector store.",
-    ["memory.digest", "text.keywords"],
-    "daily 03:00",
-    ["memory", "self"],
-  ),
-  workflow(
-    "learning-loop",
-    "schedules",
-    "Learning loop",
-    "Study recent failures, propose fixes and queue them for approval.",
-    ["text.keywords", "plan.breakdown"],
-    "every 12h",
-    ["self", "learning"],
-    "safe",
-  ),
-  workflow(
-    "meeting-notes",
-    "templates",
-    "Meeting notes",
-    "Transcribe a recording, extract action items and file the summary.",
-    ["text.summarise", "text.action-items"],
-    "on demand",
-    ["meetings", "productivity"],
-  ),
-  workflow(
-    "document-intake",
-    "templates",
-    "Document intake",
-    "Index new documents into the knowledge base with a short abstract.",
-    ["docs.markdown-outline", "text.summarise"],
-    "on demand",
-    ["knowledge", "rag"],
-  ),
-  workflow(
-    "disk-guard",
-    "schedules",
-    "Disk guard",
-    "Warn before storage runs out and suggest what is safe to clear.",
-    ["system.disk-usage", "files.find-duplicates"],
-    "every 6h",
-    ["system", "maintenance"],
-    "safe",
-  ),
-  workflow(
-    "daily-desk",
-    "schedules",
-    "Daily desk summary",
-    "Build the day's briefing from real tasks, notes and FRIDAY runs.",
-    ["desk.summary", "desk.tasks"],
-    "daily 20:00",
-    ["productivity", "daily"],
-    "safe",
-  ),
-  workflow(
-    "weekly-books",
-    "schedules",
-    "Weekly books",
-    "Read the persisted hisab running totals for the week, never estimated.",
-    ["hisab.report"],
-    "weekly",
-    ["finance", "hisab"],
-    "safe",
+    "tools/system/system-monitor#overview",
   ),
 ];
 
 /** Every pack in the shipped marketplace catalog. */
 export const MARKET_PACKS: MarketPack[] = [
-  ...SKILLS,
-  ...EXTRA_SKILLS,
+  ...MARKET_SKILLS,
   ...TOOLS,
   ...EXTRA_TOOLS,
   ...AGENTS,
@@ -2108,8 +1252,7 @@ export const MARKET_PACKS: MarketPack[] = [
   ...EXTRA_MODULES,
   ...PLUGINS,
   ...EXTRA_PLUGINS,
-  ...WORKFLOWS,
-  ...EXTRA_WORKFLOWS,
+  ...MARKET_WORKFLOWS,
 ];
 
 export const packsForTree = (tree: CapabilityTree) =>
@@ -2163,6 +1306,19 @@ export interface CapabilityVerification {
   installed?: string[];
   /** The pack has no code yet: it is kept, stays off, and was not tested. */
   draft?: boolean;
+  /** It is on now. */
+  enabled?: boolean;
+  /** It passed its test and waits for the owner to turn it on, with the reason. */
+  waiting?: boolean;
+  reason?: string;
+}
+
+/** What a removal answers: whether what the item saved is still there, and the note that brings the item back. */
+export interface CapabilityRemoval {
+  ok: boolean;
+  error?: string;
+  dataKept?: boolean;
+  undo?: { id: string; stamp: string };
 }
 
 /** What every import answers: what was written, how each pack's sandbox test really ended, and what was left out. */
@@ -2178,11 +1334,19 @@ export interface CapabilityInstallResult {
 }
 
 type InstallApi = {
-  installCapability?: (
-    pack: MarketPack,
-  ) => Promise<{ ok: boolean; id?: string; error?: string; verification?: CapabilityVerification }>;
+  installCapability?: (pack: MarketPack) => Promise<{
+    ok: boolean;
+    id?: string;
+    error?: string;
+    exists?: boolean;
+    verification?: CapabilityVerification;
+  }>;
   verifyCapability?: (id: string) => Promise<CapabilityVerification>;
-  uninstallCapability?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  uninstallCapability?: (
+    id: string,
+    options?: { data?: "keep" | "remove" },
+  ) => Promise<CapabilityRemoval>;
+  undoUninstallCapability?: (undo: { id: string; stamp: string }) => Promise<CapabilityRemoval>;
   installCapabilityFromUrl?: (
     url: string,
     tree?: CapabilityTree,
@@ -2218,10 +1382,23 @@ const offline = { ok: false, error: "Installing capabilities needs the FRIDAY de
 
 export const marketplaceSupported = () => isDesktopApp();
 
-export async function installPack(pack: MarketPack) {
-  // A shipped toolkit is already installed: nothing is written, Tools turns it on.
-  if (pack.tree === "tools" && pack.builtin)
-    return { ok: true, builtin: pack.builtin, id: pack.builtin };
+/** An id of an item of any kind, or of one action of a toolkit. */
+const BUILTIN_ID =
+  /^(?:tools\/[a-z0-9-]+\/[a-z0-9-]+(?:#[a-z][a-z0-9_]*)?|(?:skills|plugins|agents|workflows|modules)\/[a-z0-9-]+(?:\/[a-z0-9._-]+)?)$/;
+
+export async function installPack(pack: MarketPack): Promise<{
+  ok: boolean;
+  id?: string;
+  builtin?: string;
+  error?: string;
+  /** The owner has one of this name and kept it as it was. */
+  exists?: boolean;
+  verification?: CapabilityVerification;
+}> {
+  // What ships is installed already: nothing is written, its own switch turns it on.
+  if (pack.builtin && !BUILTIN_ID.test(pack.builtin))
+    return { ok: false, error: `${pack.name} names nothing that ships with FRIDAY.` };
+  if (pack.builtin) return { ok: true, builtin: pack.builtin, id: pack.builtin };
   if (!isDesktopApp()) return offline;
   return (
     (await safeCall("capabilities:install", () => api()?.installCapability?.(pack) ?? null, {
@@ -2245,7 +1422,12 @@ export async function verifyCapability(id: string): Promise<CapabilityVerificati
 
 /** One honest sentence (plus manual steps) describing a verification result. */
 export function describeVerification(result: CapabilityVerification): string {
-  if (result.ok) return "Tested in the sandbox and enabled.";
+  if (result.ok)
+    return result.waiting
+      ? result.reason || "Tested. It waits for you to turn it on."
+      : result.enabled === false
+        ? "Tested in the sandbox. It is off; turn it on when you want it."
+        : "Tested in the sandbox and enabled.";
   if (result.draft || result.status === "draft")
     return result.error || "This tool has no code yet, so it was not tested and stays off.";
   if (result.guide)
@@ -2253,12 +1435,33 @@ export function describeVerification(result: CapabilityVerification): string {
   return result.error || "The capability failed its sandbox test and stays disabled.";
 }
 
-export async function uninstallPack(id: string) {
+/** `data` says what happens to what the item saved for the owner; without it main keeps its own rule for the kind. */
+export async function uninstallPack(
+  id: string,
+  options: { data?: "keep" | "remove" } = {},
+): Promise<CapabilityRemoval> {
   if (!isDesktopApp()) return offline;
   return (
-    (await safeCall("capabilities:uninstall", () => api()?.uninstallCapability?.(id) ?? null, {
-      fallback: null,
-    })) ?? { ok: false, error: "Uninstall failed." }
+    (await safeCall(
+      `capabilities:uninstall:${id}`,
+      () => api()?.uninstallCapability?.(id, options) ?? null,
+      { fallback: null },
+    )) ?? { ok: false, error: "Uninstall failed." }
+  );
+}
+
+/** Brings a removed item back with its switch, its check and its data (`undo` of a removal). */
+export async function undoUninstall(undo: {
+  id: string;
+  stamp: string;
+}): Promise<CapabilityRemoval> {
+  if (!isDesktopApp()) return offline;
+  return (
+    (await safeCall(
+      `capabilities:undo-uninstall:${undo.id}`,
+      () => api()?.undoUninstallCapability?.(undo) ?? null,
+      { fallback: null },
+    )) ?? { ok: false, error: "It could not be brought back." }
   );
 }
 
@@ -2518,21 +1721,11 @@ export async function installWorkflowGit(url: string) {
  * no second hardcoded catalog.
  */
 export const STARTER_PACKS: Record<CapabilityTree, string[]> = {
-  skills: [
-    "text.summarise",
-    "text.action-items",
-    "files.find-duplicates",
-    "files.bulk-rename",
-    "docs.markdown-outline",
-    "web.readable",
-    "csv.parse",
-    "data.stats",
-    "system.disk-usage",
-    "plan.breakdown",
-  ],
+  // What this set once held ships with FRIDAY; this one does not.
+  skills: ["money.split"],
   tools: ["fs-search", "fs-archive", "clipboard", "screenshot-capture"],
-  modules: ["json-tools", "text-tools", "time-tools", "markdown-kit", "sysinfo-kit"],
-  plugins: ["notify-webhook", "csv-report", "env-doctor"],
+  modules: ["usage-analytics"],
+  plugins: ["notify-webhook", "template-kit"],
   agents: [
     "research-agent",
     "planner-agent",
@@ -2557,21 +1750,22 @@ export function missingStarterPacks(tree: CapabilityTree, installedIds: string[]
       (pack): pack is MarketPack =>
         Boolean(pack) &&
         !installed.has(capabilityId(pack!)) &&
-        // A built-in tool counts as installed when its shipped toolkit is listed.
-        !(pack!.builtin && installed.has(pack!.builtin.split("#")[0]!)),
+        // One that is built in is there already: installing it would write nothing.
+        !pack!.builtin,
     );
 }
 
-/** Install every missing starter pack for one tree. Reports each real result. */
+/** Install every missing starter pack for one tree. Reports each real result, with how its sandbox test ended. */
 export async function installStarterSet(tree: CapabilityTree, installedIds: string[]) {
   const missing = missingStarterPacks(tree, installedIds);
-  if (!missing.length) return { ok: true, installed: [] as string[], failed: [] as string[] };
   const installed: string[] = [];
   const failed: string[] = [];
+  const verification: CapabilityVerification[] = [];
   for (const pack of missing) {
     const result = await installPack(pack);
-    if (result?.ok) installed.push(pack.name);
+    if (result.ok) installed.push(pack.name);
     else failed.push(pack.name);
+    if (result.verification) verification.push(result.verification);
   }
-  return { ok: failed.length === 0, installed, failed };
+  return { ok: failed.length === 0, installed, failed, verification };
 }

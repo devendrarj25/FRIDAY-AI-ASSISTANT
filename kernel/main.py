@@ -1069,7 +1069,10 @@ async def dispatch(method: str, params: dict, send) -> dict:
         replies: dict[str, list[str]] = {}
         errors: list[str] = []
         recall_t0 = time.perf_counter() if os.environ.get("FRIDAY_DEBUG_TURN_TIMING") == "1" else None
-        recalled = await memory.recall(params["prompt"], voice=params.get("routingSurface") == "voice")
+        # Somebody else's question (a guest of a messenger channel, strict boolean): the model gets nothing of the
+        # owner's, neither what is remembered nor his rules, so it cannot tell what it was never given.
+        guest = params.get("guest") is True
+        recalled = [] if guest else await memory.recall(params["prompt"], voice=params.get("routingSurface") == "voice")
         if recall_t0 is not None:
             print(
                 f"[friday.turn] kernel memory.recall {(time.perf_counter() - recall_t0) * 1000:.0f}ms",
@@ -1104,6 +1107,8 @@ async def dispatch(method: str, params: dict, send) -> dict:
         # The desktop's one retry after a model refused the turn as longer than its window (strict boolean).
         if params.get("compact") is True:
             turn_limits["compact"] = True
+        if guest:
+            turn_limits["guest"] = True
 
         async def persist_replies() -> None:
             for model_id, chunks in replies.items():
@@ -1423,9 +1428,8 @@ async def dispatch(method: str, params: dict, send) -> dict:
     if method == "module.toggle":
         return modules.toggle(params["name"], params["enabled"])
     if method == "module.sync":
-        # The desktop owns the enabled set (capabilities.json) and sends it once the kernel is up and after a change.
-        # Nothing is imported here: a module loads on its first call.
-        return modules.sync(params.get("enabled", params.get("names")))
+        # The desktop runs the modules and owns the list (the owner's own ones too); the kernel only shows it.
+        return modules.sync(params.get("enabled", params.get("names")), params.get("modules"))
     if method == "runtime.list":
         return {"runtimes": await asyncio.to_thread(runtimes.describe)}
     if method == "runtime.install":
@@ -1775,14 +1779,13 @@ IDLE_SWEEP_S = 30.0
 
 
 async def _sweep_idle_capabilities() -> None:
-    """Release what the kernel loaded on demand and nobody has used for its idle time (modules, the tuned embedder).
+    """Release what the kernel loaded on demand and nobody has used for its idle time (the tuned embedder).
 
-    One timer for all of them; each owner decides from its own last-used stamp, so a busy one is never touched.
+    Its owner decides from its own last-used stamp, so a busy one is never touched.
     """
     while True:
         await asyncio.sleep(IDLE_SWEEP_S)
         try:
-            modules.sweep()
             embedder.sweep_loaded()
         except Exception as exc:  # noqa: BLE001 — one failed sweep must not end the next
             print(f"[kernel] idle sweep: {exc}")

@@ -1,0 +1,245 @@
+{
+  "schema": 2,
+  "id": "weekly-pc-health",
+  "name": "Weekly PC health",
+  "version": "2.0.0",
+  "summary": "Space, crashes, pending restart, updates, antivirus and startup load of this PC on one card.",
+  "description": "Space, crashes, pending restart, updates, antivirus and startup load of this PC on one card.",
+  "category": "pc",
+  "enabled": false,
+  "recommended": true,
+  "author": "FRIDAY library",
+  "keywords": ["pc health", "computer health"],
+  "phrases": [
+    "is my pc healthy",
+    "give me the weekly pc health card",
+    "check the health of this computer",
+    "mera pc theek hai kya check karo",
+    "pc ki health report do",
+    "computer ki sehat dekho",
+    "मेरा पीसी ठीक है क्या देखो",
+    "पीसी की हेल्थ रिपोर्ट दो",
+    "कंप्यूटर की सेहत देखो"
+  ],
+  "aliases": [
+    "workflows/saved/self-health",
+    "workflows/saved/process-health-chain",
+    "workflows/saved/startup-program-audit",
+    "workflows/saved/large-log-watch"
+  ],
+  "example": "C: 82 % full, 2 crashes, restart pending, antivirus on.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "every sunday 11am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "space",
+      "label": "Free space",
+      "kind": "tool",
+      "ref": "tools/filesystem/disk-analyzer",
+      "action": "drives",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "crashes",
+      "label": "Crashes of the week",
+      "kind": "tool",
+      "ref": "tools/system/event-logs",
+      "action": "app_crashes",
+      "args": {
+        "days": 7
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "causes",
+      "label": "Known problems",
+      "kind": "tool",
+      "ref": "tools/system/windows-repair",
+      "action": "diagnose",
+      "args": {
+        "days": 7
+      },
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "restart",
+      "label": "Is a restart waiting",
+      "kind": "tool",
+      "ref": "tools/system/windows-repair",
+      "action": "pending_reboot",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "updates",
+      "label": "Programs with an update",
+      "kind": "tool",
+      "ref": "tools/system/packages",
+      "action": "upgrades",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "guard",
+      "label": "Antivirus",
+      "kind": "tool",
+      "ref": "tools/system/file-safety",
+      "action": "protection_status",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "start",
+      "label": "Programs at startup",
+      "kind": "tool",
+      "ref": "tools/system/task-manager",
+      "action": "startup_apps",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "now",
+      "label": "Processor and memory",
+      "kind": "tool",
+      "ref": "tools/system/system-monitor",
+      "action": "overview",
+      "args": {},
+      "risk": "safe",
+      "parallel": "look",
+      "onError": "continue"
+    },
+    {
+      "id": "card",
+      "label": "Put it on one card",
+      "kind": "brain",
+      "prompt": "Write the health of this PC in at most seven short lines, worst first, each with what to do. Say which part could not be read. Use only what is in the data. Leave out a part that has nothing.",
+      "data": "Space: {{steps.space.answer || steps.space.drives || \"not read\"}}\nCrashes: {{steps.crashes.answer || steps.crashes || \"not read\"}}\nKnown problems: {{steps.causes.answer || steps.causes || \"not read\"}}\nRestart: {{steps.restart.answer || steps.restart || \"not read\"}}\nUpdates: {{steps.updates.answer || steps.updates || \"not read\"}}\nAntivirus: {{steps.guard.answer || steps.guard || \"not read\"}}\nStartup: {{steps.start.answer || steps.start || \"not read\"}}\nLoad: {{steps.now.answer || steps.now || \"not read\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "blind",
+      "label": "Could nothing be read?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.space}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.crashes}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.causes}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.restart}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.updates}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.guard}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.start}}",
+            "op": "empty"
+          },
+          {
+            "value": "{{steps.now}}",
+            "op": "empty"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "none",
+          "label": "Nothing could be read",
+          "kind": "stop",
+          "message": "No reading of this PC worked, so there is no health card.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "tell",
+      "label": "Show the card",
+      "kind": "notify",
+      "title": "PC health",
+      "text": "{{steps.card.text}}",
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "fix",
+      "label": "What to say next",
+      "kind": "notify",
+      "title": "Fix it",
+      "text": "Say: free up disk space, update my programs, or why did my PC crash.",
+      "if": {
+        "any": [
+          {
+            "value": "{{steps.crashes.count}}",
+            "op": "greater",
+            "than": 0
+          },
+          {
+            "value": "{{steps.restart.pending}}",
+            "op": "yes"
+          },
+          {
+            "value": "{{steps.space.drives.0.usedPercent}}",
+            "op": "greater",
+            "than": 90
+          }
+        ]
+      },
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Weekly PC health did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

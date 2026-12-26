@@ -5,8 +5,8 @@
   "category": "finance",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "years"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -22,10 +22,12 @@
     "new regime",
     "old regime",
     "tax calculator",
-    "itr",
+    "tax on salary",
     "cagr and roi",
     "break-even",
-    "india income tax"
+    "india income tax",
+    "compound growth",
+    "सीएजीआर"
   ],
   "parts": [
     {
@@ -43,7 +45,75 @@
     {
       "id": "income-tax-india",
       "name": "India income tax"
+    },
+    {
+      "id": "mkt-cagr",
+      "name": "CAGR"
+    },
+    {
+      "id": "mkt-compound-growth",
+      "name": "Growth year by year"
     }
   ],
-  "description": "Money questions about returns, costs and tax. It holds 4 tools and picks the right one from what you ask. CAGR and ROI: Yearly growth rate and total return between two values. Break-even: Units and revenue to cover fixed costs, and profit at a planned volume. Inflation: Future cost and present worth of an amount at an inflation rate. India income tax: Estimate for an individual: new regime FY 2025-26 with rebate and marginal relief, and the old regime."
+  "description": "Money questions about returns, costs and tax. It holds 6 tools and picks the right one from what you ask. CAGR and ROI: Yearly growth rate and total return between two values. Break-even: Units and revenue to cover fixed costs, and profit at a planned volume. Inflation: Future cost and present worth of an amount at an inflation rate. India income tax: Estimate for an individual: new regime the year you ask for with rebate and marginal relief, and the old regime. It also does: CAGR, growth year by year.",
+  "aliases": ["skills/custom/mkt-cagr", "skills/custom/mkt-compound-growth"],
+  "replaces": ["skills/custom/mkt-cagr", "skills/custom/mkt-compound-growth"],
+  "phrases": [
+    "income tax on {income} salary",
+    "cagr from {a} to {b} in {n} years",
+    "what will {amount} be worth after inflation",
+    "{income} salary par kitna tax lagega",
+    "{a} se {b} {n} saal me cagr batao",
+    "mehngai ke baad {amount} ki value kya hogi",
+    "{income} सैलरी पर कितना टैक्स लगेगा",
+    "{a} से {b} का सीएजीआर बताओ",
+    "महंगाई के बाद {amount} की वैल्यू क्या होगी"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": [
+          "cagr-roi",
+          "break-even",
+          "inflation-adjust",
+          "income-tax-india",
+          "mkt-cagr",
+          "mkt-compound-growth"
+        ]
+      },
+      "years": {
+        "type": "number",
+        "description": "How many years."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "income tax on 15 lakh salary for tax year 2026-27"
+      },
+      "expect": {
+        "financialYear": "2026-27",
+        "newRegime": {
+          "totalWithCess": 97500
+        }
+      }
+    },
+    {
+      "input": {
+        "prompt": "CAGR from 1 lakh to 2 lakh in 5 years"
+      },
+      "expect": {
+        "cagrPercent": 14.87
+      }
+    }
+  ]
 }

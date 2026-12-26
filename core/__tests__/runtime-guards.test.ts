@@ -161,7 +161,7 @@ describe("the Status page opens its reads one after another", () => {
     off();
     for (const t of timers) t.fn();
     expect(ran).toEqual([]);
-    const page = read("src/routes/status.tsx");
+    const page = read("src/components/friday/status/StatusPage.tsx");
     expect(page).toContain("staggerEffects([");
     expect(page).not.toMatch(/useEffect\(\(\) => \{\s*void refreshCaps\(\);/);
   });

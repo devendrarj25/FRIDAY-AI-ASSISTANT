@@ -28,9 +28,22 @@ describe("preinstalled capability pack", () => {
 
   it("covers every capability tree with unique ids", () => {
     const trees = new Set(essentialPacks().map((p) => p.tree));
-    for (const tree of ["skills", "agents", "modules", "plugins", "workflows"]) {
-      expect(trees.has(tree as never)).toBe(true);
-    }
+    expect([...trees]).toEqual(["modules"]);
+    // Agents ship built in: a new PC lists none as added by the owner, and the two that were seeded stay on offer.
+    expect(ESSENTIAL_SLUGS.agents).toEqual([]);
+    for (const slug of ["monitor-agent", "learning-agent"])
+      expect(MARKET_PACKS.some((p) => p.tree === "agents" && p.slug === slug)).toBe(true);
+    // What the eighteen seeded skills did is in the shipped skills and toolkits; each is still found in the marketplace.
+    expect(ESSENTIAL_SLUGS.skills).toEqual([]);
+    for (const slug of ["text.summarise", "csv.parse", "web.rss", "files.tree", "memory.digest"])
+      expect(
+        MARKET_PACKS.find((p) => p.tree === "skills" && p.slug === slug)?.builtin,
+        slug,
+      ).toBeTruthy();
+    // The everyday plugins ship built in, and each catalogue entry either is one of the toolkits or brings real code.
+    expect(ESSENTIAL_SLUGS.plugins).toEqual([]);
+    for (const pack of MARKET_PACKS.filter((p) => p.tree === "plugins"))
+      expect(Boolean(pack.builtin) !== Boolean(pack.code), pack.slug).toBe(true);
     // Tools ship built in as toolkits with their safe actions on, so the starter kit seeds none, and every
     // catalogue tool entry is one of those toolkits (installing it writes nothing).
     expect(ESSENTIAL_SLUGS.tools).toEqual([]);
@@ -60,6 +73,8 @@ describe("preinstalled capability pack", () => {
         expect(manifest.actions[action], `${pack.slug} -> ${pack.builtin}`).toBeDefined();
       }
     }
+    // Workflows ship built in too, all switched off: a new PC never starts one by itself.
+    expect(ESSENTIAL_SLUGS.workflows).toEqual([]);
     const ids = essentialPacks().map(capabilityId);
     expect(new Set(ids).size).toBe(ids.length);
   });

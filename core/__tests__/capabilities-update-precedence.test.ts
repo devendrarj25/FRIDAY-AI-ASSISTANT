@@ -1,4 +1,7 @@
 /**
+ * What came through FRIDAY (an install, Update content, the owner's fork) is on her own record; a folder that did not
+ * never takes the place of a built-in.
+ *
  * A new FRIDAY ships newer built-in capabilities. A copy in the workspace (an
  * older "Update content" merge, an old customisation) must not silently block
  * them, while a copy that is as new or newer still wins as before.
@@ -8,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { trustItem } from "./helpers/capability-trust";
 
 const require_ = createRequire(import.meta.url);
 const capabilities = require_(
@@ -64,6 +68,8 @@ describe("built-in versus workspace copy of the same capability", () => {
   it("keeps the workspace copy when it is as new or newer", () => {
     write(appRoot, "1.2.0");
     write(workspaceRoot, "1.2.0");
+    expect(pick()).toMatchObject({ origin: "app", untestedCopy: { version: "1.2.0" } });
+    trustItem(workspaceRoot, "agents/core/demo");
     expect(pick().origin).toBe("workspace");
     write(workspaceRoot, "1.10.0");
     const item = pick();
@@ -75,6 +81,7 @@ describe("built-in versus workspace copy of the same capability", () => {
   it("keeps the old rule when a version is missing or not a number", () => {
     write(appRoot, "2.0.0");
     write(workspaceRoot, null);
+    trustItem(workspaceRoot, "agents/core/demo");
     expect(pick().origin).toBe("workspace");
     write(workspaceRoot, "custom");
     expect(pick().origin).toBe("workspace");
@@ -126,6 +133,8 @@ describe("built-in versus workspace copy of the same capability", () => {
     expect(status("demo")).toBe("builtin");
     expect(status("mine")).toBe("custom");
     write(workspaceRoot, "1.0.0", { summary: "edited" });
+    expect(status("demo")).toBe("builtin");
+    trustItem(workspaceRoot, "agents/core/demo");
     expect(status("demo")).toBe("overridden");
   });
 });

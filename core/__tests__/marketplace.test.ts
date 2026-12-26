@@ -27,7 +27,7 @@ describe("capability marketplace", () => {
   });
 
   it("installs a skill pack as a real runnable custom skill", () => {
-    const pack = packsForTree("skills")[0]!;
+    const pack = packsForTree("skills").find((entry) => !entry.builtin)!;
     const result = capabilities.installPack({ workspaceRoot: root }, pack);
     expect(result.ok).toBe(true);
     const dir = join(root, "skills", "custom", pack.slug);
@@ -42,7 +42,7 @@ describe("capability marketplace", () => {
   });
 
   it("installs a plugin pack with a loadable entry file", () => {
-    const pack = packsForTree("plugins")[0]!;
+    const pack = packsForTree("plugins").find((entry) => !entry.builtin)!;
     const result = capabilities.installPack({ workspaceRoot: root }, pack);
     expect(result.ok).toBe(true);
     const dir = join(root, "plugins", "installed", pack.slug);

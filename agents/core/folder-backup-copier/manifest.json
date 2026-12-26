@@ -1,0 +1,30 @@
+{
+  "name": "Folder backup copier",
+  "version": "1.0.0",
+  "summary": "Copies a small folder to a dated backup and never writes over an older one",
+  "description": "Copies up to 400 files of a folder to FRIDAY-backups in your user folder, in a place with today's date. A copy that is there already is not made again, and nothing is removed.",
+  "category": "backup",
+  "tags": ["backup", "copy"],
+  "entry": "index.cjs",
+  "inputs": ["folder", "dryRun"],
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY wants to copy {count} file(s) ({reclaim}) from {folder} to {dest}. Nothing is written over or removed.",
+  "phrases": [
+    "make a dated copy of my {folder} folder",
+    "{folder} folder ki aaj ki tareekh wali copy bana do",
+    "{folder} फोल्डर की आज की तारीख वाली कॉपी बनाओ",
+    "copy my {folder} folder to a folder with today's date",
+    "keep a dated copy of {folder}",
+    "{folder} ki tareekh wali copy rakho",
+    "{folder} folder ki copy tareekh ke saath bana kar rakho",
+    "{folder} की तारीख वाली कॉपी रखो",
+    "{folder} फोल्डर की कॉपी तारीख के साथ रखो"
+  ],
+  "aliases": [
+    "agents/core/config-backup-reminder",
+    "agents/core/folder-copy-planner",
+    "agents/core/pdf-copy-planner"
+  ]
+}

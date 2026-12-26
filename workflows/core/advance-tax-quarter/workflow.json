@@ -1,0 +1,416 @@
+{
+  "schema": 2,
+  "id": "advance-tax-quarter",
+  "name": "Advance tax quarter",
+  "version": "2.0.0",
+  "summary": "Works out the advance tax to pay by the 15th in the new regime, from the income you say. Pays nothing.",
+  "description": "Works out the advance tax to pay by the 15th in the new regime, from the income you say. Pays nothing.",
+  "category": "business",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["advance tax", "tax estimate"],
+  "phrases": [
+    "how much advance tax should i pay this quarter",
+    "work out my advance tax",
+    "advance tax estimate for this quarter",
+    "mera advance tax is quarter kitna bharna hai",
+    "advance tax nikalo",
+    "advance tax ka hisab lagao",
+    "मुझे इस तिमाही कितना एडवांस टैक्स भरना है",
+    "मेरा एडवांस टैक्स निकालो",
+    "एडवांस टैक्स का हिसाब लगाओ"
+  ],
+  "example": "Taxable income 20 lakh: tax with cess 2,08,000, 75 % by 15 December is 1,56,000.",
+  "inputs": [
+    {
+      "name": "kind",
+      "label": "How you are taxed",
+      "type": "choice",
+      "options": ["Regular", "Presumptive"],
+      "default": "Regular",
+      "required": true,
+      "help": "Presumptive: one payment by 15 March."
+    },
+    {
+      "name": "income",
+      "label": "Taxable income you expect this year, in rupees",
+      "type": "number",
+      "help": "After business expenses and the standard deduction. Without it FRIDAY asks."
+    },
+    {
+      "name": "paid",
+      "label": "Tax already paid this year (TDS and advance tax)",
+      "type": "number",
+      "default": 0
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "yearly on 1 june"
+    },
+    {
+      "kind": "schedule",
+      "when": "yearly on 1 september"
+    },
+    {
+      "kind": "schedule",
+      "when": "yearly on 1 december"
+    },
+    {
+      "kind": "schedule",
+      "when": "yearly on 1 march"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "covered",
+      "label": "Is this year in the checked table?",
+      "kind": "branch",
+      "if": {
+        "value": [
+          "2026-04",
+          "2026-05",
+          "2026-06",
+          "2026-07",
+          "2026-08",
+          "2026-09",
+          "2026-10",
+          "2026-11",
+          "2026-12",
+          "2027-01",
+          "2027-02",
+          "2027-03"
+        ],
+        "op": "not-contains",
+        "than": "{{now.month}}"
+      },
+      "then": [
+        {
+          "id": "old",
+          "label": "The table has ended",
+          "kind": "stop",
+          "message": "My tax rates are checked for the tax year 2026-27 only (April 2026 to March 2027), so I work out nothing for {{now.month}}. Look at incometax.gov.in.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "books",
+      "label": "Your books so far",
+      "kind": "tool",
+      "ref": "tools/productivity/money-desk",
+      "action": "summary",
+      "args": {
+        "from": "2026-04-01",
+        "to": "{{now.date}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "sofar",
+      "label": "What the books say",
+      "kind": "notify",
+      "title": "Your books since April",
+      "text": "{{steps.books.answer}}",
+      "if": {
+        "value": "{{steps.books.count}}",
+        "op": "greater",
+        "than": 0
+      },
+      "ref": "notify",
+      "risk": "safe"
+    },
+    {
+      "id": "year",
+      "label": "The income",
+      "kind": "ask",
+      "question": "What taxable income do you expect for the tax year 2026-27, after expenses?",
+      "fields": [
+        {
+          "name": "income",
+          "label": "Taxable income in rupees",
+          "type": "number",
+          "required": true
+        }
+      ],
+      "if": {
+        "value": "{{input.income}}",
+        "op": "empty"
+      },
+      "ref": "ask",
+      "risk": "safe"
+    },
+    {
+      "id": "tax",
+      "label": "Tax of the year in the new regime, tax year 2026-27, with 4 % cess",
+      "kind": "tool",
+      "ref": "tools/math/math-units",
+      "action": "evaluate",
+      "args": {
+        "expression": "round(1.04 * min(max(0, ({{input.income || steps.year.income}}) - 1200000), 0.05 * (max(0, ({{input.income || steps.year.income}}) - 400000) + max(0, ({{input.income || steps.year.income}}) - 800000) + max(0, ({{input.income || steps.year.income}}) - 1200000) + max(0, ({{input.income || steps.year.income}}) - 1600000) + max(0, ({{input.income || steps.year.income}}) - 2000000) + max(0, ({{input.income || steps.year.income}}) - 2400000))))"
+      },
+      "risk": "safe",
+      "postcondition": "slabs from https://www.businesstoday.in/personal-finance/tax/story/income-tax-slabs-fy-2026-27-will-rates-change-from-april-1-under-new-tax-rules-details-523303-2026-04-01, checked 2026-12-26",
+      "onError": "stop"
+    },
+    {
+      "id": "small",
+      "label": "Is it under 10,000?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.tax.value}}",
+        "op": "less",
+        "than": 10000
+      },
+      "then": [
+        {
+          "id": "nil",
+          "label": "No advance tax",
+          "kind": "stop",
+          "message": "The tax of the year is about ₹{{steps.tax.value}}. Under ₹10,000 no advance tax is due (tax year 2026-27, new regime).",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "parts",
+      "label": "Each payment of the table",
+      "kind": "for-each",
+      "items": [
+        {
+          "due": "2026-06-15",
+          "percent": 15,
+          "kind": "Regular",
+          "month": "2026-06",
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://taxguru.in/income-tax/advance-tax-income-tax-act-2025-liability-due-dates-interest.html",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "due": "2026-09-15",
+          "percent": 45,
+          "kind": "Regular",
+          "month": "2026-09",
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://taxguru.in/income-tax/advance-tax-income-tax-act-2025-liability-due-dates-interest.html",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "due": "2026-12-15",
+          "percent": 75,
+          "kind": "Regular",
+          "month": "2026-12",
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://taxguru.in/income-tax/advance-tax-income-tax-act-2025-liability-due-dates-interest.html",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "due": "2027-03-15",
+          "percent": 100,
+          "kind": "Regular",
+          "month": "2027-03",
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://taxguru.in/income-tax/advance-tax-income-tax-act-2025-liability-due-dates-interest.html",
+          "checkedAt": "2026-12-26"
+        },
+        {
+          "due": "2027-03-15",
+          "percent": 100,
+          "kind": "Presumptive",
+          "month": "2027-03",
+          "from": "2026-04-01",
+          "to": "2027-03-31",
+          "source": "https://taxguru.in/income-tax/advance-tax-income-tax-act-2025-liability-due-dates-interest.html",
+          "checkedAt": "2026-12-26"
+        }
+      ],
+      "steps": [
+        {
+          "id": "now",
+          "label": "Is it this month, and yours?",
+          "kind": "branch",
+          "if": {
+            "all": [
+              {
+                "value": "{{item.month}}",
+                "op": "equals",
+                "than": "{{now.month}}"
+              },
+              {
+                "value": "{{item.kind}}",
+                "op": "equals",
+                "than": "{{input.kind}}"
+              }
+            ]
+          },
+          "then": [
+            {
+              "id": "pay",
+              "label": "What to pay now",
+              "kind": "tool",
+              "ref": "tools/math/math-units",
+              "action": "evaluate",
+              "args": {
+                "expression": "round(max(0, {{steps.tax.value}} * {{item.percent}} / 100 - {{input.paid || 0}}))"
+              },
+              "risk": "safe"
+            },
+            {
+              "id": "tell",
+              "label": "Say it",
+              "kind": "notify",
+              "title": "Advance tax by {{item.due}}: ₹{{steps.pay.value}}",
+              "text": "Tax of the year about ₹{{steps.tax.value}} (new regime, tax year 2026-27, 4 % cess, no surcharge). {{item.percent}} % of it is due by {{item.due}}, less ₹{{input.paid || \"0\"}} already paid. An estimate: income with its own rate, such as capital gains, is not in it.",
+              "level": "action",
+              "ref": "notify",
+              "risk": "safe"
+            },
+            {
+              "id": "there",
+              "label": "Is the task there already?",
+              "kind": "tool",
+              "ref": "tools/productivity/task-planner",
+              "action": "list_tasks",
+              "args": {
+                "filter": "all",
+                "text": "Advance tax {{item.due}}",
+                "limit": 1
+              },
+              "risk": "safe"
+            },
+            {
+              "id": "task",
+              "label": "Add a task",
+              "kind": "tool",
+              "ref": "tools/productivity/task-planner",
+              "action": "add_task",
+              "args": {
+                "text": "Advance tax {{item.due}}",
+                "dueAt": "{{item.due}} 12:00",
+                "priority": "high"
+              },
+              "risk": "write",
+              "if": {
+                "all": [
+                  {
+                    "value": "{{steps.there.count}}",
+                    "op": "at-most",
+                    "than": 0
+                  },
+                  {
+                    "value": "{{now.day}}",
+                    "op": "at-most",
+                    "than": 14
+                  }
+                ]
+              },
+              "undo": "Remove the task.",
+              "undoStep": {
+                "ref": "tools/productivity/task-planner",
+                "action": "remove",
+                "args": {
+                  "task": "{{result.task.id}}"
+                }
+              }
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "ref": "for-each",
+      "risk": "safe"
+    },
+    {
+      "id": "presumptive",
+      "label": "Presumptive, and not March?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{input.kind}}",
+            "op": "equals",
+            "than": "Presumptive"
+          },
+          {
+            "value": "{{now.month}}",
+            "op": "not-equals",
+            "than": "2027-03"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "march",
+          "label": "Say when",
+          "kind": "notify",
+          "title": "Advance tax by 2027-03-15: about ₹{{steps.tax.value}}",
+          "text": "Presumptive: one payment of the whole tax by 15 March (tax year 2026-27), less what is already paid. Nothing is due this month.",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "other",
+      "label": "No payment this month?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{input.kind}}",
+            "op": "equals",
+            "than": "Regular"
+          },
+          {
+            "value": ["2026-06", "2026-09", "2026-12", "2027-03"],
+            "op": "not-contains",
+            "than": "{{now.month}}"
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "whole",
+          "label": "Say the year",
+          "kind": "notify",
+          "title": "Tax of the year: about ₹{{steps.tax.value}}",
+          "text": "No advance tax is due this month. Payments: 15 % by 15 June, 45 % by 15 September, 75 % by 15 December, 100 % by 15 March (tax year 2026-27).",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Advance tax quarter did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

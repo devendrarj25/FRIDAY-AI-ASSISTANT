@@ -714,9 +714,9 @@ If a driver is the only thing holding the card back, **Setup & Doctor** names it
 
 Voice needs two Python packages in FRIDAY's own environment: `faster-whisper` (hearing) and `edge-tts` (speaking). Path B installs them. If they are missing, open **Install Manager**, find the rows `faster-whisper` and `edge-tts` and press **Install**. FRIDAY also works without voice (typing only).
 
-- **Speech size (hearing quality).** **Settings → Voice → Speech model size** lists faster-whisper sizes `tiny`, `base`, `small`, `medium`, `large-v3` and `large-v3-turbo`. Bigger is more accurate and slower, and needs more memory. Leave it on **Auto** if unsure; pick `large-v3-turbo` only if you want it, and FRIDAY downloads it from inside the app.
+- **Speech size (hearing quality).** **Settings → Voice → Hearing → Speech model size** lists faster-whisper sizes `tiny`, `base`, `small`, `medium`, `large-v3` and `large-v3-turbo`. Bigger is more accurate and slower, and needs more memory. Leave it on **Auto** if unsure; pick `large-v3-turbo` only if you want it, and FRIDAY downloads it from inside the app.
 - **Voices (speaking).** The default voice is `hi-IN-SwaraNeural` (a female Indian voice) when the internet is on and Privacy mode is off. Offline, **Supertonic 3** (voice F2) speaks when installed, otherwise a female Indian Windows voice. In Install Manager you can add optional voice models: Silero VAD, Smart Turn, Supertonic 3. In a source folder, `npm run voice:install` downloads Supertonic, Smart Turn and the English Moonshine hearing model, and `npm run voice:check` prints PASS or FAIL for each stage.
-- **Teach FRIDAY your voice (optional).** **Settings → Voice → My voice** records you so FRIDAY wakes for your voice. **Settings → Voice → FRIDAY's voice** picks her voice.
+- **Teach FRIDAY your voice (optional).** **Settings → Voice → Privacy → My voice** records you so FRIDAY wakes for your voice. **Settings → Voice → Speaking** picks her voice.
 
 ### 8.3 Install Manager: tools and services
 
@@ -726,22 +726,20 @@ Open **Install Manager** for the tools FRIDAY can use on your PC: Git, Node, Pyt
 - Press **Install** on a row, or **Update** to update it. It uses `winget` first and the vendor's own checked installer if winget cannot. **Refresh** reads again; **Update all** updates what has a newer version; **Cancel** stops a download or an installer.
 - On an app installed from a release, the button **Install agent toolkit** installs the same toolkit Path B installs (search and convert helpers, Git and build tools, Go, Rust, Java with Maven and Gradle, C and C++ (GCC), Ruby, PHP with Composer, .NET with dotnet-script, eSpeak NG, WSL 2, Docker, Windows Sandbox, and CUDA with an NVIDIA card). Some of these ask for administrator approval.
 - **Local builds:** the **Local builds** panel looks on this PC for a build made with `build:win` (or a Setup folder that carries `friday-bundle.json`) and **Use local builds** copies the models it holds into your FRIDAY folder, so they are not downloaded again. Only files that match the recorded SHA-256 are used, nothing is overwritten and the build folder is never changed. The switch **Look for local builds before downloading** is on by default (setting `install.useLocalBuilds`; `FRIDAY_LOCAL_BUNDLES=0` turns it off for a run). Order for a model: a local build, the official source, ModelScope, hf-mirror. Unverified on Windows.
-- **Your own tools:** the **Your own tools** section can add anything that installs with winget, npm or pip.
+- **Your own tools:** Catalog, **Your own tools** can add anything that installs with winget, npm or pip.
 - **Services** (Docker Desktop, the databases) can be started and stopped there; Ollama, LM Studio and the Hugging Face runner start and stop in **Models › Local**.
 
 **The page, rearranged (2026-12-19; Linux tests and a dev-server look with a fake desktop bridge only, unverified in the packaged Windows app).**
 
-The Environment Summary sits above nine tabs, each with a live count. A tab is opened with `?section=<key>` (old links to `software`, `health` and `activity` still work):
+The Environment Summary sits above seven tabs, each with a live count. A tab is opened with `?section=<key>` (old links still work):
 
-- **For this PC**: recommended rows and bundles.
+- **For this PC**: recommended rows, bundles, and Ask FRIDAY.
 - **Installed**: what is on this PC.
 - **Updates**: what has a newer version.
-- **Catalog**: everything else.
+- **Catalog**: all software, and Your own tools.
 - **Queue & Activity**: the queue and the log.
 - **Services**.
-- **Your own tools**.
-- **Health & Maintenance**.
-- **Ask FRIDAY**.
+- **Health & Maintenance**: repair and clean, versions and abilities.
 
 Each row has one action cluster with Update and a "…" menu: Details, Repair, Roll back, Copy install path, Open folder, Official page, Ask FRIDAY and Uninstall.
 
@@ -811,6 +809,7 @@ Do these in order. Each takes a minute.
 - **Autonomy** (Settings, and the toolbar of Auto mode and Flow Studio): **Ask every time**, **Balanced** (the default on a fresh install: she asks before she writes or runs something), **Full autonomy** (she acts without asking each time). **Stop everything** always halts her.
 - Running commands needs your approval by default (`auto_approve_exec` is off).
 - Screen, web, file, e-mail and tool text is treated as data, never as orders. A password field, a payment and a captcha are never touched.
+- What starts by itself, and what waits for your yes, is on the pages **Automations** and **Tasks**. All workflows and modules are off on a fresh install; the user guide says what is on.
 
 ## 12. Update FRIDAY
 

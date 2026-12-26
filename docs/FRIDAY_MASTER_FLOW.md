@@ -21,6 +21,7 @@ _FRIDAY - AI ASSISTANT. A Private, Autonomous and Self Learning OS Based on Loca
 - [PC awareness and its privacy tier](#pc-awareness-and-its-privacy-tier)
 - [The intent engine, in layers](#the-intent-engine-in-layers)
 - [The proactive path: self-check, anticipation, schedules](#the-proactive-path-self-check-anticipation-schedules)
+- [What starts by itself](#what-starts-by-itself-2026-12-26-linux-only-unverified-on-windows)
 
 ## Stages (in chart order)
 
@@ -226,5 +227,17 @@ Everything FRIDAY says or starts on her own passes the same gates, in this order
 2. **Self-health review.** `reviewSelf` reads the graphics cards, free disk space, battery and the runners, compares them with the last look and finds what changed (`detectAwarenessDrift`): a card that appeared or went, a runner that was installed and is not now. A missing runner files one repair proposal through governance (only while autonomy is on). The review applies nothing.
 3. **Anticipation.** `anticipationNotices` in `atlas-notices.ts` turns that reading into at most two calm lines: a planned model download that leaves less than 5 GB, a low battery before a heavy run, a runner whose breaker opened twice, a fault that came back three times (its proposal waits in Self-management), a drift line, or a safe capability that is installed and off. They go to the notification centre.
 4. **Capability offers.** A safe pack that is off and fits what was asked is mentioned as one note on the answer (`offerDisabledCapability` in `brain/core-brain.ts`, inside the routers' 1500 ms deadline) and never switched on by her. Three declines in a row mute the kind for two weeks (`self/suggestion-feedback.ts`, family `capability`).
-5. **Schedules.** `self/workflow-schedule.ts` reads each owner-enabled workflow's `schedule` field with the shared parser (`speech-parse.parseRecurrence`: daily, weekly, weekdays, monthly, hourly; English, Hinglish). A pack seen for the first time only gets a baseline. A safe pack runs as a dry run; a pack with a write or exec step, and every pack under Ask every time, is filed through governance and runs only after the yes. Stop everything holds the whole pass.
+5. **Schedules and events.** They are looked at once a minute by the background job that brings the reminders (`self/background-tasks.ts`), also while the window is hidden; the steps of a start are in the next section.
 6. **One date reading.** `speech-parse.dueFromText` is the only reader of due words (kal, parso, subah, shaam, baje, weekdays, "in 2 hours", "5pm"). The desk (`owner-work-logic.parseDueAt`) delegates to it, and `electron/reminder-engine.cjs` carries a main-process twin pinned to the same phrases by `core/__tests__/due-date-parser.test.ts`.
+
+## What starts by itself (2026-12-26, Linux only, UNVERIFIED on Windows)
+
+One timer serves all of it: the app shell starts `self/background-tasks.ts` once, on whatever page opens first. The owner may pause her upkeep; reminders, workflow times and agent times go on. A pause and a job that was switched off survive a restart. The Automations page shows every source in one list and owns none of them.
+
+1. **What can start.** A workflow by one of its triggers (a time, or an event of `self/workflow-triggers.ts`), an agent at its time (`self/agent-scheduler.ts`), a plugin by an event or a time it set, a reminder. An event of a sense comes only while the owner's switch for that sense is on. No address on the internet can start anything.
+2. **Before the start.** Stop everything holds the pass. A schedule that is new, changed or switched on again gets a baseline and runs nothing of the past. After a gap one run covers the missed moments, and the notice says it is late.
+3. **The run.** A workflow that only reads runs. One that changes something waits for the owner, as the dial decides; the main process shows the exact list of calls, and the yes covers those calls once. An agent at its time only looks; what it would change waits under Tasks, Waiting for your yes. A plugin's event opens no question: a change beyond what the owner allowed at the switch is refused.
+4. **After a failed step** nothing more is changed, reading goes on, and the run ends as "partly". Only safe steps are tried again. After three failures in a row a workflow no longer starts by itself, and FRIDAY says so.
+5. **Restart.** A waiting run waits again. A run cut off between two steps goes on. A change that was under way is reported and never repeated. Stop everything ends a run that waits for its time; one that waits for an answer stays.
+
+What an event says (a file name, copied text, a window title, a message) is data for the steps, never an order.

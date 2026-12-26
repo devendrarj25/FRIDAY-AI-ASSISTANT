@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "text", "prompt", "message", "versions", "minimum"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -37,5 +37,55 @@
       "name": "Version compare"
     }
   ],
-  "description": "Quality checks for the files and messages of a code project. It holds 3 tools and picks the right one from what you ask. Env file audit: Reads the text of a .env file and reports duplicate keys, malformed lines, empty values, unclosed quotes, placeholder values and keys that hold real-looking secrets. It never repeats a value, only the key name and its length, so the file stays private. Commit message lint: Checks a commit message against the Conventional Commit form this project uses: a known type, a one-word scope, a short summary without a full stop, a blank line before the body, and no attribution trailers or session links. Version compare: Compares version numbers (semver, four-part FRIDAY versions such as 1.1.5.7, Python and Node versions), says which is newer and where they first differ, sorts a list from oldest to newest and checks each against a minimum. Parts are compared as numbers (1.10 is newer than 1.9), missing parts count as 0 and a pre-release (-rc.1) is older than its release."
+  "description": "Quality checks for the files and messages of a code project. It holds 3 tools and picks the right one from what you ask. Env file audit: Reads the text of a .env file and reports duplicate keys, malformed lines, empty values, unclosed quotes, placeholder values and keys that hold real-looking secrets. It never repeats a value, only the key name and its length, so the file stays private. Commit message lint: Checks a commit message against the Conventional Commit form this project uses: a known type, a one-word scope, a short summary without a full stop, a blank line before the body, and no attribution trailers or session links. Version compare: Compares version numbers (semver, four-part FRIDAY versions such as 1.1.5.7, Python and Node versions), says which is newer and where they first differ, sorts a list from oldest to newest and checks each against a minimum. Parts are compared as numbers (1.10 is newer than 1.9), missing parts count as 0 and a pre-release (-rc.1) is older than its release.",
+  "phrases": [
+    "audit this env file",
+    "check my commit message",
+    "compare versions {a} and {b}",
+    "is env file ki jaanch karo",
+    "mera commit message check karo",
+    "version {a} aur {b} compare karo",
+    "इस एनवी फाइल की जाँच करो",
+    "मेरा कमिट मैसेज चेक करो",
+    "वर्ज़न {a} और {b} की तुलना करो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["dev-env-audit", "dev-commit-lint", "ops-version-compare"]
+      },
+      "text": {
+        "description": "The text itself."
+      },
+      "message": {
+        "type": "string",
+        "description": "The commit message."
+      },
+      "versions": {
+        "description": "The versions to compare."
+      },
+      "minimum": {
+        "type": "string",
+        "description": "The version it must have at least."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "message": "fix(ui): repair the skills page"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

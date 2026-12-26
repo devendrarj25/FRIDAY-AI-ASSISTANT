@@ -16,8 +16,8 @@ import { HudPanel, StatusPill, ToggleRow, toneForStatus } from "@/components/fri
 import { Slider } from "@/components/ui/slider";
 import { Link } from "@tanstack/react-router";
 import { characterBridge } from "@/lib/friday/character/bridge";
-import { preferences } from "@/lib/friday/preferences";
-import { usePreferences } from "@/lib/friday/use-preferences";
+import { ErrorState } from "@/components/friday/PageStates";
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
 import type {
   CharacterHealth,
   CharacterPlacement,
@@ -52,7 +52,8 @@ export function CompanionSettings() {
   const [trackerSupported, setTrackerSupported] = useState(false);
   const [health, setHealth] = useState<CharacterHealth | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const voicePrefs = usePreferences();
+  const [failed, setFailed] = useState("");
+  const [asked, setAsked] = useState(0);
 
   const loadHealth = useCallback(async () => {
     if (!bridge) return;
@@ -74,8 +75,10 @@ export function CompanionSettings() {
         setRunning(payload.running);
         setStatus(payload.status);
         setTrackerSupported(payload.trackerSupported);
+        setFailed("");
       } catch (error) {
-        toast.error(`Companion unavailable — ${String((error as Error).message ?? error)}`);
+        if (alive) setFailed(String((error as Error)?.message ?? error) || "no answer");
+        return;
       }
       await loadHealth();
     })();
@@ -91,7 +94,7 @@ export function CompanionSettings() {
       alive = false;
       off();
     };
-  }, [bridge, loadHealth]);
+  }, [bridge, loadHealth, asked]);
 
   const patch = async (next: Partial<CharacterSettings>) => {
     if (!bridge) return;
@@ -145,6 +148,21 @@ export function CompanionSettings() {
     );
   }
 
+  if (!settings && failed) {
+    return (
+      <HudPanel title="Desktop Companion">
+        <ErrorState
+          title="The companion did not answer"
+          error={failed}
+          onRetry={() => {
+            setFailed("");
+            setAsked((n) => n + 1);
+          }}
+        />
+      </HudPanel>
+    );
+  }
+
   if (!settings) {
     return (
       <HudPanel title="Desktop Companion">
@@ -176,6 +194,7 @@ export function CompanionSettings() {
                 })
               }
               disabled={busy !== null || !settings.enabled}
+              title={settings.enabled ? undefined : "Turn the companion on first"}
             >
               <RotateCw className="size-4" /> Restart
             </Button>
@@ -188,11 +207,17 @@ export function CompanionSettings() {
           on={settings.enabled}
           onToggle={() => {
             const next = !settings.enabled;
-            void (next ? bridge.characterStart() : bridge.characterStop()).then(() => {
-              setSettings((prev) => (prev ? { ...prev, enabled: next } : prev));
-              setRunning(next);
-              void loadHealth();
-            });
+            void (next ? bridge.characterStart() : bridge.characterStop())
+              .then(() => {
+                setSettings((prev) => (prev ? { ...prev, enabled: next } : prev));
+                setRunning(next);
+                void loadHealth();
+              })
+              .catch((error: unknown) =>
+                toast.error(
+                  `The companion did not ${next ? "start" : "stop"}: ${String((error as Error)?.message ?? error)}`,
+                ),
+              );
           }}
         />
         <ToggleRow
@@ -235,18 +260,8 @@ export function CompanionSettings() {
           onToggle={() => void patch({ miniChat: !settings.miniChat })}
         />
         <ToggleRow
-          label="Speak replies in Auto mode"
-          hint="Manual and chat stay silent"
-          on={voicePrefs.voice.speakReplies}
-          onToggle={() => {
-            const next = !voicePrefs.voice.speakReplies;
-            preferences.setVoice({ speakReplies: next });
-            void patch({ voiceReplies: next });
-          }}
-        />
-        <ToggleRow
           label="Reduce motion"
-          hint="calmer idle animation, lighter on the GPU"
+          hint="calmer idle animation, lighter on the GPU. Only the companion; the app has its own switch in Appearance"
           on={settings.reduceMotion}
           onToggle={() => void patch({ reduceMotion: !settings.reduceMotion })}
         />
@@ -264,6 +279,18 @@ export function CompanionSettings() {
           label="Greet on start"
           on={settings.greeting}
           onToggle={() => void patch({ greeting: !settings.greeting })}
+        />
+        <SettingLinks
+          lead="In their own place:"
+          items={[
+            {
+              label: "Speak replies in Auto mode",
+              section: "voice",
+              tab: "overview",
+              setting: "Speak FRIDAY's replies out loud in auto mode",
+            },
+            { label: "Reduce motion in the app", section: "appearance", setting: "Reduce motion" },
+          ]}
         />
 
         {status?.lastError ? (
@@ -346,7 +373,18 @@ export function CompanionSettings() {
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => bridge.characterResetPosition()}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              bridge
+                .characterResetPosition()
+                .then(() => toast.success("She is back at her first place"))
+                .catch((error: unknown) =>
+                  toast.error(`That did not work: ${String((error as Error)?.message ?? error)}`),
+                )
+            }
+          >
             Reset position
           </Button>
         </div>
@@ -463,6 +501,7 @@ function Chip({ label, active, onClick }: { label: string; active: boolean; onCl
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
         "rounded-ctl border px-2.5 py-1 text-meta capitalize transition-colors",
@@ -500,6 +539,7 @@ function SliderRow({
         <span className="text-meta text-primary">{detail}</span>
       </div>
       <Slider
+        aria-label={label}
         value={[value]}
         min={min}
         max={max}

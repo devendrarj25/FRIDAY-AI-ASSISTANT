@@ -1,0 +1,72 @@
+{
+  "id": "spreadsheet-detective",
+  "kind": "instructions",
+  "name": "Spreadsheet detective",
+  "summary": "Finds why a sheet is wrong: text numbers, broken totals, doubles, mixed dates",
+  "description": "Finds out why a spreadsheet gives a wrong answer: numbers kept as text, totals that do not add up, doubled rows, mixed dates, empty cells. Names the line, says how each problem happened and gives a corrected copy. Use when the owner says a sheet, a total or a formula is wrong or does not match.",
+  "category": "data",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "csv", "key"],
+  "compute": "scripts/inspect.mjs",
+  "allowedTools": [
+    "tools/documents/spreadsheets#read",
+    "tools/documents/spreadsheets#to_csv",
+    "tools/documents/spreadsheets#from_csv"
+  ],
+  "triggers": ["spreadsheet detective", "excel galti", "sheet does not add up", "total match nahi"],
+  "phrases": [
+    "why is the total wrong in this sheet",
+    "find the mistake in this spreadsheet",
+    "this excel does not add up",
+    "is excel ka total galat kyun hai",
+    "is sheet me galti dhundo",
+    "excel me sum match nahi ho raha",
+    "इस एक्सेल का टोटल गलत क्यों है",
+    "इस शीट में गलती ढूंढो",
+    "एक्सेल में योग मैच नहीं हो रहा"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What looks wrong, with the rows pasted under it."
+      },
+      "csv": {
+        "type": "string",
+        "description": "The table as CSV text, headings first."
+      },
+      "key": {
+        "type": "string",
+        "description": "A column that must be unique, like Invoice No."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "key": "Inv",
+        "csv": "Inv,Date,Item,Amount\nA1,01/02/2026,Pen,100\nA2,15/02/2026,Ink,\"1,200\"\nA3,16/02/2026,Pad,₹300\nA3,16/02/2026,Pad,₹300\nTotal,,,1300\n"
+      },
+      "expect": {
+        "rows": 4,
+        "totals": [
+          {
+            "line": 6,
+            "column": "Amount",
+            "written": 1300,
+            "right": 1900,
+            "ok": false
+          }
+        ]
+      }
+    }
+  ]
+}

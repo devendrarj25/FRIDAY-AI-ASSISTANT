@@ -1,0 +1,278 @@
+{
+  "schema": 2,
+  "id": "trip-pack",
+  "name": "Trip pack",
+  "version": "2.0.0",
+  "summary": "Weather, route, holidays, your notes and a packing list for a trip, saved as a file that opens without internet.",
+  "description": "Weather, route, holidays, your notes and a packing list for a trip, saved as a file that opens without internet.",
+  "category": "home",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["trip pack", "travel plan"],
+  "phrases": [
+    "prepare my trip",
+    "make a travel pack for my trip",
+    "what do i need for the trip",
+    "trip ki taiyari karo",
+    "safar ka pack bana do",
+    "ghumne jaane ke liye kya kya chahiye",
+    "यात्रा की तैयारी करो",
+    "सफर का पैक बना दो",
+    "घूमने जाने के लिए क्या क्या चाहिए"
+  ],
+  "example": "Udaipur, 2 Jan, 3 days: 11 to 24 °C, 395 km, 6 h.",
+  "inputs": [
+    {
+      "name": "to",
+      "label": "Where to",
+      "type": "text",
+      "required": true,
+      "help": "It names the file too, so without / or :."
+    },
+    {
+      "name": "start",
+      "label": "First day",
+      "type": "date",
+      "required": true
+    },
+    {
+      "name": "days",
+      "label": "How many days",
+      "type": "number",
+      "default": 3,
+      "required": true
+    },
+    {
+      "name": "from",
+      "label": "From where",
+      "type": "text",
+      "help": "Leave it empty to use your home city."
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "calendar",
+      "minutesBefore": 4320,
+      "matching": "trip",
+      "enabled": false
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "left",
+      "label": "Days until then",
+      "kind": "tool",
+      "ref": "tools/math/calc-time",
+      "action": "between",
+      "args": {
+        "from": "{{now.date}}",
+        "to": "{{input.start}}"
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "past",
+      "label": "Is that day over?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.left.backwards}}",
+        "op": "yes"
+      },
+      "then": [
+        {
+          "id": "gone",
+          "label": "That day is over",
+          "kind": "stop",
+          "message": "{{input.start}} is over. Give the first day of the trip.",
+          "as": "failed",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "weather",
+      "label": "Weather there",
+      "kind": "tool",
+      "ref": "tools/knowledge/weather",
+      "action": "forecast",
+      "args": {
+        "place": "{{input.to}}",
+        "days": 16
+      },
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue"
+    },
+    {
+      "id": "route",
+      "label": "The way there",
+      "kind": "tool",
+      "ref": "tools/knowledge/maps-routes",
+      "action": "route",
+      "args": {
+        "from": "{{input.from}}",
+        "to": "{{input.to}}"
+      },
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue",
+      "if": {
+        "value": "{{input.from}}",
+        "op": "not-empty"
+      }
+    },
+    {
+      "id": "home",
+      "label": "The way from home",
+      "kind": "tool",
+      "ref": "tools/knowledge/maps-routes",
+      "action": "route",
+      "args": {
+        "to": "{{input.to}}"
+      },
+      "risk": "safe",
+      "optional": true,
+      "onError": "continue",
+      "if": {
+        "value": "{{input.from}}",
+        "op": "empty"
+      }
+    },
+    {
+      "id": "holiday",
+      "label": "Is the first day a holiday",
+      "kind": "tool",
+      "ref": "tools/time/holidays",
+      "action": "is_holiday",
+      "args": {
+        "date": "{{input.start}}"
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "notes",
+      "label": "Your notes about it",
+      "kind": "tool",
+      "ref": "tools/productivity/notes-memory",
+      "action": "recall",
+      "args": {
+        "query": "{{input.to}}",
+        "limit": 8
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "list",
+      "label": "Write the packing list",
+      "kind": "brain",
+      "prompt": "Write a packing and papers list for this trip, at most 15 lines, fitting the weather and the days. Then list what is not known. Use only what is in the data. Leave out a part that has nothing.",
+      "data": "Trip: {{input.to}}, from {{input.start}}, {{input.days}} days\nWeather: {{steps.weather.answer || \"not known\"}}\nNotes: {{steps.notes.answer || steps.notes || \"none\"}}",
+      "ref": "brain",
+      "risk": "safe"
+    },
+    {
+      "id": "file",
+      "label": "Save the pack",
+      "kind": "tool",
+      "ref": "tools/documents/documents",
+      "action": "make",
+      "args": {
+        "path": "Trips/{{input.start}} {{input.to}}.docx",
+        "overwrite": true,
+        "spec": {
+          "title": "Trip to {{input.to}}",
+          "blocks": [
+            {
+              "type": "paragraph",
+              "text": "From {{input.start}}, {{input.days}} days. Written on {{now.date}}."
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Weather"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.weather.answer || \"Not known: the forecast could not be read.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "The way"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.route.answer || steps.home.answer || \"Not known: the route could not be read.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "First day"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.holiday.answer || \"Not known.\"}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Take with you"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.list.text}}"
+            },
+            {
+              "type": "heading",
+              "level": 1,
+              "text": "Your notes"
+            },
+            {
+              "type": "paragraph",
+              "text": "{{steps.notes.answer || \"None found.\"}}"
+            }
+          ]
+        }
+      },
+      "risk": "write",
+      "undo": "Delete the file.",
+      "undoStep": {
+        "ref": "tools/filesystem/files",
+        "action": "delete",
+        "args": {
+          "path": "{{result.path}}"
+        }
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "tell",
+      "label": "Say it is ready",
+      "kind": "notify",
+      "title": "Trip pack: {{input.to}}, in {{steps.left.days}} days",
+      "text": "{{steps.weather.answer || \"The weather could not be read.\"}}\nSaved in Trips.",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Trip pack did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

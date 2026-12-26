@@ -99,7 +99,7 @@ const MODEL_EXCLUDED_ACTIONS = new Set([
   "tools/network/local-share#share_stop",
 ]);
 
-/** The old name rule, still used for everything that is not a toolkit (kernel tools, skills, modules). */
+/** The old name rule, still used for the names of no kind of item (kernel tools). */
 const PC_CONTROL_NAME = /(mouse|keyboard|screenshot|window|desktop|pc\.)/i;
 
 /**
@@ -110,6 +110,9 @@ const PC_CONTROL_NAME = /(mouse|keyboard|screenshot|window|desktop|pc\.)/i;
 function isPcControl(name) {
   const text = String(name || "");
   if (text.startsWith("tools/")) return text.includes("#") && PC_CONTROL_ACTIONS.has(text);
+  // An agent, a module, a skill, a workflow or a plugin is named after its subject. What it does to the PC goes through
+  // a tool action, a permission or the sandbox, each with a gate of its own.
+  if (/^(?:agents|modules|skills|workflows|plugins)\//.test(text)) return false;
   return PC_CONTROL_NAME.test(text);
 }
 

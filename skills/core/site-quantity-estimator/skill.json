@@ -1,0 +1,390 @@
+{
+  "id": "site-quantity-estimator",
+  "name": "Site quantity estimator",
+  "summary": "Concrete, bricks, steel, tiles, paint, stairs and more from sizes said in a sentence",
+  "category": "construction",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": [
+    "part",
+    "length",
+    "width",
+    "depth",
+    "height",
+    "units",
+    "area",
+    "wallArea",
+    "wastePct",
+    "totalRise",
+    "riserTarget",
+    "going",
+    "bars",
+    "lengthEach",
+    "diameter",
+    "lapPct",
+    "coats",
+    "coveragePerLitre",
+    "tileArea",
+    "sheetArea",
+    "unitLength",
+    "unitHeight",
+    "mortarGap",
+    "bulkingPct",
+    "openSides",
+    "stockLength",
+    "pitchFactor",
+    "rise",
+    "run",
+    "span",
+    "material",
+    "netQty",
+    "label",
+    "text",
+    "prompt"
+  ],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "part": {
+        "type": "string",
+        "enum": [
+          "concrete",
+          "bricks",
+          "plaster",
+          "drywall",
+          "excavation",
+          "formwork",
+          "cut-list",
+          "paint",
+          "steel",
+          "roofing",
+          "slope",
+          "span",
+          "stairs",
+          "tiles",
+          "waste",
+          "cost"
+        ],
+        "description": "Pick one tool by name; left out, the words decide"
+      },
+      "length": {
+        "type": "number",
+        "description": "Length in metres (or in `units`)"
+      },
+      "width": {
+        "type": "number",
+        "description": "Width"
+      },
+      "depth": {
+        "type": "number",
+        "description": "Depth or thickness"
+      },
+      "height": {
+        "type": "number",
+        "description": "Height"
+      },
+      "units": {
+        "type": "string",
+        "description": "Unit of the sizes: m, ft or mm"
+      },
+      "area": {
+        "type": "number",
+        "description": "Area in square metres"
+      },
+      "wallArea": {
+        "type": "number",
+        "description": "Wall area in square metres"
+      },
+      "wastePct": {
+        "type": "number",
+        "description": "Waste in percent"
+      },
+      "totalRise": {
+        "type": "number",
+        "description": "Height of a stair in mm"
+      },
+      "riserTarget": {
+        "type": "number",
+        "description": "Wished riser in mm"
+      },
+      "going": {
+        "type": "number",
+        "description": "Tread in mm"
+      },
+      "bars": {
+        "type": "number",
+        "description": "Number of bars"
+      },
+      "lengthEach": {
+        "type": "number",
+        "description": "Length of each bar in m"
+      },
+      "diameter": {
+        "type": "number",
+        "description": "Bar diameter in mm"
+      },
+      "lapPct": {
+        "type": "number",
+        "description": "Lap in percent"
+      },
+      "coats": {
+        "type": "number",
+        "description": "Coats of paint"
+      },
+      "coveragePerLitre": {
+        "type": "number",
+        "description": "Square metres a litre"
+      },
+      "tileArea": {
+        "type": "number",
+        "description": "Area of one tile"
+      },
+      "sheetArea": {
+        "type": "number",
+        "description": "Area of one sheet"
+      },
+      "unitLength": {
+        "type": "number",
+        "description": "Brick length in m"
+      },
+      "unitHeight": {
+        "type": "number",
+        "description": "Brick height in m"
+      },
+      "mortarGap": {
+        "type": "number",
+        "description": "Joint in m"
+      },
+      "bulkingPct": {
+        "type": "number",
+        "description": "Bulking in percent"
+      },
+      "openSides": {
+        "type": "number",
+        "description": "Open sides of a pour"
+      },
+      "stockLength": {
+        "type": "number",
+        "description": "Length of a stock piece"
+      },
+      "pitchFactor": {
+        "type": "number",
+        "description": "Slope factor of the roof"
+      },
+      "rise": {
+        "type": "number",
+        "description": "Rise"
+      },
+      "run": {
+        "type": "number",
+        "description": "Run"
+      },
+      "span": {
+        "type": "number",
+        "description": "Span"
+      },
+      "material": {
+        "type": "string",
+        "description": "Material of the beam"
+      },
+      "netQty": {
+        "type": "number",
+        "description": "Net quantity"
+      },
+      "label": {
+        "type": "string",
+        "description": "Name of the unit"
+      },
+      "text": {
+        "type": "string",
+        "description": "List, one item per line"
+      },
+      "prompt": {
+        "type": "string",
+        "description": "The request in your own words"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "concrete for a slab 20 x 15 ft, 5 inch thick"
+      },
+      "expect": {
+        "volume": 3.54,
+        "cementBags": 30
+      }
+    },
+    {
+      "input": {
+        "prompt": "stairs for 3 m height"
+      },
+      "expect": {
+        "risers": 18,
+        "riser": 166.67
+      }
+    },
+    {
+      "input": {
+        "prompt": "24 bars of 12 mm, 6 m each"
+      },
+      "expect": {
+        "totalLength": 144,
+        "weightKg": 128
+      }
+    },
+    {
+      "input": {
+        "prompt": "tiles for 12 x 10 ft, tile 600 x 600 mm"
+      },
+      "expect": {
+        "count": 35
+      }
+    }
+  ],
+  "phrases": [
+    "how much concrete for a slab {size}",
+    "{size} slab ke liye kitna cement lagega",
+    "{size} स्लैब के लिए कितना सीमेंट लगेगा",
+    "how many bricks for a wall {size}",
+    "{size} deewar me kitni eent lagegi",
+    "{size} दीवार में कितनी ईंट लगेंगी",
+    "tiles needed for {area}",
+    "{area} me kitni tiles lagegi",
+    "{height} की सीढ़ी में कितने स्टेप होंगे",
+    "how many steps for a staircase of {height}",
+    "steel weight of {size} bars",
+    "{size} sariya ka weight kitna",
+    "{size} सरिया का वजन कितना",
+    "how much cement for {area} plaster"
+  ],
+  "triggers": [
+    "concrete volume",
+    "concrete for",
+    "cement bags",
+    "brick count",
+    "bricks for",
+    "eent lagegi",
+    "sariya",
+    "rebar",
+    "tmt",
+    "tiles for",
+    "tile quantity",
+    "paint coverage",
+    "plaster area",
+    "shuttering area",
+    "excavation volume",
+    "stair rise",
+    "stair rise run",
+    "staircase steps",
+    "roofing squares",
+    "cut list",
+    "waste factor",
+    "material cost rollup",
+    "slab ke liye",
+    "construction quantity"
+  ],
+  "aliases": [
+    "skills/custom/con-brick-count",
+    "skills/custom/con-concrete-volume",
+    "skills/custom/con-cost-rollup",
+    "skills/custom/con-drywall-sheets",
+    "skills/custom/con-excavation-volume",
+    "skills/custom/con-formwork-area",
+    "skills/custom/con-lumber-cut-list",
+    "skills/custom/con-paint-coverage",
+    "skills/custom/con-rebar-takeoff",
+    "skills/custom/con-roofing-squares",
+    "skills/custom/con-slope-grade",
+    "skills/custom/con-span-aid",
+    "skills/custom/con-stair-rise-run",
+    "skills/custom/con-tile-waste",
+    "skills/custom/con-waste-factor"
+  ],
+  "replaces": [
+    "skills/custom/con-brick-count",
+    "skills/custom/con-concrete-volume",
+    "skills/custom/con-cost-rollup",
+    "skills/custom/con-drywall-sheets",
+    "skills/custom/con-excavation-volume",
+    "skills/custom/con-formwork-area",
+    "skills/custom/con-lumber-cut-list",
+    "skills/custom/con-paint-coverage",
+    "skills/custom/con-rebar-takeoff",
+    "skills/custom/con-roofing-squares",
+    "skills/custom/con-slope-grade",
+    "skills/custom/con-span-aid",
+    "skills/custom/con-stair-rise-run",
+    "skills/custom/con-tile-waste",
+    "skills/custom/con-waste-factor"
+  ],
+  "parts": [
+    {
+      "id": "con-brick-count",
+      "name": "Brick and block count"
+    },
+    {
+      "id": "con-concrete-volume",
+      "name": "Concrete volume estimator"
+    },
+    {
+      "id": "con-cost-rollup",
+      "name": "Material cost rollup"
+    },
+    {
+      "id": "con-drywall-sheets",
+      "name": "Drywall sheet count"
+    },
+    {
+      "id": "con-excavation-volume",
+      "name": "Excavation volume"
+    },
+    {
+      "id": "con-formwork-area",
+      "name": "Formwork area takeoff"
+    },
+    {
+      "id": "con-lumber-cut-list",
+      "name": "Lumber cut list"
+    },
+    {
+      "id": "con-paint-coverage",
+      "name": "Paint coverage estimator"
+    },
+    {
+      "id": "con-rebar-takeoff",
+      "name": "Rebar length takeoff"
+    },
+    {
+      "id": "con-roofing-squares",
+      "name": "Roofing squares estimator"
+    },
+    {
+      "id": "con-slope-grade",
+      "name": "Slope and grade calculator"
+    },
+    {
+      "id": "con-span-aid",
+      "name": "Simple span educational aid"
+    },
+    {
+      "id": "con-stair-rise-run",
+      "name": "Stair rise/run helper"
+    },
+    {
+      "id": "con-tile-waste",
+      "name": "Tile quantity with waste"
+    },
+    {
+      "id": "con-waste-factor",
+      "name": "Waste factor planner"
+    }
+  ],
+  "description": "Works out quantities for a small building site from sizes in feet, inches, metres or millimetres: concrete with cement, sand and aggregate, bricks and blocks, plaster, gypsum sheets, excavation, shuttering, cut lists, paint, reinforcement with weight, roofing, slope, span to depth, stairs, tiles, waste and a priced list. Says which waste it added and asks for the one size that is missing. A planning aid: the drawing and the engineer decide."
+}

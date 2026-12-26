@@ -104,8 +104,8 @@ describe("missing skill slugs — catalog + builtin", () => {
     expect(listed.ok).toBe(true);
     const byId = new Map(listed.skills.map((skill) => [skill.id, skill]));
     for (const id of ids) {
-      expect(fs.existsSync(path.join(ROOT, "skills", "custom", id, "skill.json")), id).toBe(true);
-      expect(fs.existsSync(path.join(ROOT, "skills", "custom", id, "skill.mjs")), id).toBe(true);
+      expect(fs.existsSync(path.join(ROOT, "skills", "core", id, "skill.json")), id).toBe(true);
+      expect(fs.existsSync(path.join(ROOT, "skills", "core", id, "skill.mjs")), id).toBe(true);
       expect(
         skills.BUILTIN.some((skill) => skill.id === id && skill.risk === "safe"),
         id,

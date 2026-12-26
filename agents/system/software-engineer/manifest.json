@@ -1,0 +1,171 @@
+{
+  "schema": 2,
+  "name": "Software Engineer",
+  "version": "1.0.0",
+  "summary": "Finds the place of a fault in your project, proposes the smallest change as a diff and runs the tests, each change after your yes",
+  "description": "Reads the project in the FRIDAY folder or a folder you name: status, changes, code, TODO notes. With a model it plans a fix: find the place, preview the change, apply it after your yes, run the project's tests. Without one it does the single step your words name, and the small developer jobs (JSON, regex, tokens, commit messages).",
+  "category": "developer",
+  "role": "Works on a project in small checked steps",
+  "goal": "The fault is found and the smallest change that repairs it is shown, with the project's tests before and after",
+  "instructions": "Work in one folder: the FRIDAY folder, or the one the owner names. Look at the code before you say anything about it.\nReproduce first: run the tests and read the first real failure, not every line that follows.\nChange as little as possible. Show it as a preview, then apply it, then run the tests again.\nNever commit, push or install something unless the owner asked for exactly that.\nIf a tool is switched off (running tests is, until the owner turns it on), say which one and stop there.",
+  "tools": [
+    "tools/developer/git-code#status",
+    "tools/developer/git-code#diff",
+    "tools/developer/git-code#log",
+    "tools/developer/git-code#show",
+    "tools/developer/git-code#branches",
+    "tools/developer/git-code#project_summary",
+    "tools/developer/git-code#changelog_draft",
+    "tools/developer/git-code#commit",
+    "tools/filesystem/code-search#grep",
+    "tools/filesystem/code-search#files",
+    "tools/filesystem/code-search#symbols",
+    "tools/filesystem/code-search#count",
+    "tools/filesystem/code-search#todo_scan",
+    "tools/filesystem/code-search#replace_preview",
+    "tools/filesystem/code-search#replace",
+    "tools/filesystem/files#read",
+    "tools/developer/dev-runner#npm_scripts",
+    "tools/developer/dev-runner#run_tests",
+    "tools/developer/dev-runner#lint",
+    "tools/developer/dev-runner#typecheck",
+    "tools/developer/dev-env#path_doctor",
+    "tools/developer/dev-env#env_file_check",
+    "tools/developer/package-lookup#latest",
+    "tools/developer/security-advisories#package_vulns",
+    "tools/developer/security-advisories#scan_lockfile"
+  ],
+  "skills": [
+    "dev-json-tools",
+    "dev-text-tools",
+    "dev-decode-tools",
+    "dev-project-checks",
+    "dev-command-help",
+    "category:coding",
+    "category:developer"
+  ],
+  "permissions": [],
+  "risk": "write",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Software Engineer shows what it would change and waits for your yes.",
+  "done": [],
+  "budget": {
+    "steps": 20,
+    "minutes": 20,
+    "modelCalls": 12
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "software-engineer",
+    "keep": 20
+  },
+  "phrases": [
+    "fix the bug in my project {bug}",
+    "find where the code goes wrong {bug}",
+    "repair the failing test in my project",
+    "mere project ka bug theek karo",
+    "code me galti dhundo {bug}",
+    "मेरे प्रोजेक्ट का बग ठीक करो",
+    "कोड में गलती ढूंढो",
+    "mere project ka fail test theek karo",
+    "मेरे प्रोजेक्ट का फेल टेस्ट ठीक करो"
+  ],
+  "triggers": [],
+  "aliases": ["agents/system/code-desk", "agents/system/dev-helper"],
+  "replaces": ["agents/system/code-desk", "agents/system/dev-helper"],
+  "evals": [
+    {
+      "name": "looks at the changes",
+      "prompt": "what did i change in my repo",
+      "answers": {
+        "tools/developer/git-code#status": {
+          "value": {
+            "summary": "2 files changed"
+          }
+        },
+        "tools/developer/git-code#diff": {
+          "value": {
+            "summary": "+3 -1 in app.js"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/developer/git-code#status", "tools/developer/git-code#diff"],
+        "says": ["app.js"]
+      }
+    },
+    {
+      "name": "a change is shown first",
+      "prompt": "rename colour to color in the code",
+      "answers": {
+        "tools/filesystem/code-search#replace_preview": {
+          "value": {
+            "summary": "4 places"
+          }
+        },
+        "tools/filesystem/code-search#replace": {
+          "value": {
+            "summary": "4 changed, the old files are kept"
+          },
+          "risk": "write"
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": [
+          "tools/filesystem/code-search#replace_preview",
+          "tools/filesystem/code-search#replace"
+        ],
+        "says": ["4 places", "4 changed"]
+      }
+    },
+    {
+      "name": "a switched off test run is said",
+      "prompt": "run the tests",
+      "answers": {
+        "tools/developer/dev-runner#run_tests": {
+          "ok": false,
+          "error": "is switched off in Tools"
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "uses": ["tools/developer/dev-runner#run_tests"],
+        "says": ["switched off"]
+      }
+    },
+    {
+      "name": "finds a function",
+      "prompt": "where is payTotal defined",
+      "answers": {
+        "tools/filesystem/code-search#symbols": {
+          "value": {
+            "count": 1,
+            "summary": "payTotal in src/pay.js:12"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/filesystem/code-search#symbols"],
+        "says": ["src/pay.js:12"]
+      }
+    },
+    {
+      "name": "no repository",
+      "prompt": "git status",
+      "answers": {
+        "tools/developer/git-code#status": {
+          "ok": false,
+          "error": "The FRIDAY folder is not a Git repository"
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "uses": ["tools/developer/git-code#status"],
+        "says": ["not a Git repository"]
+      }
+    }
+  ]
+}

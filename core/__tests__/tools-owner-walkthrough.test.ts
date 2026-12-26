@@ -9,7 +9,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openDesktop, type Dialog, type OwnerDesktop } from "./helpers/owner-desktop";
-import { makeTemp, removeTemp } from "./helpers/temp-dir";
+import { removeReleased } from "./helpers/released";
+import { makeTemp } from "./helpers/temp-dir";
 
 type Message = { role: string; text: string; runId?: string };
 type Extras = {
@@ -161,11 +162,11 @@ beforeAll(async () => {
   await start();
 }, 60_000);
 
-afterAll(() => {
+afterAll(async () => {
   brain?.stop("all");
-  desk?.close();
+  await desk?.close();
   vi.restoreAllMocks();
-  removeTemp(workspace);
+  await removeReleased(workspace);
 });
 
 describe("everyday work, in English, Hinglish and Hindi, with no model to be reached", () => {
@@ -235,7 +236,7 @@ describe("everyday work, in English, Hinglish and Hindi, with no model to be rea
     ["merge a.pdf and b.pdf", /a\.pdf was not found/, { asks: /join these PDFs/ }],
     ["can you merge a.pdf and b.pdf", /a\.pdf was not found/, { asks: /join these PDFs/ }],
     ["can you download a video", /Audio & Video Studio › download.*install yt-dlp/],
-    ["find duplicate files in the data folder", /scanned 1, duplicateGroups 0/],
+    ["find duplicate files in the data folder", /No duplicates: 1 file compared/],
     ["kya tum pdf merge kar sakti ho", /PDF Studio › merge \(asks first\)/],
   ];
   it.each(jobs)(
@@ -498,7 +499,7 @@ describe("Stop everything, and the next morning", () => {
     }, WAIT);
     await new Promise((resolve) => setTimeout(resolve, 600));
     brain.stop("all");
-    desk.close();
+    await desk.close();
     await start();
     const mine = (await say("what tools did I add")).text;
     for (const name of [/Rupee Words/, /Vowel Counter/, /Web Hello/]) expect(mine).toMatch(name);

@@ -135,7 +135,7 @@ function pack(extra: Partial<WorkflowPackManifest> = {}): WorkflowPackManifest {
 function hostOf(item: WorkflowPackManifest | null, gate = {}) {
   const host = {
     list: vi.fn(async () => (item ? [item] : [])),
-    run: vi.fn(async () => ({ ok: true, id: "", name: "", steps: [{}] })),
+    run: vi.fn(async () => ({ ok: true, id: "", name: "", steps: [{}], summary: "1 step done" })),
     submit: vi.fn(async (_action: { apply: () => Promise<{ ok: boolean }> }) => undefined),
     has: () => false,
     gate: vi.fn(() => ({ halted: false, level: "balanced", ...gate })),
@@ -150,7 +150,11 @@ describe("a launched workflow", () => {
   it("runs a read-only one and says so, also when it fails", async () => {
     const { host, typed } = hostOf(pack());
     expect(await runLaunchedWorkflow(ask, typed)).toBe("ran");
-    expect(host.run).toHaveBeenCalledWith(ask.id, { dryRun: true });
+    expect(host.run).toHaveBeenCalledWith(ask.id, {
+      dryRun: true,
+      trigger: { kind: "windows-task", label: "a Windows task", at: 7 },
+    });
+    expect(host.notice).toHaveBeenLastCalledWith("Morning brief finished", "1 step done", "info");
     expect(host.submit).not.toHaveBeenCalled();
     host.run.mockResolvedValueOnce({ ok: false, steps: [], error: "no internet" } as never);
     expect(await runLaunchedWorkflow(ask, typed)).toBe("failed");
@@ -170,7 +174,7 @@ describe("a launched workflow", () => {
       expect((await action.apply()).ok).toBe(false);
       expect(host.run).not.toHaveBeenCalled();
       expect((await action.apply()).ok).toBe(true);
-      expect(host.run).toHaveBeenCalledWith(ask.id, { dryRun: false });
+      expect(host.run).toHaveBeenCalledWith(ask.id, expect.objectContaining({ dryRun: false }));
     }
   });
 

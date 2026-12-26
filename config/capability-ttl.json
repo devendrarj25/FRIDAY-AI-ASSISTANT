@@ -75,7 +75,7 @@
     "engine": 60000,
     "voice-engine": 120000
   },
-  "kernel": { "embedderIdleSec": 120, "moduleIdleSec": 120 },
+  "kernel": { "embedderIdleSec": 120 },
   "stopTimeoutMs": 5000,
   "backoff": {
     "stepsMs": [1000, 2000, 4000],

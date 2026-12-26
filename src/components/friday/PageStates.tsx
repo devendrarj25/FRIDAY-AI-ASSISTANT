@@ -132,7 +132,7 @@ export function LiveBadge({
   return (
     <span
       data-live-badge
-      className={cn("inline-flex items-center gap-1.5 text-meta text-muted-foreground", className)}
+      className={cn("inline-flex items-center gap-1.5 text-muted-foreground", className)}
       title={error ?? undefined}
     >
       <span ref={dotRef} data-state="stale" aria-hidden="true" className="live-dot" />

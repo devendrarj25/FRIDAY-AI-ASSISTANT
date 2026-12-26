@@ -11,7 +11,10 @@
  * still hears what was found and what was changed on his PC, never "I can't answer" over work that was done.
  */
 import { resultLine } from "./tool-proposals";
+import { listCapabilities } from "../capability-trees";
 import { listToolPacks } from "./tool-forge";
+
+export { toolRoute } from "../tool-sections";
 import { chooseActions, describeToolValue, proposeAction, type ToolRun } from "./tool-router";
 
 /** How closely a reading action must match before it takes a line from the handlers that would claim it. */
@@ -37,6 +40,24 @@ export async function toolkitTakes(line: string, off = false): Promise<boolean> 
   if (order) return order.off ? off : order.missing.length === 0;
   const picks = chooseActions(line, tools);
   return picks.length > 0 && picks.every((pick) => pick.ready === true && pick.score >= SURE);
+}
+
+/**
+ * One of her skills, agents, workflows or modules is made for exactly this line ("write an RTI application …"), or a
+ * toolkit does it: then it answers, and the line is no job for the background queue. Runs nothing.
+ */
+export async function capabilityTakes(line: string): Promise<boolean> {
+  try {
+    const [index, tools, { chooseCapability }] = await Promise.all([
+      listCapabilities(),
+      listToolPacks(),
+      import("./capability-choice"),
+    ]);
+    const best = chooseCapability(line, index?.items ?? [], tools)[0];
+    return Boolean(best && (best.named || best.score >= SURE));
+  } catch {
+    return false;
+  }
 }
 
 /** The sentence that switches on just the action that was wanted, not everything its toolkit can do. */
@@ -104,7 +125,16 @@ export function ownerView(value: unknown): string {
     (item): item is unknown[] => Array.isArray(item) && item.some((one) => typeof one === "object"),
   );
   const lines = lists.flat().map((item) => `• ${wordsOf(item).join(", ")}`);
-  if (!said && !lines.length) return describeToolValue(value);
+  if (!said && !lines.length) {
+    const facts = Object.entries(row).filter(([key]) => !["ok", "id", "iso"].includes(key));
+    const flat = facts.every(([, item]) => ["string", "number", "boolean"].includes(typeof item));
+    return facts.length && flat
+      ? facts
+          .map(([key, item]) => `${key.replace(/_/g, " ")}: ${item}`)
+          .join("\n")
+          .slice(0, 4000)
+      : describeToolValue(value);
+  }
   return [
     ...(said ? [said.trim()] : []),
     ...lines.slice(0, 30),

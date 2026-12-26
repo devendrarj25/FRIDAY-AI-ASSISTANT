@@ -1,0 +1,156 @@
+{
+  "schema": 2,
+  "name": "Everyday Helper",
+  "version": "1.0.0",
+  "summary": "Does the small everyday jobs: sums, dates, units, kitchen, home, health figures and decisions, with the skill or tool that fits",
+  "description": "Picks the one tool or skill that answers an everyday request exactly: a sum or percentage, working days, a date, units and currency, a recipe scaled, a grocery or packing list, BMI, a decision table. With a model it joins a few of them. It works from every skill that is on.",
+  "category": "daily",
+  "role": "Sums, dates, home, health and thinking",
+  "goal": "The everyday question is answered exactly by the tool or skill that fits",
+  "instructions": "Use a tool for every sum and every date; never work one out yourself.\nOne tool is enough for most requests. Ask for a missing figure instead of guessing.\nHealth answers are figures, not a diagnosis.",
+  "tools": [
+    "tools/math/math-units",
+    "tools/math/calc-time",
+    "tools/time/holidays#workdays_between",
+    "tools/time/holidays#add_workdays",
+    "tools/time/holidays#is_holiday",
+    "tools/time/holidays#next",
+    "tools/knowledge/weather#current",
+    "tools/knowledge/weather#forecast",
+    "tools/knowledge/weather#rain_check",
+    "tools/knowledge/knowledge#define"
+  ],
+  "skills": ["*"],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Everyday Helper shows what it would change and waits for your yes.",
+  "done": [],
+  "budget": {
+    "steps": 8,
+    "minutes": 3,
+    "modelCalls": 5
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "everyday-helper",
+    "keep": 20
+  },
+  "phrases": [
+    "help me quickly with {job}",
+    "just sort this out for me {job}",
+    "{job} me jaldi madad karo",
+    "{job} jaldi se nipta do",
+    "{job} में जल्दी मदद करो",
+    "{job} जल्दी से निपटा दो",
+    "take care of this small job {job}",
+    "{job} ye chhota kaam kar do",
+    "{job} यह छोटा काम कर दो"
+  ],
+  "triggers": [],
+  "aliases": [
+    "agents/system/skill-desk",
+    "agents/system/home-desk",
+    "agents/system/kitchen-desk",
+    "agents/system/life-desk",
+    "agents/system/logic-desk",
+    "agents/system/math-desk",
+    "agents/system/time-planner"
+  ],
+  "replaces": [
+    "agents/system/skill-desk",
+    "agents/system/home-desk",
+    "agents/system/kitchen-desk",
+    "agents/system/life-desk",
+    "agents/system/logic-desk",
+    "agents/system/math-desk",
+    "agents/system/time-planner"
+  ],
+  "evals": [
+    {
+      "name": "a percentage",
+      "prompt": "15% of 2400",
+      "answers": {
+        "tools/math/calc-time#calc": {
+          "value": {
+            "answer": "15% of 2400 is 360"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/math/calc-time#calc"],
+        "says": ["360"]
+      }
+    },
+    {
+      "name": "working days",
+      "prompt": "working days between 2026-01-01 and 2026-01-31",
+      "answers": {
+        "tools/time/holidays#workdays_between": {
+          "value": {
+            "workdays": 21,
+            "answer": "21 working days"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/time/holidays#workdays_between"],
+        "says": ["21 working days"]
+      }
+    },
+    {
+      "name": "a missing figure",
+      "prompt": "emi for my loan",
+      "answers": {
+        "tools/math/math-units#emi": {
+          "ok": false,
+          "error": "Give the amount, the rate and the months."
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "uses": ["tools/math/math-units#emi"],
+        "says": ["Give the amount"]
+      }
+    },
+    {
+      "name": "units",
+      "prompt": "convert 5 feet to cm",
+      "answers": {
+        "tools/math/math-units#convert": {
+          "value": {
+            "answer": "5 ft is 152.4 cm"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/math/math-units#convert"],
+        "says": ["152.4"]
+      }
+    },
+    {
+      "name": "two answers",
+      "prompt": "emi and percent change",
+      "answers": {
+        "tools/math/math-units#emi": {
+          "value": {
+            "answer": "EMI 17,356"
+          }
+        },
+        "tools/math/math-units#percent_change": {
+          "value": {
+            "answer": "up 12%"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/math/math-units#emi", "tools/math/math-units#percent_change"],
+        "says": ["17,356", "12%"]
+      }
+    }
+  ]
+}

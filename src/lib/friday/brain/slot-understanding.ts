@@ -200,9 +200,14 @@ const ABOUT_A_REMINDER =
   /\b(?:delete|remove|cancel|clear|stop|show|list|edit|change|hata(?:o|\s*do)|mita(?:o|\s*do)|band\s*kar\w*|dikha(?:o|\s*do))\b.*\b(?:reminders?|alarms?)\b|\b(?:reminders?|alarms?)\b.*\b(?:delete|remove|cancel|clear|hata(?:o|\s*do)|mita(?:o|\s*do)|band\s*kar\w*|dikha(?:o|\s*do))\b/i;
 
 /** True when the request names this action: the exact regex, or the lexicon group for the scripts it does not cover. */
+const REFUSED =
+  /\b(?:mat|don'?t|do\s+not|never)\s+(?:\S+\s+){0,2}?(?:remind|yaad|send|bhej\w*|delete|open|book|call)\b|(?<![\p{L}\p{M}])मत\s+(?:याद|भेज\p{L}*|भेजो)/iu;
+
 function names(spec: ActionSpec, text: string): boolean {
   // "Delete the reminder to take medicine", "show my alarms": about a reminder that is there, not a new one.
   if (spec.id === "remind" && ABOUT_A_REMINDER.test(text)) return false;
+  // "Break mat yaad dilana", "don't remind me": the opposite of an order.
+  if (REFUSED.test(text)) return false;
   return spec.verbs.test(text) || Boolean(spec.group && lexHas(spec.group, text, ["hi"]));
 }
 
@@ -279,9 +284,18 @@ function recipientOf(text: string): string | undefined {
   return undefined;
 }
 
+/**
+ * "Hindi me translate karo: please send the invoice today": what stands behind the colon is worked on, so the sending in it
+ * is no order. One word before the colon ("reminder: …") is a label, and the whole line is read.
+ */
+function askOnly(line: string): string {
+  const at = line.search(/(?<!https?):\s+\S+(?:\s+\S+){2,}/i);
+  return at > 0 && line.slice(0, at).trim().split(/\s+/).length >= 2 ? line.slice(0, at) : line;
+}
+
 /** Pull the action and its pieces out of one request. Nothing is guessed: a piece not in the words is not filled. */
 export function readSlots(text: string, hasContextReferent = false): SlotRead {
-  const value = String(text || "").trim();
+  const value = askOnly(String(text || "").trim());
   const spec = ACTIONS.find((row) => names(row, value));
   if (!spec) return { action: null, verb: "", slots: {}, missing: [], referent: false };
   const verb =

@@ -50,14 +50,16 @@ describe("Friday Hub · manual revert center", () => {
   /**
    * Some sandboxed CI environments forbid branch-mutating git porcelain. The
    * read-only contracts always run; the branch-creating ones run wherever git
-   * is unrestricted, which is what the real desktop app always has.
+   * is unrestricted, which is what the real desktop app always has. Asked inside
+   * the test: before beforeAll has made the fixture, git would answer for (and
+   * switch the branch of) the checkout these tests run in.
    */
-  const canBranch = () => {
+  const needsBranches = (skip: (why: string) => void) => {
+    expect(repo).not.toBe("");
     try {
       execFileSync("git", ["checkout", "main"], { cwd: repo, stdio: "ignore" });
-      return true;
     } catch {
-      return false;
+      skip("git may not switch a branch on this machine");
     }
   };
 
@@ -74,34 +76,54 @@ describe("Friday Hub · manual revert center", () => {
     expect(detail.diff).toContain("version 3");
   });
 
-  it.skipIf(!canBranch())(
-    "reverts a commit onto a new branch and keeps history intact",
-    async () => {
-      const before = git("rev-list", "--count", "main");
+  it("reverts a commit onto a new branch and keeps history intact", async ({ skip }) => {
+    needsBranches(skip);
+    const before = git("rev-list", "--count", "main");
+    const result = await dev.revertCommit(repo, { dir: repo, sha: shas[2], confirm: true });
+    expect(result.ok).toBe(true);
+    expect(result.branch.startsWith("revert/")).toBe(true);
+    expect(git("rev-parse", "--abbrev-ref", "HEAD")).toBe(result.branch);
+    expect(fs.readFileSync(path.join(repo, "file.txt"), "utf8")).toBe("version 2\n");
+    // main untouched, no history rewritten.
+    expect(git("rev-list", "--count", "main")).toBe(before);
+    expect(git("rev-parse", "main")).toBe(shas[2]);
+    git("checkout", "main");
+  });
+
+  it("reverts the same content where Git writes files with Windows line ends", async ({ skip }) => {
+    needsBranches(skip);
+    git("config", "core.autocrlf", "true");
+    git("config", "--unset", "core.eol");
+    try {
+      // The files on the disk as a Windows checkout has them.
+      fs.rmSync(path.join(repo, "file.txt"));
+      git("checkout", "main", "--", "file.txt");
       const result = await dev.revertCommit(repo, { dir: repo, sha: shas[2], confirm: true });
-      expect(result.ok).toBe(true);
-      expect(result.branch.startsWith("revert/")).toBe(true);
-      expect(git("rev-parse", "--abbrev-ref", "HEAD")).toBe(result.branch);
-      expect(fs.readFileSync(path.join(repo, "file.txt"), "utf8")).toBe("version 2\n");
-      // main untouched, no history rewritten.
-      expect(git("rev-list", "--count", "main")).toBe(before);
-      expect(git("rev-parse", "main")).toBe(shas[2]);
+      expect(result, result.error).toMatchObject({ ok: true });
+      expect(fs.readFileSync(path.join(repo, "file.txt"), "utf8")).toBe("version 2\r\n");
+      expect(git("show", "HEAD:file.txt")).toBe("version 2");
+      expect(git("status", "--porcelain")).toBe("");
       git("checkout", "main");
-    },
-  );
+    } finally {
+      git("config", "core.autocrlf", "false");
+      git("config", "core.eol", "lf");
+      fs.rmSync(path.join(repo, "file.txt"));
+      git("checkout", "--", "file.txt");
+    }
+  });
 
   it("refuses to revert without confirmation or with an invalid SHA", async () => {
     expect((await dev.revertCommit(repo, { dir: repo, sha: shas[1] })).ok).toBe(false);
     expect((await dev.revertCommit(repo, { dir: repo, sha: "zzz", confirm: true })).ok).toBe(false);
   });
 
-  it("previews restoring main content to a historical commit", async () => {
+  it("previews restoring main content to a historical commit", async ({ skip }) => {
     const preview = await dev.restorePreview(repo, { dir: repo, sha: shas[0] });
     expect(preview.ok).toBe(true);
     expect(preview.currentSha).toBe(shas[2]);
     expect(preview.commitsBetween).toHaveLength(2);
 
-    if (!canBranch()) return;
+    needsBranches(skip);
     const result = await dev.restoreToCommit(repo, { dir: repo, sha: shas[0], confirm: true });
     expect(result.ok).toBe(true);
     expect(result.branch.startsWith("restore/")).toBe(true);

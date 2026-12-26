@@ -520,13 +520,13 @@ describe("a run that does not end well", () => {
   it.skipIf(process.platform === "win32")(
     "ends the container of a run, not only the program that started it",
     async () => {
-      // A stand-in for docker: "run" stays until its container is removed by name.
+      // A stand-in for docker: it has the image, and "run" stays until its container is removed by name.
       const bin = path.join(base, "bin");
       fs.mkdirSync(bin);
       const docker = path.join(bin, "docker");
       fs.writeFileSync(
         docker,
-        `#!/bin/sh\nif [ "$1" = rm ]; then echo gone > "${base}/$3"; exit 0; fi\necho "$1" > "${base}/started"\nwhile [ ! -f "${base}/$1" ]; do sleep 0.05; done\n`,
+        `#!/bin/sh\nif [ "$1" = image ]; then date -u +%Y-%m-%dT%H:%M:%SZ; exit 0; fi\nif [ "$1" = rm ]; then echo gone > "${base}/$3"; exit 0; fi\necho "$1" > "${base}/started"\nwhile [ ! -f "${base}/$1" ]; do sleep 0.05; done\n`,
         { mode: 0o755 },
       );
       const engines = require_("../../electron/sandbox-engines.cjs");
@@ -591,8 +591,14 @@ describe("a folder nobody tested", () => {
     fs.writeFileSync(path.join(dir, "tool.json"), manifest({ enabled: true }));
     fs.writeFileSync(path.join(dir, "index.cjs"), OK);
     capabilities.invalidate();
-    expect(tools.find(roots, id)).toMatchObject({ enabled: false });
-    expect(await tools.invoke(roots, `${id}#go`, { text: "a" })).toMatchObject({ disabled: true });
+    expect(tools.find(roots, id)).toMatchObject({ enabled: false, untested: true });
+    // Not even a run that ignores the switch starts what nobody checked.
+    for (const ctx of [{}, { allowDisabled: true }])
+      expect(await tools.invoke(roots, `${id}#go`, { text: "a" }, ctx)).toMatchObject({
+        ok: false,
+        untested: true,
+        error: expect.stringMatching(/nobody has checked it/),
+      });
     expect((await check(id)).marked.enabledActions).toEqual(["go"]);
     expect(await tools.invoke(roots, `${id}#go`, { text: "a" })).toMatchObject({ ok: true });
   });

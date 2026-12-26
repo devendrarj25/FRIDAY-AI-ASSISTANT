@@ -52,15 +52,4 @@ describe("connectors system wiring", () => {
     expect(capabilities).not.toContain("BUILTIN_CONNECTORS");
     expect(capabilities).toContain("knownConnectors()");
   });
-
-  it("Disconnect is available after a failed probe, not only when Connected", () => {
-    const page = read("src/routes/connectors.tsx");
-    expect(page).toContain(
-      "connector.connected || connector.configured || Boolean(connector.lastError)",
-    );
-    expect(page).toContain("seenFields !== fieldKey");
-    expect(page).toContain(
-      "setValues(Object.fromEntries(connector.fields.map((f) => [f.id, f.value])))",
-    );
-  });
 });

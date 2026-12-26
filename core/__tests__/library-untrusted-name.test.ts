@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const src = readFileSync("src/routes/library.tsx", "utf8");
+const src = readFileSync("src/components/friday/library/use-library.ts", "utf8");
 
 /** Every `brain.send(` call with its argument text, up to the matching close paren. */
 function sendCalls(text: string): string[] {
@@ -33,6 +33,7 @@ describe("Library file names are untrusted data, not typed prompt text", () => {
 
   it("the name travels in the untrusted extra block", () => {
     expect(src).toMatch(/FILE library:\$\{item\.id\}[^`]*\$\{item\.name\}/);
-    expect(src).toMatch(/FILE library:\$\{open\.id\}[^`]*\$\{open\.name\}/);
+    // Every send takes its facts from that one place, so no other one can leave the label out.
+    for (const call of sendCalls(src)) expect(call).toMatch(/extra(?:: formatLibraryExtra\(\))?,/);
   });
 });

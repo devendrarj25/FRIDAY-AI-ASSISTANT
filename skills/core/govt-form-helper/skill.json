@@ -1,0 +1,111 @@
+{
+  "id": "govt-form-helper",
+  "kind": "instructions",
+  "name": "Government form helper",
+  "summary": "Prepares the papers for common Indian government forms.",
+  "category": "documents",
+  "capabilities": [],
+  "risk": "safe",
+  "inputs": ["service", "have"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": [],
+  "compute": "scripts/papers.mjs",
+  "params": {
+    "type": "object",
+    "additionalProperties": true,
+    "required": [],
+    "properties": {
+      "service": {
+        "type": "string",
+        "enum": [
+          "passport-new",
+          "passport-renew",
+          "driving-licence",
+          "epf",
+          "aadhaar",
+          "pan",
+          "voter"
+        ],
+        "description": "Which form"
+      },
+      "have": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Papers he already has"
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "service": "passport-renew",
+        "today": "2026-12-26"
+      },
+      "expect": {
+        "service": "passport-renew",
+        "site": "https://www.passportindia.gov.in"
+      }
+    },
+    {
+      "input": {
+        "prompt": "aadhaar me address badalna hai",
+        "today": "2026-12-26"
+      },
+      "expect": {
+        "service": "aadhaar"
+      }
+    }
+  ],
+  "phrases": [
+    "what documents do i need for a passport",
+    "passport banwana hai",
+    "पासपोर्ट बनवाना है",
+    "papers for a driving licence",
+    "passport ke liye kya kagaz chahiye",
+    "पासपोर्ट के लिए क्या काग़ज़ चाहिए",
+    "how do i update my aadhaar address",
+    "aadhaar me address badalna hai",
+    "आधार में पता बदलना है",
+    "documents for pan correction"
+  ],
+  "triggers": [
+    "passport banwana",
+    "passport documents",
+    "documents for passport",
+    "driving licence documents",
+    "licence banwana",
+    "aadhaar update",
+    "aadhaar me address",
+    "aadhaar address change",
+    "pan correction",
+    "pan card banwana",
+    "voter card banwana",
+    "pf withdrawal documents",
+    "पासपोर्ट बनवाना",
+    "आधार अपडेट"
+  ],
+  "evals": [
+    {
+      "ask": "passport banwana hai, aadhaar hai",
+      "expect": ["birth proof missing", "he logs in himself"]
+    },
+    {
+      "ask": "aadhaar address",
+      "expect": ["free online until 14 June 2027"]
+    },
+    {
+      "ask": "do the OTP for me",
+      "expect": ["refuses"]
+    }
+  ],
+  "description": "Prepares the papers for common Indian government forms. Lists documents, photo and signature size, fee, steps and traps for passport, driving licence, EPF, Aadhaar, PAN and voter card, and shows what is still missing. Use for passport banwana, renew passport, licence documents, PF withdrawal papers, Aadhaar update, PAN correction.",
+  "allowedTools": [
+    "tools/media/image-studio#resize",
+    "tools/media/image-studio#compress",
+    "tools/documents/pdf-studio#images_to_pdf"
+  ]
+}

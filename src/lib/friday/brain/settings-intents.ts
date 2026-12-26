@@ -41,6 +41,7 @@ import {
   dropUserNotes,
   clearUserDetails,
 } from "./user-profile";
+import { autonomy } from "../self/autonomy";
 import { memory } from "../self/memory-engine";
 import { admitMemory, purgeMemory } from "./memory-fabric";
 import { forgetOwner } from "../owner-model";
@@ -639,6 +640,16 @@ export function readSettingsIntent(
     const named =
       text.match(/\b(?:my name is|mera naam)\s+["“']?(.+?)["”']?\s*$/i) ??
       text.match(/\bcall me\s+["“']?([^"'?.!]+?)["”']?\s*$/i);
+    // "Mera naam kya hai" asks for it: a question word is nobody's name.
+    if (named && /^(?:kya|kaun|kon|what|who|pata|yaad)\b/i.test(named[1] ?? "")) {
+      const known = userProfile.getSnapshot().preferredName;
+      return {
+        kind: "applied",
+        message: known
+          ? `Your name here is ${known}.`
+          : 'You have not told me your name yet. Say "my name is ..." and I keep it on this PC.',
+      };
+    }
     const rawName = (named?.[1] ?? "")
       .trim()
       .replace(/\s+hai\.?$/i, "")
@@ -996,9 +1007,19 @@ export function readSettingsIntent(
     });
   }
 
-  const langAsk = text.match(/\breply in\s+(english|hindi|hinglish)\b/i);
-  if (langAsk?.[1]) {
-    const next = langAsk[1].toLowerCase() as ReplyLanguage;
+  const langAsk =
+    text.match(/\breply in\s+(english|hindi|hinglish)\b/i) ??
+    text.match(
+      /^(?:(?:ab|please|friday|mujhse|mujhe|hamesha|always)[\s,]+)*(?:(?:talk|speak|answer)\s+(?:to\s+me\s+)?(?:only\s+)?in\s+(english|hindi|hinglish)|(english|hindi|hinglish)\s+(?:me|mein)\s+(?:hi\s+)?(?:baat|jawab|reply|bol\w*)(?:\s+(?:kar\w*|do|diya|dena))*|(english|hindi|hinglish)\s+only)(?:\s+please)?[\s.!]*$/i,
+    ) ??
+    text.match(
+      /^(?:(?:अब|कृपया|मुझसे|हमेशा)\s+)*(हिंदी|हिन्दी|अंग्रेज़ी|अंग्रेजी)\s+में\s+(?:ही\s+)?(?:बात|जवाब|बोल\S*)(?:\s+(?:कर\S*|दो|दिया))*[\s.!।]*$/u,
+    );
+  const saidLanguage = langAsk?.slice(1).find(Boolean)?.toLowerCase();
+  if (saidLanguage) {
+    const next = (
+      /^अ/u.test(saidLanguage) ? "english" : /^ह/u.test(saidLanguage) ? "hindi" : saidLanguage
+    ) as ReplyLanguage;
     return stage({
       key: "reply language",
       summary: `You want me to reply in ${next}.`,
@@ -1112,7 +1133,11 @@ export function readSettingsIntent(
     });
   }
 
-  const standing = text.match(/^(?:from now on(?: always)?|hamesha)[:,]?\s+(.+)$/i);
+  const standing =
+    text.match(/^(?:from now on(?: always)?|hamesha)[:,]?\s+(.+)$/i) ??
+    text.match(
+      /^((?:always|never) (?:answer|reply|respond|speak|talk|write|use|give|show|keep|start|end|say|address|explain)\b.+)$/i,
+    );
   if (standing?.[1] && !/\b(call me|wake|hands[- ]?free)\b/i.test(standing[1])) {
     const next = standing[1].trim();
     const current = identity.getSnapshot().profile.customInstructions.trim();
@@ -1147,11 +1172,65 @@ export function readSettingsIntent(
     });
   }
 
+  if (
+    /^(?:(?:please|friday)[\s,]+)*(?:(?:turn|switch)\s+off\s+(?:the\s+|my\s+|all\s+)*notifications?|(?:sab\s+|saare\s+|mere\s+)*notifications?\s+(?:ko\s+)?(?:band|off)(?:\s+kar\s*(?:o|do|dena)?)?)[\s.!]*$|^नोटिफिकेशन\S*\s+(?:को\s+)?(?:बंद|ऑफ)\s*(?:करो|कर\s*दो)?[\s.!।]*$/iu.test(
+      text,
+    )
+  )
+    return {
+      kind: "ask",
+      message:
+        "Which of my notices come, and quiet hours, are set in Settings, Notifications. The notices of other programs are set in Windows Settings, Notifications.",
+    };
+  // 3z. what a sentence does not switch: the microphone and the dial have their own controls.
+  if (
+    /^(?:(?:please|friday)[\s,]+)*(?:(?:turn|switch)\s+off\s+(?:the\s+|my\s+|your\s+)?(?:mic|microphone|mike)|mute\s+(?:the\s+|my\s+|your\s+)?(?:mic|microphone|mike)|(?:apna\s+)?(?:mic|microphone|mike)\s+(?:ko\s+)?(?:band|off|mute)(?:\s+kar\s*(?:o|do|dena)?)?)[\s.!]*$|^माइक\s+(?:को\s+)?(?:बंद|ऑफ)\s*(?:करो|कर\s*दो)?[\s.!।]*$/iu.test(
+      text,
+    )
+  )
+    return {
+      kind: "ask",
+      message:
+        "The microphone is open only in Auto mode. Mute there closes it, and Pause in the tray stops all listening. In Chat and Manual it is always closed.",
+    };
+  if (
+    /^(?:(?:please|friday|apni|tumhari|your|the|my|meri)[\s,]+)*(?:(?:what(?:'s| is)\s+(?:your|the|my)?\s*autonomy(?:\s+(?:level|setting|dial))?(?:\s+set\s+to)?)|autonomy\s+(?:level\s+|dial\s+)?(?:kya|kitn[ai]|kaun\s*s[ai]|kahan)\b.*|(?:set\s+|turn\s+on\s+|switch\s+to\s+)?(?:full\s+autonomy|autonomy\s+(?:to\s+)?(?:full|balanced|ask)|ask\s+every\s+time)(?:\s+(?:mode|on|off|chalu|band|pe|par|me|kar\w*|do|please))*)[\s.!?]*$/i.test(
+      text,
+    )
+  ) {
+    const level = {
+      strict: "Ask every time",
+      balanced: "Balanced",
+      trusted: "Trusted",
+      full: "Full",
+    }[autonomy.getSnapshot().approvalLevel];
+    return {
+      kind: "ask",
+      message: `Autonomy is set to ${level}. Only you change it, with the switch on Auto mode or in Settings, Autonomy; a sentence does not. Ask every time asks before each change, Balanced asks before what matters, Full runs without asking.`,
+    };
+  }
+
   // 4. wake word -------------------------------------------------------------
-  const wake = text.match(
-    /\b(?:wake word|wake-word|call you|call me with)\s*(?:should be|to|is|as)?\s*["“']?([a-z][a-z0-9 ]{1,20}?)["”']?\s*$/i,
-  );
-  if (wake?.[1] && asksChange) {
+  if (
+    /^(?:what(?:'s| is)\s+(?:your|the|my)\s+wake[- ]?word|(?:tumhara\s+|aapka\s+|friday\s+ka\s+|mera\s+)?wake[- ]?word\s+(?:kya|kaun\s*sa)\s+hai)[?\s.!]*$/i.test(
+      text,
+    )
+  )
+    return {
+      kind: "ask",
+      message: `My wake word is "${preferences.getSnapshot().voice.wakeWord}". In Auto mode I answer after I hear it. To change it say "change the wake word to …".`,
+    };
+  const wake =
+    text.match(
+      /\bwake[- ]?word\s+(?:ko\s+)?(?:(?:badal\s*(?:do|ke|kar)|badlo|change\s+kar(?:o|\s*do|ke)|change|set\s+kar(?:o|\s*do))\s+)(?:to\s+|aur\s+|ab\s+)?["“']?([a-z][a-z0-9 ]{1,20}?)["”']?(?:\s+(?:kar\s*(?:o|do)|rakh(?:o|\s*do)|se))?\s*$/i,
+    ) ??
+    text.match(
+      /\bwake[- ]?word\s+(?:ko\s+)?["“']?([a-z][a-z0-9 ]{1,20}?)["”']?\s+(?:kar\s*(?:o|do)|rakh(?:o|\s*do)|set\s+kar(?:o|\s*do))\s*$/i,
+    ) ??
+    text.match(
+      /\b(?:wake word|wake-word|call you|call me with)\s*(?:should be|to|is|as)?\s*["“']?([a-z][a-z0-9 ]{1,20}?)["”']?\s*$/i,
+    );
+  if (wake?.[1] && (asksChange || /\b(?:badal|badlo|rakh\w*|kar\s*(?:o|do))\b/i.test(text))) {
     const word = wake[1].trim().toLowerCase();
     return stage({
       key: "wake word",

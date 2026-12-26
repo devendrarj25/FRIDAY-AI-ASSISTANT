@@ -42,9 +42,15 @@ function handler(channel: string): string {
 
 type Deps = Record<string, unknown>;
 function build<T>(source: string, name: string, deps: Deps): T {
-  const names = Object.keys(deps);
+  // Beside what a test gives: no plugin listens or stands on guard, and somebody is watching the call.
+  const world: Record<string, unknown> = {
+    plugins: { emitEvent: () => undefined, guardTool: async () => ({ ok: true }) },
+    unwatchedCall: { getStore: () => undefined },
+    ...deps,
+  };
+  const names = Object.keys(world);
   const factory = new Function(...names, `${source}\nreturn ${name};`);
-  return factory(...names.map((key) => deps[key])) as T;
+  return factory(...names.map((key) => world[key])) as T;
 }
 
 const RISK_RANK = { safe: 0, write: 1, exec: 2 };
@@ -455,15 +461,17 @@ describe("toolpacks:invoke runs every catalog action through the one gate", () =
 });
 
 describe("bulk switches and the kernel's tool switches", () => {
-  function bulk(options: { trusted: boolean; applied: unknown[] }) {
+  function bulk(options: { trusted: boolean; applied: unknown[]; allows?: boolean }) {
     const sent: unknown[][] = [];
     const written: unknown[][] = [];
     const toggled: unknown[][] = [];
+    const asked: string[] = [];
     let syncs = 0;
     const handlers: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
     const source = main.slice(
       main.indexOf("const BULK_ENABLE_LIMIT"),
-      main.indexOf("\n});", main.indexOf('ipcMain.handle("capabilities:set-enabled-many"')) + 4,
+      // The channel and the one function that writes, which the packs use too.
+      main.indexOf("\n}\n", main.indexOf("async function switchMany(")) + 2,
     );
     build(source + "\nconst __done = true;", "__done", {
       ipcMain: {
@@ -471,8 +479,16 @@ describe("bulk switches and the kernel's tool switches", () => {
           (handlers[name] = fn),
       },
       fromMainWindow: () => options.trusted,
+      confirmPluginGrant: async (id: string) => {
+        asked.push(id);
+        return options.allows === false
+          ? { ok: false, declined: true, error: "It stays off." }
+          : { ok: true };
+      },
       capabilityRoots: () => ({ workspaceRoot: "/ws" }),
       capabilityIndex: {
+        currentId: (_roots: unknown, id: string) =>
+          id.startsWith("plugins/installed/old-") ? "plugins/installed/clips" : id,
         setEnabledMany: (...args: unknown[]) => {
           written.push(args);
           return { ok: true, applied: options.applied, refused: [] };
@@ -489,6 +505,7 @@ describe("bulk switches and the kernel's tool switches", () => {
       sent,
       written,
       toggled,
+      asked,
       syncs: () => syncs,
     };
   }
@@ -510,6 +527,31 @@ describe("bulk switches and the kernel's tool switches", () => {
     expect(b.sent).toEqual([["capabilities:changed", { bulk: 3 }]]);
     expect(b.syncs()).toBe(1);
     expect(b.toggled).toEqual([["modules/office/report", true]]);
+  });
+
+  it("the switch of one plugin asks what the plugin wants first; many at once, or turning off, do not", async () => {
+    const one = [{ id: "plugins/installed/clips", enabled: true }];
+    const no = bulk({ trusted: true, applied: ["plugins/installed/clips"], allows: false });
+    expect(await no.run({}, one)).toMatchObject({ ok: false, applied: [], error: "It stays off." });
+    expect(no.asked).toEqual(["plugins/installed/clips"]);
+    expect(no.written).toEqual([]);
+    const yes = bulk({ trusted: true, applied: ["plugins/installed/clips"] });
+    expect(await yes.run({}, one)).toMatchObject({ ok: true });
+    expect(yes.written).toHaveLength(1);
+    // Said with the old ids of one plugin, it is that plugin's own question.
+    const old = bulk({ trusted: true, applied: ["plugins/installed/clips"], allows: false });
+    const parts = ["old-a", "old-b"].map((slug) => ({
+      id: `plugins/installed/${slug}`,
+      enabled: true,
+    }));
+    expect(await old.run({}, parts)).toMatchObject({ ok: false, error: "It stays off." });
+    expect(old.asked).toEqual(["plugins/installed/clips"]);
+    const many = bulk({ trusted: true, applied: [], allows: false });
+    await many.run({}, [...one, { id: "plugins/installed/tidy", enabled: true }]);
+    await many.run({}, [{ id: "plugins/installed/clips", enabled: false }]);
+    await many.run({}, [{ id: "plugins/installed/clips", reset: true }]);
+    expect(many.asked).toEqual([]);
+    expect(many.written).toHaveLength(3);
   });
 
   it("passes explicit only from FRIDAY's own window, refuses a non-list, and is silent when nothing changed", async () => {
@@ -683,7 +725,7 @@ describe("a marketplace entry for a shipped toolkit", () => {
     const body = handler("capabilities:install");
     const early = body.indexOf("if (result.builtin) return result;");
     expect(early).toBeGreaterThan(-1);
-    expect(early).toBeLessThan(body.indexOf("verifyInstalledCapability(result.id)"));
+    expect(early).toBeLessThan(body.indexOf("verifyInstalledCapabilities([result.id])"));
   });
 
   it("set-enabled-many passes a reset through (the safe direction) and keeps explicit for the main window only", () => {

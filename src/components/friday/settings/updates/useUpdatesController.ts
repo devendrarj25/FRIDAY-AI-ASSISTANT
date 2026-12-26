@@ -3,6 +3,7 @@
  * UpdatesContext), so a check, an install or a restore started in one tab is seen in every other tab.
  * The handlers are moved verbatim from the former single page; the install paths live in useUpdateInstalls.
  */
+import { askPreviousInstaller, askRestoreData } from "./restore-questions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import { toast } from "sonner";
@@ -275,12 +276,7 @@ export function useUpdatesController() {
   /** Restore the data saved before an update. Used by the failure panel and by each history entry. */
   const restoreBackup = (backup: string | null) =>
     run(`restore-${backup ?? "latest"}`, async () => {
-      if (
-        !window.confirm(
-          "Restore your FRIDAY data from the backup taken before that update? What you changed since then is kept in a separate folder, not deleted.",
-        )
-      )
-        return;
+      if (!(await askRestoreData())) return;
       const result = await githubRollback(backup);
       if (!result.ok) {
         const message = result.error || "The rollback could not be completed.";
@@ -306,12 +302,7 @@ export function useUpdatesController() {
 
   const runPreviousInstaller = () =>
     run("previous-installer", async () => {
-      if (
-        !window.confirm(
-          "Run the installer of the previous FRIDAY version? FRIDAY closes, installs it over this one and reopens. Your data stays.",
-        )
-      )
-        return;
+      if (!(await askPreviousInstaller())) return;
       const result = await githubRunPreviousInstaller();
       if (!result.ok) {
         const message = result.error || "The installer could not be started.";

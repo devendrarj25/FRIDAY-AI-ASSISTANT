@@ -515,7 +515,7 @@ function echoRow(keys: EchoKeys, facts: ManualFacts): ManualRow {
       label: "Auto: FRIDAY decides for this PC",
       state: "ready",
       reason:
-        "The browser's own control on a headset; on speakers her own voice is also subtracted. See Listening plan below.",
+        "The browser's own control on a headset; on speakers her own voice is also subtracted. See Listening plan in Microphone.",
       selectable: true,
     },
     {
@@ -597,7 +597,7 @@ function noiseRow(keys: NoiseKeys, facts: ManualFacts): ManualRow {
       label: "Auto: FRIDAY decides for this PC and this room",
       state: "ready",
       reason:
-        "The browser's filter; a clean-up copy only in a loud room. See Listening plan below.",
+        "The browser's filter; a clean-up copy only in a loud room. See Listening plan in Microphone.",
       selectable: true,
     },
     {

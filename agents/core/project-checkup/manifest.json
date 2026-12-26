@@ -1,0 +1,43 @@
+{
+  "name": "Project checkup",
+  "version": "1.0.0",
+  "summary": "Checks each software project in a folder for what is missing or in the way",
+  "description": "For every project in a folder: its kind, Git branch and changes not committed, missing README, licence or lock file, .env files Git would take, keys the .env lacks, very large source files, TODO notes and the size of installed and built folders. It never shows the value of a setting.",
+  "category": "developer",
+  "tags": ["git", "readme", "lockfile", "env"],
+  "entry": "index.cjs",
+  "inputs": ["folder"],
+  "permissions": ["fs.read"],
+  "risk": "safe",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY's project checkup only reads; it changes nothing in your projects.",
+  "phrases": [
+    "check up on all my projects in {folder}",
+    "{folder} ke sabhi projects ka checkup karo",
+    "{folder} के सभी प्रोजेक्ट की जांच करो",
+    "which of my projects in {folder} have unsaved git changes",
+    "look over the projects in {folder} for missing files",
+    "{folder} ke projects me kya kami hai dekho",
+    "{folder} ke kis project me git changes baki hain",
+    "{folder} के प्रोजेक्ट में क्या कमी है देखो",
+    "{folder} के किस प्रोजेक्ट में गिट बदलाव बाकी हैं"
+  ],
+  "aliases": [
+    "agents/core/build-artifact-scanner",
+    "agents/core/dockerignore-missing-auditor",
+    "agents/core/env-example-gap-auditor",
+    "agents/core/git-branch-head-reader",
+    "agents/core/git-dirty-scanner",
+    "agents/core/gitignore-env-auditor",
+    "agents/core/json-config-inventory",
+    "agents/core/large-source-file-finder",
+    "agents/core/license-file-finder",
+    "agents/core/lockfile-presence-auditor",
+    "agents/core/missing-readme-scanner",
+    "agents/core/node-modules-size-auditor",
+    "agents/core/npmrc-presence-auditor",
+    "agents/core/package-script-inventory",
+    "agents/core/tsconfig-presence-auditor",
+    "agents/core/workspace-todo-scanner"
+  ]
+}

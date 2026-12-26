@@ -8,7 +8,7 @@ async function run({ text } = {}) {
   if (text == null) return { ok: false, error: "Text is required." };
   try {
     const { clipboard } = require("electron");
-    clipboard.writeText(String(text));
+    await clipboard.writeText(String(text));
     return { ok: true, chars: String(text).length };
   } catch (error) {
     return {

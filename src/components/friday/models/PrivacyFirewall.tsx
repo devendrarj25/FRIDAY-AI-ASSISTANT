@@ -1,6 +1,6 @@
 import { Lock, MessageSquare, Mic, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import {
   chatPrivacy,
   LOCAL_ALWAYS_RULE,
@@ -11,7 +11,6 @@ import {
 } from "@/lib/friday/models-limits";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useOpenSettings } from "./limits/use-open-settings";
-import { ModelPanel } from "./ModelPanel";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useModelsPage } from "./use-models-page";
 
@@ -55,7 +54,7 @@ function ReadoutRow({
 }
 
 /**
- * Limits > Daily > Privacy firewall: two read-outs, never a control. Chat privacy follows the quality target (the Chat
+ * Limits > Privacy firewall: two read-outs, never a control. Chat privacy follows the quality target (the Chat
  * tab and Settings > AI), voice privacy follows Settings > Voice. This block cannot switch privacy off; it says what is
  * in force and which cloud models it refuses right now, and each row opens the page that owns the setting.
  */
@@ -70,7 +69,7 @@ export function PrivacyFirewall() {
   const shownNames = refused.names.slice(0, 4);
 
   return (
-    <ModelPanel
+    <HudPanel
       title="Privacy firewall"
       hint="read-only: where the setting lives is named on each row"
     >
@@ -103,6 +102,6 @@ export function PrivacyFirewall() {
           <p>Read-only here. Nothing on this page can switch privacy off.</p>
         </div>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

@@ -1,0 +1,135 @@
+{
+  "schema": 2,
+  "id": "due-date-guard",
+  "name": "EMI and card due guard",
+  "version": "2.0.0",
+  "summary": "Looks every morning at the bills you gave FRIDAY and speaks up 5 days before, 2 days before and on the day.",
+  "description": "Looks every morning at the bills you gave FRIDAY and speaks up 5 days before, 2 days before and on the day.",
+  "category": "money",
+  "enabled": false,
+  "recommended": true,
+  "author": "FRIDAY library",
+  "keywords": ["emi due", "credit card due", "due date"],
+  "phrases": [
+    "are any emi due soon",
+    "check my due dates",
+    "which bill or card is due this week",
+    "koi emi aane wali hai kya",
+    "due date check karo",
+    "is hafte kaun sa bill bharna hai",
+    "कोई ईएमआई आने वाली है क्या",
+    "ड्यू डेट देखो",
+    "इस हफ्ते कौन सा बिल भरना है"
+  ],
+  "aliases": ["workflows/saved/overdue-nudge-chain", "workflows/saved/overdue-dated-filename"],
+  "example": "EMI Bajaj, 7,000 rupees, in 2 days.",
+  "inputs": [
+    {
+      "name": "days",
+      "label": "Tell me this many days before",
+      "type": "list",
+      "default": "5, 2, 0",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "daily 9am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "bills",
+      "label": "Bills of the next days",
+      "kind": "plugin",
+      "ref": "plugins/core/bill-radar",
+      "action": "bills_due",
+      "args": {
+        "days": 7
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "none",
+      "label": "Is anything due?",
+      "kind": "branch",
+      "if": {
+        "value": "{{steps.bills.bills}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "quiet",
+          "label": "Nothing is due",
+          "kind": "stop",
+          "message": "No bill, EMI or card is due in the next 7 days. Add one by saying: add bill EMI 7000 due 5 Jan.",
+          "silent": true,
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "each",
+      "label": "Each bill",
+      "kind": "for-each",
+      "items": "{{steps.bills.bills}}",
+      "steps": [
+        {
+          "id": "today",
+          "label": "Is it time to say so?",
+          "kind": "branch",
+          "if": {
+            "any": [
+              {
+                "value": "{{input.days}}",
+                "op": "contains",
+                "than": "{{item.daysLeft}}"
+              },
+              {
+                "value": "{{item.daysLeft}}",
+                "op": "less",
+                "than": 0
+              }
+            ]
+          },
+          "then": [
+            {
+              "id": "tell",
+              "label": "Say it",
+              "kind": "notify",
+              "title": "{{item.name}}: {{item.daysLeft}} day(s) left",
+              "text": "₹{{item.amount || \"amount not noted\"}}, due {{item.due}}. Pay it in your bank or UPI app, then say: {{item.name}} is paid.",
+              "level": "action",
+              "ref": "notify",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "limit": 50,
+      "ref": "for-each",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "EMI and card due guard did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

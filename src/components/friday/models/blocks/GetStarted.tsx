@@ -1,12 +1,13 @@
 import { Check, Circle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { FirstRunSetupButton } from "@/components/friday/FirstRunSetup";
 import { HudPanel } from "@/components/friday/ui";
 import { packMembers, voicePacks } from "@/lib/friday/model-catalog";
-import { models as engine } from "@/lib/friday/models-engine";
+import { checkSystem } from "../look-again";
 import { useModelsJump } from "../use-models-jump";
 import { useModelsPage } from "../use-models-page";
 
-type Step = { id: string; label: string; done: boolean; button: string; run: () => void };
+type Step = { id: string; label: string; done: boolean; button: string; run: () => unknown };
 
 /**
  * Local > first run: four steps for a PC with nothing set up (check this PC, install a local brain, install a voice
@@ -26,7 +27,7 @@ export function GetStarted() {
       label: "Check this PC",
       done: Boolean(state.system.probedAt),
       button: "Check system",
-      run: () => engine.probeSystem(),
+      run: () => checkSystem(),
     },
     {
       id: "brain",
@@ -53,7 +54,11 @@ export function GetStarted() {
   // The fourth step is optional, so the panel is done when the first three are.
   if (steps.slice(0, 3).every((step) => step.done)) return null;
   return (
-    <HudPanel title="Get started" hint="four steps, in any order">
+    <HudPanel
+      title="Get started"
+      hint="four steps, in any order, or all in one go"
+      actions={<FirstRunSetupButton />}
+    >
       <ol aria-label="Get started steps" className="space-y-2" data-get-started="">
         {steps.map((step, index) => (
           <li key={step.id} className="flex flex-wrap items-center gap-2 text-sm">

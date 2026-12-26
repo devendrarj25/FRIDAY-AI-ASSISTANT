@@ -57,6 +57,9 @@ export type GovKind =
   | "security"
   | "skill";
 
+/** Kinds of proposal that change FRIDAY herself. They are not approved on a Brain check that just got worse unnoticed. */
+export const SELF_CHANGE_KINDS: ReadonlySet<string> = new Set(["self-upgrade", "code-change"]);
+
 /** Kinds that can never be applied without the owner saying yes. */
 export const ALWAYS_ASK_KINDS: ReadonlySet<GovKind> = new Set<GovKind>([
   "self-upgrade",
@@ -195,7 +198,7 @@ class Governance {
   private items: GovItem[] = [];
   private snapshot: GovState = { items: [], pending: [], lastChangeAt: 0 };
   private listeners = new Set<() => void>();
-  private waiting = new Map<string, (ok: boolean) => void>();
+  private answers = new Map<string, (ok: boolean) => void>();
   private loaded = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -264,8 +267,14 @@ class Governance {
     return this.getSnapshot().items;
   }
 
+  /** Everything that is not settled, a finding that was only noted included. */
   pending(): GovItem[] {
     return this.getSnapshot().pending;
+  }
+
+  /** Only what really waits for the owner's yes: the number every "waiting for you" says. */
+  waiting(): GovItem[] {
+    return this.items.filter((item) => item.stage === "waiting-approval");
   }
 
   get(id: string): GovItem | undefined {
@@ -389,7 +398,7 @@ class Governance {
       this.patch(id, {}, "approved by the owner before the restart — applying now", "ok");
     } else {
       this.patch(id, { stage: "waiting-approval" }, "waiting for owner approval", "warn");
-      allowed = await new Promise<boolean>((resolve) => this.waiting.set(id, resolve));
+      allowed = await new Promise<boolean>((resolve) => this.answers.set(id, resolve));
     }
 
     if (!allowed) {
@@ -454,9 +463,9 @@ class Governance {
 
   /** Owner decision from any surface (Tasks page, chat, voice). */
   decide(id: string, allow: boolean): void {
-    const resolve = this.waiting.get(id);
+    const resolve = this.answers.get(id);
     if (resolve) {
-      this.waiting.delete(id);
+      this.answers.delete(id);
       const asked = this.get(id);
       const family = asked ? familyOf(asked.id, asked.title) : null;
       if (family) noteDecision(family, allow);
@@ -478,6 +487,14 @@ class Governance {
     );
   }
 
+  /** Takes questions of an earlier run back whose asker is gone: a yes would wait for something that never comes again. */
+  withdraw(gone: (item: GovItem) => boolean, line: string): void {
+    this.load();
+    for (const item of [...this.items])
+      if (item.stage === "waiting-approval" && !this.answers.has(item.id) && gone(item))
+        this.patch(item.id, { stage: "rejected" }, line, "warn");
+  }
+
   approve = (id: string) => this.decide(id, true);
   reject = (id: string) => this.decide(id, false);
 
@@ -490,7 +507,7 @@ class Governance {
   resetForTests(): void {
     this.items = [];
     this.loaded = true;
-    this.waiting.clear();
+    this.answers.clear();
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     this.emit(false);

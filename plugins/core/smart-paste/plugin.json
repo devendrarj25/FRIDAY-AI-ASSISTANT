@@ -1,0 +1,211 @@
+{
+  "id": "smart-paste",
+  "name": "Smart Paste",
+  "version": "2.0.0",
+  "entry": "index.cjs",
+  "api": 2,
+  "enabled": false,
+  "author": "Devendra Singh Meena",
+  "category": "daily",
+  "summary": "Turns the copied text into plain text, a table, a list, Markdown, another language or good spelling, ready to paste.",
+  "description": "Copy anything, say “paste as table”, and it is ready to paste: plain, one line, bullets, numbered, Markdown, table, CSV, JSON, upper, lower, title, only the digits, only the links, links without tracking, an amount in rupees, translated or corrected by the local model. Reading and changing the clipboard asks like everywhere. The text is never saved.",
+  "permissions": ["tools"],
+  "uses": [
+    "tools/automation/clipboard-manager#read",
+    "tools/automation/clipboard-manager#write",
+    "tools/productivity/language-studio#translate",
+    "tools/productivity/language-studio#proofread"
+  ],
+  "insight": true,
+  "hooks": [],
+  "keywords": ["paste", "clipboard", "plain text", "table", "markdown"],
+  "phrases": ["paste as plain text", "plain text me paste karo", "सादे टेक्स्ट में पेस्ट करो"],
+  "tools": [
+    {
+      "name": "paste_as",
+      "label": "Paste as",
+      "summary": "Change the copied text into another form and put it back on the clipboard",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["format"],
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "plain",
+              "one_line",
+              "bullets",
+              "numbered",
+              "markdown",
+              "table",
+              "csv",
+              "json",
+              "upper",
+              "lower",
+              "title",
+              "digits",
+              "links",
+              "no_tracking",
+              "rupees"
+            ],
+            "description": "The form."
+          },
+          "text": {
+            "type": "string",
+            "description": "This text instead of the clipboard.",
+            "maxLength": 100000
+          },
+          "copy": {
+            "type": "boolean",
+            "description": "false only shows it."
+          }
+        }
+      },
+      "example": {
+        "format": "table",
+        "text": "Name\tAge\nAsha\t30"
+      },
+      "phrases": [
+        "paste as plain text",
+        "make the copied text a table",
+        "copied text ko table bana do",
+        "plain text me paste karo",
+        "कॉपी किए टेक्स्ट को टेबल बना दो",
+        "सादे टेक्स्ट में पेस्ट करो"
+      ],
+      "keywords": ["paste as", "plain text", "as table", "as markdown"],
+      "private": true
+    },
+    {
+      "name": "paste_translated",
+      "label": "Paste translated",
+      "summary": "Translate the copied text on this PC and put it back on the clipboard",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "The language: en, hi, hinglish or a name.",
+            "maxLength": 40
+          },
+          "text": {
+            "type": "string",
+            "description": "This text instead of the clipboard.",
+            "maxLength": 60000
+          },
+          "copy": {
+            "type": "boolean",
+            "description": "false only shows it."
+          }
+        }
+      },
+      "example": {
+        "to": "en",
+        "text": "Kal milte hain"
+      },
+      "phrases": [
+        "paste it translated to {to}",
+        "copied text ko {to} me translate karke paste karo",
+        "कॉपी किए टेक्स्ट को {to} में बदलकर पेस्ट करो"
+      ],
+      "keywords": ["translate clipboard", "hinglish to english"],
+      "private": true
+    },
+    {
+      "name": "paste_corrected",
+      "label": "Paste corrected",
+      "summary": "Correct the spelling and grammar of the copied text and put it back on the clipboard",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "This text instead of the clipboard.",
+            "maxLength": 60000
+          },
+          "copy": {
+            "type": "boolean",
+            "description": "false only shows it."
+          }
+        }
+      },
+      "example": {
+        "text": "i has a pen"
+      },
+      "phrases": [
+        "fix the spelling of the copied text",
+        "copied text ki spelling theek karo",
+        "कॉपी किए टेक्स्ट की स्पेलिंग ठीक करो"
+      ],
+      "keywords": ["proofread clipboard"],
+      "private": true
+    },
+    {
+      "name": "paste_undo",
+      "label": "Undo",
+      "summary": "Put the text of before back on the clipboard",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": ["undo the last smart paste", "smart paste undo karo", "स्मार्ट पेस्ट वापस करो"]
+    },
+    {
+      "name": "paste_forms",
+      "label": "The forms",
+      "summary": "List the forms text can be pasted in",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "phrases": [
+        "which paste forms are there",
+        "paste ke kaun se format hain",
+        "पेस्ट के कौन से फॉर्मेट हैं"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "export_data",
+      "label": "Export my data",
+      "summary": "Save everything Smart Paste has kept as one file",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {}
+    },
+    {
+      "name": "clear_data",
+      "label": "Clear my data",
+      "summary": "Delete everything Smart Paste has kept",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "example": {},
+      "approvalPrompt": "Delete everything “Smart Paste” has saved on this PC?"
+    }
+  ],
+  "selfTest": {
+    "export": "selfTest",
+    "input": {}
+  }
+}

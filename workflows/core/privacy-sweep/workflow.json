@@ -1,0 +1,222 @@
+{
+  "schema": 2,
+  "id": "privacy-sweep",
+  "name": "Privacy sweep",
+  "version": "2.0.0",
+  "summary": "Loose Aadhaar and PAN scans, key files and startup programs on this PC. Only reads; nothing leaves the PC.",
+  "description": "Loose Aadhaar and PAN scans, key files and startup programs on this PC. Only reads; nothing leaves the PC.",
+  "category": "safety",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["privacy sweep", "loose documents"],
+  "phrases": [
+    "are my private papers lying around on this pc",
+    "do a privacy sweep",
+    "find loose id scans and key files",
+    "aadhaar pan ki khuli copies dhundo",
+    "privacy check kar do pc ka",
+    "kahin private file khuli to nahi padi",
+    "आधार पैन की खुली कॉपी ढूंढो",
+    "पीसी का प्राइवेसी चेक कर दो",
+    "कहीं निजी फाइल खुली तो नहीं पड़ी"
+  ],
+  "aliases": [
+    "workflows/saved/privacy-week-pass",
+    "workflows/saved/secret-filename-git",
+    "workflows/saved/secret-filename-hygiene",
+    "workflows/saved/private-key-path-alert",
+    "workflows/saved/ssh-folder-permission",
+    "workflows/saved/world-writable-scan",
+    "workflows/saved/hosts-file-snapshot",
+    "workflows/saved/env-presence-audit",
+    "workflows/saved/gitignore-env-audit"
+  ],
+  "example": "2 Aadhaar scans in Downloads, 1 key file. Lock them with one sentence.",
+  "inputs": [],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "monthly on the 5th at 11am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "aadhaar",
+      "label": "Files named Aadhaar",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "aadhaar",
+        "limit": 10
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "aadhar",
+      "label": "Files named Aadhar",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "aadhar",
+        "limit": 10
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "pan",
+      "label": "Files named PAN card",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "pan card",
+        "limit": 10
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "passport",
+      "label": "Files named passport",
+      "kind": "tool",
+      "ref": "tools/filesystem/pc-search",
+      "action": "find",
+      "args": {
+        "query": "passport",
+        "limit": 10
+      },
+      "risk": "safe",
+      "onError": "stop"
+    },
+    {
+      "id": "keys",
+      "label": "Key files in the FRIDAY folder",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "**/*.pem",
+        "type": "file",
+        "maxHits": 20
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "ssh",
+      "label": "Private keys in the FRIDAY folder",
+      "kind": "tool",
+      "ref": "tools/filesystem/code-search",
+      "action": "files",
+      "args": {
+        "glob": "**/id_rsa",
+        "type": "file",
+        "maxHits": 20
+      },
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "env",
+      "label": "Keys in the project settings file",
+      "kind": "tool",
+      "ref": "tools/developer/dev-env",
+      "action": "env_file_check",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "start",
+      "label": "Programs that start with Windows",
+      "kind": "tool",
+      "ref": "tools/system/task-manager",
+      "action": "startup_apps",
+      "args": {},
+      "risk": "safe",
+      "onError": "continue"
+    },
+    {
+      "id": "clean",
+      "label": "Is nothing lying around?",
+      "kind": "branch",
+      "if": {
+        "all": [
+          {
+            "value": "{{steps.aadhaar.count}}",
+            "op": "at-most",
+            "than": 0
+          },
+          {
+            "value": "{{steps.aadhar.count}}",
+            "op": "at-most",
+            "than": 0
+          },
+          {
+            "value": "{{steps.pan.count}}",
+            "op": "at-most",
+            "than": 0
+          },
+          {
+            "value": "{{steps.passport.count}}",
+            "op": "at-most",
+            "than": 0
+          },
+          {
+            "value": "{{steps.keys.count}}",
+            "op": "at-most",
+            "than": 0
+          },
+          {
+            "value": "{{steps.ssh.count}}",
+            "op": "at-most",
+            "than": 0
+          }
+        ]
+      },
+      "then": [
+        {
+          "id": "good",
+          "label": "Say it is clean",
+          "kind": "notify",
+          "title": "Nothing private lies around",
+          "text": "No Aadhaar, PAN or passport file and no key file was found by its name in the folders FRIDAY may read.\nSettings file (.env): {{steps.env.problems.0 || steps.env.note || \"no problem found\"}}\nPrograms that start with Windows: {{steps.start.count || \"not read\"}}",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "else": [
+        {
+          "id": "tell",
+          "label": "Show what was found",
+          "kind": "notify",
+          "title": "Private files lying around",
+          "text": "Aadhaar: {{steps.aadhaar.files.0.name || steps.aadhar.files.0.name || \"none\"}} ({{steps.aadhaar.count || \"0\"}} + {{steps.aadhar.count || \"0\"}})\nPAN card: {{steps.pan.files.0.name || \"none\"}} ({{steps.pan.count || \"0\"}})\nPassport: {{steps.passport.files.0.name || \"none\"}} ({{steps.passport.count || \"0\"}})\nKey files: {{steps.keys.paths.0 || steps.ssh.paths.0 || \"none\"}} ({{steps.keys.count || \"0\"}} + {{steps.ssh.count || \"0\"}})\nSettings file (.env): {{steps.env.problems.0 || steps.env.note || \"no problem found\"}}\nPrograms that start with Windows: {{steps.start.count || \"not read\"}}\nTo lock one say: encrypt the file, and its name. FRIDAY asks for the password there.",
+          "level": "action",
+          "ref": "notify",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Privacy sweep did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

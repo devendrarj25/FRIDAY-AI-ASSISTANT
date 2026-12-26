@@ -727,6 +727,9 @@ export const phraseTells = (phrase: string): boolean => /^(?:i|maine|मैं�
 export const phraseRefuses = (phrase: string): boolean =>
   NEGATED.test(foldScript(phrase)) || QUOTES_SOMEONE.test(phrase);
 
+/** The line says not to do something ("break mat yaad dilana"). */
+export const refuses = (line: string): boolean => NEGATED.test(foldScript(line));
+
 /** The phrase itself asks something ("which windows are open"), so a question is how the owner says it. */
 export const phraseAsks = (phrase: string): boolean =>
   QUESTION_LEAD.test(foldScript(phrase)) ||

@@ -6,7 +6,7 @@
   "capabilities": [],
   "risk": "safe",
   "inputs": ["part", "token", "format", "uuid", "prompt", "text", "algorithm", "expected"],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -22,7 +22,8 @@
     "hash of",
     "token decoder",
     "uuid inspector",
-    "hash check"
+    "hash check",
+    "new uuid"
   ],
   "parts": [
     {
@@ -36,7 +37,71 @@
     {
       "id": "ops-hash-check",
       "name": "Hash check"
+    },
+    {
+      "id": "dev-uuid-new",
+      "name": "New UUID"
     }
   ],
-  "description": "Reads encoded values and checks hashes. It holds 3 tools and picks the right one from what you ask. Token decoder: Decodes a JWT (header, payload, issued and expiry times) and base64, base64url, hex, percent-encoded and \\u-escaped text. A JWT is only decoded: the signature is never verified, so the result does not prove the token is genuine, and an unsigned alg none or an expired token is called out. Runs locally; the token is not stored or sent. UUID inspector: Reads one or more UUIDs from text and says what they are: nil or max, the version (random v4, name-based v3 and v5, time-based v1, v6 and v7), the variant, and for time-based versions the exact moment the identifier was made. Hash check: Computes the SHA-1, SHA-256, SHA-384 or SHA-512 hash of pasted text (UTF-8) with the platform's own crypto and compares it with a hash someone published, naming a length mismatch (64 hex characters is SHA-256). It never reads a file; for a download it says how to hash the file in PowerShell (Get-FileHash). MD5 is not offered."
+  "description": "Reads encoded values and checks hashes. It holds 4 tools and picks the right one from what you ask. Token decoder: Decodes a JWT (header, payload, issued and expiry times) and base64, base64url, hex, percent-encoded and \\u-escaped text. A JWT is only decoded: the signature is never verified, so the result does not prove the token is genuine, and an unsigned alg none or an expired token is called out. Runs locally; the token is not stored or sent. UUID inspector: Reads one or more UUIDs from text and says what they are: nil or max, the version (random v4, name-based v3 and v5, time-based v1, v6 and v7), the variant, and for time-based versions the exact moment the identifier was made. Hash check: Computes the SHA-1, SHA-256, SHA-384 or SHA-512 hash of pasted text (UTF-8) with the platform's own crypto and compares it with a hash someone published, naming a length mismatch (64 hex characters is SHA-256). It never reads a file; for a download it says how to hash the file in PowerShell (Get-FileHash). MD5 is not offered.",
+  "phrases": [
+    "decode this jwt token",
+    "sha256 of {text}",
+    "generate a new uuid",
+    "is jwt token ko decode karo",
+    "{text} ka sha256 nikalo",
+    "naya uuid banao",
+    "इस जेडब्ल्यूटी टोकन को डिकोड करो",
+    "{text} का एसएचए हैश निकालो",
+    "नया यूयूआईडी बनाओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["dev-token-decode", "dev-uuid-inspect", "ops-hash-check", "dev-uuid-new"]
+      },
+      "token": {
+        "type": "string",
+        "description": "The token to decode."
+      },
+      "format": {
+        "type": "string",
+        "description": "What it is: jwt, base64, hex or url."
+      },
+      "uuid": {
+        "type": "string",
+        "description": "The UUID."
+      },
+      "text": {
+        "description": "The text itself."
+      },
+      "algorithm": {
+        "type": "string",
+        "description": "sha1, sha256, sha384 or sha512."
+      },
+      "expected": {
+        "type": "string",
+        "description": "The hash somebody published, to compare with."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "sha256 of hello"
+      },
+      "expect": {
+        "part": "ops-hash-check",
+        "hex": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+      }
+    }
+  ]
 }

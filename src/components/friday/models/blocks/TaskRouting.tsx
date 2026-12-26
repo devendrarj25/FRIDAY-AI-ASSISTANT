@@ -1,6 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
-import { ModelPanel } from "../ModelPanel";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { modelCatalog, providerById, type RoutingTask } from "@/lib/friday/model-catalog";
 import {
   MODEL_JOB_GROUPS,
@@ -19,7 +18,7 @@ const GROUPS = MODEL_JOB_GROUPS.filter((group) => group.id !== "voice");
 const VOICE_JOB_COUNT = MODEL_JOBS.filter((job) => job.group === "voice").length;
 
 /**
- * Block "jobs" (Chat > Manage): one model per chat or memory job, from the jobs registry (model-jobs.ts). Each select writes
+ * Block "jobs" (Chat): one model per chat or memory job, from the jobs registry (model-jobs.ts). Each select writes
  * the same assignment the quick job chips in Answering chat now write. What reads an assignment is the pill beside the
  * job (`jobEffectLabel`): a job nothing reads says "not used yet" instead of pretending. An assignment is a preference:
  * the router still applies the mode and both firewalls, and only a model on this PC or a proven-free cloud model is used.
@@ -67,7 +66,7 @@ export function TaskRouting() {
     );
   };
   return (
-    <ModelPanel title="Task routing" hint="one model per job">
+    <HudPanel title="Task routing" hint="one model per job">
       <div className="space-y-4">
         {GROUPS.map((group) => (
           <section key={group.id} aria-label={group.label} className="space-y-2">
@@ -93,6 +92,6 @@ export function TaskRouting() {
           </Button>
         </p>
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

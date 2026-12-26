@@ -1094,7 +1094,7 @@ class InstallerStore {
             source: entry.source,
             url: entry.url,
             required: entry.requirement === "required",
-            manual: configured ? null : "add the API key in Models › Providers",
+            manual: configured ? null : "add the API key in Models › Cloud",
           };
         }
         this.state.probed = Object.keys(probe);
@@ -1594,7 +1594,7 @@ class InstallerStore {
       // A cloud provider is configured with a credential, not installed.
       if (entry.method === "api-key") {
         job.phase = "Failed";
-        job.error = `${pkg} is configured with an API key — add or remove it in Models › Providers`;
+        job.error = `${pkg} is configured with an API key — add or remove it in Models › Cloud`;
         job.finishedAt = Date.now();
         this.record(job, "failed");
         this.push("warn", job.error);
@@ -1780,9 +1780,10 @@ class InstallerStore {
     else this.enqueue(job.pkg, job.action);
   }
 
+  /** A job that waits for the owner's OK is not finished: it stays until he answers. */
   clearFinished() {
     const before = this.state.jobs.length;
-    this.state.jobs = this.state.jobs.filter((j) => isActive(j.phase));
+    this.state.jobs = this.state.jobs.filter((j) => isActive(j.phase) || j.phase === "Needs OK");
     this.push("info", `cleared ${before - this.state.jobs.length} finished jobs`);
     this.emit();
   }

@@ -1,3 +1,6 @@
+import { installPageSource } from "./helpers/install-page-source";
+import { pageSource } from "./helpers/folder-source";
+import { tasksPageSource } from "./helpers/tasks-page-source";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -13,6 +16,7 @@ import {
   kernelChunkToLines,
   telemetryEntryToLine,
 } from "../../src/lib/friday/log-stream";
+import { browserPageSource } from "./helpers/browser-page-source";
 import { toolsPageSource } from "./helpers/tools-page-source";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
@@ -40,9 +44,10 @@ describe("FRIDAY Status labels stay honest", () => {
   });
 
   it("keeps the Status page off the Hardware console", () => {
-    const src = read("src/routes/status.tsx");
-    expect(src).not.toContain("MachineTiles");
-    expect(src).not.toContain("MachinePanel");
+    const src = ["StatusPage.tsx", "OverviewSection.tsx", "status-rows.ts"]
+      .map((file) => read(`src/components/friday/status/${file}`))
+      .join("\n");
+    expect(src).not.toMatch(/GraphicsPanel|MachinePanel|StoragePanel|PcStatusPanel/);
     expect(src).not.toContain("Resource Load");
     expect(src).toContain("Open Hardware");
     expect(src).not.toMatch(/enabled\("workflows"\) \? "Running"/);
@@ -100,7 +105,7 @@ describe("Logs stream", () => {
   });
 
   it("subscribes to the live telemetry ring instead of a 3s poll", () => {
-    const src = read("src/routes/logs.tsx");
+    const src = pageSource("logs", "log-view");
     expect(src).toContain("onTelemetryLog");
     expect(src).toContain("onTelemetryIpc");
     expect(src).not.toContain("setInterval");
@@ -119,10 +124,10 @@ describe("Logs stream", () => {
 
 describe("Tasks stream", () => {
   it("subscribes to the live graph and ledger instead of a poll", () => {
-    const src = read("src/routes/tasks.tsx");
+    const src = tasksPageSource();
     expect(src).toContain("useTaskGraph");
     expect(src).toContain("useLedger");
-    expect(src).toContain("Ask FRIDAY");
+    expect(src).toContain("<AskFridayPanel");
     expect(src).toContain("taskGraph.interrupt");
     expect(src).toContain("taskGraph.resume");
     expect(src).toContain("taskGraph.cancel");
@@ -132,7 +137,9 @@ describe("Tasks stream", () => {
     expect(src).toContain("taskGraph.moveInQueue");
     expect(src).toContain("taskGraph.requeue");
     expect(src).toContain("Approve all");
-    expect(src).toContain("backgroundTasks.runNow");
+    // The background jobs have their switches on the Automations page; the queue links there.
+    expect(src).toContain("/automations");
+    expect(read("src/lib/friday/automations-host.ts")).toContain("backgroundTasks");
     expect(src).not.toContain("setInterval");
     expect(read("src/lib/friday/self/task-graph.ts")).toContain("retry(graphId");
   });
@@ -140,9 +147,9 @@ describe("Tasks stream", () => {
 
 describe("Doctor stream", () => {
   it("subscribes to the live diagnostic store instead of a poll", () => {
-    const src = read("src/routes/doctor.tsx");
+    const src = pageSource("doctor", "doctor");
     expect(src).toContain("useDoctor");
-    expect(src).toContain("Ask FRIDAY");
+    expect(src).toContain("<AskFridayPanel");
     expect(src).toContain("doctor.scan");
     expect(src).toContain("doctor.fix");
     expect(src).toContain("doctor.autoDiagnose");
@@ -159,7 +166,7 @@ describe("Doctor stream", () => {
 
 describe("Install Manager stream", () => {
   it("subscribes to the live installer store instead of a poll", () => {
-    const src = read("src/routes/install-manager.tsx");
+    const src = installPageSource();
     expect(src).toContain("useInstaller");
     expect(src).toContain("Ask FRIDAY");
     expect(src).toContain("installer.enqueue");
@@ -182,7 +189,7 @@ describe("Install Manager stream", () => {
 
 describe("Library section", () => {
   it("is a live owner file index, not a second Import & Build or poll loop", () => {
-    const src = read("src/routes/library.tsx");
+    const src = pageSource("library", "library");
     expect(src).toContain("Ask FRIDAY");
     expect(src).toContain("library.teach");
     expect(src).toContain("Analyse");
@@ -202,15 +209,18 @@ describe("Library section", () => {
 
 describe("Projects & Workspaces section", () => {
   it("is a live owner work desk, not a second Sandbox, Folders, or ChatDock", () => {
-    const src = read("src/routes/projects.tsx");
+    const src = pageSource("projects", "projects");
     expect(src).toContain("Ask FRIDAY");
     expect(src).toContain("formatProjectExtra");
-    expect(src).toContain("projectWorkspaces.create");
+    // A project is made on the disk first, so a refused folder leaves none behind.
+    expect(src).toContain("projectWorkspaces.add");
     expect(src).toContain("setHandsOff");
     expect(src).toContain("installer.enqueue");
     expect(src).not.toContain("setInterval");
     expect(src).toContain("not Folders");
-    expect(src).toContain("Phase 2");
+    // What cannot be done here is said in plain words, not as a promise for later.
+    expect(src).toContain("unsignedBinaryHonesty");
+    expect(src).not.toContain("Phase 2");
     expect(src).toContain("projectWorkspaces.readFile");
     expect(src).toContain("Open Terminal here");
     expect(src).not.toContain("Monaco");
@@ -226,7 +236,7 @@ describe("Projects & Workspaces section", () => {
 
 describe("FRIDAY Browser section", () => {
   it("is a live Chromium desk with Ask FRIDAY, not a second ChatDock or poll loop", () => {
-    const src = read("src/routes/browser.tsx");
+    const src = browserPageSource();
     expect(src).toContain("Ask FRIDAY");
     expect(src).toContain("formatBrowserExtra");
     expect(src).toContain("LIVE_TAB_CAP");
@@ -257,11 +267,11 @@ describe("FRIDAY Browser section", () => {
 describe("Tools page live data", () => {
   it("reads health, usage, runs and jobs from main and follows broadcasts, never a poll or a sample", () => {
     const page = toolsPageSource();
-    const jobs = read("src/components/friday/tools/ToolJobsPanel.tsx");
-    const runs = read("src/components/friday/tools/ToolRunsPanel.tsx");
+    const jobs = read("src/components/friday/capability/JobsPanel.tsx");
+    const runs = read("src/components/friday/capability/RunsPanel.tsx");
     expect(page).toContain('"toolpacks:health"');
     expect(page).toContain('"toolpacks:usage"');
-    expect(page).toContain('toolRuns("", 100)');
+    expect(page).toContain("toolRuns(kind, READ)");
     expect(page).toContain("onInstallerCatalogChanged(");
     expect(page).toContain("onVisibleSecond(");
     expect(jobs).toContain('"toolpacks:jobs"');

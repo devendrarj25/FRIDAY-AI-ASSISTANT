@@ -5,11 +5,45 @@
   "category": "language",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["text"],
-  "version": 1,
+  "inputs": ["text", "prompt"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
   "triggers": ["hinglish", "which language", "detect language"],
-  "description": "Classifies text as English, Hindi in Devanagari, Hinglish (Hindi in Latin letters) or mixed, and lists the everyday Hindi words it recognised with their English meaning (kal, aaj, baje, yaad dilana, bhejo, kholo). Flags words that are ambiguous, such as kal (tomorrow or yesterday). A word list, not a translator: unknown words are left out instead of guessed."
+  "description": "Classifies text as English, Hindi in Devanagari, Hinglish (Hindi in Latin letters) or mixed, and lists the everyday Hindi words it recognised with their English meaning (kal, aaj, baje, yaad dilana, bhejo, kholo). Flags words that are ambiguous, such as kal (tomorrow or yesterday). A word list, not a translator: unknown words are left out instead of guessed.",
+  "phrases": [
+    "which language is this text",
+    "is this text hindi or hinglish",
+    "detect the language of this message",
+    "ye text kaun si language me hai",
+    "ye hindi hai ya hinglish batao",
+    "is message ki language detect karo",
+    "यह टेक्स्ट कौन सी भाषा में है",
+    "यह हिंदी है या हिंग्लिश बताओ",
+    "इस मैसेज की भाषा पहचानो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "text": {
+        "description": "The text itself."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "kal subah 8 baje yaad dilana"
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

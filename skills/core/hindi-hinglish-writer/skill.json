@@ -1,0 +1,78 @@
+{
+  "id": "hindi-hinglish-writer",
+  "kind": "instructions",
+  "name": "Hindi and Hinglish writer",
+  "summary": "Writes natural Hindi or Hinglish in the right tone, letters and applications too",
+  "description": "Writes and repairs natural Hindi and Hinglish: a message, a post, an application or a formal letter, in the right tone (आप, तुम), one script, with verbs that agree and right spelling. Use when the owner asks to write something in Hindi or Hinglish, to correct Hindi, or for a Hindi application (प्रार्थना पत्र).",
+  "category": "writing",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": ["prompt", "text", "wants"],
+  "compute": "scripts/check-text.mjs",
+  "allowedTools": [
+    "tools/productivity/language-studio#translate",
+    "tools/knowledge/knowledge#transliterate"
+  ],
+  "triggers": [
+    "hindi writer",
+    "hinglish writer",
+    "prarthna patra",
+    "hindi me likho",
+    "hinglish me likho"
+  ],
+  "phrases": [
+    "write this in natural hindi",
+    "write a hindi application to {person}",
+    "correct my hindi spelling",
+    "ise shudh hindi me likho",
+    "{person} ko hindi me prarthna patra likho",
+    "meri hindi theek karo",
+    "इसे शुद्ध हिंदी में लिखो",
+    "{person} को हिंदी में प्रार्थना पत्र लिखो",
+    "मेरी हिंदी ठीक करो"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What to write and to whom, or the text to correct pasted under it."
+      },
+      "text": {
+        "type": "string",
+        "description": "A Hindi or Hinglish text to check."
+      },
+      "wants": {
+        "type": "string",
+        "description": "The word for you that it should use: tu, tum or aap."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "text": "आप कब आओगे | कृप्या बताएं। तुम ठीक हो?"
+      },
+      "expect": {
+        "you": ["tum", "aap"],
+        "script": "Devanagari",
+        "fixed": "आप कब आओगे। कृपया बताएं। तुम ठीक हो?"
+      }
+    },
+    {
+      "input": {
+        "text": "आप कल सुबह दस बजे आ जाइए। आपका काम तैयार है।"
+      },
+      "expect": {
+        "you": ["aap"],
+        "notes": []
+      }
+    }
+  ]
+}

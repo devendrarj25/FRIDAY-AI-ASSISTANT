@@ -88,8 +88,29 @@ const SOURCE_LABEL: Record<string, string> = {
   "pypi-simple": "PyPI",
   "hf-api": "Hugging Face",
   npm: "npm",
+  "npm-mirror": "npm",
   feed: "vendor feed",
   pinned: "pinned by FRIDAY",
+  // How a page is read is no help to the owner: these are all the maker's own page or list.
+  "html-regex": "official page",
+  "redirect-regex": "official page",
+  "json-path": "official list",
+  "text-line": "official list",
+  endoflife: "release calendar",
+  "scoop-manifest": "Scoop",
+  "github-list": "GitHub releases",
+  "github-releases": "GitHub releases",
+  "github-web": "GitHub releases",
+  "github-commit": "GitHub",
+  "github-commit-web": "GitHub",
+  "hf-file": "Hugging Face",
+  "pypi-wheel": "PyPI",
+  "pypi-index-json": "PyPI",
+  "npm-stable": "npm",
+  "python-windows": "python.org",
+  "node-dist": "nodejs.org",
+  "ollama-update": "Ollama",
+  "ollama-model": "Ollama",
 };
 
 export const sourceLabel = (source: string | null | undefined): string =>
@@ -601,7 +622,7 @@ export function rowView(
         : row.installed === false
           ? "Not installed"
           : "Not scanned yet",
-    latestText: row.latestVersion ? `Latest ${row.latestVersion}` : "Latest unknown",
+    latestText: row.latestVersion ? `Latest ${shortVersion(row.latestVersion)}` : "Latest unknown",
     sourceText: sourceLabel(row.source),
     viaText: row.source ? viaOf(row) : null,
     checkedText: checkedText(row.checkedAt, now),
@@ -639,20 +660,40 @@ export function compareRows(a: InstallerCatalogRow, b: InstallerCatalogRow): num
 
 export type FitGroup = FitGroupSpec & { rows: RowView[] };
 
+/** A model's version is the commit of its host: ten characters name it, forty only fill the line. Pure. */
+export const shortVersion = (version: string): string =>
+  /^[0-9a-f]{40}$/i.test(version) ? version.slice(0, 10) : version;
+
+/** What a row of the Models list is for, for the filter above it. */
+export const FIT_KINDS = [
+  { key: "all", label: "All" },
+  { key: "chat", label: "Chat and other models" },
+  { key: "voice", label: "Ears and voices" },
+  { key: "engine", label: "Engines" },
+] as const;
+export type FitKind = Exclude<(typeof FIT_KINDS)[number]["key"], "all">;
+
+/** Pure. */
+export function fitKindOf(row: Pick<InstallerCatalogRow, "id" | "kind">): FitKind {
+  if (row.kind === "voice-model" || isModelFileTool(row.id)) return "voice";
+  return row.kind === "model" ? "chat" : "engine";
+}
+
 /**
  * The three groups for a page. A row sits in the group of its own fit state (the catalogue's `split` agrees); a row
  * with no readable state is shown under "Works with limits" rather than dropped. Nothing is filtered but the scope
- * (kinds) and the owner's search text, and the unsupported group keeps every row of that scope.
+ * (kinds), the owner's kind filter and his search text, and the unsupported group keeps every row of that scope.
  */
 export function groupRows(
   catalog: InstallerCatalog,
-  opts: { kinds?: readonly RowKind[]; query?: string; now: number },
+  opts: { kinds?: readonly RowKind[]; query?: string; fitKind?: FitKind | "all"; now: number },
 ): FitGroup[] {
   const byId = new Map(catalog.rows.map((row) => [row.id, row] as const));
   const q = (opts.query ?? "").trim().toLowerCase();
   const inScope = catalog.rows.filter(
     (row) =>
       (!opts.kinds || rowInKinds(row, opts.kinds)) &&
+      (!opts.fitKind || opts.fitKind === "all" || fitKindOf(row) === opts.fitKind) &&
       (!q || `${row.name} ${row.id} ${row.category}`.toLowerCase().includes(q)),
   );
   return FIT_GROUPS.map((spec) => ({

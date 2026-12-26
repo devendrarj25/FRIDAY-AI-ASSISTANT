@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { RadioTower } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { StatusPill } from "@/components/friday/ui";
+import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { LiveBadge } from "@/components/friday/PageStates";
 import { desktopApi } from "@/lib/friday/desktop";
 import { MANUAL_FALLBACK_LABELS } from "@/lib/friday/model-modes";
@@ -17,7 +17,6 @@ import {
 } from "@/lib/friday/model-live";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import { LiveNotReady } from "./LiveNotReady";
-import { ModelPanel } from "./ModelPanel";
 
 /** Worst first, so a model that needs attention is never below the fold. */
 const SEVERITY: Record<LiveState, number> = {
@@ -39,7 +38,7 @@ const ago = (at: number, now: number) => {
 };
 
 /**
- * Block "health" (Chat > Manage): what the router is doing right now. Its settings, the last models it tried
+ * Block "health" (Chat): what the router is doing right now. Its settings, the last models it tried
  * and why, and for every model it has used the state, tokens and countdown. Reads the live store, so a request,
  * a failure or a cooldown shows up as it happens. Usage totals live in Limits > Usage and spend.
  */
@@ -104,8 +103,7 @@ export function RouterHealth() {
 
   return (
     <div className="grid gap-3 lg:grid-cols-2">
-      <ModelPanel
-        keepTitle
+      <HudPanel
         title="Router"
         hint="live, from the main process"
         actions={
@@ -156,10 +154,10 @@ export function RouterHealth() {
           ) : null}
         </dl>
         <p className="mt-2 text-note text-muted-foreground">{registry.hint}</p>
-      </ModelPanel>
+      </HudPanel>
 
       {ready ? (
-        <ModelPanel keepTitle title="Last models tried" hint="newest first">
+        <HudPanel title="Last models tried" hint="newest first">
           {live.decisions.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">
               Nothing has been routed yet. Ask FRIDAY something and the choice shows here.
@@ -178,18 +176,14 @@ export function RouterHealth() {
               ))}
             </ul>
           )}
-        </ModelPanel>
+        </HudPanel>
       ) : (
         <LiveNotReady status={status as Exclude<typeof status, "ready">} error={live.error} />
       )}
 
       {ready ? (
         <div className="lg:col-span-2">
-          <ModelPanel
-            keepTitle
-            title="Model status"
-            hint={`${rows.length} model(s) the router has touched`}
-          >
+          <HudPanel title="Model status" hint={`${rows.length} model(s) the router has touched`}>
             {rows.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 No model has been used yet. Status, tokens and cooldowns appear here as soon as one
@@ -239,7 +233,7 @@ export function RouterHealth() {
                 ))}
               </ul>
             )}
-          </ModelPanel>
+          </HudPanel>
         </div>
       ) : null}
     </div>

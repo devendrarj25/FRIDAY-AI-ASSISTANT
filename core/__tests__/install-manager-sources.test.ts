@@ -3,6 +3,7 @@
  * owner's to update, and that a row without a published checksum is not installed by FRIDAY. Pure helpers plus the
  * rendered row, driven by fake catalogue rows (no network, no Windows).
  */
+import { installPageSource } from "./helpers/install-page-source";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
@@ -160,7 +161,7 @@ describe("the rendered row", () => {
 
 describe("a row found in a local build", () => {
   it("is named in plain words on the page, and the catalog row type stays additive", () => {
-    const page = read("src/routes/install-manager.tsx");
+    const page = installPageSource();
     expect(page).toContain("Found on this PC (from a local build)");
     const desktop = read("src/lib/friday/desktop.ts");
     expect(desktop).toMatch(/export type InstallerCatalogRow = \{/);

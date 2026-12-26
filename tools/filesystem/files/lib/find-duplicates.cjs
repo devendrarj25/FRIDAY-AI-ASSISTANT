@@ -89,6 +89,12 @@ async function run({ folder = ".", root } = {}) {
     ok: true,
     scanned: files.length,
     duplicateGroups: duplicates.length,
+    answer: duplicates.length
+      ? `${duplicates.length} group${duplicates.length === 1 ? "" : "s"} of exact copies among ${files.length} files: ${duplicates
+          .slice(0, 5)
+          .map((row) => row.files.slice(0, 3).join(" = "))
+          .join("; ")}${duplicates.length > 5 ? ` and ${duplicates.length - 5} more groups` : ""}.`
+      : `No duplicates: ${files.length} file${files.length === 1 ? "" : "s"} compared.`,
     duplicates,
     ...(truncated
       ? {

@@ -1,5 +1,5 @@
+import { HudPanel } from "@/components/friday/ui";
 import { useState } from "react";
-import { ModelPanel } from "./ModelPanel";
 import { Button } from "@/components/ui/button";
 import { desktopApi } from "@/lib/friday/desktop";
 import { useLivePoll } from "@/lib/friday/use-live-poll";
@@ -26,7 +26,7 @@ export function ComfyPanel() {
   // ComfyUI is a separate program: follow it starting and stopping.
   useLivePoll("models.comfyui", check, 20_000, Boolean(desktopApi()?.comfyuiStatus));
   return (
-    <ModelPanel title="ComfyUI" hint="image graphs on this PC, through its local API">
+    <HudPanel title="ComfyUI" hint="image graphs on this PC, through its local API">
       <p className="text-note text-muted-foreground">{line}</p>
       <textarea
         aria-label="ComfyUI workflow in API format"
@@ -43,6 +43,13 @@ export function ComfyPanel() {
           size="sm"
           variant="outline"
           disabled={running || !graph.trim()}
+          title={
+            running
+              ? "The workflow is running"
+              : graph.trim()
+                ? "Send this workflow to ComfyUI on this PC"
+                : "Paste a workflow in API format first"
+          }
           onClick={() => {
             const api = desktopApi();
             let workflow: unknown;
@@ -79,6 +86,6 @@ export function ComfyPanel() {
           ))}
         </ul>
       ) : null}
-    </ModelPanel>
+    </HudPanel>
   );
 }

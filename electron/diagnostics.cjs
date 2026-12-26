@@ -162,6 +162,9 @@ function kernelLogLevel(line, stream = "stderr") {
     if (level === "WARNING" || level === "WARN") return "warn";
     return "error";
   }
+  // A download's progress bar ("onnx.tar.gz: 31%|###   | 24M/79M") goes to stderr too; it reports no fault.
+  if (/\b\d{1,3}%\|[^|]*\|/.test(text) && !/\b(?:error|exception|failed)\b/i.test(text))
+    return "info";
   return stream === "stdout" ? "info" : "error";
 }
 
@@ -176,8 +179,11 @@ function isErrorLogLine(line) {
   ) {
     return false;
   }
+  // A line written at [info] or [debug] that only mentions the word ("16 used the cache or failed") reports no error.
+  if (/^\[[^\]]+\] \[(?:info|debug)\] /i.test(text))
+    return /\btraceback\b|\buncaught\b|\b\w*(?:error|exception):/i.test(text);
   // Older logs stored kernel stderr at [error] whatever its level.
-  const kernel = /\[error\]\s+kernel\s+(.*)$/i.exec(text);
+  const kernel = /\[error\]\s+kernel\s+([\s\S]*)$/i.exec(text);
   if (kernel && kernelLogLevel(kernel[1]) !== "error") return false;
   return true;
 }
@@ -932,7 +938,7 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
   const permRoot = root ? writeProbe(root) : "missing";
   checks.push(
     check({
-      id: "permissions",
+      id: "folder-permissions",
       label: "Write permissions",
       group: "Security",
       status:
@@ -1043,7 +1049,7 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
             ? `${errors.length} error line(s) in the last 400 · newest: ${errors[errors.length - 1].slice(0, 140)}`
             : "no errors in the recent log",
           cause: errors.length ? "FRIDAY recorded errors during recent runs." : null,
-          fix: errors.length ? "Open the detailed log below and address the newest entry." : null,
+          fix: errors.length ? "Open Logs and read the newest error." : null,
           meta: { lines: errors.slice(-25) },
         }),
       );

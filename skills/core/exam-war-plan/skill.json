@@ -1,0 +1,142 @@
+{
+  "id": "exam-war-plan",
+  "kind": "instructions",
+  "name": "Exam war plan",
+  "summary": "Turns a syllabus and an exam date into a dated plan that fits your real hours",
+  "description": "Makes a dated study plan from the exam date, the syllabus and the hours a day there really are, with revision, mock tests and spare time, and says plainly when it does not fit. Use when the owner asks for a study plan, an exam timetable or an exam week checklist.",
+  "category": "study",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": [
+    "prompt",
+    "exam",
+    "hoursPerDay",
+    "topics",
+    "restDays",
+    "off",
+    "finalRevisionDays",
+    "buffer",
+    "today"
+  ],
+  "compute": "scripts/plan.mjs",
+  "allowedTools": [
+    "tools/productivity/task-planner#add_task",
+    "tools/knowledge/study-cards#make_from_text"
+  ],
+  "triggers": ["exam war plan", "study plan builder", "exam week checklist", "exam timetable"],
+  "phrases": [
+    "make a study timetable for my {exam} exam",
+    "plan my syllabus before the exam",
+    "exam week checklist",
+    "{exam} exam ka timetable banao",
+    "syllabus kaise poora karu exam se pehle plan do",
+    "{exam} ki taiyari ka plan banao",
+    "{exam} परीक्षा का टाइमटेबल बनाओ",
+    "सिलेबस का स्टडी प्लान बनाओ",
+    "{exam} की तैयारी का प्लान बनाओ",
+    "exam {days} din me hai study plan banao",
+    "my exam is in {days} days, make a study plan",
+    "परीक्षा {days} दिन में है पढ़ाई का प्लान बनाओ"
+  ],
+  "aliases": ["skills/custom/rsn-study-plan", "skills/custom/std-exam-checklist"],
+  "replaces": ["skills/custom/rsn-study-plan", "skills/custom/std-exam-checklist"],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "Exam date, hours a day and topics in one sentence."
+      },
+      "exam": {
+        "type": "string",
+        "description": "The date of the exam, like 2027-02-15."
+      },
+      "hoursPerDay": {
+        "type": "number",
+        "description": "The hours a day you can really study."
+      },
+      "topics": {
+        "type": "array",
+        "description": "The syllabus: names, or rows {name, hours, weight, done}."
+      },
+      "restDays": {
+        "type": "array",
+        "description": "Weekdays off, like Sunday."
+      },
+      "off": {
+        "type": "array",
+        "description": "Dates off, like 2027-01-26."
+      },
+      "finalRevisionDays": {
+        "type": "integer",
+        "description": "Days at the end for revision only."
+      },
+      "buffer": {
+        "type": "number",
+        "description": "The part of each day kept for older topics, 0 to 0.5."
+      },
+      "today": {
+        "type": "string",
+        "description": "The first day of the plan; today when left out."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "today": "2027-01-01",
+        "exam": "2027-01-21",
+        "hoursPerDay": 4,
+        "restDays": ["Sunday"],
+        "topics": [
+          {
+            "name": "Polity",
+            "hours": 12,
+            "weight": 3
+          },
+          {
+            "name": "Economy",
+            "hours": 10,
+            "weight": 2
+          }
+        ]
+      },
+      "expect": {
+        "fits": true,
+        "studyDays": 17,
+        "learningDays": 14,
+        "hoursNeeded": 22,
+        "hoursForNewWork": 47.6
+      }
+    },
+    {
+      "input": {
+        "today": "2027-01-01",
+        "exam": "2027-01-10",
+        "hoursPerDay": 2,
+        "topics": [
+          {
+            "name": "A",
+            "hours": 12,
+            "weight": 3
+          },
+          {
+            "name": "B",
+            "hours": 10
+          }
+        ]
+      },
+      "expect": {
+        "fits": false,
+        "leaveOut": ["B"],
+        "hoursPerDayNeeded": 3.24
+      }
+    }
+  ]
+}

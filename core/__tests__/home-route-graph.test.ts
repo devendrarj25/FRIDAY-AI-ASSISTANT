@@ -69,12 +69,16 @@ function chain(files: Map<string, string | null>, target: string): string {
 const ON_DEMAND = [
   "components/friday/AutoMode.tsx",
   "components/friday/ImportBar.tsx",
-  // The skill and plugin managers and the marketplace behind them: only a line that names a skill or a plugin needs them.
-  "lib/friday/brain/plugin-manager.ts",
-  "lib/friday/brain/skill-manager.ts",
+  // The one manager of tools, skills, plugins, agents, workflows and modules, what it needs, and the marketplace behind
+  // it: only a line that names one of them needs it.
+  "lib/friday/brain/tool-manager.ts",
+  "lib/friday/brain/capability-hosts.ts",
+  "lib/friday/brain/capability-choice.ts",
+  "lib/friday/brain/capability-results.ts",
+  "lib/friday/brain/tool-forge-packs.ts",
+  "lib/friday/brain/approval-gate.ts",
   "lib/friday/marketplace.ts",
   "lib/friday/brain/tool-forge-engine.ts",
-  "lib/friday/brain/tool-manager.ts",
   // A change a model asked for, and the desk calls of a toolkit: loaded when one arrives.
   "lib/friday/brain/tool-proposals.ts",
   "lib/friday/desk-services.ts",
@@ -82,6 +86,22 @@ const ON_DEMAND = [
   "lib/friday/brain/tool-router.ts",
   "lib/friday/capability-seed.ts",
   "lib/friday/use-imports.ts",
+  // Workflows on the canvas, and the step and trigger model behind them: a drawing that becomes one, and their page.
+  "lib/friday/flow-workflow.ts",
+  "lib/friday/brain/workflow-model.ts",
+  "lib/friday/self/workflow-triggers.ts",
+  // The tabs of every page, the word table of every language, the stores of the sections and what searches them: a
+  // question about a page, a section's own line or its page loads them.
+  "lib/friday/page-addresses.ts",
+  "lib/friday/brain/tool-phrases.ts",
+  "lib/friday/brain/task-manager.ts",
+  "lib/friday/task-view.ts",
+  "lib/friday/collections.ts",
+  "lib/friday/capability-packs.ts",
+  "lib/friday/prompt-library.ts",
+  // The Hub's store comes after the first capability scan, the training rails when the night schedule opens.
+  "lib/friday/hub-engine.ts",
+  "lib/friday/learn-from-me.ts",
 ] as const;
 
 /**
@@ -127,8 +147,16 @@ const ON_DEMAND = [
  * Lowered to 7560 KB (measured 7542) with the Tools completion of 2026-12-25: the late-tool lane, the live tool picture
  * and the offered changes added about 30 KB to modules this route already reads, and the skill and plugin managers with
  * the marketplace behind them (about 110 KB) moved behind import(), pinned above.
+ *
+ * Lowered to 7510 KB (measured 7471) with the one manager of all six kinds of 2026-12-25: the workflow canvas with the
+ * step and trigger model (about 90 KB), which a new import had put in front of the first screen, loads on first use.
+ *
+ * Held at 7510 KB (measured 7482) with the sections of 2026-12-26 (automations, prompts, packs, tasks, channels,
+ * collections, rules): they had brought 7749 KB in front of the first screen, and the modules pinned above moved behind
+ * import() instead of a higher number. Measured 7503 after the review of those sections: what follows a talk ("usko band
+ * karo", "the second one") reads every line and came in, the first-run permissions and the steps of a turn moved out.
  */
-const HOME_SOURCE_BUDGET_KB = 7560;
+const HOME_SOURCE_BUDGET_KB = 7510;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();

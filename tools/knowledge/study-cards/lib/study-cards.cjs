@@ -382,8 +382,10 @@ function create(deps = {}) {
               reps: card.reps,
               lapses: card.lapses,
               due: card.due,
+              ...(card.stability ? { stability: card.stability, difficulty: card.difficulty } : {}),
             };
-        const after = next(base, grade, day);
+        // The day it was due is the last counted look plus the interval, so this is the time it really had to be kept.
+        const after = next(base, grade, day, base.interval + daysBetween(base.due, day));
         // A card known before its day keeps its place and its rhythm: an early look must not push it out faster.
         if (base.due > day && grade !== "again") Object.assign(after, base);
         Object.assign(card, after, { before: base, lastDay: day, lastGrade: grade });

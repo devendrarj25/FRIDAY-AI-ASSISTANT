@@ -7,6 +7,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { isOwnerSegment } = require("../electron/friday-contract.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const OUT = "src/lib/friday/flow-registry.gen.ts";
@@ -286,7 +287,10 @@ function topKeys(text, marker) {
 function capabilities() {
   const rows = [];
   for (const tree of CAPABILITY_TREES) {
-    const files = walk(tree, (name) => name.endsWith(".json") && !SKIP_JSON.has(name));
+    // What lies in the owner's own folders is his, never part of what ships.
+    const files = walk(tree, (name) => name.endsWith(".json") && !SKIP_JSON.has(name)).filter(
+      (file) => !isOwnerSegment(tree, file.split("/")[1]),
+    );
     for (const file of files) {
       let name = path.posix.basename(file, ".json");
       try {

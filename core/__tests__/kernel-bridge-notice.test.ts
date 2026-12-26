@@ -67,7 +67,7 @@ describe("the notice conditions", () => {
       title: "Local AI service is not running",
       detail:
         "FRIDAY tried to restart it automatically and it did not come back. Repair Python in Setup & Doctor.",
-      route: "/doctor",
+      route: "/doctor?section=checks&item=kernel",
     });
     // The Setup mark alone is enough when no restart was tried yet.
     expect(

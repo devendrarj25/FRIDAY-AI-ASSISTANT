@@ -1,0 +1,36 @@
+{
+  "name": "Junk cleaner",
+  "version": "1.0.0",
+  "summary": "Finds what programs left behind in a folder and removes what you agree to",
+  "description": "Lists temporary and cache files, unfinished downloads, old logs, editor and merge leftovers, compiled Python, coverage reports, empty files and empty folders in a folder. Each row says why. What you agree to goes to the Recycle Bin.",
+  "category": "maintenance",
+  "tags": ["temporary", "cache", "logs", "empty"],
+  "entry": "index.cjs",
+  "inputs": ["folder", "olderThanDays", "dryRun"],
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY wants to clear {count} leftover(s) ({reclaim}) from {folder}. They go to the Recycle Bin. Review the list before allowing.",
+  "phrases": [
+    "clear the leftover junk files in {folder}",
+    "{folder} se bekar junk files hatao",
+    "{folder} से बेकार जंक फाइलें हटाओ",
+    "clear the cache and log leftovers in {folder}",
+    "remove empty files and folders from {folder}",
+    "{folder} me padi khali files aur folder hatao",
+    "{folder} ka cache aur log kachra saaf karo",
+    "{folder} में पड़ी खाली फाइलें और फोल्डर हटाओ",
+    "{folder} का कैश और लॉग कचरा साफ करो"
+  ],
+  "aliases": [
+    "agents/core/cache-trim",
+    "agents/core/coverage-artifact-cleaner",
+    "agents/core/editor-swap-cleaner",
+    "agents/core/empty-folder-cleaner",
+    "agents/core/leftover-patch-cleaner",
+    "agents/core/log-rotation-cleanup",
+    "agents/core/python-pycache-cleaner",
+    "agents/core/temp-file-cleanup",
+    "agents/core/zero-byte-file-cleaner"
+  ]
+}

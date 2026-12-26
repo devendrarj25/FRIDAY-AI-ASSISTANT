@@ -1,17 +1,17 @@
 /**
  * FRIDAY · workflow router
  *
- * Conservative keyword match against installed workflow packs. A keyword
- * index picks candidates first so the 116-pack catalog is not scored on
- * every turn. Named packs (score 1) all run up to three. "then" / "also"
- * runs them one after one; "at once" / "together" / "in parallel" runs
- * independent safe packs concurrently. Implicit chaining uses
- * considerCollaboration() — the same gate as agents. Write/exec packs are
- * never auto-picked. Test selected uses runWorkflowPack with allowDisabled
- * + dryRun instead.
+ * Which installed workflow a request means. A workflow the owner names, or one of its own phrases, runs; a line that only
+ * shares a word with one does not. A keyword index picks the candidates first, so the catalogue is not read on every
+ * turn. Without a name the one ranking of every kind decides (capability-choice.ts), and only a workflow that just reads
+ * is taken that way. "then" / "also" runs named ones one after one, "at once" / "together" side by side.
+ *
+ * A workflow that changes something runs only when it is named; it then puts its exact changes to the owner in one
+ * question. A missing input comes back as one question instead of a run.
  */
 
-import { routable } from "./lexicon";
+import { foldScript, opensWithQuestion, routable } from "./lexicon";
+import { saysNotTo } from "./capability-words";
 import { considerCollaboration } from "./multi-model";
 import {
   listWorkflowPacks,
@@ -19,6 +19,7 @@ import {
   type WorkflowPackManifest,
   type WorkflowRunResult,
 } from "./workflow-forge";
+import { flattenSteps } from "./workflow-model";
 import { turnDone, turnMark } from "./turn-timing";
 
 export type WorkflowChatRun = {
@@ -27,6 +28,12 @@ export type WorkflowChatRun = {
   ok: boolean;
   detail: string;
   value: unknown;
+  /** The answer is the owner's alone. */
+  private?: boolean;
+  /** Everything a workflow answers is data. */
+  untrusted?: true;
+  /** One question for the value it still needs. */
+  asks?: string;
 };
 
 const STOP = new Set([
@@ -119,7 +126,12 @@ export function setWorkflowRouteHost(
 }
 
 function signatureOf(workflows: WorkflowPackManifest[]): string {
-  return workflows.map((item) => `${item.id}:${item.enabled ? 1 : 0}:${item.risk}`).join("|");
+  return workflows
+    .map(
+      (item) =>
+        `${item.id}:${item.enabled ? 1 : 0}:${item.risk}:${item.name}:${phrasesOf(item).join(";")}`,
+    )
+    .join("|");
 }
 
 function addToken(byToken: Map<string, number[]>, token: string, index: number) {
@@ -135,10 +147,16 @@ function buildIndex(workflows: WorkflowPackManifest[]): WorkflowIndex {
   const byToken = new Map<string, number[]>();
   workflows.forEach((item, index) => {
     const tokens = words(
-      `${item.id} ${item.name} ${item.description} ${item.category} ${item.schedule} ${item.steps.map((step) => step.label).join(" ")}`,
+      routable(
+        `${item.id} ${item.name} ${item.description} ${item.category} ${item.schedule} ${phrasesOf(item).join(" ")} ${(item.keywords ?? []).join(" ")} ${flattenSteps(
+          item.steps,
+        )
+          .map((step) => step.label)
+          .join(" ")}`,
+      ),
     );
     for (const token of tokens) addToken(byToken, token, index);
-    for (const slug of slugKeys(item.id)) {
+    for (const slug of [item.id, ...(item.aliases ?? [])].flatMap(slugKeys)) {
       addToken(byToken, slug, index);
       for (const part of slug.split("-")) {
         if (part.length >= 3 && !STOP.has(part)) addToken(byToken, part, index);
@@ -179,39 +197,56 @@ export function candidateWorkflows(
   return [...hits].map((i) => index.workflows[i]!);
 }
 
+const RUN_WORD =
+  /\b(?:run|start|do|launch|begin|execute|trigger|chala|chalao|chalado|chalaao|shuru|karo|kar do|kardo)\b/i;
+const POLITE =
+  /\b(?:please|pls|plz|friday|hey|hi|ok|okay|now|abhi|zara|jara|the|my|mera|meri|mere|run|start|do|chala|chalao|shuru|karo|kar|de|dena|dijiye|workflow|wala|wali)\b/gi;
+
+const flat = (text: string) =>
+  foldScript(text)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}+#. ]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+/** What is left of a line without the words that only ask nicely. */
+const bare = (text: string) => flat(text).replace(POLITE, " ").replace(/\s+/g, " ").trim();
+
+/** The words the owner gave a workflow: its phrases, and the ones of its phrase triggers. */
+function phrasesOf(item: WorkflowPackManifest): string[] {
+  const said = (item.triggers ?? [])
+    .filter((trigger) => trigger.kind === "phrase" && trigger.enabled !== false)
+    .flatMap((trigger) => trigger.say ?? []);
+  return [...said, ...(item.phrases ?? [])];
+}
+
+/**
+ * 1 when the request names the workflow or says one of its own phrases, otherwise 0. A name inside another sentence ("my
+ * weekly review went well") is no order: it needs a word like "run", the word "workflow", or to be the whole line.
+ */
 export function scoreWorkflow(prompt: string, item: WorkflowPackManifest): number {
-  prompt = routable(prompt);
-  const text = prompt.toLowerCase();
-  const name = item.name.toLowerCase().trim();
-  if (name.length >= 4 && text.includes(name)) return 1;
-  const tail = idTail(item.id);
-  if (tail.length >= 4 && text.includes(tail)) return 1;
-  if (text.includes(item.id.toLowerCase())) return 1;
-  for (const slug of slugKeys(item.id)) {
-    if (hasSlug(text, slug)) return 1;
-    const spaced = slug.replace(/-/g, " ");
-    if (spaced !== slug && hasSlug(text, spaced)) return 1;
+  const text = flat(prompt);
+  if (!text) return 0;
+  const short = bare(prompt);
+  for (const phrase of phrasesOf(item)) {
+    if (phrase.includes("{")) continue;
+    const own = flat(phrase);
+    if (own.length >= 4 && (own === text || (short.length >= 4 && bare(phrase) === short)))
+      return 1;
   }
-  if (
-    /\bworkflow\b/i.test(text) &&
-    name
-      .split(/\s+/)
-      .filter((w) => w.length >= 4)
-      .some((w) => text.includes(w))
-  ) {
-    return 0.9;
+  const lower = routable(prompt).toLowerCase();
+  if (opensWithQuestion(prompt)) return 0;
+  if (lower.includes(item.id.toLowerCase())) return 1;
+  const order = RUN_WORD.test(text) || /\bworkflows?\b/.test(text);
+  const slugs = [item.id, ...(item.aliases ?? [])].flatMap(slugKeys);
+  for (const slug of slugs) if (slug.includes("-") && hasSlug(lower, slug)) return 1;
+  const names = [flat(item.name), ...slugs.map((slug) => slug.replace(/[-_]+/g, " "))].filter(
+    (name) => name.length >= 4,
+  );
+  for (const name of names) {
+    if (short === bare(name) && short.length >= 4) return 1;
+    if (order && hasSlug(text, name)) return 1;
   }
-
-  const promptWords = new Set(words(text));
-  const distinctive = words(tail.replace(/-/g, " ")).filter((entry) => entry.length >= 5);
-  if (distinctive.some((entry) => promptWords.has(entry))) return 0.8;
-
-  const hay = new Set(words(text));
-  const needles = words(`${item.name} ${item.description} ${item.category}`);
-  if (!needles.length) return 0;
-  const hits = needles.filter((word) => hay.has(word)).length;
-  if (hits < 2) return 0;
-  return Math.min(0.9, hits / needles.length + 0.2);
+  return 0;
 }
 
 function scoredMatches(
@@ -222,9 +257,9 @@ function scoredMatches(
   lastScored = candidates.length;
   const scored: { item: WorkflowPackManifest; score: number }[] = [];
   for (const item of candidates) {
-    if (!item.enabled || item.risk !== "safe") continue;
+    if (!item.enabled) continue;
     const score = scoreWorkflow(prompt, item);
-    if (score < 0.6) continue;
+    if (!score) continue;
     scored.push({ item, score });
   }
   scored.sort((a, b) => b.score - a.score);
@@ -279,9 +314,10 @@ export function chooseWorkflows(
   workflows: WorkflowPackManifest[],
   options: { limit?: number } = {},
 ): WorkflowPackManifest[] {
-  prompt = routable(prompt);
   const limit = Math.max(1, options.limit ?? MAX_SEQUENCE);
+  // The owner's own words are compared with a name or a phrase; the English words added for the chaining come after.
   const scored = scoredMatches(prompt, workflows);
+  prompt = routable(prompt);
   if (!scored.length) return [];
   const named = scored.filter((entry) => entry.score === 1);
   if (named.length >= 2) return uniqueTake(named, limit, prompt);
@@ -305,29 +341,58 @@ export function describeWorkflowValue(value: unknown): string {
   }
 }
 
+const readsOnly = (item: WorkflowPackManifest): boolean =>
+  item.risk === "safe" && flattenSteps(item.steps).every((step) => step.risk === "safe");
+
+/** What the turn is told: each step with what it really did, never a step that did nothing as one that ran. */
+function chatValue(result: WorkflowRunResult): unknown {
+  return {
+    summary: result.summary,
+    steps: (result.steps ?? [])
+      .filter((step) => step.kind !== "note" && step.kind !== "stop")
+      .map((step) => ({
+        step: step.label,
+        state: step.state,
+        ...(step.value !== undefined ? { result: step.value } : { detail: step.detail }),
+      })),
+  };
+}
+
 async function invokeOne(item: WorkflowPackManifest, prompt: string): Promise<WorkflowChatRun> {
   turnMark("workflow", "invoke");
+  const base = { id: item.id, name: item.name, untrusted: true as const };
   try {
     const result = runHost
       ? await runHost(item.id, prompt)
-      : await runWorkflowPack(item.id, { dryRun: true, prompt });
+      : await runWorkflowPack(item.id, {
+          dryRun: readsOnly(item),
+          prompt,
+          trigger: { kind: "chat" },
+        });
     const ok = Boolean(result?.ok);
     turnDone("workflow", "invoke", ok ? "ok" : "failed");
+    if (result.needsInput?.length)
+      return {
+        ...base,
+        ok: false,
+        detail: String(result.error ?? "it needs more to start"),
+        value: null,
+        asks: `For ${item.name}, what is the ${result.needsInput.map((input) => input.label.toLowerCase()).join(" and the ")}?`,
+      };
     const failed = result.steps?.find((step) => !step.ok);
     return {
-      id: item.id,
-      name: item.name,
+      ...base,
       ok,
       detail: ok
-        ? `${result.steps.length} step(s)`
+        ? result.summary || `${result.steps.length} step(s)`
         : String(result.error || failed?.detail || "workflow failed"),
-      value: result.steps,
+      value: chatValue(result),
+      ...(result.private ? { private: true } : {}),
     };
   } catch (error) {
     turnDone("workflow", "invoke", "threw");
     return {
-      id: item.id,
-      name: item.name,
+      ...base,
       ok: false,
       detail: String((error as Error)?.message ?? error),
       value: null,
@@ -335,26 +400,55 @@ async function invokeOne(item: WorkflowPackManifest, prompt: string): Promise<Wo
   }
 }
 
-export async function routeWorkflows(prompt: string): Promise<WorkflowChatRun[]> {
+/** The reading workflow a request without a name means, by the one ranking of every kind. */
+async function nearestWorkflow(
+  prompt: string,
+  workflows: WorkflowPackManifest[],
+): Promise<WorkflowPackManifest | null> {
+  const pool = workflows.filter((item) => item.enabled && readsOnly(item));
+  if (!pool.length || !candidateWorkflows(prompt, pool).length) return null;
+  const { chooseCapability } = await import("./capability-choice");
+  const best = chooseCapability(
+    prompt,
+    pool.map(({ inputs: _inputs, steps: _steps, triggers: _triggers, ...item }) => ({
+      ...item,
+      tree: "workflows" as const,
+    })),
+  )[0];
+  return pool.find((item) => item.id === best?.id) ?? null;
+}
+
+/** `readOnly`: the words are not the owner's (a message, a page), so a workflow that changes something is not looked at. */
+export async function routeWorkflows(
+  prompt: string,
+  { readOnly = false }: { readOnly?: boolean } = {},
+): Promise<WorkflowChatRun[]> {
+  if (saysNotTo(prompt)) return [];
   turnMark("workflow", "list");
   let workflows: WorkflowPackManifest[];
   try {
     workflows = listHost ? await listHost() : await listWorkflowPacks();
+    if (readOnly) workflows = workflows.filter(readsOnly);
   } catch {
     turnDone("workflow", "list", "failed");
     return [];
   }
   turnDone("workflow", "list", `${workflows.length} workflow(s)`);
-  const chosen = chooseWorkflows(prompt, workflows, { limit: MAX_SEQUENCE });
+  let chosen = chooseWorkflows(prompt, workflows, { limit: MAX_SEQUENCE });
+  if (!chosen.length) {
+    const near = await nearestWorkflow(prompt, workflows).catch(() => null);
+    if (near) chosen = [near];
+  }
   if (!chosen.length) return [];
   if (wantsParallelWorkflows(prompt) && chosen.length > 1) {
     return Promise.all(chosen.map((item) => invokeOne(item, prompt)));
   }
   const runs: WorkflowChatRun[] = [];
   for (const item of chosen) {
+    const last = runs[runs.length - 1];
     const chained =
-      runs.length > 0
-        ? `${prompt}\n\nPrevious workflow output:\n${describeWorkflowValue(runs[runs.length - 1]!.value)}`
+      last && !last.private
+        ? `${prompt}\n\nPrevious workflow output:\n${describeWorkflowValue(last.value)}`
         : prompt;
     runs.push(await invokeOne(item, chained));
   }

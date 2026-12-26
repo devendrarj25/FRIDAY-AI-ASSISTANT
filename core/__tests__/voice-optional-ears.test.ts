@@ -13,6 +13,7 @@ import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
 import { modelById } from "../../src/lib/friday/model-catalog";
 import { VOICE_MODEL_IDS } from "../../src/lib/friday/models-engine";
 import { sttHotwords, whisperLanguageArg } from "../../src/lib/friday/voice-stt";
+import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 type Pin = {
   revision: string | null;
@@ -223,7 +224,7 @@ describe("the default path never uses the Hinglish ear", () => {
   });
 
   it("offers the Roman mode as an explicit extra choice, not as the first or the default", () => {
-    const source = read("src/components/friday/settings/VoiceSettings.tsx");
+    const source = voiceSettingsSource();
     const list = /const RECOGNITION_LANGS = \[([\s\S]*?)\];/.exec(source)?.[1] ?? "";
     expect(list).toContain('value: "hi-Latn"');
     expect(list.indexOf('"auto"')).toBeLessThan(list.indexOf('"hi-IN"'));

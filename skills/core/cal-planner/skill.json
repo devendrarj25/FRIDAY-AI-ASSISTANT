@@ -20,9 +20,11 @@
     "prompt",
     "buffer",
     "cron",
-    "from"
+    "from",
+    "text",
+    "today"
   ],
-  "version": 1,
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -37,13 +39,14 @@
     "time blocks",
     "plan my day",
     "schedule my tasks",
-    "timetable",
+    "day timetable",
     "calendar event file",
     "day planner blocks",
     "cron explainer",
     "day planner",
     "planner blocks",
-    "time block"
+    "time block",
+    "timebox"
   ],
   "parts": [
     {
@@ -57,7 +60,114 @@
     {
       "id": "ops-cron-explain",
       "name": "Cron explainer"
+    },
+    {
+      "id": "rsn-timebox-plan",
+      "name": "Timebox plan"
     }
   ],
-  "description": "Turns plans into calendar files, schedules and timed day plans. It holds 3 tools and picks the right one from what you ask. Calendar event file: Creates a standards-correct iCalendar (.ics) event that Outlook, Google Calendar and phones can import, with title, start, end or duration, location, notes, a reminder before the event and a daily, weekly, monthly or yearly repeat. Text is escaped and long lines are folded as RFC 5545 requires. Local times are read in the offset you give (default India, UTC+5:30) and written as UTC. No calendar account is used. Day planner blocks: Turns a list of tasks with durations into a timed schedule from a start time with a short break between them, and says when the day finishes. Reads plain requests like: plan 9:00 report 45m, email 20m, gym 30m. Cron explainer: Parses a five-field cron expression (minute, hour, day of month, month, day of week, with ranges, steps, lists, names and @daily style macros), says in plain words when it runs and lists the next runs in a time zone offset you choose (default UTC). Follows standard cron: when both day fields are set, either one matches. Rejects an invalid expression with the reason."
+  "description": "Turns plans into calendar files, schedules and timed day plans. It holds 4 tools and picks the right one from what you ask. Calendar event file: Creates a standards-correct iCalendar (.ics) event that Outlook, Google Calendar and phones can import, with title, start, end or duration, location, notes, a reminder before the event and a daily, weekly, monthly or yearly repeat. Text is escaped and long lines are folded as RFC 5545 requires. Local times are read in the offset you give (default India, UTC+5:30) and written as UTC. No calendar account is used. Day planner blocks: Turns a list of tasks with durations into a timed schedule from a start time with a short break between them, and says when the day finishes. Reads plain requests like: plan 9:00 report 45m, email 20m, gym 30m. Cron explainer: Parses a five-field cron expression (minute, hour, day of month, month, day of week, with ranges, steps, lists, names and @daily style macros), says in plain words when it runs and lists the next runs in a time zone offset you choose (default UTC). Follows standard cron: when both day fields are set, either one matches. Rejects an invalid expression with the reason. It also does: timebox plan.",
+  "aliases": ["skills/custom/rsn-timebox-plan"],
+  "replaces": ["skills/custom/rsn-timebox-plan"],
+  "phrases": [
+    "plan my day with these tasks",
+    "make a calendar event file for {event}",
+    "explain this cron schedule",
+    "mera din plan karo in tasks ke saath",
+    "{event} ka calendar event banao",
+    "ye cron schedule samjhao",
+    "मेरा दिन प्लान करो इन कामों के साथ",
+    "{event} का कैलेंडर इवेंट बनाओ",
+    "यह क्रॉन शेड्यूल समझाओ"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["cal-ics-event", "cal-time-blocks", "ops-cron-explain", "rsn-timebox-plan"]
+      },
+      "title": {
+        "type": "string",
+        "description": "The title."
+      },
+      "start": {
+        "description": "Where it begins: a date or a time."
+      },
+      "end": {
+        "description": "Where it ends: a date or a time."
+      },
+      "durationMinutes": {
+        "type": "number",
+        "description": "How long it takes, in minutes."
+      },
+      "location": {
+        "type": "string",
+        "description": "The place."
+      },
+      "description": {
+        "type": "string",
+        "description": "A few words about it."
+      },
+      "reminderMinutes": {
+        "type": "number",
+        "description": "Minutes before it to remind you."
+      },
+      "repeat": {
+        "type": "string",
+        "description": "daily, weekly, monthly or yearly."
+      },
+      "count": {
+        "description": "How many times."
+      },
+      "utcOffset": {
+        "description": "Hours from UTC, 5.5 for India."
+      },
+      "buffer": {
+        "type": "number",
+        "description": "Free minutes between two tasks."
+      },
+      "cron": {
+        "type": "string",
+        "description": "The five cron fields."
+      },
+      "from": {
+        "description": "What it is now."
+      },
+      "text": {
+        "type": "string",
+        "description": "The tasks with their length, like report 45m, email 20m, gym 30m."
+      },
+      "today": {
+        "type": "string",
+        "description": "The day to count from, YYYY-MM-DD."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "plan 9:00: report 45m, email 20m"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "input": {
+        "part": "rsn-timebox-plan",
+        "text": "write\nmail\ncall",
+        "minutes": 25
+      },
+      "expect": {
+        "totalFocused": 75
+      }
+    }
+  ]
 }

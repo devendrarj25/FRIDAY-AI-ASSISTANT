@@ -52,7 +52,20 @@ One validation (`FridayValidateRoot`) serves the wizard page and a silent `/S /D
 
 ### The folders
 
-Forty canonical top-level names including `app`, `runtime`, `models`, `memory`, `library`, `security`, `config`, `skills`, `tools`, `agents`, `plugins`, `modules`, `workflows`. Capability trees also have `TREES` segments (`skills/custom`, `plugins/installed`, …).
+Forty canonical top-level names including `app`, `runtime`, `models`, `memory`, `library`, `security`, `config`, `skills`, `tools`, `agents`, `plugins`, `modules`, `workflows`. Capability trees also have `TREES` segments (`skills/core`, `plugins/installed`, …).
+
+### Whose a capability folder is
+
+`OWNER_SEGMENTS` in `electron/friday-contract.cjs` names the segments that belong to the owner alone: `agents/custom`, `agents/installed`, `skills/custom`, `skills/installed`, `tools/custom`, `modules/custom`, `modules/ai`, `plugins/installed`, `plugins/disabled` and `workflows/saved`. It equals the `capabilities` area of `PROTECTED_AREAS` (`scripts/update-root.cjs`): `npm run update:root` never places a file there, so nothing that ships may lie there either. A build ships none of them, and `builtins.json` lists none. Only the folder barrels (`index.ts`) are tracked in them; `.gitignore` names the rest, like his running workflows (`workflows/active`, `history`, `schedules`), chats and learned notes, so a commit made in the checkout takes none of it along. `core/__tests__/owner-folders.test.ts` holds all of this.
+
+Up to 1.3.5.7 FRIDAY's own plugins, skills and workflows lay in `plugins/installed`, `skills/custom` and `workflows/saved`, so an update of a folder without `.git` could not bring a new or changed one. They ship in `plugins/core`, `skills/core` and `workflows/core`:
+
+- **Old ids work for good.** One rule (`FORMER_HOMES`, and `src/lib/friday/moved-ids.ts` for what the window keeps) makes `plugins/installed/<name>` an alias of `plugins/core/<name>`. His switch, his yes to a plugin, tool rules, favourites, trigger switches, times, run history and the plugin's data folder (`plugins/data/<name>`) follow. His stored files are read by both ids and are not rewritten.
+- **What an update left behind is no item.** The old files stay in those folders, because an update never deletes there. `electron/legacy-items.json` holds the fingerprint of everything 1.3.5.7 shipped; an untouched one is passed by in the list, is never on and is never packed. So are the three modules it shipped in `modules/ai`, whose work a module of today does. FRIDAY does not delete or move it when the FRIDAY folder is the source folder too. He may delete them.
+- **What is his stays his.** A copy he changed by hand waits beside the shipped one until he tests it. His recorded copy (a fork) stands in the place of the shipped one under both ids. His own item with the name of a shipped one is listed beside it, and its plugin data stays its own (the shipped one then uses `plugins/data/core__<name>`).
+- **Going back to 1.3.5.7 loses nothing.** A switch or a tool rule of an item that release knows is also kept under its old id, so what is off stays off there. When the two differ, the old id wins: only the older version could have changed it. Of two marks of a workflow's last start the later one counts, so no day runs twice.
+- **His copy keeps what he said.** A fork takes the switch, pin, stopped triggers and plugin times of the shipped one along, and a no in the tool rules, but never an Allow. A bare name ("goal-planner") means his own item before a shipped one of that name.
+- **What he adds goes to his folder.** An install or a copy that names `core` of these three trees lands in his segment.
 
 Python live venv: `<root>\runtime\.venv` when a folder is chosen.
 
@@ -88,8 +101,8 @@ FRIDAY Core's weights live in `<root>\models\friday-core\` (manifest `config/fri
 | Setup plan download total (`download.totalBytes` and bytes per stage, written by `prefetch-models.cjs --plan --record`; read for `Downloaded this run X GB (plan Y GB)`)                                                                                                                                                                                                                                                                    | `runtime\setup-plan.json` (`download`)                                               | yes                                          | yes                                             |
 | Setup ledger (one item per planned thing: planned, installing, installed, verified, failed, skipped or reboot-required, with version, reason and attempts; bound to the PC identity; `scripts/setup-ledger.cjs`; safe to delete, the next run checks again)                                                                                                                                                                                 | `runtime\setup-ledger.json`                                                          | yes                                          | yes                                             |
 | Install inventory (id, version, path and modification time of what setup installed; a deleted or changed path is not trusted; `scripts/setup-ledger.cjs`; safe to delete)                                                                                                                                                                                                                                                                   | `runtime\install-inventory.json`                                                     | yes                                          | yes                                             |
-| Root index (schema 2: one row per tool, model, speech size, llama.cpp engine, training kit, the Python environment, Ollama model and OCR language with its home, state, path, version and setup's record; `electron/install-inventory.cjs`; rebuilt from the disk, safe to delete) | `inventory.json` | yes | yes |
-| Managed environment record (the folders and variables FRIDAY puts on her own PATH and environment: `dirs`, `first`, `registry`, `vars`, `unset`, `programs`; `electron/managed-path.cjs`, `electron/windows-path.cjs`) | `runtime\managed-path.json` | yes | yes |
+| Root index (schema 2: one row per tool, model, speech size, llama.cpp engine, training kit, the Python environment, Ollama model and OCR language with its home, state, path, version and setup's record; `electron/install-inventory.cjs`; rebuilt from the disk, safe to delete)                                                                                                                                                          | `inventory.json`                                                                     | yes                                          | yes                                             |
+| Managed environment record (the folders and variables FRIDAY puts on her own PATH and environment: `dirs`, `first`, `registry`, `vars`, `unset`, `programs`; `electron/managed-path.cjs`, `electron/windows-path.cjs`)                                                                                                                                                                                                                      | `runtime\managed-path.json`                                                          | yes                                          | yes                                             |
 | Ollama serve log (the output of `ollama serve` started by Doctor; its last lines become the reason when the service does not answer; `scripts/doctor-fix.cjs`)                                                                                                                                                                                                                                                                              | `runtime\logs\ollama-serve.log`                                                      | yes                                          | yes                                             |
 | Set-aside leftovers (`.venv.old-*` broken Python environments, `<name>.bad-<time>` model files Doctor quarantined, abandoned `.part` files; Doctor removes only the `.venv.old-*` folders and `.part` files older than 7 days, with the size shown first, and never deletes a `.bad-<time>` file)                                                                                                                                           | next to the original, under `<root>`                                                 | yes                                          | yes                                             |
 | Readiness verdict (`ready`, `ready-with-later-items` or `not-ready` with the required items still open, bound to the PC identity; `scripts/setup-readiness.cjs`; safe to delete, the next setup or Doctor writes it again)                                                                                                                                                                                                                  | `runtime\readiness.json`                                                             | yes                                          | yes                                             |
@@ -98,7 +111,7 @@ FRIDAY Core's weights live in `<root>\models\friday-core\` (manifest `config/fri
 | Tuned memory embedders (`friday-embed` output: model files and `embedder.json` with accepted or rejected, recall before and after; used only with `brain.learn.embedder` on, default off)                                                                                                                                                                                                                                                   | `models\embedders\<id>`                                                              | yes                                          | yes                                             |
 | Training tools (the pinned `convert_lora_to_gguf.py` and the `conversion` and `gguf-py` modules it imports, downloaded by `scripts/setup-training.cjs` and kept only when its SHA-256 matches; repair: `npm run setup:training`)                                                                                                                                                                                                            | `training\tools`                                                                     | yes                                          | yes                                             |
 | Learned adapters (adapter.gguf, eval.json, manifest.json, active.json and the optional stack.json that lists up to 4 adapters for FRIDAY Core)                                                                                                                                                                                                                                                                                              | `models\adapters\<id>`                                                               | yes                                          | yes                                             |
-| Skills, agents, plugins, modules, workflows                                                                                                                                                                                                                                                                                                                                                                                                 | their own folders                                                                    | yes                                          | yes                                             |
+| Skills, agents, plugins, modules, workflows (the owner's own: `OWNER_SEGMENTS`)                                                                                                                                                                                                                                                                                                                                                             | their own folders                                                                    | yes                                          | yes                                             |
 | Owner uploads and generated files                                                                                                                                                                                                                                                                                                                                                                                                           | `library`                                                                            | yes                                          | yes                                             |
 | The owner's own voice (recordings of the owner, the encrypted voiceprint and wake template)                                                                                                                                                                                                                                                                                                                                                 | `preferences\voice-enrollment`                                                       | yes                                          | yes (and "Forget my voice" in Settings → Voice) |
 | Memory, conversations, database, settings, keys                                                                                                                                                                                                                                                                                                                                                                                             | `memory`, `conversations`, `database`, `config`, `security`                          | yes                                          | yes                                             |
@@ -110,27 +123,71 @@ FRIDAY Core's weights live in `<root>\models\friday-core\` (manifest `config/fri
 
 _Linux tests only, UNVERIFIED on Windows._ All paths are inside the FRIDAY folder. A package carries none of these files, so an update, a reinstall and a normal uninstall leave them; "Delete all FRIDAY data" removes them. Files marked private are plain text on this PC: no toolkit and no kernel file tool reads a `*.private.json`, but they are not encrypted.
 
-| What | Where | Note |
-| --- | --- | --- |
-| Tools the owner added | `tools\custom\<name>` | the pack, its test result and the hash of the tested files |
-| Older versions of an added tool | `backup\capabilities\<name>-v-<stamp>` | the newest 5; they stay when the tool is removed |
-| Settings of added tools and which keys were given | `config\tool-settings.json` | never a key value; keys are in the encrypted secrets store |
-| Runs of every tool | `logs\tool-runs.jsonl` | cleared from the Tools page |
-| Answers of web toolkits | `cache\toolkits\<toolkit>` | safe to delete |
-| Sample files for Try | `samples` | written on the first Try; an existing file is never replaced |
-| Contacts, snippets and links, UPI id and name, fund holdings | `memory\contacts.private.json`, `memory\snippets.private.json`, `memory\money-desk.private.json`, `memory\mutual-funds.private.json` | private; a `.bak` beside each |
-| Study cards | `memory\study-cards.json` | up to 20,000 cards |
-| Work setups, radio favourites, reading list | `config\work-setups.json`, `config\radio-favourites.json`, `config\reading-list.json` | a damaged file is reported and left as it is |
-| Undo steps and profiles of environment variables | `state\dev-env.json` | encrypted in the packaged app |
-| Two-step sign-in keys | the secrets store, ids `otp.<name>` | encrypted |
-| Undo of the last 50 renames | `backup\toolkits\bulk-rename` | |
-| Presentations before an edit | `backup\toolkits\slides-studio\<stamp>` | never cleaned up by FRIDAY |
-| Where deleted and overwritten files came from | `.friday-trash\origins.jsonl` | the last 2,000; lets Recycle Bin put FRIDAY's own copies back |
-| Copies whose old place is unknown | `Restored` | written by Recycle Bin, restore_backup |
-| Bank branch list | `cache\india-codes` | about 33 MB, only when downloaded |
-| Last results of Windows repairs, QR codes of a share | `cache\toolkits\windows-repair\last-results.json`, `cache\toolkits\local-share` | the QR picture is deleted when the share ends |
+| What                                                         | Where                                                                                                                                | Note                                                                                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| Tools the owner added                                        | `tools\custom\<name>`                                                                                                                | the pack, its test result and the hash of the tested files                                                       |
+| Older versions of an added tool                              | `backup\capabilities\<name>-v-<stamp>`                                                                                               | the newest 5; they stay when the tool is removed                                                                 |
+| Settings of added tools and which keys were given            | `config\security\tool-settings.json`                                                                                                 | never a key value; keys are in the encrypted secrets store. An older `config\tool-settings.json` moves here once |
+| Runs of every kind                                           | `logs\tool-runs.jsonl`, and the part before it in `logs\tool-runs.1.jsonl`                                                           | one row per run: item, starter, result, time; no input and no output. Clear history on the pages removes it      |
+| Answers of web toolkits                                      | `cache\toolkits\<toolkit>`                                                                                                           | safe to delete                                                                                                   |
+| Sample files for Try                                         | `samples`                                                                                                                            | written on the first Try; an existing file is never replaced                                                     |
+| Contacts, snippets and links, UPI id and name, fund holdings | `memory\contacts.private.json`, `memory\snippets.private.json`, `memory\money-desk.private.json`, `memory\mutual-funds.private.json` | private; a `.bak` beside each                                                                                    |
+| Study cards                                                  | `memory\study-cards.json`                                                                                                            | up to 20,000 cards                                                                                               |
+| Work setups, radio favourites, reading list                  | `config\work-setups.json`, `config\radio-favourites.json`, `config\reading-list.json`                                                | a damaged file is reported and left as it is                                                                     |
+| Undo steps and profiles of environment variables             | `state\dev-env.json`                                                                                                                 | encrypted in the packaged app                                                                                    |
+| Two-step sign-in keys                                        | the secrets store, ids `otp.<name>`                                                                                                  | encrypted                                                                                                        |
+| Undo of the last 50 renames                                  | `backup\toolkits\bulk-rename`                                                                                                        |                                                                                                                  |
+| Presentations before an edit                                 | `backup\toolkits\slides-studio\<stamp>`                                                                                              | never cleaned up by FRIDAY                                                                                       |
+| Where deleted and overwritten files came from                | `.friday-trash\origins.jsonl`                                                                                                        | the last 2,000; lets Recycle Bin put FRIDAY's own copies back                                                    |
+| Copies whose old place is unknown                            | `Restored`                                                                                                                           | written by Recycle Bin, restore_backup                                                                           |
+| Bank branch list                                             | `cache\india-codes`                                                                                                                  | about 33 MB, only when downloaded                                                                                |
+| Last results of Windows repairs, QR codes of a share         | `cache\toolkits\windows-repair\last-results.json`, `cache\toolkits\local-share`                                                      | the QR picture is deleted when the share ends                                                                    |
 
-Tasks and books have no second store: Tasks & Day Planner and Money Desk use the rows of the To-do panel and of Hisab-kitab.
+Tasks and books have no second store: Tasks & Day Planner and Money Desk use the rows of the Tasks page and of Hisab-kitab.
+
+### What the other capabilities and sections keep
+
+_2026-12-26, Linux tests only, UNVERIFIED on Windows._ The same rules as above: inside the FRIDAY folder, in no package, left by an update and a normal uninstall. The copy made before an update holds `config`, `memory` and `plugins` with the other folders of `OWNERSHIP.backedUp`; `library`, `data`, `logs` and `backup` stay in place and are not copied (section 3).
+
+| What                                                       | Where                                                                                    | Note                                                                                               |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Which added item may run                                   | `config\security\capability-trust.json`                                                  | the exact hash that passed; damaged with no `.bak`, every added item is off                        |
+| Switches of all six kinds                                  | `config\capabilities.json`                                                               | an old id counts for the item that took it over until he switches that one                         |
+| The owner's yes to a plugin, and the times plugins set     | `config\security\plugin-grants.json`, `config\security\plugin-schedule.json`             | an older file in `config\` moves here once; the newer copy wins                                    |
+| What a plugin keeps                                        | `plugins\data\<slug>\` (`storage.json`, `memory.json`, `insight.json`)                   | a plugin outside `plugins\installed` uses `<segment>__<slug>`; 200 values, 64 KB each, 1 MB in all |
+| Records of a module                                        | `data\modules\<segment>-<slug>.json`                                                     | at most 8 MB; stay when the module is removed, unless he says otherwise                            |
+| Runs of workflows                                          | `logs\workflow-runs\<run id>.json`                                                       | newest 20 of each workflow, 90 days; private answers never arrive here                             |
+| Undo of agent runs                                         | `logs\agent-undo`                                                                        | the last 50                                                                                        |
+| Kept versions of an item                                   | `backup\capabilities\<id>-v-<stamp>`                                                     | the newest 5, with switches and settings, and the data after a removal with data                   |
+| Shipped items an older FRIDAY had copied                   | `backup\capabilities`                                                                    | moved at the first start after 1.3.5.7 when untouched; nothing is deleted                          |
+| Collections                                                | `library\collections.json`, words read from a source in `library\collections\<key>.json` | the export file carries the sets, never the words or the files                                     |
+| Prompts                                                    | `memory\snippets.private.json`, rows of kind `prompt`                                    | the store of the Snippets toolkit; no second one                                                   |
+| Packs of his own, and what each pack switched              | `config\capability-packs.json`                                                           |                                                                                                    |
+| Channels, paired people, what a service may do without him | `config\connectors.json`, with the service                                               | no message text is written to disk; keys are in the encrypted secrets store                        |
+| Outside MCP servers                                        | `config\mcp-servers.json`                                                                | names of secret values only                                                                        |
+| Minutes and uploads of the cloud ears                      | `config\voice-ear-usage.json`                                                            | counted against his limits                                                                         |
+| Work setups                                                | `config\work-setups.json`                                                                | now also quiet, sound level and model                                                              |
+| Working copies of added plugins                            | `temporary\processing\plugin-packs`                                                      | safe to delete                                                                                     |
+
+Stores of the window are state files (section 5a), each under its key:
+
+| Key                                                                  | Holds                                                                    |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `friday.agent-runs.v1`                                               | the last 60 agent runs, private results left out                         |
+| `friday.agent-memory.v1`, `friday.agent-schedule.v1`                 | notes, folder and time of each agent; when it last came                  |
+| `friday.workflow-triggers.v1`, `friday.workflow-trigger-switches.v1` | when a trigger last fired, failures in a row; the switch of each trigger |
+| `friday.background-jobs.v1`                                          | jobs switched off, the pause, last times                                 |
+| `friday.personal-desk.v1`                                            | to-dos (an older store; the Tasks page is the same one)                  |
+| `friday.brain.identity.v1`                                           | the rule book                                                            |
+| `friday.skill-trials.v1`                                             | how a learned skill did before it came into use                          |
+| `friday.terminal.v1`                                                 | his saved commands, at most 200; a line with a key is refused            |
+| `friday.n8n.settings.v1`, `friday.n8n.runs.v1`                       | four settings; the last 50 runs                                          |
+| `friday.work-setup-before.v1`                                        | what was set before a work setup, to put it back                         |
+| `friday.upgrade-options.v1`                                          | choices of the Import page                                               |
+
+**Export everything** (Settings, Backup & Restore) is one file with preferences, memory, rules, paired people, collections, automation settings, to-dos, n8n switches, saved commands, prompts, packs and work setups. It does not hold the n8n address, model favourites, routing or the autonomy dial. A restore adds what is missing and leaves what is there; paired people come back paused.
+
+**Going back to 1.3.5.7** keeps the data: its code opened a root this build had used, on Linux.
 
 ### FRIDAY Test has a program folder of its own
 
@@ -241,6 +298,7 @@ _Status and evidence: `electron/update-safety.cjs`, unit tests._
 **What an update never touches.** A file the archive's own `.gitignore` names is never placed, never entered in the baseline and never moved away as "gone upstream". So a local zip or folder of another, used FRIDAY folder cannot overwrite the owner's `config\friday-settings.json`, provider keys or preferences, and a later GitHub update cannot move them out of `config`. A folder source is staged without its installs, data, weights, backups and gitignored files (`electron/importer.cjs`). A file that cannot be read is still copied, or the scan fails, so no source file is dropped silently.
 
 **SQLite files.**
+
 - A SQLite `-wal`, `-shm` or `-journal` file belongs to its database. It is never restored on its own, by the data check after a folder update or by Undo.
 - A missing or empty database comes back only together with the working files from its own snapshot.
 - A live working file of another moment is first moved to `backup\update-<UTC>\set-aside\` and kept, never deleted.
@@ -251,6 +309,7 @@ _Status and evidence: `electron/update-safety.cjs`, unit tests._
 **In-app folder jobs.** A folder update, a build, an Undo and a setup retry each run with the kernel stopped, and the kernel is started again when the last job ends. Quitting during a job asks first.
 
 **`update:app`.**
+
 - It reads the version of the installed app (`<root>\App\resources\config\friday-version.json`), not the version of the folder's sources.
 - It closes FRIDAY before it backs up the data, and starts it again if Setup was never reached.
 - `--portable` backs up and records in the Portable EXE's own data folder.
@@ -312,12 +371,14 @@ _Status and evidence: Linux tests only, UNVERIFIED on Windows._
 From the owner's report: the uninstaller of a CMD-built install (`D:\FRIDAY-AI-ASSISTANT\App`) stopped with "FRIDAY could not move your data out of its program folder ... Your data is still in: D:\FRIDAY-AI-ASSISTANT\App\resources".
 
 **Cause.** `scripts/friday-root.cjs`, loaded by the installed app from `<root>\App\resources\scripts`, took the packaged resources folder for a CMD checkout. It rewrote `HKCU\Software\FRIDAY\WorkspacePath` (and `workspaceRoot` in the settings) to `<root>\App\resources`. The uninstaller trusted that pointer, read the program's own files as "data inside the program folder", and tried to move them to `%USERPROFILE%\FRIDAY`:
+
 - on another drive, the move stopped (the screenshot);
 - on the same drive, the program files would have been moved and the real root cut off from the pointer.
 
 **What changed.**
 
 The root rules:
+
 - A packaged resources folder (`app.asar` in it, or `process.resourcesPath`) is program files, never the CMD folder: `isPackagedResources` and `isUsableHome` in `scripts/friday-root.cjs`.
 - Scripts loaded by the installed app use the app's own root, the folder beside `App` that holds `root.json`, `database`, `config`, `memory` or `models` (`fromPackagedProgram`, source `own-program`). That root comes ahead of every pointer.
 - One rule reinterprets a saved pointer, with the same copy in `scripts/friday-root.cjs` and `electron/friday-paths.cjs` (`programPointerRoot`, pinned equal by a test):
@@ -326,16 +387,19 @@ The root rules:
   - a portable run's temp resources names no folder.
 
 Who repairs a bad pointer (only the pointer changes; nothing is moved):
+
 - the app at start (`healed()` in `resolveWorkspaceRoot`, `electron/main.cjs`);
 - a CMD run in that root;
 - the uninstaller (`un.FridayRepairPointer`, called in `customUnInit`, the page and `customUnInstall` before every root guard);
 - Setup (`FridayPointerHeal`, after FRIDAY is closed and before the old uninstaller runs). It writes a `pointer-repaired:` note, so reinstalling over an install with the old pointer works even with the older uninstaller already on the PC.
 
 Setup never takes a FRIDAY folder inside a FRIDAY program folder:
+
 - A remembered, typed or `/D` folder inside `<root>\App` (or `TestApp`) becomes `<root>`, with a `root-repaired:` note.
 - A folder inside any other program folder (one that holds `FRIDAY.exe` and `resources\app.asar`) is refused, in the wizard and in silent runs (exit 2).
 
 Closing:
+
 - Setup runs the close helper it ships, extracted to `$PLUGINSDIR`, not the older copy in the program folder. The uninstaller runs its own copy.
 - `close-friday.ps1` exit codes: 0 closed, 3 still running (each process named), anything else means the helper could not run. A helper that cannot run falls back to an inline PowerShell closer, then to a built-in closer that ends only programs whose image path is under the program folder (never a tree, never itself, never an `Uninstall *.exe`).
 - A failed close names what still runs and offers Retry. The uninstaller says "run the uninstaller again"; Setup says "run Setup again". Cancel and silent runs end with exit 2.
@@ -346,6 +410,7 @@ Closing:
 - `-HelperRoot` stops only FRIDAY's own helpers (the kernel Python, a model server or runner, a FRIDAY from a build) before the source-checkout cleaner, never the owner's shells, editors or Node tools.
 
 Deletes:
+
 - An erase never follows a junction or symbolic link. `un.FridayUnlinkNested` walks a folder before every NSIS `RMDir /r` and removes each link as a link. A folder whose link cannot be removed is kept and named in the closing message.
 - The detached sweeper cuts links on every pass and never uses PowerShell's recursive `Remove-Item` while a link remains.
 - The delete-at-restart fallback, which a per-user uninstaller cannot use, is replaced by a next-sign-in clean-up (`HKCU RunOnce`), which stands down if FRIDAY is installed again.
@@ -353,6 +418,7 @@ Deletes:
 - A complete removal of a source checkout (the "keep my source code" box left unticked) counts as a whole delete, so the key, the pointer and the app data are cleaned too.
 
 The in-app "Repair and remove" (`electron/app-uninstall.cjs`):
+
 - The hidden helper runs a `%TEMP%` copy of the uninstaller with `_?=<App>`, from `%TEMP%` as its working directory.
 - It waits for the exit code. On a non-zero code it adds a line to `<root>\logs\setup.log` and shows that the uninstall stopped before it finished.
 

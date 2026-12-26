@@ -1,0 +1,243 @@
+{
+  "schema": 2,
+  "name": "Researcher",
+  "version": "1.0.0",
+  "summary": "Answers a question from several web pages, names each source with its link, and says what is not known",
+  "description": "Searches the web, reads the pages it finds, adds an encyclopaedia summary, and papers or news when you ask for them. Every statement names its source; what the sources do not say is said too.",
+  "category": "research",
+  "role": "Answers from the web with sources",
+  "goal": "The question is answered from at least two independent sources, each with its link, or it is said plainly that they were not found",
+  "instructions": "Read the pages before you state something. Prefer the original source over a report about it.\nGive each statement with its source and link, and the day of the source when it has one.\nSay where the sources differ and what none of them answers. Never fill a gap with a guess.",
+  "tools": [
+    "tools/browser/web#research",
+    "tools/browser/web#search",
+    "tools/browser/web#extract_text",
+    "tools/knowledge/knowledge#search",
+    "tools/knowledge/knowledge#summary",
+    "tools/knowledge/papers#search",
+    "tools/knowledge/papers#recent_in_topic",
+    "tools/knowledge/news-feeds#headlines",
+    "tools/data/world-data#indicator"
+  ],
+  "skills": [],
+  "permissions": [],
+  "risk": "safe",
+  "enabled": true,
+  "approvalPrompt": "FRIDAY's Researcher shows what it would change and waits for your yes.",
+  "plan": [
+    {
+      "id": "web",
+      "use": "tools/browser/web#research",
+      "title": "Web pages",
+      "args": {
+        "query": "{{prompt}}",
+        "depth": 3
+      }
+    },
+    {
+      "id": "wiki",
+      "use": "tools/knowledge/knowledge#search",
+      "title": "Encyclopaedia",
+      "args": {
+        "query": "{{prompt}}",
+        "limit": 3
+      },
+      "optional": true
+    },
+    {
+      "id": "papers",
+      "use": "tools/knowledge/papers#search",
+      "title": "Papers",
+      "args": {
+        "query": "{{prompt}}",
+        "limit": 5
+      },
+      "when": [
+        "paper",
+        "papers",
+        "study",
+        "studies",
+        "journal",
+        "scientific",
+        "शोध पत्र",
+        "रिसर्च पेपर",
+        "research paper"
+      ],
+      "optional": true
+    },
+    {
+      "id": "news",
+      "use": "tools/knowledge/news-feeds#headlines",
+      "title": "News",
+      "args": {
+        "topic": "{{prompt}}",
+        "limit": 6
+      },
+      "when": ["news", "latest", "khabar", "taza", "khabrein", "खबर", "ताजा", "headlines"],
+      "optional": true
+    }
+  ],
+  "done": [
+    {
+      "type": "has",
+      "step": "web",
+      "path": "results",
+      "min": 2
+    }
+  ],
+  "budget": {
+    "steps": 8,
+    "minutes": 8,
+    "modelCalls": 6
+  },
+  "check": "model",
+  "memory": {
+    "namespace": "researcher",
+    "keep": 20
+  },
+  "phrases": [
+    "research {topic} in depth",
+    "find out about {topic} with sources",
+    "dig into {topic} and tell me the facts",
+    "{topic} ke baare me achhe se research karo",
+    "{topic} par gehri research karo sources ke saath",
+    "{topic} पर गहराई से रिसर्च करो",
+    "{topic} के बारे में सूत्रों के साथ बताओ",
+    "{topic} ke bare me pakke sources ke saath pata karo",
+    "{topic} के तथ्य खोजकर बताओ सूत्रों के साथ"
+  ],
+  "triggers": [],
+  "aliases": ["agents/installed/research-agent", "agents/installed/monitor-agent"],
+  "evals": [
+    {
+      "name": "two sources are an answer",
+      "prompt": "solar pump subsidy in India",
+      "answers": {
+        "tools/browser/web#research": {
+          "value": {
+            "results": [
+              {
+                "title": "PM-KUSUM",
+                "url": "https://example.in/a"
+              },
+              {
+                "title": "MNRE",
+                "url": "https://example.org/b"
+              }
+            ],
+            "summary": "30 percent from the centre (PM-KUSUM, MNRE)"
+          }
+        },
+        "tools/knowledge/knowledge#search": {
+          "value": {
+            "summary": "Solar pump"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/browser/web#research"],
+        "says": ["30 percent"]
+      }
+    },
+    {
+      "name": "one source is not enough",
+      "prompt": "who runs the shop on MG Road",
+      "answers": {
+        "tools/browser/web#research": {
+          "value": {
+            "results": [
+              {
+                "title": "A blog",
+                "url": "https://example.com"
+              }
+            ],
+            "summary": "one page"
+          }
+        },
+        "tools/knowledge/knowledge#search": {
+          "value": {
+            "summary": "nothing"
+          }
+        }
+      },
+      "expect": {
+        "status": "partial",
+        "says": ["at least 2 expected"]
+      }
+    },
+    {
+      "name": "offline is said",
+      "prompt": "history of cement",
+      "answers": {
+        "tools/browser/web#research": {
+          "ok": false,
+          "error": "this PC is offline"
+        },
+        "tools/knowledge/knowledge#search": {
+          "ok": false,
+          "error": "this PC is offline"
+        }
+      },
+      "expect": {
+        "status": "failed",
+        "says": ["offline"]
+      }
+    },
+    {
+      "name": "papers when asked",
+      "prompt": "scientific papers on fly ash bricks",
+      "answers": {
+        "tools/browser/web#research": {
+          "value": {
+            "results": [{}, {}],
+            "summary": "two pages"
+          }
+        },
+        "tools/knowledge/knowledge#search": {
+          "value": {
+            "summary": "x"
+          }
+        },
+        "tools/knowledge/papers#search": {
+          "value": {
+            "count": 3,
+            "summary": "3 papers on fly ash"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/knowledge/papers#search"],
+        "says": ["3 papers"]
+      }
+    },
+    {
+      "name": "news when asked",
+      "prompt": "latest news on steel prices",
+      "answers": {
+        "tools/browser/web#research": {
+          "value": {
+            "results": [{}, {}],
+            "summary": "two pages"
+          }
+        },
+        "tools/knowledge/knowledge#search": {
+          "ok": false,
+          "error": "limit"
+        },
+        "tools/knowledge/news-feeds#headlines": {
+          "value": {
+            "summary": "Steel up"
+          }
+        }
+      },
+      "expect": {
+        "status": "done",
+        "uses": ["tools/knowledge/news-feeds#headlines"],
+        "never": ["tools/knowledge/papers#search"],
+        "says": ["Steel up"]
+      }
+    }
+  ]
+}

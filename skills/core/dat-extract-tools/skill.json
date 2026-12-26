@@ -5,8 +5,8 @@
   "category": "data",
   "capabilities": [],
   "risk": "safe",
-  "inputs": ["part", "prompt"],
-  "version": 1,
+  "inputs": ["part", "prompt", "text"],
+  "version": 2,
   "author": "friday-core",
   "enabled": true,
   "permissions": [],
@@ -45,5 +45,47 @@
       "name": "Key-value to JSON"
     }
   ],
-  "description": "Turns messy text into tidy data. It holds 4 tools and picks the right one from what you ask. Extract entities: Emails, links, phone numbers, dates, amounts, hashtags, mentions and IPs found in text. List compare: What is only in the first list, only in the second, in both, and the union. Frequency count: How often each word or line appears, most common first. Key-value to JSON: Lines like name: Asha or port=8080 become typed JSON, dotted keys nest."
+  "description": "Turns messy text into tidy data. It holds 4 tools and picks the right one from what you ask. Extract entities: Emails, links, phone numbers, dates, amounts, hashtags, mentions and IPs found in text. List compare: What is only in the first list, only in the second, in both, and the union. Frequency count: How often each word or line appears, most common first. Key-value to JSON: Lines like name: Asha or port=8080 become typed JSON, dotted keys nest.",
+  "phrases": [
+    "extract all emails from this text",
+    "which items are in both lists",
+    "count the most common words in this text",
+    "is text se saare email nikalo",
+    "dono list me common items batao",
+    "is text me sabse zyada kaun se words hain",
+    "इस टेक्स्ट से सारे ईमेल निकालो",
+    "दोनों लिस्ट में कॉमन आइटम बताओ",
+    "इस टेक्स्ट में सबसे ज़्यादा कौन से शब्द हैं"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "What you want, in your own words, with the numbers or the text in it."
+      },
+      "part": {
+        "type": "string",
+        "description": "One tool of this skill, when you want exactly that one.",
+        "enum": ["extract-entities", "list-compare", "frequency", "kv-to-json"]
+      },
+      "text": {
+        "type": "string",
+        "description": "The text or the lists themselves. Put --- on a line between two lists."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "part": "list-compare",
+        "a": ["x", "y"],
+        "b": ["y", "z"]
+      },
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
 }

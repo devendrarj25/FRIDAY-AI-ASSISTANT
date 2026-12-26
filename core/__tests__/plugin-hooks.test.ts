@@ -8,9 +8,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { PLUGIN_HOOKS } from "../../src/lib/friday/plugin-hooks";
+import { removeReleased } from "./helpers/released";
+import { writePlugin } from "./helpers/workspace-plugins";
 
 const require = createRequire(import.meta.url);
 const plugins = require("../../electron/plugins.cjs") as {
+  /** Ends every worker and waits for it. */
+  stopAll: (why: string) => Promise<unknown>;
   HOOKS: string[];
   canonicalHook: (name: string) => string | null;
   dispatch: (
@@ -29,14 +34,22 @@ const plugins = require("../../electron/plugins.cjs") as {
   }>;
 };
 
+const { fromRun } = require("../../electron/plugin-events.cjs") as {
+  fromRun: (row: Record<string, unknown>) => { hook: string; payload: Record<string, unknown> };
+};
+const permissions = require("../../electron/plugin-permissions.cjs") as {
+  canonical: (name: string) => string;
+};
+
 const temps: string[] = [];
 const temp = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-plugin-hooks-"));
   temps.push(dir);
   return dir;
 };
-afterEach(() => {
-  for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  await plugins.stopAll("test");
+  for (const dir of temps.splice(0)) await removeReleased(dir);
 });
 
 const ENTRY = `module.exports = {
@@ -56,29 +69,20 @@ const ENTRY = `module.exports = {
 `;
 
 function writeProbe(root: string, slug: string, enabled: boolean) {
-  const dir = path.join(root, "plugins", "installed", slug);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "plugin.json"),
-    JSON.stringify({
-      id: slug,
-      name: slug,
-      version: "1.0.0",
-      description: "Hook probe — writes plugin data/ when on-turn-complete fires.",
-      category: "installed",
-      entry: "index.cjs",
-      permissions: [],
-      hooks: ["on-turn-complete", "on-error"],
-      enabled,
-    }),
-  );
-  fs.writeFileSync(path.join(dir, "index.cjs"), ENTRY);
-  return dir;
+  return writePlugin(root, {
+    slug,
+    code: ENTRY,
+    // Its own word about being on never counts: the owner's switch does.
+    manifest: { hooks: ["on-turn-complete", "on-error"], enabled: true },
+    on: enabled,
+  });
 }
 
 describe("plugin hook registry", () => {
   it("names only lifecycle moments FRIDAY actually has", () => {
-    expect(plugins.HOOKS).toEqual([
+    // One table: the page's list and the runtime's are the same names in the same order.
+    expect(plugins.HOOKS).toEqual([...PLUGIN_HOOKS]);
+    for (const old of [
       "on-app-start",
       "on-app-quit",
       "on-turn-start",
@@ -87,7 +91,9 @@ describe("plugin hook registry", () => {
       "on-idle",
       "on-skill-run",
       "on-file-change",
-    ]);
+    ])
+      expect(plugins.HOOKS).toContain(old);
+    expect(plugins.canonicalHook("on-clip")).toBe("on-clipboard");
     expect(plugins.canonicalHook("onTurnComplete")).toBe("on-turn-complete");
     expect(plugins.canonicalHook("on-commit")).toBeNull();
   });
@@ -122,24 +128,12 @@ describe("plugin hook registry", () => {
 
   it("refuses write/exec hooks without authorizeHook", async () => {
     const root = temp();
-    const dir = path.join(root, "plugins", "installed", "writey");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, "plugin.json"),
-      JSON.stringify({
-        id: "writey",
-        name: "writey",
-        version: "1.0.0",
-        entry: "index.cjs",
-        permissions: ["fs.write"],
-        hooks: ["on-error"],
-        enabled: true,
-      }),
-    );
-    fs.writeFileSync(
-      path.join(dir, "index.cjs"),
-      'module.exports={"on-error":async(_p,ctx)=>{ctx.fs.writeFile("x.txt","no");return {ok:true}}}',
-    );
+    writePlugin(root, {
+      slug: "writey",
+      manifest: { permissions: ["fs.write"], hooks: ["on-error"] },
+      code: 'module.exports={"on-error":async(_p,ctx)=>{ctx.fs.writeFile("x.txt","no");return {ok:true}}}',
+    });
+    expect(permissions.canonical("workspace.write")).toBe("fs.write");
     const denied = await plugins.dispatch({ workspaceRoot: root }, "on-error", { error: "boom" });
     expect(denied.fired?.[0]?.denied).toBe(true);
     expect(fs.existsSync(path.join(root, "plugins", "data", "writey", "x.txt"))).toBe(false);
@@ -162,12 +156,16 @@ describe("plugin hook registry", () => {
     expect(brain).toContain('dispatchPluginHook("on-turn-start"');
     expect(brain).toContain('dispatchPluginHook("on-turn-complete"');
     expect(brain).toContain('dispatchPluginHook("on-error"');
-    expect(brain).toContain('dispatchPluginHook("on-skill-run"');
+    // What ran is told once, from the run log and with how it ended, so the window does not tell it as well.
     const core = fs.readFileSync(
       path.join(process.cwd(), "src/lib/friday/brain/core-brain.ts"),
       "utf8",
     );
-    expect(core).toContain('dispatchPluginHook("on-skill-run"');
+    for (const source of [brain, core])
+      expect(source).not.toMatch(/dispatchPluginHook\("on-\w+-run"/);
+    expect(
+      fromRun({ id: "skills/core/math-tools", tree: "skills", ok: true, ms: 4 }),
+    ).toMatchObject({ hook: "on-skill-run", payload: { skillId: "math-tools", ok: true, ms: 4 } });
     const idle = fs.readFileSync(
       path.join(process.cwd(), "src/lib/friday/self/autonomous-core.ts"),
       "utf8",
@@ -179,7 +177,7 @@ describe("plugin hook registry", () => {
     expect(main).toContain('"on-file-change"');
     expect(main).toContain("plugins:dispatch");
     expect(main).toContain("authorizeHook");
-    expect(main).toContain("plugins.list(capabilityRoots())");
+    expect(main).toContain("plugins.list(capabilityRoots(), pluginServices)");
     expect(main).toContain("loadEnabled(capabilityRoots()");
     expect(brain).toContain(
       'dispatchPluginHook("on-turn-complete", { runId: run.id, ms: run.ms, ok: false })',
@@ -189,59 +187,33 @@ describe("plugin hook registry", () => {
   it("lets fs.read plugins read a workspace file and denies it without the permission", async () => {
     const root = temp();
     fs.writeFileSync(path.join(root, "note.txt"), "hello-workspace");
-    const allowedDir = path.join(root, "plugins", "installed", "reader");
-    fs.mkdirSync(allowedDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(allowedDir, "plugin.json"),
-      JSON.stringify({
-        id: "reader",
-        name: "reader",
-        version: "1.0.0",
-        entry: "index.cjs",
-        permissions: ["fs.read"],
-        hooks: ["on-app-start"],
-        enabled: true,
-      }),
-    );
-    fs.writeFileSync(
-      path.join(allowedDir, "index.cjs"),
-      `module.exports = {
+    writePlugin(root, {
+      slug: "reader",
+      manifest: { permissions: ["fs.read"], hooks: ["on-app-start"] },
+      code: `module.exports = {
         "on-app-start": async function (_p, ctx) {
           const file = ctx.workspace.readFile("note.txt");
           ctx.fs.writeFile("got.txt", file.text);
           return { ok: true, bytes: file.bytes };
         },
       };`,
-    );
+    });
     const ok = await plugins.dispatch({ workspaceRoot: root }, "on-app-start", { at: Date.now() });
     expect(ok.fired?.[0]?.ok).toBe(true);
     expect(
       fs.readFileSync(path.join(root, "plugins", "data", "reader", "got.txt"), "utf8"),
     ).toMatch(/hello-workspace/);
 
-    const deniedDir = path.join(root, "plugins", "installed", "noread");
-    fs.mkdirSync(deniedDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(deniedDir, "plugin.json"),
-      JSON.stringify({
-        id: "noread",
-        name: "noread",
-        version: "1.0.0",
-        entry: "index.cjs",
-        permissions: [],
-        hooks: ["on-idle"],
-        enabled: true,
-      }),
-    );
-    fs.writeFileSync(
-      path.join(deniedDir, "index.cjs"),
-      `module.exports = {
+    writePlugin(root, {
+      slug: "noread",
+      manifest: { hooks: ["on-idle"] },
+      code: `module.exports = {
         "on-idle": async function (_p, ctx) {
           ctx.workspace.readFile("note.txt");
           return { ok: true };
         },
       };`,
-    );
+    });
     const denied = await plugins.dispatch({ workspaceRoot: root }, "on-idle", { at: Date.now() });
     expect(denied.fired?.[0]?.ok).toBe(false);
     expect(String(denied.fired?.[0]?.error || "")).toMatch(/fs\.read/);

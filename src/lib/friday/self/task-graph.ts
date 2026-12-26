@@ -165,6 +165,8 @@ export type TaskGraph = {
   resumeOffer?: "ask" | "resume";
   /** Set only by a caller that knows the request is the owner's own typed or spoken words. Missing = unknown. */
   promptOrigin?: PromptOrigin;
+  /** Runs beside the queue, a few at a time, and never waits behind a long task (the runs of agents). */
+  lane?: "side";
 };
 
 export type TaskGraphState = {
@@ -194,6 +196,9 @@ export type RunnerResult = Partial<Omit<Checkpoint, "at">> & {
 };
 
 export type NodeRunner = (context: RunnerContext) => Promise<RunnerResult | void>;
+
+/** How many graphs of the side lane run at the same time. */
+const SIDE_LANE_WIDTH = 3;
 
 const STORAGE_KEY = "friday.task-graph.v1";
 const MAX_GRAPHS = 40;
@@ -466,8 +471,10 @@ export class TaskGraphEngine {
   private runners = new Map<string, NodeRunner>();
   private listeners = new Set<() => void>();
   private snapshot: TaskGraphState = { graphs: [], runningId: null, queue: [], idlePaused: false };
-  private controller: AbortController | null = null;
-  private activeGraphId: string | null = null;
+  /** The step that runs now, per graph. */
+  private controllers = new Map<string, AbortController>();
+  /** Graphs of the side lane that are being driven. */
+  private side = new Set<string>();
   private pumping = false;
   private lastActivityAt = 0;
   private lastStamp = 0;
@@ -573,9 +580,9 @@ export class TaskGraphEngine {
 
   private emit(): void {
     const queued = this.graphs
-      .filter((g) => g.priority === "owner" && g.state === "queued")
+      .filter((g) => g.priority === "owner" && g.state === "queued" && !g.lane)
       .sort((a, b) => a.createdAt - b.createdAt);
-    const running = this.graphs.find((g) => g.state === "running") ?? null;
+    const running = this.graphs.find((g) => g.state === "running" && !g.lane) ?? null;
     this.snapshot = {
       graphs: this.graphs.map((graph) => ({ ...graph, nodes: [...graph.nodes] })),
       runningId: running?.id ?? null,
@@ -661,6 +668,7 @@ export class TaskGraphEngine {
 
   registerRunner(kind: string, runner: NodeRunner): void {
     this.runners.set(kind, runner);
+    this.pumpSide();
   }
 
   hasRunner(kind: string): boolean {
@@ -681,6 +689,8 @@ export class TaskGraphEngine {
       budget?: TaskBudget;
       /** "typed" or "owner-voice" only for the owner's own words; anything else leaves the request unknown. */
       promptOrigin?: PromptOrigin;
+      /** Run beside the queue instead of in it. */
+      lane?: "side";
     } = {},
   ): { id: string; position: number; queued: boolean } {
     const priority = options.priority ?? "owner";
@@ -736,6 +746,7 @@ export class TaskGraphEngine {
       logs: [],
       runId: `${graphId}-run`,
       ...(options.budget ? { budget: options.budget } : {}),
+      ...(options.lane ? { lane: options.lane } : {}),
       ...(promptAuthorOf(options.promptOrigin) === "owner" && options.promptOrigin
         ? { promptOrigin: options.promptOrigin }
         : {}),
@@ -845,14 +856,15 @@ export class TaskGraphEngine {
   /** Owner sent a message: idle self-work parks immediately, checkpointed. */
   noteOwnerActivity(): void {
     this.lastActivityAt = Date.now();
-    const active = this.activeGraphId ? this.get(this.activeGraphId) : undefined;
-    if (active?.priority === "idle" && active.state === "running") {
+    for (const [id, controller] of this.controllers) {
+      const active = this.get(id);
+      if (active?.priority !== "idle" || active.state !== "running") continue;
       this.log(
         active,
         "owner active — pausing idle self-improvement at the last checkpoint",
         "warn",
       );
-      this.controller?.abort("owner-active");
+      controller.abort("owner-active");
     }
     for (const graph of this.graphs) {
       if (graph.priority === "idle" && graph.state === "queued") graph.state = "paused";
@@ -866,7 +878,7 @@ export class TaskGraphEngine {
     if (!graph || graph.state !== "running") return;
     this.log(graph, "interrupted by the owner — checkpointed and paused", "warn");
     graph.state = "paused";
-    this.controller?.abort("interrupted");
+    this.controllers.get(graphId)?.abort("interrupted");
     this.emit();
   }
 
@@ -874,7 +886,7 @@ export class TaskGraphEngine {
     const graph = this.get(graphId);
     if (!graph || !OPEN_GRAPH.includes(graph.state)) return;
     graph.state = "paused";
-    if (this.activeGraphId === graphId) this.controller?.abort("paused");
+    this.controllers.get(graphId)?.abort("paused");
     this.log(graph, "paused");
     this.emit();
   }
@@ -908,7 +920,7 @@ export class TaskGraphEngine {
     graph.finishedAt = Date.now();
     // A cancelled graph waits for nothing: its hold goes, and the one timer is re-aimed at what is left.
     if (this.heldUntil.delete(graphId)) this.armRetryTimer();
-    if (this.activeGraphId === graphId) this.controller?.abort("cancelled");
+    this.controllers.get(graphId)?.abort("cancelled");
     this.log(graph, "cancelled by the owner", "warn");
     for (const hook of this.cancelHooks) {
       try {
@@ -969,7 +981,7 @@ export class TaskGraphEngine {
    */
   haltAll(): number {
     const paused = this.pauseAll();
-    this.controller?.abort("halted");
+    for (const controller of this.controllers.values()) controller.abort("halted");
     // Nothing waits for a delay while everything is stopped: the step re-holds a graph that is not due after resume.
     this.heldUntil.clear();
     this.armRetryTimer();
@@ -981,7 +993,7 @@ export class TaskGraphEngine {
     this.disposed = true;
     this.heldUntil.clear();
     this.armRetryTimer();
-    this.controller?.abort("disposed");
+    for (const controller of this.controllers.values()) controller.abort("disposed");
   }
 
   /** Parks every running graph at its last checkpoint. */
@@ -1006,7 +1018,7 @@ export class TaskGraphEngine {
    */
   moveInQueue(graphId: string, direction: -1 | 1): boolean {
     const queued = this.graphs
-      .filter((graph) => graph.priority === "owner" && graph.state === "queued")
+      .filter((graph) => graph.priority === "owner" && graph.state === "queued" && !graph.lane)
       .sort((a, b) => a.createdAt - b.createdAt);
     const index = queued.findIndex((graph) => graph.id === graphId);
     const swap = index + direction;
@@ -1066,6 +1078,7 @@ export class TaskGraphEngine {
    * dropped: the running pump goes round once more before it ends, so a retry timer is never lost.
    */
   async pump(): Promise<void> {
+    this.pumpSide();
     if (this.pumping) {
       this.pumpAgain = true;
       return;
@@ -1088,8 +1101,40 @@ export class TaskGraphEngine {
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
-      this.activeGraphId = null;
-      this.controller = null;
+    }
+  }
+
+  /** Starts what waits in the side lane, up to its width. Each graph is driven by itself until it ends or is parked. */
+  private pumpSide(): void {
+    if (this.disposed || autonomy.getSnapshot().halted) return;
+    const now = Date.now();
+    const waiting = this.graphs
+      .filter(
+        (graph) =>
+          graph.lane === "side" &&
+          (graph.state === "queued" || graph.state === "running") &&
+          !this.side.has(graph.id) &&
+          // After a restart a graph may come back before the part that runs it is loaded.
+          graph.nodes.every((node) => this.runners.has(node.kind)) &&
+          (this.heldUntil.get(graph.id) ?? 0) <= now,
+      )
+      .sort((a, b) => a.createdAt - b.createdAt);
+    for (const graph of waiting) {
+      if (this.side.size >= SIDE_LANE_WIDTH) return;
+      this.side.add(graph.id);
+      void this.driveSide(graph);
+    }
+  }
+
+  private async driveSide(graph: TaskGraph): Promise<void> {
+    try {
+      let goesOn = true;
+      while (goesOn && (graph.state === "queued" || graph.state === "running"))
+        goesOn = await this.step(graph);
+    } finally {
+      this.side.delete(graph.id);
+      // A graph that was resumed while it was still being parked is picked up again.
+      queueMicrotask(() => this.pumpSide());
     }
   }
 
@@ -1119,7 +1164,10 @@ export class TaskGraphEngine {
     if (this.disposed || autonomy.getSnapshot().halted) return undefined;
     const now = Date.now();
     const open = this.graphs.filter(
-      (graph) => OPEN_GRAPH.includes(graph.state) && (this.heldUntil.get(graph.id) ?? 0) <= now,
+      (graph) =>
+        !graph.lane &&
+        OPEN_GRAPH.includes(graph.state) &&
+        (this.heldUntil.get(graph.id) ?? 0) <= now,
     );
     const owner = open
       .filter((graph) => graph.priority === "owner" && graph.state !== "paused")
@@ -1186,6 +1234,12 @@ export class TaskGraphEngine {
         }
         // A delay that ran out between the due check and here is due now: run it, never fail the graph for it.
         if (Number.isFinite(wait)) return true;
+        // The rest only waits behind a step that waits for the owner.
+        if (unfinished.some((n) => n.state === "waiting" || n.state === "paused")) {
+          graph.state = "paused";
+          this.emit();
+          return false;
+        }
         return this.finish(graph, "failed");
       }
       next.state = "ready";
@@ -1237,8 +1291,8 @@ export class TaskGraphEngine {
     node.state = "running";
     node.attempts += 1;
     node.startedAt = Date.now();
-    this.activeGraphId = graph.id;
-    this.controller = new AbortController();
+    const controller = new AbortController();
+    this.controllers.set(graph.id, controller);
     this.log(graph, `${node.title} — attempt ${node.attempts}`);
     this.emit();
 
@@ -1252,7 +1306,7 @@ export class TaskGraphEngine {
       graph,
       node,
       earlier: earlierResults(graph, node),
-      signal: this.controller.signal,
+      signal: controller.signal,
       log: (line, level) => {
         this.log(graph, line, level);
         this.emit();
@@ -1273,7 +1327,8 @@ export class TaskGraphEngine {
     }
 
     node.endedAt = Date.now();
-    const aborted = this.controller.signal.aborted;
+    const aborted = controller.signal.aborted;
+    if (this.controllers.get(graph.id) === controller) this.controllers.delete(graph.id);
     Object.assign(checkpoint, result ?? {}, { at: Date.now() });
     const remainingTitles = graph.nodes
       .filter((n) => n !== node && !DONE.includes(n.state))
@@ -1471,7 +1526,8 @@ export class TaskGraphEngine {
       state === "completed" ? "task complete" : `task ${state}`,
       state === "completed" ? "ok" : "error",
     );
-    if (graph.priority === "owner") {
+    // A run of an agent keeps its own record and is no procedure to learn (agent-task.ts).
+    if (graph.priority === "owner" && !graph.lane) {
       const verified = graph.nodes.every((node) => node.state === "verified");
       const ms = Math.max(0, (graph.finishedAt ?? Date.now()) - graph.createdAt);
       const scored = scoreEvaluation({

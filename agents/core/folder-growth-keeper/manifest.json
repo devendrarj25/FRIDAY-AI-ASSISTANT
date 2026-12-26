@@ -1,0 +1,26 @@
+{
+  "name": "Folder growth keeper",
+  "version": "1.0.0",
+  "summary": "Says how much a folder grew since the last time",
+  "description": "Counts the files and size of a folder and compares them with the figures of the last time. Writing today's figures down asks first.",
+  "category": "monitoring",
+  "tags": ["size", "growth"],
+  "entry": "index.cjs",
+  "inputs": ["folder", "dryRun"],
+  "permissions": ["fs.read", "fs.write"],
+  "risk": "write",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY wants to write today's size of {folder} into a small file there, to compare next time.",
+  "phrases": [
+    "how much did my {folder} folder grow since last time",
+    "{folder} folder pichhli baar se kitna bada hua",
+    "{folder} फोल्डर पिछली बार से कितना बढ़ा",
+    "is my {folder} folder getting bigger",
+    "track the size of my {folder} folder",
+    "{folder} folder ka size badh raha hai kya",
+    "{folder} folder ke size ka record rakho",
+    "{folder} फोल्डर का साइज बढ़ रहा है क्या",
+    "{folder} फोल्डर के साइज का रिकॉर्ड रखो"
+  ],
+  "aliases": ["agents/core/folder-growth-snapshot"]
+}

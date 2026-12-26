@@ -8,6 +8,9 @@ import { LearnSettings } from "@/components/friday/settings/LearnSettings";
 import { desktopApi, type CoreStatus } from "@/lib/friday/desktop";
 import { useLivePoll } from "@/lib/friday/use-live-poll";
 import { preferences } from "@/lib/friday/preferences";
+import { brain as brainStore } from "@/lib/friday/brain-engine";
+import { useBrain } from "@/lib/friday/use-brain";
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
 import { usePreferences } from "@/lib/friday/use-preferences";
 
 /**
@@ -18,6 +21,7 @@ import { usePreferences } from "@/lib/friday/use-preferences";
 export function BrainSettings() {
   const navigate = useNavigate();
   const prefs = usePreferences();
+  const brainState = useBrain();
   const on = prefs.toggles["brainCoreEnabled"] === true;
   const desktop = desktopApi() !== null;
   const [status, setStatus] = useState<CoreStatus | null>(null);
@@ -75,6 +79,22 @@ export function BrainSettings() {
         </div>
       </HudPanel>
       <LlmEnginePanel />
+      <HudPanel title="Learning from work" hint="what she does with a finished task">
+        <ToggleRow
+          label="Learn from finished tasks"
+          on={brainState.settings.autoLearn}
+          onToggle={() => brainStore.toggleSetting("autoLearn")}
+        />
+        <ToggleRow
+          label="Propose self-improvements in the background"
+          on={brainState.settings.selfImprove}
+          onToggle={() => brainStore.toggleSetting("selfImprove")}
+        />
+        <SettingLinks
+          lead="The background worker and what it may research:"
+          items={[{ label: "Autonomy", section: "autonomy" }]}
+        />
+      </HudPanel>
       <LearnSettings />
     </>
   );

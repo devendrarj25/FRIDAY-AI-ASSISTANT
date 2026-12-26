@@ -718,6 +718,9 @@ const LAZY_MODULES = new Set([
   "voice-verify",
   "remote-access",
   "library",
+  "library-collections",
+  "prompt-library",
+  "capability-packs",
   "projects",
   "staged-assets",
   "install-inventory",
@@ -818,10 +821,7 @@ const capabilityIndex = loadNamed("capabilities", () => require("./capabilities.
 const capabilityVerify = loadNamed("capability-verify", () => require("./capability-verify.cjs"));
 const skillPack = loadNamed("skill-pack", () => require("./skill-pack.cjs"));
 const toolPack = loadNamed("tool-pack", () => require("./tool-pack.cjs"));
-const agentPack = loadNamed("agent-pack", () => require("./agent-pack.cjs"));
-const modulePack = loadNamed("module-pack", () => require("./module-pack.cjs"));
-const pluginPack = loadNamed("plugin-pack", () => require("./plugin-pack.cjs"));
-const workflowPack = loadNamed("workflow-pack", () => require("./workflow-pack.cjs"));
+const capabilityKinds = loadNamed("capability-kinds", () => require("./capability-kinds.cjs"));
 const fridayTools = loadNamed("tools", () => require("./tools.cjs"));
 // The shared toolkit runtime (programs, Python, PowerShell, folders, fetch, health) and the one owner of the jobs a
 // toolkit leaves running (timers, recordings, downloads, keep-awake); both read on first use.
@@ -2135,6 +2135,8 @@ function send(channel, payload) {
   if (typeof channel === "string" && channel.startsWith("chat:")) chatDeltas.flush();
   if (channel === "capabilities:changed" || channel === "installer:catalog-changed")
     scheduleToolCatalogPush();
+  // Which plugins hear what is read again after any switch, install or update.
+  if (channel === "capabilities:changed") plugins.forgetSubscriptions();
   // An install, an update or a scan changed what is on this PC: every toolkit's health is read again.
   if (channel === "installer:catalog-changed") clearToolkitHealth();
   if (channel === "capabilities:changed" || channel === "toolpacks:health-changed")
@@ -3332,38 +3334,24 @@ function scheduleKernelToolSync() {
   kernelToolSyncTimer = setTimeout(() => {
     kernelToolSyncTimer = null;
     void syncKernelToolState();
+    if (kernelReady) void syncKernelModules();
   }, 500);
   if (kernelToolSyncTimer.unref) kernelToolSyncTimer.unref();
 }
 
 /**
- * Send the kernel the modules the owner has enabled (config/capabilities.json is the one store; the kernel's own manifest
- * flags are only a default). The kernel imports nothing now: a module loads on its first call and leaves after its idle
- * time. A failure only means the kernel keeps its own default until the next start.
+ * Send the kernel the list of modules (every module of this PC with its switch), which is what a phone is shown. The
+ * modules themselves run here, never in the kernel. A failure only means the kernel keeps the shipped list until the
+ * next change or start.
  */
 async function syncKernelModules() {
   try {
     const roots = capabilityRoots();
-    // Built in short slices (the start path); the sync list that other callers use is then a cache hit.
-    const items = ((await capabilityIndex.listAsync(roots)).items || []).filter(
-      (item) => item.tree === "modules" && item.enabled,
-    );
-    const names = [
-      ...new Set(
-        items
-          .map((item) =>
-            String(
-              item.name ||
-                String(item.id || "")
-                  .split("/")
-                  .filter(Boolean)
-                  .pop(),
-            ),
-          )
-          .filter(Boolean),
-      ),
-    ];
-    return await kernelRequest("module.sync", { enabled: names }, 8000);
+    // Built in short slices (the start path); the list the modules runtime reads is then a cache hit.
+    await capabilityIndex.listAsync(roots);
+    const rows = fridayModules.kernelRows(roots);
+    const names = rows.filter((row) => row.enabled).map((row) => row.name);
+    return await kernelRequest("module.sync", { enabled: names, modules: rows }, 8000);
   } catch (error) {
     log(`module.sync failed: ${error?.message || error}`);
     return null;
@@ -5159,6 +5147,8 @@ async function streamOnceRaw({
                 // A Brain draft (a speculative text-only guess) is stored nowhere and runs no tool.
                 // Strict boolean: anything but `true` is a normal turn.
                 ephemeral: request.draft === true,
+                // Asked for a guest of a channel: nothing of the owner's goes with it.
+                ...(request.guest === true ? { guest: true } : {}),
                 // Private is a hard local filter. The kernel must not widen it.
                 privacy:
                   request.requirements?.privacy || request.routingContract?.requirements?.privacy,
@@ -5416,8 +5406,8 @@ function noteChatLegSuccess({ requestId, model, result }) {
 /**
  * Progressive answering (electron/model-prewarm.cjs chooseProgressive): when the model the route chose is not loaded and
  * a faster local model is, a quick typed turn or a spoken one starts on the loaded model instead of waiting for the cold
- * load, and a model the owner picked by hand is never replaced. A hard task keeps its model. Either way the window gets
- * `chat:model-loading` as data (no new text) so it can show that a model is loading. Never throws.
+ * load, and a model the owner picked by hand is never replaced. A hard task keeps its model. When the turn does wait for
+ * a load the window gets `chat:model-loading` and says so. Never throws.
  */
 function settleColdStart({ candidates, request, task, wanted, prompt }) {
   try {
@@ -5449,12 +5439,17 @@ function settleColdStart({ candidates, request, task, wanted, prompt }) {
       voice,
       coldLoadMsOfResident: coldLoadStats.median(loaded[0]?.meta?.modelName),
     });
-    if (choice.loading) {
-      send("chat:model-loading", { requestId: request.requestId, ...choice.loading });
-    }
     if (choice.model && choice.model !== first.id && (!hard || voice)) {
       const swap = candidates.find((m) => m.id === choice.model);
+      // The loaded model answers: nothing is being loaded, so nothing is said about it.
       if (swap) return [swap, ...candidates.filter((m) => m !== swap)];
+    }
+    if (choice.loading) {
+      send("chat:model-loading", {
+        requestId: request.requestId,
+        ...choice.loading,
+        model: first.displayName || first.label || tag,
+      });
     }
   } catch {
     /* the route's own order stands */
@@ -7736,11 +7731,20 @@ ipcMain.handle("app:quit", () => {
 // really stops recognition there (assistant-mode.ts).
 let trayResumeRequested = false;
 let autoWasListening = false;
+let autoListeningSince = 0;
 ipcMain.on("voice:state", (_e, state) => {
   backgroundThrottle?.setKeepAwake(require("./background-throttle.cjs").voiceNeedsAwake(state));
   // Auto mode starting to listen is the moment the audio service and the speech path matter: cover them (EcoQoS).
   const autoListening = state?.mode === "auto" && Boolean(state?.listening);
   if (autoListening && !autoWasListening) scheduleQos();
+  if (autoListening !== autoWasListening) {
+    const at = Date.now();
+    if (autoListening) autoListeningSince = at;
+    plugins.emitEvent(
+      autoListening ? "on-voice-start" : "on-voice-end",
+      autoListening ? { at } : { at, ms: at - autoListeningSince },
+    );
+  }
   autoWasListening = autoListening;
   if (state?.paused || state?.muted) stt.onMute(true);
   else if (trayResumeRequested) {
@@ -8389,6 +8393,27 @@ const pluginServices = {
     return () => ipcMain.removeListener(channel, handler);
   },
   kernel: (method, params) => kernelRequest(method, params),
+  isHalted: () => ownerAutonomyState().halted === true,
+  /** Is the owner's switch of a sense on? A plugin hears nothing of one that is off. */
+  senseOn: (toggle) => ownerPrefToggle(toggle, false) === true,
+  recordRun: (row) => recordCatalogRun(row),
+  // What a plugin may ask of FRIDAY (electron/plugin-broker.cjs decides, from its permissions and the owner's yes).
+  broker: {
+    // Through the page's own notice queue, so its spacing, its per-minute cap and the bell apply.
+    notify: ({ title, body, plugin }) => toolkitNotify(title, body, { caller: plugin }),
+    desk: (service, op, args) => ownerDesk.request(service, op, args),
+    kernel: (method, params) =>
+      kernelReady
+        ? kernelRequest(method, params, 15_000)
+        : { ok: false, needsKernel: true, error: "FRIDAY's memory is not connected." },
+    runTool: (id, args, { via, background, granted }) =>
+      background
+        ? unwatchedCall.run({ granted: granted ? id : "", by: via }, () =>
+            invokeCatalogTool(id, args, { via }),
+          )
+        : invokeCatalogTool(id, args, { via }),
+    quiet: () => pluginQuietReason(),
+  },
   // Plugins run sandboxed by default. Electron main-process trust is granted
   // ONLY when the manifest asks for it and the owner approves it here — the
   // same explicit gate every other risky action goes through.
@@ -8412,54 +8437,147 @@ const pluginServices = {
   },
 };
 
-ipcMain.handle("plugins:list", () => plugins.list(capabilityRoots()));
+/** Why a plugin's notice waits now: a call or meeting is on, or the owner's quiet hours. */
+function pluginQuietReason() {
+  if (senseFeed?.inMeeting?.()) return "a meeting is on";
+  if (ownerPrefToggle("quietHours", false) !== true) return null;
+  const minutes = (value, fallback) => {
+    const read = /^(\d{1,2}):(\d{2})$/.exec(String(value || ""));
+    return read ? Number(read[1]) * 60 + Number(read[2]) : fallback;
+  };
+  const from = minutes(ownerPrefField("quietStart", "22:00"), 22 * 60);
+  const to = minutes(ownerPrefField("quietEnd", "07:00"), 7 * 60);
+  const at = new Date().getHours() * 60 + new Date().getMinutes();
+  const quiet = from <= to ? at >= from && at < to : at >= from || at < to;
+  return quiet ? "quiet hours" : null;
+}
+
+/**
+ * Before a plugin is switched on the owner reads what it asks for, in plain words, and says yes or no once; the yes holds
+ * for exactly that (electron/plugin-store.cjs). A plugin that asks for nothing special needs no question.
+ * @returns {Promise<{ok: true} | {ok: false, declined: true, error: string}>}
+ */
+async function confirmPluginGrant(id) {
+  const roots = capabilityRoots();
+  const wanted = plugins.grantRequest(roots, id);
+  if (!wanted) return { ok: true };
+  const target = liveWin();
+  const declined = {
+    ok: false,
+    declined: true,
+    error: `You did not allow what “${wanted.name}” asks for, so it stays off.`,
+  };
+  if (!target) return declined;
+  const answer = await toolGate.askWithTimeout(async (signal) => {
+    const { response } = await dialog.showMessageBox(target, {
+      type: wanted.risk === "exec" ? "warning" : "question",
+      buttons: ["Allow and turn on", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: "Turn on this plugin?",
+      message: `“${wanted.name}” asks for your permission`,
+      detail: [
+        ...wanted.permissions.map((entry) => `- ${entry.label}: it ${entry.meaning}.`),
+        ...(wanted.uses.length
+          ? [
+              `- It uses these tools: ${wanted.uses.join(", ")}. By itself it may run the ones that read, and the ones ` +
+                "in this list that change a file or a setting. Anything stronger still asks you.",
+            ]
+          : []),
+        ...(wanted.events.length ? ["", `It works when: ${wanted.events.join("; ")}.`] : []),
+        "",
+        "You can turn it off at any time. If it asks for more later, FRIDAY asks you again.",
+      ].join("\n"),
+      signal,
+    });
+    return { granted: response === 0 };
+  });
+  if (answer.granted !== true) return declined;
+  if (ownerAutonomyState().halted === true)
+    return {
+      ok: false,
+      halted: true,
+      error: "Stop everything is on. Resume FRIDAY to turn it on.",
+    };
+  const saved = plugins.setGrant(roots, wanted.id, true);
+  return saved.ok ? { ok: true } : { ok: false, error: saved.error };
+}
+
+ipcMain.handle("plugins:list", () => plugins.list(capabilityRoots(), pluginServices));
+/** The one table of permissions and the one table of events, for the page and for whoever writes a plugin. */
+ipcMain.handle("plugins:facts", () => {
+  const { PERMISSIONS, describe } = require("./plugin-permissions.cjs");
+  return {
+    ok: true,
+    permissions: describe(Object.keys(PERMISSIONS)),
+    events: require("./plugin-events.cjs")
+      .describeEvents()
+      .map((event) => ({
+        ...event,
+        // What the owner's Test sends when he changes nothing.
+        sample: require("./plugin-events.cjs").samplePayload(event.hook),
+        senseOn: event.sense ? ownerPrefToggle(event.sense, false) === true : null,
+      })),
+  };
+});
+/** Takes back, or asks again for, what the owner allowed a plugin. Only FRIDAY's own window. */
+ipcMain.handle("plugins:grant", async (e, id, allowed) => {
+  if (!fromMainWindow(e)) return { ok: false, error: "Only FRIDAY's own window may do that." };
+  const done =
+    allowed === true
+      ? await confirmPluginGrant(String(id || ""))
+      : plugins.setGrant(capabilityRoots(), String(id || ""), false);
+  if (done.ok) send("capabilities:changed", { id: String(id || "") });
+  return done;
+});
 ipcMain.handle("plugins:check-updates", (_e) => plugins.checkUpdates(capabilityRoots()));
 ipcMain.handle("plugins:insights", () => plugins.insights(capabilityRoots()));
 ipcMain.handle("plugins:load", (_e, id) => plugins.load(capabilityRoots(), id, pluginServices));
 ipcMain.handle("plugins:reload", (_e, id) => plugins.load(capabilityRoots(), id, pluginServices));
 ipcMain.handle("plugins:unload", (_e, id) => plugins.unload(id));
-ipcMain.handle("plugins:set-enabled", (_e, id, enabled) =>
-  plugins.setEnabled(capabilityRoots(), id, enabled),
-);
-ipcMain.handle("plugins:remove", (_e, id) => plugins.remove(getWorkspaceRoot(), id));
-ipcMain.handle("plugins:install", async () => {
-  const result = await dialog.showOpenDialog(liveWin(), {
-    title: "Select a plugin folder to install",
-    properties: ["openDirectory"],
-  });
-  if (result.canceled || !result.filePaths[0]) return { ok: false, cancelled: true };
-  return plugins.install(getWorkspaceRoot(), result.filePaths[0]);
+ipcMain.handle("plugins:set-enabled", async (_e, id, enabled) => {
+  if (enabled) {
+    const allowed = await confirmPluginGrant(String(id || ""));
+    if (!allowed.ok) return allowed;
+  }
+  const done = plugins.setEnabled(capabilityRoots(), id, enabled);
+  if (done.ok) send("capabilities:changed", { id: done.id, enabled: Boolean(enabled) });
+  return done;
 });
-ipcMain.handle("plugins:invoke", (_e, id, command, args) =>
-  plugins.invoke(capabilityRoots(), id, command, args, pluginServices),
-);
-ipcMain.handle("plugins:tools", () => plugins.tools());
-ipcMain.handle("plugins:dispatch", (_e, hook, payload, options) =>
-  plugins.dispatch(capabilityRoots(), hook, payload && typeof payload === "object" ? payload : {}, {
-    allowDisabled: Boolean(options && options.allowDisabled),
-    test: Boolean(options && options.test),
-    pluginId:
-      options && (options.pluginId || options.id) ? String(options.pluginId || options.id) : "",
-    services: {
-      ...pluginServices,
-      authorizeHook: async ({ id, name, hook: hookName, risk, payload: args }) => {
-        const toolId = `plugin:${id}:${hookName}`;
-        let decision = applyOwnerPermissionOverlay(
-          toolId,
-          risk,
-          toolAuthority.decide(toolId, risk, toolPolicy()),
-        );
-        if (decision === "deny") return { ok: false, granted: false };
-        if (decision === "ask") {
-          const answer = await askOwnerForTool(toolId, risk, args || {});
-          persistToolDecision(toolId, risk, answer.granted, answer.remember);
-          return { ok: answer.granted, granted: answer.granted };
-        }
-        return { ok: true, granted: true, name };
-      },
+// A command of a plugin goes the way of every tool call: the one gate, Stop everything and the run log.
+ipcMain.handle("plugins:invoke", async (_e, id, command, args) => {
+  const done = await invokeCatalogTool(`${String(id || "")}#${String(command || "")}`, args);
+  return done.ok ? { ok: true, result: done.value ?? null, untrusted: true } : done;
+});
+ipcMain.handle("plugins:tools", () => plugins.toolCatalog(capabilityRoots()));
+/** The owner runs one event of one plugin himself: what it was not allowed yet is asked like any tool call. */
+const authorizePluginHook = async ({ id, name, hook, risk, payload }) => {
+  const verdict = await gateToolCall(`plugin:${id}:${hook}`, risk, payload || {}, {
+    policyKeys: [id],
+    prompt: `Let the plugin “${name || id}” run for “${hook}” once?`,
+  });
+  return { ok: verdict.allowed, granted: verdict.allowed };
+};
+ipcMain.handle("plugins:dispatch", (_e, hook, payload, options) => {
+  const pluginId =
+    options && (options.pluginId || options.id) ? String(options.pluginId || options.id) : "";
+  // A run is told from the run log, once, after it ended and with how it ended; the page's own word of it is not needed.
+  if (!pluginId && require("./plugin-events.cjs").FROM_RUN_LOG.has(String(hook)))
+    return { ok: true, hook: String(hook), fired: [], logged: true };
+  return plugins.dispatch(
+    capabilityRoots(),
+    hook,
+    payload && typeof payload === "object" ? payload : {},
+    {
+      // A plugin that is off runs only when the owner names it (its Test); an event never wakes one.
+      allowDisabled: Boolean(pluginId && options.allowDisabled),
+      test: Boolean(pluginId && options.test),
+      pluginId,
+      services: pluginServices,
+      ...(pluginId ? { authorizeHook: authorizePluginHook } : {}),
     },
-  }),
-);
+  );
+});
 
 // ---- Tool permission gate ---------------------------------------------------
 // A renderer call may NOT approve itself. Every `tool.exec` reaching the kernel
@@ -8572,8 +8690,9 @@ async function askOwnerForTool(name, risk, args, prompt = "") {
   const target = liveWin();
   if (!target) return { granted: false, remember: false };
   routeToolAskNotice(target, name);
+  plugins.emitEvent("on-approval", { id: name, risk, stage: "asked", at: Date.now() });
   // No answer is no: the question ends by itself (and closes) after the deadline.
-  return toolGate.askWithTimeout(async (signal) => {
+  const answer = await toolGate.askWithTimeout(async (signal) => {
     const { response, checkboxChecked } = await dialog.showMessageBox(target, {
       type: "warning",
       buttons: ["Allow once", "Deny"],
@@ -8588,6 +8707,14 @@ async function askOwnerForTool(name, risk, args, prompt = "") {
     });
     return { granted: response === 0, remember: Boolean(checkboxChecked) };
   });
+  plugins.emitEvent("on-approval", {
+    id: name,
+    risk,
+    stage: "answered",
+    granted: answer.granted === true,
+    at: Date.now(),
+  });
+  return answer;
 }
 
 const RISK_RANK = { safe: 0, write: 1, exec: 2 };
@@ -8612,19 +8739,47 @@ function strictestStoredChoice(keys, policy) {
 }
 
 /**
- * The one gate every tool call passes, whatever runs it (a kernel tool, a catalog toolkit action, a skill, a module).
- * The owner's stored rules and permission toggles decide first; the autonomy dial then applies
- * (electron/tool-gate.cjs): at Full a write or exec call runs without a prompt, a stopped FRIDAY refuses it, anything
- * else asks, and a question nobody answers is no. A late Allow after Stop everything no longer runs it. A stored allow
- * never covers write or exec (tool-authority.cjs). `policyKeys` are the other names the same call goes by.
+ * A "never" or "ask me" the owner gave to an item that a bigger one took over since: the bigger one does more than he
+ * said no to, so it asks. A rule on what ships today says more and wins. "" when there is none.
  */
-async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } = {}) {
+function ruleOfOldName(keys, policy) {
+  const roots = capabilityRoots();
+  const old = Object.keys(policy).filter((id) => policy[id] !== "allow" && !keys.includes(id));
+  return old.some((id) =>
+    // Skills were asked about by their short id.
+    (id.includes("/") ? [id] : [`skills/custom/${id}`, `skills/core/${id}`]).some((full) => {
+      const now = capabilityIndex.currentId(roots, full);
+      return now !== full && keys.includes(now);
+    }),
+  )
+    ? "ask"
+    : "";
+}
+
+/** Set around a call nobody is watching: `granted` is the one action the owner allowed it, or "", `by` who makes it. */
+const unwatchedCall = new (require("node:async_hooks").AsyncLocalStorage)();
+
+/**
+ * The other name a rule may have for an item ("plugin:<id>:<event>" too), or "": the one of up to 1.3.5.7 for a shipped item
+ * that moved, and for his own copy of a shipped one what he said about that one, but never its Allow.
+ */
+function otherRuleName(key, policy) {
+  const [, head, id, tail] = /^(plugin:|)([^:]*)(.*)$/s.exec(String(key || ""));
+  const other = require("./legacy-items.cjs").otherKey(getWorkspaceRoot(), id);
+  const name = other ? `${head}${other}${tail}` : "";
+  const isCopy = Boolean(require("./friday-contract.cjs").shippedIdOf(id));
+  return isCopy && policy[name] === "allow" ? "" : name;
+}
+
+/** What the owner's rules, his autonomy dial and Stop everything say about one call, before any question. */
+function weighToolCall(name, risk, policyKeys = []) {
   const tier = strongerRisk(risk);
-  const keys = [
-    ...new Set([name, ...(Array.isArray(policyKeys) ? policyKeys : [])].map(String)),
-  ].filter(Boolean);
   const policy = toolPolicy();
-  const stored = strictestStoredChoice(keys, policy);
+  const today = [name, ...(Array.isArray(policyKeys) ? policyKeys : [])].map(String);
+  // A rule he set for the id an item had before holds for it until he sets one for the id of today.
+  const before = today.filter((key) => !policy[key]).map((key) => otherRuleName(key, policy));
+  const keys = [...new Set([...today, ...before])].filter(Boolean);
+  const stored = strictestStoredChoice(keys, policy) || ruleOfOldName(keys, policy);
   let owned = toolAuthority.decide(name, tier, stored ? { [name]: stored } : {});
   for (const key of keys) owned = applyOwnerPermissionOverlay(key, tier, owned);
   const state = ownerAutonomyState();
@@ -8635,6 +8790,21 @@ async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } =
     halted: state.halted,
     stored,
   });
+  return { tier, keys, stored, gated };
+}
+
+// The owner's one yes for the listed changes of a workflow (workflow-plan.cjs): each stands for one exact call.
+const workflowPlans = require("./workflow-plan.cjs").createWorkflowPlans();
+
+/**
+ * The one gate every tool call passes, whatever runs it (a kernel tool, a catalog toolkit action, a skill, a module).
+ * The owner's stored rules and permission toggles decide first; the autonomy dial then applies
+ * (electron/tool-gate.cjs): at Full a write or exec call runs without a prompt, a stopped FRIDAY refuses it, anything
+ * else asks, and a question nobody answers is no. A late Allow after Stop everything no longer runs it. A stored allow
+ * never covers write or exec (tool-authority.cjs). `policyKeys` are the other names the same call goes by.
+ */
+async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "", planArgs } = {}) {
+  const { tier, keys, stored, gated } = weighToolCall(name, risk, policyKeys);
   const haltedReason = `Stop everything is on, so “${name}” was not run. Resume FRIDAY to run it.`;
   if (gated.decision === "deny") {
     return {
@@ -8647,6 +8817,29 @@ async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } =
           : `“${name}” is blocked by your permission settings.`,
     };
   }
+  const alone = unwatchedCall.getStore();
+  if (gated.decision === "ask" && alone) {
+    // Work nobody is watching (a plugin that heard an event) opens no question. What the owner allowed for exactly this
+    // action when he switched the plugin on covers a change of a file or a setting; never a program, never a control of
+    // the PC, never an action he set to ask, never under "Ask every time", and never another action that this one starts.
+    const covered =
+      Boolean(alone.granted) &&
+      ownerAutonomyState().dial !== "ask" &&
+      keys.includes(alone.granted) &&
+      tier === "write" &&
+      stored !== "ask" &&
+      !keys.some((key) => toolModelBridge.isPcControl(key));
+    return covered
+      ? { allowed: true, risk: tier, asked: true }
+      : {
+          allowed: false,
+          risk: tier,
+          needsOwner: true,
+          reason: `“${name}” needs your yes, so it was not run by itself.`,
+        };
+  }
+  if (gated.decision === "ask" && stored !== "ask" && workflowPlans.take(keys, planArgs || args))
+    return { allowed: true, risk: tier, asked: true };
   if (gated.decision === "ask") {
     const answer = await askOwnerForTool(name, tier, args || {}, prompt);
     persistToolDecision(name, tier, answer.granted, answer.remember);
@@ -8681,6 +8874,13 @@ async function gateToolCall(name, risk, args, { policyKeys = [], prompt = "" } =
  */
 async function authorizeToolCall(name, args, options = {}) {
   if (appLifecycle.alwaysAsk(name)) {
+    if (unwatchedCall.getStore())
+      return {
+        allowed: false,
+        risk: "exec",
+        needsOwner: true,
+        reason: `“${name}” needs your yes, so it was not run by itself.`,
+      };
     // Stop everything holds here too, before the question and after it (a late Allow no longer runs it).
     const halted = {
       allowed: false,
@@ -8699,6 +8899,7 @@ async function authorizeToolCall(name, args, options = {}) {
   const verdict = await gateToolCall(name, risk, args, {
     policyKeys: options.policyKeys,
     prompt: options.prompt,
+    planArgs: options.planArgs,
   });
   if (!verdict.allowed) return verdict;
   if (risk === "safe" && !verdict.asked) return { allowed: true, authorization: null, risk };
@@ -8810,8 +9011,11 @@ ipcMain.handle("permissions:tool-policy", () => ({
 }));
 ipcMain.handle("permissions:set-tool-policy", (_e, name, decision) => {
   const next = { ...toolPolicy() };
-  if (!toolAuthority.DECISIONS.includes(decision)) delete next[name];
-  else next[name] = decision;
+  // One rule for one item: a moved one keeps the name it has in the record, so an older version still reads it.
+  const older = String(name).includes("/core/") && !next[name] ? otherRuleName(name, next) : "";
+  const key = next[older] ? older : name;
+  if (!toolAuthority.DECISIONS.includes(decision)) delete next[key];
+  else next[key] = decision;
   writeSettingsAsync({ ...readSettings(), toolPolicy: next });
   return { policy: next };
 });
@@ -9144,7 +9348,17 @@ function ensureSenses() {
       } catch (error) {
         log(`sense emit: ${error?.message || error}`);
       }
+      plugins.noteSense(raw);
     },
+    event: (hook, payload) => plugins.emitEvent(hook, payload),
+    downloadsDir: () => {
+      try {
+        return app.getPath("downloads");
+      } catch {
+        return "";
+      }
+    },
+    meeting: () => meetingWatch.status(),
   });
   return senseFeed;
 }
@@ -9635,12 +9849,15 @@ ipcMain.handle("workspace:scan", (_e, force) => {
   if (!force && lastScan && lastScan.root === root) return lastScan;
   return rescan(root);
 });
-ipcMain.handle("workspace:reveal", (_e, relative) => {
+ipcMain.handle("workspace:reveal", async (_e, relative) => {
   const root = getWorkspaceRoot();
   if (!root) return false;
   const target = relative ? resolveFolder(root, relative) || path.join(root, relative) : root;
-  shell.openPath(target);
-  return true;
+  const inside = path.relative(path.resolve(root), path.resolve(target));
+  if (inside.startsWith("..") || path.isAbsolute(inside)) return false;
+  // Only a folder is opened, and the answer says whether it was: openPath gives the reason as text.
+  if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return false;
+  return !(await shell.openPath(target));
 });
 
 // Detection only — the Install Manager never installs behind the user's back.
@@ -12463,6 +12680,9 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
   if (halted === true) stopToolkitJobs("halted");
   // And the sandbox runs going on now: an added tool in the middle of its work does not finish it.
   if (halted === true) stopSandboxRuns();
+  if (halted === true) stopAgents();
+  haltChannels(halted === true);
+  if (halted === true) workflowPlans.clear();
   // And a command or a file job the kernel is running for an approved call.
   if (halted === true && kernelReady)
     void kernelRequest("tool.stop_running", {}, 5000).catch(() => {});
@@ -12723,11 +12943,61 @@ ipcMain.handle("import:verify", async (_e, scanOrId) => {
       error: "Sandbox verification needs the FRIDAY source project.",
     };
   }
-  return sandbox.verify({
+  // Her own checks are run with the import in place. Content (packs, documents, models) is no part of what they test.
+  const code = importer.stagedPlacements(scan).filter((file) => !file.hot);
+  if (!code.length) {
+    return {
+      ok: true,
+      skipped: true,
+      error: "It changes no code of FRIDAY herself, so her own checks have nothing new to test.",
+    };
+  }
+  const result = await sandbox.verify({
     root,
     areas: (scan.areas || []).map((a) => a.area || a),
+    overlay: code,
     onProgress: (progress) => send("import:progress", { id: scan.id, ...progress }),
   });
+  return {
+    ...result,
+    steps: (result.checks || []).map(({ label, ok, detail }) => ({ name: label, ok, detail })),
+  };
+});
+
+// The faults of a staged import and the repairs that need no guess. Both touch the staged copy only.
+const importUpgrade = lazyModule(() => require("./import-upgrade.cjs"));
+ipcMain.handle("import:inspect", async (_e, scanOrId) => {
+  const scan = importScan(scanOrId);
+  const files = scan ? importer.stagedPlacements(scan) : [];
+  if (!files.length)
+    return { ok: false, error: "This import is no longer staged — scan it again." };
+  const found = await require("./python.cjs")
+    .resolvePython(null)
+    .catch(() => null);
+  const result = await importUpgrade.inspectStaged({ files, python: found?.executable || null });
+  return {
+    ...result,
+    files: files.map(({ path: from, size, dest, area, hot }) => ({
+      path: from,
+      size,
+      dest,
+      area,
+      hot,
+    })),
+  };
+});
+ipcMain.handle("import:repair", (_e, scanOrId, wanted) => {
+  const scan = importScan(scanOrId);
+  if (!scan?.contentRoot || !fs.existsSync(scan.contentRoot))
+    return {
+      ok: false,
+      error: "This import is no longer staged — scan it again.",
+      fixed: [],
+      failed: [],
+    };
+  const done = importUpgrade.repairStaged({ dir: scan.contentRoot, wanted });
+  rememberImportScan(importer.refreshScan(scan));
+  return done;
 });
 
 ipcMain.handle("import:reveal", (_e, target) => {
@@ -12736,7 +13006,8 @@ ipcMain.handle("import:reveal", (_e, target) => {
     typeof target === "string" && path.isAbsolute(target)
       ? target
       : path.join(root || "", String(target || ""));
-  if (full && fs.existsSync(full)) shell.showItemInFolder(full);
+  if (!full || !fs.existsSync(full)) return false;
+  shell.showItemInFolder(full);
   return true;
 });
 
@@ -12772,11 +13043,17 @@ ipcMain.handle("import:apply", async (_e, scanOrId, options) => {
     root: getWorkspaceRoot(),
     scan,
     areas,
+    keepBackup: options?.keepBackup !== false,
     onProgress: (progress) => send("import:progress", progress),
   });
   if (result.ok) {
     // Picked up by the existing watcher/rescan path — no second scanner.
     scheduleRescan(getWorkspaceRoot(), 300);
+    // What it placed is off until it passed its check, like an import on its own page.
+    if (path.resolve(packagedCapabilityRoot()) !== path.resolve(getWorkspaceRoot()))
+      result.verification = await verifyInstalledCapabilities(
+        (result.capabilities || []).slice(0, 50),
+      );
   }
   return result;
 });
@@ -12785,7 +13062,7 @@ ipcMain.handle("import:verify-packs", async (_e, scanOrId) => {
   const scan = importScan(scanOrId);
   if (!scan)
     return { ok: false, error: "This import is no longer staged — scan it again.", packs: [] };
-  return importer.verifyStagedPacks({ root: getWorkspaceRoot(), scan });
+  return importer.verifyStagedPacks({ root: getWorkspaceRoot(), roots: capabilityRoots(), scan });
 });
 
 ipcMain.handle("import:rollback", (_e, backup) =>
@@ -15045,7 +15322,10 @@ ipcMain.handle("hub:read", (_e, scanId, file) => {
 ipcMain.handle("hub:write", (_e, scanId, file, content) => {
   const dir = stagedDir(scanId);
   if (!dir) return { ok: false, error: "This import is no longer staged — bring it in again." };
-  return hubLab.writeStaged({ dir, file: String(file || ""), content });
+  const done = hubLab.writeStaged({ dir, file: String(file || ""), content });
+  // An edited manifest can make it another kind of package: installing it follows what it is now.
+  if (done.ok) rememberImportScan(importer.refreshScan(importScan(String(scanId))));
+  return done;
 });
 
 ipcMain.handle("hub:analyze", (_e, scanId) => {
@@ -15054,7 +15334,7 @@ ipcMain.handle("hub:analyze", (_e, scanId) => {
   return hubLab.analyze({ root: getWorkspaceRoot(), dir });
 });
 
-ipcMain.handle("hub:extract", (_e, scanId, groups) => {
+ipcMain.handle("hub:extract", async (_e, scanId, groups) => {
   const dir = stagedDir(scanId);
   if (!dir) return { ok: false, error: "This import is no longer staged — bring it in again." };
   const result = hubLab.extract({
@@ -15062,7 +15342,14 @@ ipcMain.handle("hub:extract", (_e, scanId, groups) => {
     dir,
     groups: Array.isArray(groups) ? groups : [],
   });
-  if (result.ok && result.applied) scheduleRescan(getWorkspaceRoot(), 300);
+  if (result.ok && result.applied) {
+    scheduleRescan(getWorkspaceRoot(), 300);
+    // Off until it passed its check, the same as an import on its own page.
+    if (path.resolve(packagedCapabilityRoot()) !== path.resolve(getWorkspaceRoot()))
+      result.verification = await verifyInstalledCapabilities(
+        (result.capabilities || []).slice(0, 50),
+      );
+  }
   return result;
 });
 
@@ -15456,6 +15743,16 @@ ipcMain.handle("self:read-source", (_e, relative) =>
 );
 // Reminders an agent tool wrote to the workspace file, handed once to the personal desk that fires them.
 ipcMain.handle("reminders:pull", () => reminderStore.pull(getWorkspaceRoot()));
+// A reminder the owner finished or moved on the to-do list is finished or moved here too.
+ipcMain.handle("reminders:settle", (e, id, change) =>
+  fromMainWindow(e)
+    ? reminderStore.settle(
+        getWorkspaceRoot(),
+        id,
+        change && typeof change === "object" ? change : {},
+      )
+    : { ok: false, error: "Only FRIDAY's own window may do that." },
+);
 ipcMain.handle("self:list-source", (_e, relative) =>
   sourceAccess.listSources(getWorkspaceRoot(), relative || ""),
 );
@@ -15513,6 +15810,78 @@ ipcMain.handle("library:pin", (_e, payload) =>
   fridayLibrary.pin(payload?.id, Boolean(payload?.pinned)),
 );
 ipcMain.handle("library:patch", (_e, payload) => fridayLibrary.patch(payload?.id, payload || {}));
+// Collections of the Library: named sets given to a chat, an agent, a skill, a workflow or a project.
+const fridayCollections = loadNamed("library-collections", () =>
+  require("./library-collections.cjs").collections({
+    root: getWorkspaceRoot,
+    halted: () => ownerAutonomyState().halted === true,
+  }),
+);
+const COLLECTION_FILES = [{ name: "FRIDAY collections", extensions: ["json"] }];
+ipcMain.handle("collections:list", () => fridayCollections.list());
+ipcMain.handle("collections:change", (_e, op, input) =>
+  fridayCollections.change(String(op || ""), input || {}),
+);
+ipcMain.handle("collections:refresh", (_e, options) => fridayCollections.refresh(options || {}));
+ipcMain.handle("collections:search", (_e, question, options) =>
+  fridayCollections.search(String(question || "").slice(0, 4000), options || {}),
+);
+ipcMain.handle("collections:suggest", (_e, options) => fridayCollections.suggest(options || {}));
+ipcMain.handle("collections:pick", async (_e, what) => {
+  const folder = what === "folder";
+  const picked = await dialog.showOpenDialog(liveWin(), {
+    title: folder ? "Choose a folder for this collection" : "Choose files for this collection",
+    properties: folder ? ["openDirectory"] : ["openFile", "multiSelections"],
+    defaultPath: app.getPath("documents"),
+  });
+  return picked.canceled ? [] : picked.filePaths;
+});
+ipcMain.handle("collections:open", async (_e, ref) => fridayCollections.open(ref, shell));
+ipcMain.handle("collections:save-file", async (e, ids) => {
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Library page can save collections." };
+  const { data } = fridayCollections.exportAll({ ids: Array.isArray(ids) ? ids : [] });
+  if (!data.items.length) return { ok: false, error: "There is no collection of yours to save." };
+  const picked = await dialog.showSaveDialog(liveWin(), {
+    title: "Save collections",
+    defaultPath: path.join(app.getPath("documents"), "friday-collections.json"),
+    filters: COLLECTION_FILES,
+  });
+  if (picked.canceled || !picked.filePath) return { ok: false, error: "cancelled" };
+  try {
+    require("./safe-write.cjs").writeFileSafe(
+      picked.filePath,
+      `${JSON.stringify(data, null, 2)}\n`,
+    );
+    return { ok: true, path: picked.filePath, count: data.items.length };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("collections:load-file", async (e) => {
+  if (!fromMainWindow(e))
+    return { ok: false, error: "Only the Library page can load collections." };
+  const picked = await dialog.showOpenDialog(liveWin(), {
+    title: "Load collections",
+    properties: ["openFile"],
+    filters: COLLECTION_FILES,
+  });
+  if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, error: "cancelled" };
+  try {
+    if (fs.statSync(picked.filePaths[0]).size > 8 * 1024 * 1024)
+      return { ok: false, error: "That file is too big to be a list of collections." };
+    // A file can come from anybody: its sets come in, and the owner gives them to a chat or an agent himself.
+    return await fridayCollections.importAll(
+      JSON.parse(fs.readFileSync(picked.filePaths[0], "utf8")),
+      { given: false },
+    );
+  } catch {
+    return { ok: false, error: "That file could not be read as a list of collections." };
+  }
+});
+/** The sets as plain data, for the one backup file of Settings, and back from it. */
+ipcMain.handle("collections:export", () => fridayCollections.exportAll().data);
+ipcMain.handle("collections:import", (_e, data) => fridayCollections.importAll(data));
 ipcMain.handle("projects:pick-folder", async () => {
   const result = await dialog.showOpenDialog(liveWin(), {
     title: "Select a project folder (does not change Folders / FRIDAY_ROOT)",
@@ -15525,12 +15894,21 @@ ipcMain.handle("projects:pick-folder", async () => {
 ipcMain.handle("projects:list", () => fridayProjects.list());
 ipcMain.handle("projects:save", (_e, payload) => fridayProjects.save(payload || {}));
 ipcMain.handle("projects:get", (_e, id) => fridayProjects.get(id));
-ipcMain.handle("projects:set-active", (_e, id) => fridayProjects.setActive(id ?? null));
+ipcMain.handle("projects:set-active", async (_e, id) => {
+  const done = await fridayProjects.setActive(id ?? null);
+  if (id && done?.ok !== false)
+    plugins.emitEvent("on-project-switch", {
+      id: String(id),
+      name: String(done?.items?.find?.((item) => item.id === String(id))?.name || ""),
+      at: Date.now(),
+    });
+  return done;
+});
 ipcMain.handle("projects:duplicate", (_e, id) => fridayProjects.duplicate(id));
 ipcMain.handle("projects:archive", (_e, payload) =>
   fridayProjects.archive(payload?.id, Boolean(payload?.archived)),
 );
-ipcMain.handle("projects:delete", (_e, id) => fridayProjects.remove(id));
+ipcMain.handle("projects:delete", (_e, id) => fridayProjects.discard(id));
 ipcMain.handle("projects:reveal", (_e, id) => fridayProjects.reveal(id));
 ipcMain.handle("projects:write-file", (_e, payload) =>
   fridayProjects.writeFileInProject(payload || {}),
@@ -15618,6 +15996,32 @@ async function runDataBootSteps(root, state = builtinsBoot) {
   } catch (error) {
     log(`data migrations skipped: ${error?.message || error}`, "warn");
     bootMigrationError = String(error?.message || error);
+  }
+  try {
+    // Private copies an older FRIDAY made of what ships go to the backup, before anything reads the workspace.
+    const tidied = capabilityIndex.migrateWorkspace({
+      appRoot: packagedCapabilityRoot(),
+      workspaceRoot: root,
+    });
+    if (tidied.moved.length)
+      log(`old copies of built-ins moved to backup: ${tidied.moved.join(", ")}`);
+    for (const row of tidied.problems) log(`old copy ${row.id} was left: ${row.error}`, "warn");
+    // And the empty workflows and agents its starter kit wrote and switched on.
+    const seeds = require("./workflow-seeds.cjs").retireSeeds(root, (id) =>
+      capabilityIndex.editState(root, (record) => {
+        // An "on" was the starter kit's own; an "off" is his word, and the shipped one that took over reads it.
+        if (record[id] !== true) return false;
+        delete record[id];
+        return true;
+      }),
+    );
+    if (seeds.moved.length) log(`empty starter items moved to backup: ${seeds.moved.join(", ")}`);
+    // Stop everything also refuses what has not started yet, of every kind that runs in the sandbox.
+    toolLifecycle.setHalted(
+      () => Boolean(governor?.status?.().halted) || ownerAutonomyState().halted === true,
+    );
+  } catch (error) {
+    log(`old copies of built-ins were not tidied: ${error?.message || error}`, "warn");
   }
   const syncAt = Date.now();
   try {
@@ -15715,7 +16119,11 @@ ipcMain.handle("root:registry", () => rebuildRootIndexes(getWorkspaceRoot()));
 
 // Sliced (electron/capabilities.cjs listAsync): a large tree is scanned or validated in short steps, so the window keeps
 // its answers while the list is built, and calls made while one runs share it.
-ipcMain.handle("capabilities:list", () => capabilityIndex.listAsync(capabilityRoots()));
+ipcMain.handle("capabilities:list", async () => {
+  const roots = capabilityRoots();
+  // What the pages read beside the list itself: how often each item ran, when, and how it went (the one run log).
+  return capabilityIndex.withRuns(await capabilityIndex.listAsync(roots), roots.workspaceRoot);
+});
 ipcMain.handle("capabilities:reset-builtin", (_e, id) => {
   const result = capabilityIndex.resetBuiltin(capabilityRoots(), String(id || ""));
   if (result.ok) send("capabilities:changed", { reset: result.id });
@@ -15738,7 +16146,12 @@ async function applyCapabilityToggle(key, enabled) {
 }
 
 ipcMain.handle("capabilities:set-enabled", async (_e, id, enabled) => {
-  const key = String(id || "");
+  // An old id is the item that took it over: the question, the switch and the notice are about that one.
+  const key = capabilityIndex.currentId(capabilityRoots(), String(id || ""));
+  if (enabled && key.startsWith("plugins/")) {
+    const allowed = await confirmPluginGrant(key);
+    if (!allowed.ok) return { id: key, enabled: false, ...allowed };
+  }
   const result = capabilityIndex.setEnabled(capabilityRoots(), key, enabled);
   if (result.ok) {
     await applyCapabilityToggle(key, enabled);
@@ -15774,7 +16187,10 @@ ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
       // `enabled: null` or `reset: true` removes the switch (a toolkit's reset clears its action switches too), so
       // the item follows its defaults again: the safe direction, open to any caller.
       const reset = change.reset === true || change.enabled === null;
-      const entry = { id: change.id, enabled: reset ? null : change.enabled === true };
+      const entry = {
+        id: capabilityIndex.currentId(capabilityRoots(), change.id),
+        enabled: reset ? null : change.enabled === true,
+      };
       if (change.reset === true) entry.reset = true;
       if (!reset && trusted && change.explicit === true) entry.explicit = true;
       return entry;
@@ -15786,22 +16202,146 @@ ipcMain.handle("capabilities:set-enabled-many", async (e, changes) => {
       applied: [],
       refused: [],
     };
+  // The switch of one plugin asks what the plugin wants, as its own channel does. A bulk switch does not ask: such a plugin
+  // stays silent until the owner allows it on its page.
+  // Several old ids of one plugin are that one plugin.
+  const only = list.at(-1);
+  if (
+    new Set(list.map((change) => change.id)).size === 1 &&
+    only.enabled === true &&
+    only.id.startsWith("plugins/")
+  ) {
+    const allowed = await confirmPluginGrant(only.id);
+    if (!allowed.ok) return { ...allowed, applied: [], refused: [] };
+  }
+  return switchMany(list);
+});
+
+/** Many switches in one write, then what follows each of them, one notice and one kernel sync. */
+async function switchMany(list) {
   const result = capabilityIndex.setEnabledMany(capabilityRoots(), list);
   const applied = Array.isArray(result?.applied) ? result.applied : [];
+  const resets = [];
   for (const done of applied) {
     const key = String(typeof done === "string" ? done : done?.id || "");
     if (!key.startsWith("plugins/") && !key.startsWith("modules/")) continue;
-    const wanted =
+    const said =
       typeof done === "object" && done && typeof done.enabled === "boolean"
         ? done.enabled
-        : list.find((change) => change.id === key)?.enabled === true;
-    await applyCapabilityToggle(key, wanted);
+        : list.find((change) => change.id === key)?.enabled;
+    if (typeof said === "boolean") {
+      await applyCapabilityToggle(key, said);
+      continue;
+    }
+    // Back to how it ships, on or off: the plugin and module runtimes follow that, and they write a switch of their own.
+    await applyCapabilityToggle(
+      key,
+      capabilityIndex.getById(capabilityRoots(), key)?.enabled === true,
+    );
+    resets.push({ id: key, enabled: null });
   }
+  if (resets.length) capabilityIndex.setEnabledMany(capabilityRoots(), resets);
   if (applied.length > 0) {
     send("capabilities:changed", { bulk: applied.length });
     scheduleKernelToolSync();
   }
   return result;
+}
+
+// ---- Prompts and packs: the owner's prompt library, and sets of capabilities behind one switch ----
+const promptLibrary = loadNamed("prompt-library", () =>
+  require("./prompt-library.cjs").createPromptLibrary({
+    root: getWorkspaceRoot,
+    appRoot: () => capabilityRoots().appRoot,
+    clipboard: () => require("electron").clipboard,
+    changed: () => send("prompts:changed", { at: Date.now() }),
+  }),
+);
+ipcMain.handle("prompts:list", (e) =>
+  fromMainWindow(e) ? promptLibrary.list() : { ok: false, error: ONLY_TOOLS_PAGE },
+);
+ipcMain.handle("prompts:run", (e, op, input) =>
+  fromMainWindow(e)
+    ? promptLibrary.run(String(op || ""), input && typeof input === "object" ? input : {})
+    : { ok: false, error: ONLY_TOOLS_PAGE },
+);
+const capabilityPacks = loadNamed("capability-packs", () =>
+  require("./capability-packs.cjs").createPacks({
+    root: getWorkspaceRoot,
+    halted: () => ownerAutonomyState().halted === true,
+    items: () => capabilityIndex.list(capabilityRoots()).items,
+    record: () => capabilityIndex.readStateFile(getWorkspaceRoot()).value,
+    plugins: () => new Map(plugins.list(capabilityRoots()).map((plugin) => [plugin.id, plugin])),
+    switchMany,
+    prompts: {
+      library: () => promptLibrary.library().library(),
+      exportText: (input) => promptLibrary.run("exportText", input),
+      importText: (input) => promptLibrary.run("importText", input),
+    },
+    exportItem: (id, file) => toolLifecycle.exportPack(id, file, toolLifeContext()),
+    importItem: (file, tree) => installClassifiedSource(file, tree, { source: { type: "zip" } }),
+    archive: (folder, file) =>
+      require("./importer.cjs").createArchive(folder, file, { overwrite: true }),
+    extract: (file, folder) => require("./importer.cjs").extractZipDetailed(file, folder),
+  }),
+);
+const PACK_FILES = [{ name: "FRIDAY pack", extensions: ["zip"] }];
+const PACK_OPS = {
+  find: (input) => capabilityPacks.find(input.id),
+  on: (input) => capabilityPacks.turnOn(input.id),
+  off: (input) => capabilityPacks.turnOff(input.id),
+  save: (input) => capabilityPacks.save(input),
+  remove: (input) => capabilityPacks.remove(input.id),
+  bringBack: (input) => capabilityPacks.bringBack(input),
+  backup: () => capabilityPacks.backup(),
+  restore: (input) => capabilityPacks.restore(input),
+  export: async (input) => {
+    const found = capabilityPacks.find(input.id);
+    if (!found.ok) return found;
+    const name = found.pack.name.replace(/[\\/:*?"<>|]+/g, " ").trim() || "pack";
+    const picked = await dialog.showSaveDialog(liveWin(), {
+      title: "Save this pack",
+      defaultPath: path.join(app.getPath("documents"), `${name}.zip`),
+      filters: PACK_FILES,
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
+    const file = /\.zip$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.zip`;
+    return capabilityPacks.exportPack(found.pack.id, file);
+  },
+  import: async () => {
+    const picked = await dialog.showOpenDialog(liveWin(), {
+      title: "Bring in a pack",
+      properties: ["openFile"],
+      filters: PACK_FILES,
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, cancelled: true };
+    return capabilityPacks.importPack(picked.filePaths[0]);
+  },
+};
+/** Changes of a pack one after another: two at once would each write down the other's switches. */
+let packLine = Promise.resolve();
+ipcMain.handle("packs:list", (e) => {
+  if (!fromMainWindow(e)) return { ok: false, error: ONLY_TOOLS_PAGE };
+  try {
+    return capabilityPacks.list();
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+ipcMain.handle("packs:run", async (e, op, input) => {
+  if (!fromMainWindow(e)) return { ok: false, error: ONLY_TOOLS_PAGE };
+  const run = Object.hasOwn(PACK_OPS, String(op)) ? PACK_OPS[op] : null;
+  if (!run) return { ok: false, error: "Unknown request." };
+  const work = packLine.then(() => run(input && typeof input === "object" ? input : {}));
+  packLine = work.catch(() => undefined);
+  try {
+    const done = await work;
+    if (done?.ok && !["find", "backup", "export"].includes(op))
+      send("packs:changed", { at: Date.now() });
+    return done;
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
 });
 ipcMain.handle("capabilities:reload", () => {
   stopCapabilityWatch?.();
@@ -15819,25 +16359,26 @@ async function verifyInstalledCapability(id) {
   const dir = capabilityIndex.packPath(roots.workspaceRoot, id);
   const tree = String(id).split("/")[0];
   const tested = await capabilityVerify.verifyCapability(
-    { root: roots.workspaceRoot },
+    { root: roots.workspaceRoot, roots },
     { id, tree, dir },
     { emit: (event) => send("capabilities:verifying", { id, ...event }) },
   );
   const marked = capabilityIndex.markVerified(roots, id, tested);
-  const result = tree === "tools" ? toolCheckAnswer(id, tested, marked) : tested;
+  const result = toolCheckAnswer(id, tested, marked);
   send("capabilities:verified", { id, ...result });
-  send("capabilities:changed", { verified: id, enabled: result.ok });
+  send("capabilities:changed", { verified: id, enabled: result.enabled });
   scheduleKernelToolSync();
   return result;
 }
 
 /**
- * What the owner reads after a tool's check: the test itself, which actions are on and which wait for him, and, when a new
- * version failed and the previous one was put back, that version (`restored`). A check whose files changed under it, or
+ * What the owner reads after a check: the test itself, whether it is on now (`enabled`) or passed and waits for him
+ * (`waiting`, `reason`), for a tool which actions are on and which wait, and, when a new version failed and the previous
+ * one was put back, that version (`restored`). A check whose files changed under it, or
  * that could not be recorded, is not a pass.
  */
 function toolCheckAnswer(id, tested, marked) {
-  const answer = { ...tested, id };
+  const answer = { ...tested, id, enabled: marked?.ok === true && marked.enabled === true };
   if (!marked || marked.ok !== true) {
     answer.ok = false;
     answer.error = String(marked?.error || answer.error || "The result of the test was not saved.");
@@ -15845,6 +16386,11 @@ function toolCheckAnswer(id, tested, marked) {
   }
   if (Array.isArray(marked.enabledActions)) answer.enabledActions = marked.enabledActions;
   if (Array.isArray(marked.waitingActions)) answer.waitingActions = marked.waitingActions;
+  if (marked.waiting) {
+    answer.waiting = true;
+    answer.reason = marked.reason;
+  }
+  if (marked.warning) answer.warning = marked.warning;
   if (marked.restored) {
     answer.ok = false;
     answer.restored = marked.restored;
@@ -15871,7 +16417,8 @@ function oneToolChange(id, fn) {
 
 async function verifyInstalledCapabilities(ids) {
   const verification = [];
-  for (const id of ids) verification.push(await verifyInstalledCapability(id));
+  for (const id of ids)
+    verification.push(await oneToolChange(id, () => verifyInstalledCapability(id)));
   return verification;
 }
 
@@ -15883,132 +16430,97 @@ ipcMain.handle("capabilities:install", async (_e, pack) => {
   // check in the sandbox, and its switch is the Tools page's.
   if (result.builtin) return result;
   send("capabilities:changed", { tree: result.tree, installed: result.id });
-  const verification = await verifyInstalledCapability(result.id);
-  return { ...result, enabled: verification.ok, verification };
+  const [verification] = await verifyInstalledCapabilities([result.id]);
+  return { ...result, enabled: verification.enabled === true, verification };
 });
 // Owner-driven retry after they followed a manual guide or fixed the pack.
 ipcMain.handle("capabilities:verify", async (_e, id) => {
   const target = String(id || "");
   if (!capabilityIndex.packPath(capabilityRoots().workspaceRoot, target))
     return { ok: false, error: "That capability is not installed in this workspace." };
-  return target.startsWith("tools/")
-    ? oneToolChange(target, () => verifyInstalledCapability(target))
-    : verifyInstalledCapability(target);
+  return oneToolChange(target, () => verifyInstalledCapability(target));
 });
-ipcMain.handle("capabilities:uninstall", (_e, id) => {
-  // The keys given to a removed tool lie in the key store, which is not always inside the workspace.
-  const result = capabilityIndex.uninstallPack(
-    { ...capabilityRoots(), keyRoot: keyStoreRoot() },
-    id,
-  );
-  if (result.ok) send("capabilities:changed", { removed: result.id });
-  return result;
-});
+// Removes an added item. `options.data` is "keep" or "remove" for what it saved for the owner; `undo` in the answer brings
+// it back (capabilities:undo-uninstall).
+ipcMain.handle("capabilities:uninstall", (_e, id, options) =>
+  oneToolChange(id, async () => {
+    // A running plugin holds its files open.
+    if (String(id || "").startsWith("plugins/")) await plugins.unload(String(id));
+    // The keys given to a removed item lie in the key store, which is not always inside the workspace.
+    const result = capabilityIndex.uninstallPack(
+      { ...capabilityRoots(), keyRoot: keyStoreRoot() },
+      id,
+      ["keep", "remove"].includes(options?.data) ? { data: options.data } : {},
+    );
+    if (result.ok) {
+      send("capabilities:changed", { removed: result.id });
+      scheduleKernelToolSync();
+    }
+    return result;
+  }),
+);
+ipcMain.handle(
+  "capabilities:undo-uninstall",
+  toolLifeHandler((undo) =>
+    oneToolChange(undo?.id, () => {
+      const back = capabilityIndex.undoUninstall(capabilityRoots(), undo);
+      if (back.ok) {
+        send("capabilities:changed", { installed: [back.id] });
+        scheduleKernelToolSync();
+      }
+      return back;
+    }),
+  ),
+);
 ipcMain.handle("capabilities:install-url", async (_e, url, tree) => {
-  // A tool from an address goes the way every imported tool goes, and FRIDAY remembers the address for an update.
-  if (String(tree || "").toLowerCase() === "tools") {
+  // From an address it goes the way every import goes, and FRIDAY remembers the address for an update.
+  const kind = capabilityKinds.treeOf(String(tree || "").toLowerCase());
+  if (kind) {
     const target = String(url || "").trim();
-    const found = await toolSources().readUrl(target);
+    const found = await toolSources().readUrl(target, { tree: kind });
     if (!found.ok) return found;
-    return installToolPacks(found, { type: "url", url: target }, { provenance: "marketplace" });
+    return installToolPacks(
+      found,
+      { type: "url", url: target },
+      { provenance: "marketplace" },
+      kind,
+    );
   }
   const result = await capabilityIndex.installFromUrl(capabilityRoots(), url);
   if (!result.ok) return result;
   send("capabilities:changed", { installed: result.installed });
   const verification = await verifyInstalledCapabilities(result.installed || []);
-  return { ...result, verification, enabled: verification.every((v) => v.ok) };
+  return { ...result, verification, enabled: verification.every((v) => v.enabled === true) };
 });
 // `tree` is the page the owner imported from (skills, tools, modules,
 // workflows, plugins, agents). A pack file that omits `tree` inherits it, so
 // one import flow serves every capability page instead of plugins only.
 // ONE install path for every import source. A manifest file and a GitHub repo
 // both end up here, so validation and folder writing never fork.
-// Tools carry more: `sourceFor(pack)` says where each came from, `prepared` that they were healed already, `skipped` what
-// the reader left out.
+// `sourceFor(pack)` says where each came from, `prepared` that they were healed already, `skipped` what the reader left
+// out. A page takes only its own kind (each *-pack.cjs, capability-kinds.cjs readersOf); without a page every pack goes to
+// the tree it says or shows itself to be (capabilities.cjs resolveTree).
 async function installCapabilityPayload(payload, hint, options = {}) {
   let packs = Array.isArray(payload)
     ? payload
     : Array.isArray(payload?.packs)
       ? payload.packs
       : [payload];
-  // Skills page is skills-only: heal skill-shaped packs and refuse plugins/tools/…
-  if (
+  const tree = capabilityKinds.treeOf(
     String(hint || "")
       .trim()
-      .toLowerCase() === "skills"
-  ) {
-    const prepared = skillPack.prepareSkillsOnly(packs);
+      .toLowerCase(),
+  );
+  if (tree && !options.prepared) {
+    const prepared = capabilityKinds.readersOf(tree).prepare(packs);
     if (!prepared.ok) return prepared;
     packs = prepared.packs;
   }
-  if (
-    String(hint || "")
-      .trim()
-      .toLowerCase() === "tools"
-  ) {
-    if (!options.prepared) {
-      const prepared = toolPack.prepareToolsOnly(packs);
-      if (!prepared.ok) return prepared;
-      packs = prepared.packs;
-    }
-    return installToolList(packs, options);
-  }
-  if (
-    String(hint || "")
-      .trim()
-      .toLowerCase() === "agents"
-  ) {
-    const prepared = agentPack.prepareAgentsOnly(packs);
-    if (!prepared.ok) return prepared;
-    packs = prepared.packs;
-  }
-  if (
-    String(hint || "")
-      .trim()
-      .toLowerCase() === "modules"
-  ) {
-    const prepared = modulePack.prepareModulesOnly(packs);
-    if (!prepared.ok) return prepared;
-    packs = prepared.packs;
-  }
-  if (
-    String(hint || "")
-      .trim()
-      .toLowerCase() === "plugins"
-  ) {
-    const prepared = pluginPack.preparePluginsOnly(packs);
-    if (!prepared.ok) return prepared;
-    packs = prepared.packs;
-  }
-  if (
-    String(hint || "")
-      .trim()
-      .toLowerCase() === "workflows"
-  ) {
-    const prepared = workflowPack.prepareWorkflowsOnly(packs);
-    if (!prepared.ok) return prepared;
-    packs = prepared.packs;
-  }
-  const installed = [];
-  for (const pack of packs) {
-    // ONE routing decision, made by capabilities.cjs::resolveTree from the
-    // contract's TREES: the pack's own declaration wins, the import page is
-    // only a hint, and an ambiguous manifest is inferred from its shape.
-    const one = await installOnePack(pack, hint);
-
-    if (!one.ok) return one;
-    installed.push(one.id);
-  }
-  if (!installed.length) return { ok: false, error: "No capability packs were found." };
-  send("capabilities:changed", { installed });
-  // Same contract as a marketplace install: nothing is enabled until it has
-  // really run in the sandbox.
-  const verification = await verifyInstalledCapabilities(installed);
-  return { ok: true, installed, verification, enabled: verification.every((v) => v.ok) };
+  return installToolList(packs, options, tree || hint);
 }
 
 /**
- * Writes one pack. A tool that is already there is never replaced silently: the owner sees which one it is, what the new
+ * Writes one pack of any kind. One that is already there is never replaced silently: the owner sees which one it is, what the new
  * version adds, and picks Replace, Keep both or Cancel. A replaced version is kept, so he can go back.
  */
 async function installOnePack(pack, hint, options = {}) {
@@ -16040,12 +16552,13 @@ async function askToolReplace(existing, pack) {
   const target = liveWin();
   if (!target) return "keep";
   const lines = require("./tool-desk.cjs").describeDiff(existing.diff);
+  const { noun } = capabilityKinds.kindOf(existing.id) || { noun: "item" };
   const { response } = await dialog.showMessageBox(target, {
     type: "question",
     buttons: ["Replace", "Keep both", "Cancel"],
     defaultId: 2,
     cancelId: 2,
-    title: "You already have this tool",
+    title: `You already have this ${noun}`,
     message: `Replace ${existing.name} ${existing.version || ""} with ${pack.version || "the new version"}?`,
     detail: [
       ...lines,
@@ -16055,19 +16568,19 @@ async function askToolReplace(existing, pack) {
   return response === 0 ? "replace" : response === 1 ? "copy" : "keep";
 }
 
-/** Several tools from one source: each is written, tested and reported by itself; one that fails never hides another. */
-async function installToolList(packs, options = {}) {
+/** Several packs from one source: each is written, tested and reported by itself; one that fails never hides another. */
+async function installToolList(packs, options = {}, hint = undefined) {
   const installed = [];
   const verification = [];
   const drafts = [];
   const skipped = [...(options.skipped || [])];
   for (const pack of packs) {
-    const one = await installOnePack(pack, "tools", {
+    const one = await installOnePack(pack, hint, {
       ...(options.provenance ? { provenance: options.provenance } : {}),
       source: options.sourceFor ? options.sourceFor(pack) : { type: "file" },
     });
     if (!one.ok) {
-      skipped.push({ file: String(pack.name || pack.id || "a tool"), reason: String(one.error) });
+      skipped.push({ file: String(pack.name || pack.id || "a pack"), reason: String(one.error) });
       continue;
     }
     installed.push(one.id);
@@ -16096,12 +16609,12 @@ async function installToolList(packs, options = {}) {
       ok: false,
       error: skipped.at(-1)?.reason || "No capability packs were found.",
     };
-  return { ...base, ok: true, enabled: verification.every((row) => row.ok) };
+  return { ...base, ok: true, enabled: verification.every((row) => row.enabled === true) };
 }
 
 /** What `toolSources` read, through the one import path, each pack with the source main saw (never the pack's word). */
-function installToolPacks(found, source, options = {}) {
-  return installCapabilityPayload(found.packs, "tools", {
+function installToolPacks(found, source, options = {}, tree = "tools") {
+  return installCapabilityPayload(found.packs, tree, {
     ...options,
     prepared: true,
     skipped: found.skipped,
@@ -16109,7 +16622,7 @@ function installToolPacks(found, source, options = {}) {
   });
 }
 
-/** Where a tool can come from again: a folder or zip, a git address, a pack address (electron/tool-desk.cjs). */
+/** Where an item can come from again: a folder or zip, a git address, a pack address (electron/tool-desk.cjs). */
 let toolSourcesApi = null;
 function toolSources() {
   if (toolSourcesApi) return toolSourcesApi;
@@ -16137,8 +16650,10 @@ function toolSources() {
       });
     },
     scan: (source) => importer.scanImport({ root: getWorkspaceRoot(), source }),
-    collect: (dir, options) => toolPack.collectToolPacksFromDir(dir, options),
-    prepare: (packs, extra) => toolPack.prepareToolsOnly(packs, extra),
+    collect: (dir, options, tree = "tools") =>
+      capabilityKinds.readersOf(tree).collect(dir, options),
+    prepare: (packs, extra, tree = "tools") =>
+      capabilityKinds.readersOf(tree).prepare(packs, extra),
     fetchJson: async (url) => {
       if (!/^https?:\/\//i.test(url)) return { ok: false, error: "Enter an http(s) URL." };
       const got = await toolkitRuntime.fetchText(url, {
@@ -16152,25 +16667,31 @@ function toolSources() {
         return { ok: false, error: "That address did not answer with a pack (JSON)." };
       }
     },
-    fileSet: (pack) => toolPack.packFileSet(pack),
-    hash: (manifest, files) => toolPack.packHash(manifest, files),
+    fileSet: (pack, tree = "tools") =>
+      toolPack.packFileSet(pack, tree === "tools" ? {} : { entry: String(pack.entry || "-") }),
+    hash: (manifest, files, tree) => toolPack.packHash(manifest, files, { tree }),
   });
   return toolSourcesApi;
 }
 
-/** A tool folder or repository from a git or GitHub address: every file of it arrives, and the address is remembered. */
-async function installToolRepository(url) {
+/** A folder or repository from a git or GitHub address: every file of it arrives, and the address is remembered. */
+async function installToolRepository(url, tree = "tools") {
   const target = String(url || "").trim();
   if (!getWorkspaceRoot()) return { ok: false, error: "No FRIDAY workspace is selected." };
-  const found = await toolSources().readGit(target);
+  const found = await toolSources().readGit(target, { tree });
   if (!found.ok) return found;
   const parsed = skillPack.parseGitUrl(target);
-  return installToolPacks(found, {
-    type: parsed?.owner ? "github" : "git",
-    url: parsed?.owner ? parsed.https : target,
-    ref: found.ref,
-    subfolder: found.subfolder,
-  });
+  return installToolPacks(
+    found,
+    {
+      type: parsed?.owner ? "github" : "git",
+      url: parsed?.owner ? parsed.https : target,
+      ref: found.ref,
+      subfolder: found.subfolder,
+    },
+    {},
+    tree,
+  );
 }
 
 /** Zip / folder / git clone — classify, keep one tree, same writer. */
@@ -16180,57 +16701,10 @@ async function installClassifiedSource(sourcePath, hint, options = {}) {
   if (!sourcePath || !fs.existsSync(sourcePath)) {
     return { ok: false, error: "The selected import could not be found." };
   }
-  if (
-    String(hint || "")
-      .trim()
-      .toLowerCase() === "tools"
-  ) {
-    const found = await toolSources().read(sourcePath);
-    return found.ok ? installToolPacks(found, options.source || { type: "folder" }) : found;
-  }
-  const scan = await importer.scanImport({ root, source: sourcePath });
-  if (!scan.ok) return scan;
-  const tree = String(hint || "")
-    .trim()
-    .toLowerCase();
-  let payload = [];
-  if (tree === "agents") {
-    const collected = agentPack.collectAgentPacksFromDir(scan.contentRoot);
-    const prepared = agentPack.prepareAgentsOnly(collected.packs, {
-      nonAgentKinds: collected.nonAgentKinds,
-    });
-    if (!prepared.ok) return prepared;
-    payload = prepared.packs;
-  } else if (tree === "modules") {
-    const collected = modulePack.collectModulePacksFromDir(scan.contentRoot);
-    const prepared = modulePack.prepareModulesOnly(collected.packs, {
-      nonModuleKinds: collected.nonModuleKinds,
-    });
-    if (!prepared.ok) return prepared;
-    payload = prepared.packs;
-  } else if (tree === "plugins") {
-    const collected = pluginPack.collectPluginPacksFromDir(scan.contentRoot);
-    const prepared = pluginPack.preparePluginsOnly(collected.packs, {
-      nonPluginKinds: collected.nonPluginKinds,
-    });
-    if (!prepared.ok) return prepared;
-    payload = prepared.packs;
-  } else if (tree === "workflows") {
-    const collected = workflowPack.collectWorkflowPacksFromDir(scan.contentRoot);
-    const prepared = workflowPack.prepareWorkflowsOnly(collected.packs, {
-      nonWorkflowKinds: collected.nonWorkflowKinds,
-    });
-    if (!prepared.ok) return prepared;
-    payload = prepared.packs;
-  } else {
-    const collected = skillPack.collectSkillPacksFromDir(scan.contentRoot);
-    const prepared = skillPack.prepareSkillsOnly(collected.packs, {
-      nonSkillKinds: collected.nonSkillKinds,
-    });
-    if (!prepared.ok) return prepared;
-    payload = prepared.packs;
-  }
-  return await installCapabilityPayload(payload, hint);
+  const kind = String(hint || "skills").trim();
+  const tree = capabilityKinds.treeOf(kind.toLowerCase()) || "skills";
+  const found = await toolSources().read(sourcePath, { tree });
+  return found.ok ? installToolPacks(found, options.source || { type: "folder" }, {}, tree) : found;
 }
 
 /** Zip / folder / git clone on the Skills page — classify, keep skills, same writer. */
@@ -16265,8 +16739,11 @@ ipcMain.handle("capabilities:install-github", async (_e, tree, url) => {
   const hint = String(tree || "").trim();
   const target = String(url || "").trim();
   if (!target) return { ok: false, error: "Paste a GitHub repository URL." };
-  // A tool is a folder: its helper and data files come with it, so it takes the same way as Clone repo.
-  if (hint.toLowerCase() === "tools") return installToolRepository(target);
+  // An item is a folder: its helper and data files come with it, so it takes the same way as Clone repo. Only one named
+  // .json file is read by itself.
+  const kind = capabilityKinds.treeOf(hint.toLowerCase());
+  if (kind && (kind === "tools" || !/\.json(?:$|\?)/i.test(target)))
+    return installToolRepository(target, kind);
   const root = getWorkspaceRoot();
   const ref = /\/(?:tree|blob)\/([^/]+)/.exec(target)?.[1] || "";
   const inner = /\/(?:tree|blob)\/[^/]+\/(.+)$/.exec(target)?.[1] || "";
@@ -16360,14 +16837,7 @@ ipcMain.handle("capabilities:install-skill-folder", async () => {
   return await installSkillSource(result.filePaths[0], hint);
 });
 
-ipcMain.handle("capabilities:install-skill-git", async (_e, url) => {
-  const hint = "skills";
-  const root = getWorkspaceRoot();
-  const staged = await skillPack.stageGitClone(root, url, importer.downloadArchive);
-  if (!staged.ok) return staged;
-  const source = staged.dir || staged.file;
-  return await installSkillSource(source, hint);
-});
+ipcMain.handle("capabilities:install-skill-git", (_e, url) => installToolRepository(url, "skills"));
 
 ipcMain.handle("capabilities:install-tool-zip", async () => {
   const hint = "tools";
@@ -16413,14 +16883,7 @@ ipcMain.handle("capabilities:install-agent-folder", async () => {
   return await installClassifiedSource(result.filePaths[0], hint);
 });
 
-ipcMain.handle("capabilities:install-agent-git", async (_e, url) => {
-  const hint = "agents";
-  const root = getWorkspaceRoot();
-  const staged = await skillPack.stageGitClone(root, url, importer.downloadArchive);
-  if (!staged.ok) return staged;
-  const source = staged.dir || staged.file;
-  return await installClassifiedSource(source, hint);
-});
+ipcMain.handle("capabilities:install-agent-git", (_e, url) => installToolRepository(url, "agents"));
 
 ipcMain.handle("capabilities:install-module-zip", async () => {
   const hint = "modules";
@@ -16443,14 +16906,9 @@ ipcMain.handle("capabilities:install-module-folder", async () => {
   return await installClassifiedSource(result.filePaths[0], hint);
 });
 
-ipcMain.handle("capabilities:install-module-git", async (_e, url) => {
-  const hint = "modules";
-  const root = getWorkspaceRoot();
-  const staged = await skillPack.stageGitClone(root, url, importer.downloadArchive);
-  if (!staged.ok) return staged;
-  const source = staged.dir || staged.file;
-  return await installClassifiedSource(source, hint);
-});
+ipcMain.handle("capabilities:install-module-git", (_e, url) =>
+  installToolRepository(url, "modules"),
+);
 
 ipcMain.handle("capabilities:install-plugin-zip", async () => {
   const hint = "plugins";
@@ -16473,14 +16931,9 @@ ipcMain.handle("capabilities:install-plugin-folder", async () => {
   return await installClassifiedSource(result.filePaths[0], hint);
 });
 
-ipcMain.handle("capabilities:install-plugin-git", async (_e, url) => {
-  const hint = "plugins";
-  const root = getWorkspaceRoot();
-  const staged = await skillPack.stageGitClone(root, url, importer.downloadArchive);
-  if (!staged.ok) return staged;
-  const source = staged.dir || staged.file;
-  return await installClassifiedSource(source, hint);
-});
+ipcMain.handle("capabilities:install-plugin-git", (_e, url) =>
+  installToolRepository(url, "plugins"),
+);
 
 ipcMain.handle("capabilities:install-workflow-zip", async () => {
   const hint = "workflows";
@@ -16503,14 +16956,9 @@ ipcMain.handle("capabilities:install-workflow-folder", async () => {
   return await installClassifiedSource(result.filePaths[0], hint);
 });
 
-ipcMain.handle("capabilities:install-workflow-git", async (_e, url) => {
-  const hint = "workflows";
-  const root = getWorkspaceRoot();
-  const staged = await skillPack.stageGitClone(root, url, importer.downloadArchive);
-  if (!staged.ok) return staged;
-  const source = staged.dir || staged.file;
-  return await installClassifiedSource(source, hint);
-});
+ipcMain.handle("capabilities:install-workflow-git", (_e, url) =>
+  installToolRepository(url, "workflows"),
+);
 
 function safeJson(raw) {
   try {
@@ -16528,11 +16976,13 @@ ipcMain.handle("connectors:list", () => connectors.listConnectors(getWorkspaceRo
 ipcMain.handle("connectors:connect", async (_e, id, values) => {
   const result = await connectors.connect(getWorkspaceRoot(), String(id || ""), values || {});
   if (result.ok) send("connectors:changed", { id: String(id || ""), connected: true });
+  channelEngine?.sync();
   return result;
 });
 ipcMain.handle("connectors:disconnect", async (_e, id) => {
   const result = await connectors.disconnect(getWorkspaceRoot(), String(id || ""));
   if (result.ok) send("connectors:changed", { id: String(id || ""), connected: false });
+  channelEngine?.sync();
   return result;
 });
 ipcMain.handle("connectors:verify", async (_e, id) => {
@@ -16540,13 +16990,68 @@ ipcMain.handle("connectors:verify", async (_e, id) => {
   send("connectors:changed", { id: String(id || ""), connected: Boolean(result.ok) });
   return result;
 });
-ipcMain.handle("connectors:call", async (_e, id, action, params) =>
-  connectors.callConnector(
+connectors.onConnectorCall((row) => recordCatalogRun(row));
+ipcMain.handle("connectors:call", async (_e, id, action, params, by) => {
+  const asker = by && typeof by === "object" ? by : {};
+  return connectors.callConnector(
     getWorkspaceRoot(),
     String(id || ""),
     String(action || ""),
     params || {},
-  ),
+    undefined,
+    {
+      by: {
+        kind: String(asker.kind || "chat"),
+        id: String(asker.id || ""),
+        name: String(asker.name || ""),
+        unattended: asker.unattended === true,
+      },
+    },
+  );
+});
+ipcMain.handle(
+  "connectors:unattended",
+  toolLifeHandler((id, value) => {
+    const result = connectors.setUnattended(getWorkspaceRoot(), String(id || ""), value || {});
+    if (result.ok) send("connectors:changed", { id: String(id || "") });
+    return result;
+  }),
+);
+
+// ---- Channels: talking with FRIDAY from Telegram, Slack or Discord ---------
+// The engine (electron/channels.cjs) is built on first use and starts when FRIDAY's window says it can answer. Every
+// connection goes out from this PC; nothing listens.
+let channelEngine = null;
+function channelsNow() {
+  channelEngine ??= require("./channels.cjs").createChannels({
+    root: () => getWorkspaceRoot(),
+    connectors,
+    emit: (event) => send("connectors:channel-event", event),
+    changed: () => send("connectors:changed", { channels: true }),
+    record: (row) => recordCatalogRun(row),
+    halted: () => ownerAutonomyState().halted === true,
+  });
+  return channelEngine;
+}
+/** Stop everything ends every channel at once; Resume opens the ones that are on. Never throws. */
+function haltChannels(halted) {
+  try {
+    if (!channelEngine) return;
+    if (halted) channelEngine.stopAll();
+    else channelEngine.sync();
+  } catch (error) {
+    log(`channels: ${error?.message || error}`);
+  }
+}
+ipcMain.handle(
+  "connectors:channels",
+  toolLifeHandler((payload) => {
+    if (payload?.action === "start") {
+      channelsNow().sync();
+      return channelsNow().status();
+    }
+    return channelsNow().handle(payload || {});
+  }),
 );
 ipcMain.handle("connectors:oauth-start", async (_e, id, values) => {
   const result = await connectors.startOAuth(getWorkspaceRoot(), String(id || ""), values || {});
@@ -16614,6 +17119,26 @@ ipcMain.handle(
     if (result.ok) mcpServersChanged(id);
     return result;
   }),
+);
+ipcMain.handle(
+  "connectors:mcp-tools",
+  toolLifeHandler((id) => connectors.mcpServerTools(getWorkspaceRoot(), id)),
+);
+ipcMain.handle(
+  "connectors:mcp-tools-set",
+  toolLifeHandler((id, names, on) => {
+    const result = connectors.setMcpTools(getWorkspaceRoot(), id, names, on === true);
+    if (result.ok) mcpServersChanged(id);
+    return result;
+  }),
+);
+ipcMain.handle(
+  "connectors:mcp-extras",
+  toolLifeHandler((id) => connectors.mcpServerExtras(getWorkspaceRoot(), id)),
+);
+ipcMain.handle(
+  "connectors:mcp-extra-read",
+  toolLifeHandler((id, wanted) => connectors.readMcpExtra(getWorkspaceRoot(), id, wanted || {})),
 );
 ipcMain.handle(
   "connectors:mcp-exposure",
@@ -17181,40 +17706,118 @@ ipcMain.handle("startup:run", () => runStartup());
 // ---- FRIDAY's own skills ----------------------------------------------------
 ipcMain.handle("skills:list", () => fridaySkills.list(capabilityRoots()));
 ipcMain.handle("skills:read", (_e, id) => fridaySkills.read(capabilityRoots(), id));
-ipcMain.handle("skills:write", (_e, skill) => fridaySkills.write(getWorkspaceRoot(), skill || {}));
-ipcMain.handle("skills:remove", (_e, id) => fridaySkills.remove(getWorkspaceRoot(), id));
-ipcMain.handle("skills:rollback", (_e, id) => fridaySkills.rollback(getWorkspaceRoot(), id));
-ipcMain.handle("skills:set-enabled", (_e, id, enabled) =>
-  fridaySkills.setEnabled(capabilityRoots(), id, enabled),
+// The skills' own names for what the life cycle of every kind does (toolpacks:*): the same window check, one change at a
+// time, and a changed skill is on again only after its check.
+ipcMain.handle(
+  "skills:write",
+  toolLifeHandler((skill, options) =>
+    oneToolChange(`skills/custom/${skill?.id || skill?.name || ""}`, async () => {
+      const written = fridaySkills.write(capabilityRoots(), skill || {}, {
+        replace: options?.replace === true,
+      });
+      return written.ok ? checkChangedTool(written.id, written) : written;
+    }),
+  ),
 );
-ipcMain.handle("skills:verify", (_e, candidate) =>
-  fridaySkills.verifyCandidate(getWorkspaceRoot(), candidate || {}),
+ipcMain.handle(
+  "skills:remove",
+  toolLifeHandler((id) =>
+    oneToolChange(id, () => {
+      const removed = fridaySkills.remove(capabilityRoots(), id);
+      if (removed.ok) send("capabilities:changed", { id: removed.id });
+      return removed;
+    }),
+  ),
 );
-ipcMain.handle("skills:invoke", async (_e, id, input, options) => {
-  const skillId = String(id || "");
-  const args = input && typeof input === "object" ? input : {};
-  const listed = fridaySkills.list(capabilityRoots());
-  const skill = (listed.skills || []).find((entry) => entry.id === skillId);
-  const risk =
-    skill?.risk === "safe" || skill?.risk === "write" || skill?.risk === "exec"
-      ? skill.risk
-      : "exec";
+ipcMain.handle(
+  "skills:rollback",
+  toolLifeHandler((id) =>
+    oneToolChange(id, async () => {
+      const put = fridaySkills.rollback(capabilityRoots(), id);
+      return put.ok ? checkChangedTool(put.id, put) : put;
+    }),
+  ),
+);
+ipcMain.handle(
+  "skills:set-enabled",
+  toolLifeHandler((id, enabled) => {
+    const done = fridaySkills.setEnabled(capabilityRoots(), id, enabled);
+    if (done.ok) send("capabilities:changed", { id: done.skill?.capabilityId || String(id || "") });
+    return done;
+  }),
+);
+ipcMain.handle(
+  "skills:verify",
+  toolLifeHandler((candidate) => fridaySkills.verifyCandidate(getWorkspaceRoot(), candidate || {})),
+);
+/**
+ * An added item of any kind that asked for the internet owes the question every added tool owes (tools.cjs
+ * firstRunPending): FRIDAY cannot tell what it sends, so its first run asks once although its code only reads. `online`:
+ * this very action goes online, whatever the item's own list of permissions says.
+ */
+function firstRunRisk(id, risk, online = false) {
+  const item = capabilityIndex.getById(capabilityRoots(), id);
+  const asks = online && item ? { ...item, permissions: ["network"] } : item;
+  return fridayTools.firstRunPending(getWorkspaceRoot(), asks)
+    ? capabilityIndex.maxRisk(risk, "write")
+    : risk;
+}
+ipcMain.handle("skills:invoke", async (event, id, input, options) => {
+  const roots = capabilityRoots();
+  const args = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const skill = fridaySkills.find(roots, id);
+  // The tier of exactly this call: a script of an instruction skill has its own.
+  const risk = firstRunRisk(skill?.capabilityId, fridaySkills.riskOf(roots, id, args));
+  const trigger = ["chat", "voice", "page", "schedule", "event", "agent", "workflow"].includes(
+    options?.trigger,
+  )
+    ? options.trigger
+    : "page";
+  // Only FRIDAY's own window may try a skill that is off; any other call to one ends here, before any question.
+  const allowDisabled =
+    (Boolean(options && options.allowDisabled) && fromMainWindow(event)) ||
+    workflowCovers(options, "skill", skill?.capabilityId || id);
+  if (skill && !skill.enabled && !allowDisabled)
+    return { ok: false, id: skill.id, disabled: true, error: "Skill is disabled." };
   // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
-  const verdict = await gateToolCall(skillId, risk, args);
+  const verdict = await gateToolCall(skill?.id || String(id || ""), risk, args, {
+    policyKeys: skill ? [skill.capabilityId, String(id)] : [],
+  });
   if (!verdict.allowed) {
     const refused = { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
     if (verdict.halted) refused.halted = true;
     if (verdict.timedOut) refused.timedOut = true;
+    if (skill)
+      recordCatalogRun({
+        at: Date.now(),
+        id: skill.capabilityId,
+        risk,
+        trigger,
+        decision: "deny",
+        ok: false,
+        error: verdict.reason,
+      });
     return refused;
   }
-  return fridaySkills.invoke(capabilityRoots(), skillId, args, {
-    allowDisabled: Boolean(options && options.allowDisabled),
+  return fridaySkills.invoke(roots, id, args, {
+    allowDisabled,
+    // The owner's own Test may try one that was never checked (in the sandbox, as every run).
+    test: options?.test === true && fromMainWindow(event),
+    trigger,
+    decision: verdict.asked ? "asked" : "allow",
+    onRun: recordCatalogRun,
   });
 });
 
 ipcMain.handle("toolpacks:list", () => fridayTools.list(capabilityRoots()));
+// Tests a draft in a throwaway folder: `{ tree, pack }` of any kind by its runtime's own check, or a tool's code once.
 ipcMain.handle("toolpacks:verify", (_e, candidate) =>
-  fridayTools.verifyCandidate(getWorkspaceRoot(), candidate || {}),
+  candidate && typeof candidate === "object" && capabilityKinds.treeOf(candidate.tree)
+    ? capabilityVerify.verifyCandidate(
+        { root: getWorkspaceRoot(), roots: capabilityRoots() },
+        { tree: candidate.tree, pack: candidate.pack },
+      )
+    : fridayTools.verifyCandidate(getWorkspaceRoot(), candidate || {}),
 );
 /** True only for a call from FRIDAY's own main window (not the Browser, a pop-out or any other page). */
 function fromMainWindow(event) {
@@ -17253,7 +17856,7 @@ async function checkChangedTool(id, answer) {
     verification,
     ...(back ? { restored: true, version: back.version } : {}),
     error: `${verification.error || "The sandbox test failed."}${
-      back ? ` Version ${back.version} is back in its place.` : " The tool stays off."
+      back ? ` Version ${back.version} is back in its place.` : " It stays off."
     }`,
   };
 }
@@ -17264,11 +17867,21 @@ ipcMain.handle(
   "toolpacks:write",
   toolLifeHandler((pack, options) => {
     const body = pack && typeof pack === "object" ? pack : {};
-    return oneToolChange(`tools/${body.category || "custom"}/${body.id || body.name || ""}`, () => {
-      const written = fridayTools.write(capabilityRoots(), body, {
+    const tree = capabilityKinds.treeOf(body.tree) || "tools";
+    const place = body.segment || body.category || "custom";
+    return oneToolChange(`${tree}/${place}/${body.id || body.name || ""}`, () => {
+      const how = {
         replace: options?.replace === true,
         ...(typeof options?.reason === "string" ? { reason: options.reason.slice(0, 200) } : {}),
-      });
+      };
+      const written =
+        tree === "tools"
+          ? fridayTools.write(capabilityRoots(), body, how)
+          : capabilityIndex.installPack(capabilityRoots(), body, tree, {
+              ...how,
+              bump: true,
+              fallbackSource: { type: body.provenance === "forge" ? "forge" : "dialog" },
+            });
       if (written.ok) send("capabilities:changed", { id: written.id });
       return written;
     });
@@ -17291,7 +17904,13 @@ ipcMain.handle(
         String(stamp || ""),
         toolLifeContext(),
       );
-      return put.ok ? checkChangedTool(put.id, { id: put.id, version: put.version }) : put;
+      if (!put.ok) return put;
+      // A removed item that came back as it was needs no new check.
+      if (put.needsVerification === false) {
+        send("capabilities:changed", { id: put.id });
+        return put;
+      }
+      return checkChangedTool(put.id, { id: put.id, version: put.version });
     }),
   ),
 );
@@ -17315,11 +17934,11 @@ ipcMain.handle(
     const tool = toolLifecycle.readPack(String(id || ""), toolLifeContext());
     if (!tool.ok) return tool;
     if (!tool.editable)
-      return { ok: false, error: "This toolkit ships with FRIDAY. Duplicate it first." };
+      return { ok: false, error: "This one ships with FRIDAY. Duplicate it first." };
     const picked = await dialog.showSaveDialog(liveWin(), {
-      title: "Export tool",
+      title: `Export ${capabilityKinds.kindOf(tool.id).noun}`,
       defaultPath: path.join(app.getPath("documents"), `${tool.id.split("/").pop()}.zip`),
-      filters: [{ name: "Tool zip", extensions: ["zip"] }],
+      filters: [{ name: "Zip", extensions: ["zip"] }],
     });
     if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
     const file = /\.zip$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.zip`;
@@ -17328,22 +17947,22 @@ ipcMain.handle(
 );
 ipcMain.handle(
   "toolpacks:template",
-  toolLifeHandler(async (kind) => {
+  toolLifeHandler(async (kind, language) => {
+    const { noun } = capabilityKinds.kindOf(kind) || capabilityKinds.KINDS.tools;
     const picked = await dialog.showOpenDialog(liveWin(), {
-      title: "Save a sample tool in this folder",
+      title: `Save a sample ${noun} in this folder`,
       properties: ["openDirectory", "createDirectory"],
     });
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, cancelled: true };
-    return toolLifecycle.writeTemplate(kind === "python" ? "python" : "js", picked.filePaths[0]);
+    return toolLifecycle.writeTemplate(String(kind || "js"), picked.filePaths[0], language);
   }),
 );
 ipcMain.handle(
   "toolpacks:open-folder",
   toolLifeHandler(async (id) => {
-    const tool = fridayTools.find(capabilityRoots(), String(id || ""));
-    if (!tool || tool.origin !== "workspace")
-      return { ok: false, error: "Only a tool you added has a folder to open." };
-    const problem = await shell.openPath(tool.path);
+    const added = toolLifecycle.addedDir(toolLifeContext(), String(id || "").split("#")[0]);
+    if (!added) return { ok: false, error: "Only something you added has a folder to open." };
+    const problem = await shell.openPath(added);
     return problem ? { ok: false, error: problem } : { ok: true };
   }),
 );
@@ -17352,8 +17971,10 @@ ipcMain.handle(
 async function toolAtItsSource(id) {
   const tool = toolLifecycle.readPack(String(id || ""), toolLifeContext());
   if (!tool.ok) return tool;
-  if (!tool.editable) return { ok: false, error: "This toolkit is updated with FRIDAY itself." };
-  const latest = await toolSources().latest(tool.id, tool.source);
+  if (!tool.editable) return { ok: false, error: "This one is updated with FRIDAY itself." };
+  const latest = await toolSources().latest(tool.id, tool.source?.url ? tool.source : tool.home, {
+    version: tool.version,
+  });
   if (!latest.ok) return latest;
   return { ok: true, tool, latest, diff: toolPack.diffPacks(tool.manifest, latest.pack) };
 }
@@ -17381,11 +18002,18 @@ ipcMain.handle(
       if (!found.ok) return found;
       const { tool, latest, diff } = found;
       if (!latest.changed) return { ok: true, version: tool.version, diff, unchanged: true };
-      const [, segment, slug] = tool.id.split("/");
+      const [tree, segment, slug] = tool.id.split("/");
       const written = capabilityIndex.installPack(
         capabilityRoots(),
-        { ...latest.pack, tree: "tools", id: slug, slug, segment, category: segment },
-        "tools",
+        {
+          ...latest.pack,
+          tree,
+          id: slug,
+          slug,
+          segment,
+          ...(tree === "tools" ? { category: segment } : {}),
+        },
+        tree,
         {
           replace: true,
           source: latest.source,
@@ -17400,12 +18028,14 @@ ipcMain.handle(
 );
 ipcMain.handle(
   "toolpacks:import-paths",
-  toolLifeHandler((paths) =>
-    require("./tool-desk.cjs").importPaths(paths, {
+  toolLifeHandler((paths, kind) => {
+    const tree = capabilityKinds.treeOf(kind) || "tools";
+    return require("./tool-desk.cjs").importPaths(paths, {
       workspaceRoot: getWorkspaceRoot(),
-      install: (file, source) => installClassifiedSource(file, "tools", { source }),
-    }),
-  ),
+      tree,
+      install: (file, source) => installClassifiedSource(file, tree, { source }),
+    });
+  }),
 );
 // Try runs a safe action on its own example: the sample files that example names are put in <workspace>/samples first.
 ipcMain.handle(
@@ -17474,7 +18104,10 @@ ipcMain.handle(
 function resolveCatalogAction(roots, toolId, input = {}) {
   const wanted = String(toolId || "").trim();
   if (!wanted || typeof fridayTools.resolveAction !== "function") return null;
-  const found = fridayTools.resolveAction(roots, wanted, input);
+  // A tool or command of a plugin is one more action of the same gate.
+  const found = wanted.startsWith("plugins/")
+    ? plugins.resolveTool(roots, wanted, input)
+    : fridayTools.resolveAction(roots, wanted, input);
   if (!found || found.ok !== true) {
     const error = String(found?.error || "Tool not found.");
     return error === "Tool not found." ? null : { error };
@@ -17518,6 +18151,7 @@ function recordCatalogRun(entry) {
   try {
     if (typeof fridayTools.recordRun === "function")
       fridayTools.recordRun(getWorkspaceRoot(), entry);
+    plugins.noteRun(entry);
     // The Tools page's Recent runs, Used and Runs today follow runs from chat, voice and MCP live (no poll).
     send("toolpacks:runs-changed", { at: Date.now() });
     // A failure may have paused the action, so the model's list is read again.
@@ -17591,10 +18225,36 @@ async function invokeCatalogTool(id, input, { allowDisabled = false, via = null,
       };
       if (verdict.halted) refused.halted = true;
       if (verdict.timedOut) refused.timedOut = true;
+      if (verdict.needsOwner) refused.needsOwner = true;
       journal("deny", refused);
       return refused;
     }
     if (verdict.asked) decision = "asked";
+  }
+  // A plugin the owner put on guard may still stop a change (electron/plugins.cjs guardTool); it can never allow one.
+  if (call.risk !== "safe") {
+    const guard = await plugins.guardTool({
+      id: call.toolkitId,
+      action: call.action,
+      risk: call.risk,
+      args: asked,
+    });
+    if (!guard.ok) {
+      const stopped = { ok: false, ...shown, risk: call.risk, denied: true, error: guard.error };
+      journal("deny", stopped);
+      return stopped;
+    }
+  }
+  if (call.toolkitId.startsWith("plugins/")) {
+    const ran = await plugins.invokeTool(
+      roots,
+      `${call.toolkitId}#${call.action}`,
+      call.args,
+      pluginServices,
+      { allowDisabled },
+    );
+    journal(decision, ran);
+    return { ...ran, ...shown, risk: call.risk };
   }
   // Only the action's own kernel tool, with the arguments the toolkit built, under a token minted for exactly those.
   const kernel = async (name, kernelArgs) => {
@@ -17612,10 +18272,17 @@ async function invokeCatalogTool(id, input, { allowDisabled = false, via = null,
       minRisk: call.declaredRisk,
       policyKeys: call.policyKeys,
       prompt: fillApprovalPrompt(call.approvalPrompt, asked),
+      planArgs: asked,
     });
     if (!verdict.allowed) {
       decision = "deny";
-      return { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
+      return {
+        ok: false,
+        error: verdict.reason,
+        denied: true,
+        risk: verdict.risk,
+        ...(verdict.needsOwner ? { needsOwner: true } : {}),
+      };
     }
     return kernelRequest(
       "tool.exec",
@@ -17656,7 +18323,11 @@ async function invokeCatalogTool(id, input, { allowDisabled = false, via = null,
 // `desktop.tool_call` is answered through the one gate (invokeCatalogTool, run log via "model").
 function currentToolCatalog() {
   const listed = fridayTools.list(capabilityRoots());
-  const items = Array.isArray(listed?.tools) ? listed.tools : [];
+  const items = [
+    ...(Array.isArray(listed?.tools) ? listed.tools : []),
+    // What the plugins that are on offer, under the same rules: safe and not private, or proposed to the owner.
+    ...plugins.toolCatalog(capabilityRoots()).filter((row) => row.enabled && row.granted),
+  ];
   const online = isPcOnline();
   // The toolkit health map, when the health owner offers a cached read (a missing one keeps the manifest's health).
   let health = null;
@@ -17835,6 +18506,16 @@ function stopToolkitJobs(reason) {
       /* logging is not ready this early */
     }
     return 0;
+  }
+}
+
+/** Ends every agent of the app that is at work (Stop everything): it stops before its next file. Never throws. */
+function stopAgents() {
+  try {
+    const stopped = fridayAgents.stopAll();
+    if (stopped) log(`agents: ${stopped} stopped (halted)`);
+  } catch {
+    /* no agent was ever loaded */
   }
 }
 
@@ -18068,9 +18749,19 @@ async function toolkitServices() {
       isStarted: (id) => require("electron").powerSaveBlocker.isStarted(id),
     },
     connectors: {
+      // A call nobody watches (a plugin's schedule or event) is held to what the owner allowed for this service.
       call: (id, action, params) =>
-        connectors.callConnector(getWorkspaceRoot(), id, action, params),
-      risk: (id, action) => connectors.CONNECTORS?.[id]?.actions?.[action]?.risk || null,
+        connectors.callConnector(getWorkspaceRoot(), id, action, params, undefined, {
+          by: {
+            kind: unwatchedCall.getStore() ? "plugin" : "chat",
+            id: String(unwatchedCall.getStore()?.by || ""),
+            name: String(unwatchedCall.getStore()?.by || "")
+              .split("/")
+              .pop(),
+            unattended: Boolean(unwatchedCall.getStore()),
+          },
+        }),
+      risk: (id, action) => connectors.actionRisk(getWorkspaceRoot(), id, action),
     },
     printers: async () => {
       const target = liveWin();
@@ -18174,7 +18865,11 @@ ipcMain.handle("toolpacks:runs-clear", (e) => {
   // Only FRIDAY's own window (after its confirmation) may clear the journal.
   if (!fromMainWindow(e))
     return { ok: false, error: "Only the Tools page can clear the run history." };
-  return fridayTools.clearRuns(getWorkspaceRoot());
+  const cleared = fridayTools.clearRuns(getWorkspaceRoot());
+  // The kept runs of the workflows are history too; one that still runs or waits stays.
+  return cleared.ok
+    ? { ...cleared, workflowRuns: workflowRuns.clear(getWorkspaceRoot()) }
+    : cleared;
 });
 ipcMain.handle("toolpacks:jobs", () => {
   wireToolkitJobs();
@@ -18245,6 +18940,145 @@ ipcMain.handle("toolpacks:settings-import", async (e) => {
   }
 });
 
+// ---- workflows: the check, the one yes for a listed plan, and the kept runs (the run itself is workflow-engine.ts) ----
+const workflowRuntime = lazyModule(() => require("./workflows.cjs"));
+const workflowRuns = lazyModule(() => require("./workflow-runs.cjs"));
+
+/** Is this call a shipped reading step of a workflow the owner switched on? His yes to it covers the step. */
+function workflowCovers(options, kind, ref) {
+  if (typeof options?.workflow !== "string" || !options.workflow) return false;
+  try {
+    const { items } = capabilityIndex.list(capabilityRoots());
+    return workflowRuntime.coversStep(items, options.workflow, kind, String(ref || ""));
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle(
+  "workflows:check",
+  toolLifeHandler((pack) =>
+    workflowRuntime.checkPack(
+      { manifest: pack && typeof pack === "object" ? pack : {} },
+      { roots: capabilityRoots(), id: String(pack?.id || "") },
+    ),
+  ),
+);
+
+ipcMain.handle(
+  "workflows:from-n8n",
+  toolLifeHandler((source) => require("./workflow-n8n.cjs").fromN8n(source)),
+);
+
+/** One change of a plan as main itself reads it: its name at the gate, its tier, its values and its own question. */
+function plannedChange(roots, items, change) {
+  const kind = String(change?.kind || "");
+  const id = String(change?.id || "");
+  const action = typeof change?.action === "string" ? change.action : "";
+  const args =
+    change?.args && typeof change.args === "object" && !Array.isArray(change.args)
+      ? change.args
+      : {};
+  const step = { kind, ref: id, ...(action ? { action } : {}) };
+  if (kind === "tool") {
+    const call = resolveCatalogAction(roots, action ? `${id}#${action}` : id, args);
+    if (!call || call.error) return { error: call?.error || `${id} is not installed.` };
+    const shown = maskSecretParams(call.args, call.secretParams);
+    return {
+      name: `${call.toolkitId}#${call.action}`,
+      risk: call.risk,
+      keys: call.policyKeys,
+      args: shown,
+      what: fillApprovalPrompt(call.approvalPrompt, shown) || `${call.toolkitId} · ${call.action}`,
+    };
+  }
+  const found = workflowRuntime.riskOf(items, step);
+  if (!found) return { error: `${id} is not installed.` };
+  const name = kind === "connector" ? `connector.${id}.${action}` : action ? `${id}#${action}` : id;
+  return { name, risk: found.risk, keys: [id], args, what: `${name}` };
+}
+
+ipcMain.handle(
+  "workflows:approve-plan",
+  toolLifeHandler(async (plan) => {
+    const { MAX_CHANGES, planQuestion } = require("./workflow-plan.cjs");
+    const changes = Array.isArray(plan?.changes) ? plan.changes.slice(0, MAX_CHANGES) : [];
+    if (!changes.length) return { ok: false, error: "There is nothing to approve." };
+    const roots = capabilityRoots();
+    const { items } = await capabilityIndex.listAsync(roots);
+    const rows = [];
+    for (const change of changes) {
+      const row = plannedChange(roots, items, change);
+      if (row.error) return { ok: false, error: row.error };
+      const weighed = weighToolCall(row.name, row.risk, row.keys);
+      if (weighed.gated.decision === "deny")
+        return {
+          ok: false,
+          halted: weighed.gated.reason === "halted",
+          error:
+            weighed.gated.reason === "halted"
+              ? "Stop everything is on. Resume FRIDAY to run it."
+              : `“${row.name}” is blocked by your permission settings.`,
+        };
+      rows.push({
+        ...row,
+        title: String(change.label || row.name),
+        ask: weighed.gated.decision === "ask",
+      });
+    }
+    const asked = rows.filter((row) => row.ask);
+    if (!asked.length) return { ok: true, granted: true, direct: true };
+    const target = liveWin();
+    if (!target) return { ok: false, error: "FRIDAY's window is not open." };
+    const question = planQuestion(String(plan.name || "This workflow"), asked);
+    routeToolAskNotice(target, String(plan.name || "a workflow"));
+    const answer = await toolGate.askWithTimeout(async (signal) => {
+      const { response } = await dialog.showMessageBox(target, {
+        type: "warning",
+        buttons: ["Go ahead", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        title: "FRIDAY needs your permission",
+        ...question,
+        signal,
+      });
+      return { granted: response === 0 };
+    });
+    if (ownerAutonomyState().halted === true)
+      return { ok: false, halted: true, error: "Stop everything is on. Resume FRIDAY to run it." };
+    if (answer.granted !== true)
+      return { ok: true, granted: false, ...(answer.timedOut ? { timedOut: true } : {}) };
+    workflowPlans.grant(asked, plan?.runId);
+    return { ok: true, granted: true };
+  }),
+);
+
+ipcMain.handle(
+  "workflows:run-save",
+  toolLifeHandler((run) => {
+    const saved = workflowRuns.save(getWorkspaceRoot(), run);
+    if (run?.endedAt) workflowPlans.forget(run.runId);
+    const row = saved.ended ? workflowRuns.logRow(run) : null;
+    if (row) recordCatalogRun(row);
+    return saved;
+  }),
+);
+ipcMain.handle(
+  "workflows:runs",
+  toolLifeHandler((id, limit, onlyOpen) =>
+    workflowRuns.list(getWorkspaceRoot(), {
+      id: String(id || ""),
+      limit,
+      onlyOpen: onlyOpen === true,
+      ships: (one) => Boolean(capabilityIndex.getById(capabilityRoots(), one)),
+    }),
+  ),
+);
+ipcMain.handle(
+  "workflows:run-read",
+  toolLifeHandler((runId) => workflowRuns.read(getWorkspaceRoot(), String(runId || ""))),
+);
+
 // The workflows a Windows task started FRIDAY for, handed to FRIDAY's own window once. Main only checks that each is
 // installed and on and that nothing is stopped; the page runs it through the workflow gate (self/workflow-launch.ts).
 ipcMain.handle("workflows:launch-take", async (e) => {
@@ -18271,48 +19105,229 @@ ipcMain.handle("workflows:launch-take", async (e) => {
 });
 
 ipcMain.handle("agents:list", () => fridayAgents.list(capabilityRoots()));
-ipcMain.handle("agents:plan", (_e, id, input, options) =>
-  fridayAgents.plan(
-    capabilityRoots(),
-    String(id || ""),
-    input && typeof input === "object" ? input : {},
-    {
-      allowDisabled: Boolean(options && options.allowDisabled),
-    },
-  ),
-);
-ipcMain.handle("agents:run", (_e, id, input, options) =>
-  fridayAgents.run(
-    capabilityRoots(),
-    String(id || ""),
-    input && typeof input === "object" ? input : {},
-    {
-      allowDisabled: Boolean(options && options.allowDisabled),
-    },
-  ),
-);
-ipcMain.handle("modules:list", () => fridayModules.list(capabilityRoots()));
-ipcMain.handle("modules:invoke", async (_e, id, input, options) => {
-  const moduleId = String(id || "");
-  const args = input && typeof input === "object" ? input : {};
-  const listed = fridayModules.list(capabilityRoots());
-  const pack = (listed.modules || []).find(
-    (entry) => entry.id === moduleId || String(entry.id).endsWith(`/${moduleId}`),
-  );
-  const risk =
-    pack?.risk === "safe" || pack?.risk === "write" || pack?.risk === "exec" ? pack.risk : "exec";
-  // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
-  const verdict = await gateToolCall(moduleId, risk, args);
-  if (!verdict.allowed) {
-    const refused = { ok: false, error: verdict.reason, denied: true, risk: verdict.risk };
-    if (verdict.halted) refused.halted = true;
-    if (verdict.timedOut) refused.timedOut = true;
-    return refused;
-  }
-  return fridayModules.invoke(capabilityRoots(), moduleId, args, {
-    allowDisabled: Boolean(options && options.allowDisabled),
+// An agent looks (agents:plan) through the gate as a read. One that changes something looks first, and the question
+// shows its exact list (agents.cjs apply): neither the page's word nor a flag stands for the owner's yes.
+const AGENT_LIST_SHOWN = 12;
+const agentTrigger = (options) =>
+  ["chat", "voice", "page", "schedule", "event", "workflow", "agent"].includes(options?.trigger)
+    ? options.trigger
+    : "page";
+
+/** The owner's yes for what an agent found: its question, then the items by name. */
+function approveAgentChange({ item, plan, targets, risk }) {
+  const facts = {
+    count: targets.length || Number(plan?.count) || 0,
+    size: plan?.reclaim || plan?.size || "",
+    folder: plan?.folder || "",
+    olderThanDays: plan?.olderThanDays ?? "",
+  };
+  const question =
+    fillApprovalPrompt(item.approvalPrompt, facts) || `Allow the agent “${item.name}” to do this?`;
+  const lines = targets
+    .slice(0, AGENT_LIST_SHOWN)
+    .map(
+      (row) =>
+        `• ${row.path}${row.dest ? ` → ${row.dest}` : ""}${row.size ? ` (${row.size})` : ""}`,
+    );
+  if (targets.length > AGENT_LIST_SHOWN)
+    lines.push(`… and ${targets.length - AGENT_LIST_SHOWN} more, listed on the Agents page`);
+  return gateToolCall(item.id, risk, facts, {
+    prompt: [question, ...lines].join("\n"),
   });
+}
+
+async function callAgent(event, method, id, input, options) {
+  const agentId = String(id || "");
+  const started = Date.now();
+  const args = input && typeof input === "object" ? input : {};
+  const changes = method === "run" && args.dryRun === false;
+  const row = (result, risk) => {
+    // A look that is one part of a larger run has its row in that run.
+    if (!options?.partOf)
+      recordCatalogRun({
+        at: started,
+        id: result.agentId || agentId,
+        action: changes ? "run" : "plan",
+        risk,
+        trigger: agentTrigger(options),
+        decision: result.denied ? "deny" : "allow",
+        ok: result.ok === true && result.partial !== true,
+        ms: Date.now() - started,
+        ...(result.ok && !result.partial ? {} : { error: result.error }),
+        failure: result.partial ? "tool" : require("./capability-runs.cjs").failureClass(result),
+      });
+    return result;
+  };
+  if (!changes) {
+    const item = fridayAgents.find(capabilityRoots(), agentId);
+    const verdict = await gateToolCall(agentId, firstRunRisk(item?.id, "safe"), args);
+    if (!verdict.allowed)
+      return row(
+        {
+          ok: false,
+          error: verdict.reason,
+          denied: true,
+          ...(verdict.halted ? { halted: true } : {}),
+        },
+        "safe",
+      );
+  }
+  const result = await fridayAgents[method](capabilityRoots(), agentId, args, {
+    allowDisabled:
+      (Boolean(options && options.allowDisabled) && fromMainWindow(event)) ||
+      (!changes && workflowCovers(options, "agent", agentId)),
+    halted: () => ownerAutonomyState().halted === true,
+    ...(changes && fromMainWindow(event) ? { approve: approveAgentChange } : {}),
+    ...(typeof options?.planHash === "string" ? { planHash: options.planHash } : {}),
+    ...(Array.isArray(options?.only) ? { only: options.only.map(String) } : {}),
+  });
+  return row(result, changes ? "write" : "safe");
+}
+
+ipcMain.handle("agents:plan", (e, id, input, options) => callAgent(e, "plan", id, input, options));
+ipcMain.handle("agents:run", (e, id, input, options) => callAgent(e, "run", id, input, options));
+/** One row in the run log for a whole agent run, which lives on the page's task graph. */
+ipcMain.handle("agents:record", (e, row) => {
+  const agent = fromMainWindow(e) ? fridayAgents.find(capabilityRoots(), row?.id) : null;
+  if (!agent) return { ok: false, error: "That is no agent." };
+  workflowPlans.forget(row.runId);
+  recordCatalogRun({
+    at: Date.now() - (Number(row.ms) || 0),
+    id: agent.id,
+    action: "run",
+    risk: agent.risk,
+    trigger: agentTrigger(row),
+    ok: row.ok === true,
+    ms: Number(row.ms) || 0,
+    private: row.private === true,
+    ...(row.ok === true ? {} : { error: String(row.error || "It did not finish.") }),
+    ...(typeof row.failure === "string" ? { failure: row.failure } : {}),
+    ...(typeof row.summary === "string" ? { summary: row.summary } : {}),
+  });
+  return { ok: true };
 });
+/** Puts back what an agent moved in one run. */
+ipcMain.handle("agents:undo", async (e, undoId) => {
+  if (!fromMainWindow(e)) return { ok: false, error: ONLY_TOOLS_PAGE };
+  const verdict = await gateToolCall(
+    "agents:undo",
+    "write",
+    { undo: String(undoId || "") },
+    {
+      prompt: "Put back the files this agent moved?",
+    },
+  );
+  if (!verdict.allowed) return { ok: false, denied: true, error: verdict.reason };
+  return require("./agent-files.cjs").undo(getWorkspaceRoot(), String(undoId || ""));
+});
+ipcMain.handle("modules:list", () => fridayModules.list(capabilityRoots()));
+/** Files and folders the owner picked for a module in the system's own dialog: his click lets it read them until FRIDAY closes. */
+const modulePicked = { read: new Set(), write: new Set() };
+async function moduleFolders() {
+  const allowed = await toolFolders();
+  return {
+    ...allowed,
+    read: [...allowed.read, ...modulePicked.read],
+    write: [...allowed.write, ...modulePicked.write],
+  };
+}
+ipcMain.handle("modules:pick", async (e, kind) => {
+  if (!fromMainWindow(e)) return { ok: false, error: ONLY_TOOLS_PAGE };
+  const file = kind === "file";
+  const result = await dialog.showOpenDialog(liveWin(), {
+    title: file ? "Choose a file" : "Choose a folder",
+    properties: [
+      file ? "openFile" : "openDirectory",
+      ...(kind === "save" ? ["createDirectory"] : []),
+    ],
+  });
+  const picked = result.canceled ? "" : result.filePaths[0];
+  if (!picked) return { ok: false, cancelled: true };
+  modulePicked[kind === "save" ? "write" : "read"].add(picked);
+  return { ok: true, path: picked };
+});
+/** Who started a module's run, as the caller says; anything else is the page. */
+const moduleTrigger = (options) =>
+  ["chat", "voice", "page", "schedule", "event", "agent", "workflow"].includes(options?.trigger)
+    ? options.trigger
+    : "page";
+const moduleTools = lazyModule(() => require("./module-tools.cjs"));
+/**
+ * The run of a module with what it may ask of FRIDAY's own tools (electron/module-tools.cjs): each call it names in its
+ * manifest goes through the same gate as any other, on its own tier. A plugin that ships off and was never touched still
+ * opens its own book for a module the owner uses; one he switched off stays off.
+ */
+function moduleRunner(id) {
+  const roots = capabilityRoots();
+  const item = fridayModules.find(roots, String(id || ""));
+  const switches = capabilityIndex.readStateFile(roots.workspaceRoot);
+  const { formerIdOf } = require("./friday-contract.cjs");
+  return moduleTools.withTools({
+    runPack: require("./tool-lifecycle.cjs").runPack,
+    added: item?.origin === "workspace",
+    describe: (tool, args) => {
+      const call = resolveCatalogAction(roots, tool, args);
+      return call && !call.error ? call : null;
+    },
+    call: (tool, args) =>
+      invokeCatalogTool(tool, args, {
+        via: item?.id || null,
+        allowDisabled:
+          item?.origin === "app" &&
+          tool.startsWith("plugins/core/") &&
+          switches.readable !== false &&
+          ![tool.split("#")[0], formerIdOf(tool.split("#")[0])].some(
+            (one) => switches.value[one] === false || switches.value.prunedToggles?.[one] === false,
+          ),
+      }),
+  });
+}
+ipcMain.handle("modules:invoke", async (e, id, input, options) =>
+  fridayModules.invoke(
+    capabilityRoots(),
+    String(id || ""),
+    // A module that was merged into another still answers to its old id, with its old parameters.
+    moduleTools.oldInput(
+      fridayModules.find(capabilityRoots(), String(id || "")),
+      id,
+      input && typeof input === "object" ? input : {},
+    ),
+    {
+      allowDisabled:
+        Boolean(options && options.allowDisabled) || workflowCovers(options, "module", id),
+      test: options?.test === true && fromMainWindow(e),
+      trigger: moduleTrigger(options),
+      folders: await moduleFolders(),
+      record: recordCatalogRun,
+      // The one gate: the owner's rules, the autonomy dial and Stop everything apply here as to every tool call.
+      // An action that changes nothing by itself and only asks FRIDAY's tools to is asked about once, by the tool, with
+      // exactly what the tool will do.
+      approve: ({ item, action, args }) =>
+        gateToolCall(
+          `${item.id}#${action.name}`,
+          moduleTools.onlyAsksTools(item, action)
+            ? "safe"
+            : firstRunRisk(item.id, action.risk, action.network),
+          args,
+          {
+            policyKeys: [item.id],
+            prompt: `Let the module “${item.title}” do “${action.title}”?`,
+          },
+        ),
+      runPack: moduleRunner(id),
+    },
+  ),
+);
+/** A module as the small app it is: its forms, its saved records and the views over them, before anything runs. */
+ipcMain.handle("modules:report", (_e, id) =>
+  fridayModules.report(capabilityRoots(), String(id || "")),
+);
+/** The owner's own change of a record a module saved. */
+ipcMain.handle("modules:data", (e, id, change) =>
+  fromMainWindow(e)
+    ? fridayModules.dataChange(capabilityRoots(), String(id || ""), change)
+    : { ok: false, error: ONLY_TOOLS_PAGE },
+);
 
 // ---- Sandbox ----------------------------------------------------------------
 ipcMain.handle("sandbox:run", (_e, options) =>

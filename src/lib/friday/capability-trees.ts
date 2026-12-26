@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import { deferEffect } from "./defer-effect";
+import { withTriggerSwitches } from "./workflow-trigger-switches";
 
 export type CapabilityTree =
   "agents" | "skills" | "tools" | "modules" | "plugins" | "workflows" | "models";
@@ -82,6 +83,12 @@ export interface CapabilityItem {
   identicalCopy?: { origin: "workspace"; path: string };
   /** Who put a workspace item there; missing reads as `user`. */
   provenance?: CapabilityProvenance | null;
+  /** Works for other items and stands on no list; asked for by its id it still answers. */
+  hidden?: boolean;
+  /** Plugins only: how the owner asks for its tools. */
+  toolPhrases?: string[];
+  /** Shipped items only: what FRIDAY advises to turn on first. */
+  recommended?: boolean;
   /** Tools only: the actions of a toolkit (manifest v2; a v1 pack lists one action `run`). */
   actions?: ToolActionInfo[];
   /** Tools only: legacy ids that resolve to one action of this toolkit. */
@@ -90,6 +97,32 @@ export interface CapabilityItem {
   stateSummary?: ToolStateSummary;
   /** The last sandbox verification, kept so a failed import keeps its reason. */
   verification?: CapabilityVerificationState | null;
+  /** An item the owner added may be edited; what ships with FRIDAY is read only. */
+  editable?: boolean;
+  /** Where an added item came from, as the main process saw it. */
+  source?: { type: string; url?: string; ref?: string };
+  language?: "js" | "python";
+  /** An added item nobody has checked: it is off until its test, or the owner's own switch. */
+  untested?: boolean;
+  untestedReason?: string;
+  /** Its files are not the ones that passed the check, so it is off until a new test. */
+  changedOnDisk?: boolean;
+  changedReason?: string;
+  /** It has nothing to run yet. */
+  draft?: boolean;
+  /** Its text reads as an order to the model or hides characters. */
+  warnings?: { where: string; text: string; reason: string }[];
+  /** What it needs that is not on this PC: programs, other items. */
+  needs?: string[];
+  /** Example requests, and words that mean this item (for a workflow `triggers` are the events that start it). */
+  phrases?: string[];
+  triggers?: unknown[];
+  keywords?: string[];
+  /** From the one run log: how often it ran, when last, how often it worked (percent), and how it does now. */
+  uses?: number;
+  lastRun?: number | null;
+  success?: number | null;
+  health?: "ok" | "warn" | "error" | null;
 }
 
 /** Risk tier of one tool action; an unknown tier reads as "exec". */
@@ -167,6 +200,8 @@ export interface ToolkitHealth {
 export interface ToolUsageStat {
   runs: number;
   ok: number;
+  /** Runs that needed something the owner had to say: neither worked nor failed. */
+  asked?: number;
   okPct: number;
   lastAt: number | null;
   avgMs: number;
@@ -334,7 +369,7 @@ export function normalizeToolAction(raw: unknown, key = "", toolkitEnabled = tru
     requires: normalizeToolRequires(item["requires"]),
     private: item["private"] === true,
     network: item["network"] === true,
-    phrases: asStrings(item["phrases"]).slice(0, 8),
+    phrases: asStrings(item["phrases"]).slice(0, 16),
     limits: normalizeToolLimits(item["limits"]),
     secretParams: asStrings(item["secretParams"]).slice(0, 8),
   };
@@ -533,13 +568,15 @@ export async function stopToolkitJob(id: string): Promise<boolean> {
 }
 
 export async function listCapabilities(): Promise<CapabilityIndex | null> {
-  return safeCall<CapabilityIndex | null>(
+  const index = await safeCall<CapabilityIndex | null>(
     "capabilities:list",
     () => api()?.listCapabilities?.() ?? null,
     {
       fallback: null,
     },
   );
+  const items = index?.items ? withTriggerSwitches(index.items) : undefined;
+  return items && index && items !== index.items ? { ...index, items } : index;
 }
 
 export async function setCapabilityEnabled(id: string, enabled: boolean): Promise<boolean> {
@@ -777,6 +814,11 @@ export function useCapabilities(tree?: CapabilityTree) {
     () => (index?.items ?? []).filter((item) => !tree || item.tree === tree),
     [index, tree],
   );
+  /** The name of an item of any tree, for what one item says about another ("asked by Battery and Heat Guard"). */
+  const nameOfAny = useCallback(
+    (id: string) => index?.items.find((item) => item.id === id)?.name ?? "",
+    [index],
+  );
 
   // The main process broadcasts `capabilities:changed` after every switch, and the subscription above re-reads
   // the list once; a toggle does not read the whole list a second time.
@@ -799,5 +841,6 @@ export function useCapabilities(tree?: CapabilityTree) {
     refresh,
     toggle,
     setMany,
+    nameOfAny,
   };
 }

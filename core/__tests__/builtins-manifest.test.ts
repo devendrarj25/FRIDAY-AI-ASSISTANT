@@ -34,6 +34,10 @@ const builtins = require_(path.join(ROOT, "scripts", "builtins-manifest.cjs")) a
   isUserStateItem: (tree: string, relPath: string) => boolean;
 };
 
+const { isOwnerSegment } = require_("../../electron/friday-contract.cjs") as {
+  isOwnerSegment: (tree: string, segment: string) => boolean;
+};
+
 let app = "";
 const sha = (text: string) => crypto.createHash("sha256").update(text).digest("hex");
 
@@ -151,15 +155,16 @@ describe("builtins.json generator", () => {
 
   it("keeps user-state segments and the models tree out of the manifest", () => {
     folder("agents/core/alpha");
-    folder("workflows/saved/shipped");
+    folder("workflows/core/shipped");
+    folder("workflows/saved/his-own");
     folder("workflows/active/running");
     folder("workflows/history/old-run");
     folder("workflows/schedules/nightly");
     folder("models/downloaded/weights");
     const m = builtins.generate(app, { release: "1" });
-    expect(ids(m)).toEqual(["agents/core/alpha", "workflows/saved/shipped"]);
+    expect(ids(m)).toEqual(["agents/core/alpha", "workflows/core/shipped"]);
     expect(m.trees.models).toBeUndefined();
-    expect(m.trees.workflows?.map((e) => e.segment)).toEqual(["saved"]);
+    expect(m.trees.workflows?.map((e) => e.segment)).toEqual(["core"]);
   });
 
   it("verify passes on the tree it came from and names what drifted", () => {
@@ -190,22 +195,27 @@ describe("builtins.json generator", () => {
     expect(all.every((e) => e.id === e.id.toLowerCase() && /^[0-9a-f]{64}$/.test(e.sha256))).toBe(
       true,
     );
-    expect(
-      m.trees.workflows?.every((e) => e.segment === "saved" || e.segment === "templates"),
-    ).toBe(true);
+    expect(m.trees.workflows?.every((e) => e.segment === "core" || e.segment === "templates")).toBe(
+      true,
+    );
   });
 });
 
 describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
   it("leaves the seeded items out of the manifest and keeps the shipped items beside them", () => {
     folder("skills/custom/code.review", "1.0.0");
-    folder("skills/custom/shipped-skill", "1.0.0");
+    folder("skills/core/shipped-skill", "1.0.0");
+    // Whatever else lies in a folder of the owner's is his, or was left behind there by an update: never a built-in.
+    folder("skills/custom/his-skill", "1.0.0");
+    folder("plugins/disabled/his-plugin", "1.0.0", { "plugin.json": "{}" });
+    folder("modules/ai/his-module", "1.0.0");
+    folder("tools/custom/his-tool", "1.0.0");
     folder("plugins/installed/env-doctor", "1.0.0");
-    folder("plugins/installed/shipped-plugin", "1.0.0", { "plugin.json": "{}" });
+    folder("plugins/core/shipped-plugin", "1.0.0", { "plugin.json": "{}" });
     folder("tools/network/http-client", "1.0.0");
     folder("tools/network/dns-lookup", "1.0.0");
     folder("workflows/templates/morning-briefing", "1.0.0");
-    folder("workflows/saved/shipped-flow", "1.0.0");
+    folder("workflows/core/shipped-flow", "1.0.0");
     folder("agents/installed/data-agent", "1.0.0");
     const m = builtins.generate(app, { release: "1.2.5.8" });
     const paths = Object.values(m.trees)
@@ -213,10 +223,10 @@ describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
       .map((e) => e.path)
       .sort();
     expect(paths).toEqual([
-      "plugins/installed/shipped-plugin",
-      "skills/custom/shipped-skill",
+      "plugins/core/shipped-plugin",
+      "skills/core/shipped-skill",
       "tools/network/dns-lookup",
-      "workflows/saved/shipped-flow",
+      "workflows/core/shipped-flow",
     ]);
     const out = path.join(app, "builtins.json");
     builtins.write(app, out, { release: "1.2.5.8" });
@@ -248,14 +258,21 @@ describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
       .filter((dir) => !dir.startsWith("workflows/schedules/"));
     const tracked = (dir: string) =>
       hasGit ? git(["ls-files", dir]).stdout.trim().length > 0 : dir === "tools/network/dns-lookup";
-    // Plus what an older starter kit seeded and the current one no longer does (the tools before the toolkits): a
+    // Plus what an older starter kit seeded and the current one no longer does (what it did ships built in): a
     // FRIDAY folder may still hold those, so they stay out of git, the manifest and the package, and are never seeded.
     const retired = Object.entries(builtins.RETIRED_SEED_ITEMS).flatMap(([tree, items]) =>
       items.map((item) => `${tree}/${item}`),
     );
-    expect(retired.length).toBeGreaterThan(0);
+    // The six agents, the eighteen skills, the five tools, the eight small plugins, the three empty modules and the four
+    // empty workflows of the past.
+    expect(retired).toHaveLength(44);
     for (const dir of retired) expect(seeded, dir).not.toContain(dir);
-    expect(essentialPacks().filter((pack) => pack.tree === "tools")).toEqual([]);
+    // What ships built in is never seeded a second time.
+    expect(
+      essentialPacks().filter((pack) =>
+        ["agents", "skills", "tools", "plugins", "workflows"].includes(pack.tree),
+      ),
+    ).toEqual([]);
     expect(
       [...listed].filter((dir) => !dir.endsWith("/data") && !retired.includes(dir)).sort(),
     ).toEqual(seeded.filter((dir) => !tracked(dir)).sort());
@@ -269,7 +286,12 @@ describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
     const config = yaml.load(fs.readFileSync(path.join(ROOT, "electron-builder.yml"), "utf8"));
     for (const [tree, items] of Object.entries(builtins.USER_STATE_ITEMS)) {
       const filter = config.extraResources.find((row) => row.from === tree)?.filter ?? [];
-      for (const item of items) expect(filter, `${tree}/${item}`).toContain(`!${item}/**`);
+      // By name, or with the whole folder of the owner's it lies in, which never ships.
+      for (const item of items) {
+        const segment = item.split("/")[0]!;
+        const pattern = isOwnerSegment(tree, segment) ? segment : item;
+        expect(filter, `${tree}/${item}`).toContain(`!${pattern}/**`);
+      }
     }
   });
 });

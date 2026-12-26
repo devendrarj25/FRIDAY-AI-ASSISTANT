@@ -1041,7 +1041,7 @@ export const catalog: CatalogEntry[] = [
     "1.40.0",
     "2 MB",
     "optional",
-    "Official OpenAI Python SDK — keys still live on Models › Providers",
+    "Official OpenAI Python SDK — keys still live on Models › Cloud",
   ),
   E(
     "anthropic (SDK)",
@@ -1053,7 +1053,7 @@ export const catalog: CatalogEntry[] = [
     "0.34.0",
     "2 MB",
     "optional",
-    "Official Anthropic Python SDK — keys still live on Models › Providers",
+    "Official Anthropic Python SDK — keys still live on Models › Cloud",
   ),
   E(
     "BitsAndBytes",
@@ -2832,8 +2832,7 @@ export function liveUpdateScopes(input: LiveScopeInput): UpdateScope[] {
       current: `${input.providersConfigured} configured`,
       latest: `${input.providersTotal} in catalog`,
       state: input.providersConfigured > 0 ? "Ready" : "Not set up",
-      detail:
-        "API keys live on Models › Providers — this page only reports Ready when a key is stored",
+      detail: "API keys live on Models › Cloud — this page only reports Ready when a key is stored",
     },
     withFriday(
       "Plugins",

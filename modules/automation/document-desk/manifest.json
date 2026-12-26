@@ -1,0 +1,577 @@
+{
+  "schema": 2,
+  "name": "document-desk",
+  "title": "Document Desk",
+  "version": "2.0.0",
+  "recommended": true,
+  "author": "Devendra Singh Meena",
+  "category": "files",
+  "icon": "file-text",
+  "summary": "Bring a file, get it as you need it: join, cut, make smaller, read scanned text, turn into PDF, photo for a form.",
+  "description": "The jobs an office needs, in one place: join PDFs, cut pages out, make a PDF or picture smaller, read the text of a scan, make a PDF of photos or a document, change a document's kind, and cut a photo or signature to exactly the size and KB a form asks for. Every result is a new file; the original is never changed.",
+  "permissions": ["fs.read", "fs.write"],
+  "entry": "main.py",
+  "enabled": false,
+  "keywords": [
+    "pdf",
+    "join pdf",
+    "scan",
+    "form photo",
+    "signature size",
+    "compress to kb",
+    "convert document",
+    "कागज़",
+    "फोटो साइज"
+  ],
+  "phrases": [
+    "open the document desk",
+    "make this photo ready for a form",
+    "cut my photo and signature for an online form",
+    "document desk kholo",
+    "form ke liye photo aur signature taiyar karo",
+    "photo ko form ke size me kaato",
+    "डॉक्यूमेंट डेस्क खोलो",
+    "फॉर्म के लिए फोटो और साइन तैयार करो",
+    "फोटो को फॉर्म के साइज में काटो"
+  ],
+  "home": { "view": "seen" },
+  "workflows": ["workflows/core/form-photo-kit"],
+  "actions": {
+    "look": {
+      "title": "What is this file",
+      "summary": "Its kind, size and pages, and what can be done with it here.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "PDF, picture, Word, Excel or text.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["scan.pdf"]
+          }
+        }
+      },
+      "example": { "path": "report.md" },
+      "uses": ["tools/documents/pdf-studio#info", "tools/media/image-studio#info"],
+      "phrases": [
+        "show what the document desk can do with {path}",
+        "document desk me {path} ka kya ban sakta hai dikhao",
+        "डॉक्यूमेंट डेस्क में {path} का क्या बन सकता है दिखाओ"
+      ]
+    },
+    "form_photo_look": {
+      "title": "Check the photo first",
+      "summary": "What would be cut, and whether it is sharp enough.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "width", "height"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Photo or signature",
+            "description": "A picture on this PC. The original stays as it is.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["photo.jpg"]
+          },
+          "width": {
+            "type": "number",
+            "title": "Width",
+            "description": "As the form asks.",
+            "minimum": 0.1,
+            "maximum": 6000
+          },
+          "height": {
+            "type": "number",
+            "title": "Height",
+            "description": "As the form asks.",
+            "minimum": 0.1,
+            "maximum": 6000
+          },
+          "unit": {
+            "type": "string",
+            "title": "Measured in",
+            "description": "Pixels, or centimetres for print.",
+            "enum": ["pixels", "cm"],
+            "default": "pixels"
+          },
+          "maxKB": {
+            "type": "integer",
+            "title": "At most this many KB",
+            "description": "The upper limit of the form.",
+            "minimum": 5,
+            "maximum": 20000,
+            "default": 50
+          },
+          "minKB": {
+            "type": "integer",
+            "title": "At least this many KB",
+            "description": "Some forms refuse a smaller file.",
+            "minimum": 0,
+            "maximum": 20000,
+            "default": 0
+          },
+          "fit": {
+            "type": "string",
+            "title": "When the shape is different",
+            "description": "Cut the edges, or keep everything on white.",
+            "enum": ["cut the edges", "keep all on white"],
+            "default": "cut the edges"
+          }
+        }
+      },
+      "example": { "path": "face.png", "width": 200, "height": 230, "maxKB": 50 }
+    },
+    "form_photo": {
+      "title": "Photo or signature for a form",
+      "summary": "Saves a JPG with exactly this size, under the KB limit.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "width", "height"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Photo or signature",
+            "description": "A picture on this PC. The original stays as it is.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["photo.jpg"]
+          },
+          "width": {
+            "type": "number",
+            "title": "Width",
+            "description": "As the form asks.",
+            "minimum": 0.1,
+            "maximum": 6000
+          },
+          "height": {
+            "type": "number",
+            "title": "Height",
+            "description": "As the form asks.",
+            "minimum": 0.1,
+            "maximum": 6000
+          },
+          "unit": {
+            "type": "string",
+            "title": "Measured in",
+            "description": "Pixels, or centimetres for print.",
+            "enum": ["pixels", "cm"],
+            "default": "pixels"
+          },
+          "maxKB": {
+            "type": "integer",
+            "title": "At most this many KB",
+            "description": "The upper limit of the form.",
+            "minimum": 5,
+            "maximum": 20000,
+            "default": 50
+          },
+          "minKB": {
+            "type": "integer",
+            "title": "At least this many KB",
+            "description": "Some forms refuse a smaller file.",
+            "minimum": 0,
+            "maximum": 20000,
+            "default": 0
+          },
+          "fit": {
+            "type": "string",
+            "title": "When the shape is different",
+            "description": "Cut the edges, or keep everything on white.",
+            "enum": ["cut the edges", "keep all on white"],
+            "default": "cut the edges"
+          }
+        }
+      },
+      "example": { "path": "face.png", "width": 200, "height": 230, "maxKB": 50 },
+      "preview": "form_photo_look"
+    },
+    "join": {
+      "title": "Join PDFs",
+      "summary": "One PDF from several, in this order.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "title": "PDF files",
+            "description": "Full paths, one on each line, in the order you want.",
+            "maxItems": 100,
+            "items": { "type": "string", "maxLength": 4096 }
+          }
+        }
+      },
+      "example": { "paths": ["a.pdf", "b.pdf"] },
+      "uses": ["tools/documents/pdf-studio#merge"]
+    },
+    "cut": {
+      "title": "Cut a PDF",
+      "summary": "Takes pages out, or cuts it into parts.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "PDF",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["book.pdf"]
+          },
+          "pages": {
+            "type": "string",
+            "title": "Only these pages",
+            "description": "Like 1-3, 5, 7-. Left empty: cut into parts.",
+            "maxLength": 200,
+            "examples": ["1-3"]
+          },
+          "every": {
+            "type": "integer",
+            "title": "Pages in each part",
+            "description": "When no pages are named.",
+            "minimum": 1,
+            "maximum": 5000,
+            "default": 1
+          }
+        }
+      },
+      "example": { "path": "report.md", "pages": "1" },
+      "uses": ["tools/documents/pdf-studio#extract_pages", "tools/documents/pdf-studio#split"]
+    },
+    "shrink": {
+      "title": "Make smaller",
+      "summary": "A smaller copy of a PDF or picture.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "PDF or picture",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["scan.pdf"]
+          },
+          "maxKB": {
+            "type": "integer",
+            "title": "At most this many KB",
+            "description": "For pictures. A PDF becomes as small as it can without losing quality.",
+            "minimum": 5,
+            "maximum": 100000
+          }
+        }
+      },
+      "example": { "path": "face.png", "maxKB": 50 },
+      "uses": ["tools/documents/pdf-studio#compress", "tools/media/image-studio#compress"]
+    },
+    "read": {
+      "title": "Read the text",
+      "summary": "The words of a scan, a picture, a PDF or a document, on this PC.",
+      "risk": "safe",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File",
+            "description": "Scan, picture, PDF, Word, slides or web page.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["scan.pdf"]
+          }
+        }
+      },
+      "example": { "path": "report.md" },
+      "uses": [
+        "tools/documents/pdf-studio#ocr",
+        "tools/media/image-studio#ocr",
+        "tools/documents/format-convert#to_markdown"
+      ],
+      "phrases": [
+        "read the text of the scan {path} on the document desk",
+        "document desk se {path} ka text padho",
+        "डॉक्यूमेंट डेस्क से {path} का टेक्स्ट पढ़ो"
+      ]
+    },
+    "to_pdf": {
+      "title": "Make a PDF",
+      "summary": "From photos (one on each page) or from one document.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "title": "Photos or one document",
+            "description": "Full paths, one on each line, in the order you want.",
+            "maxItems": 100,
+            "items": { "type": "string", "maxLength": 4096 }
+          },
+          "name": {
+            "type": "string",
+            "title": "Name of the PDF",
+            "description": "Left empty: the name of the first file.",
+            "maxLength": 80,
+            "examples": ["bank-papers"]
+          }
+        }
+      },
+      "example": { "paths": ["face.png"] },
+      "uses": [
+        "tools/documents/pdf-studio#images_to_pdf",
+        "tools/documents/format-convert#document"
+      ]
+    },
+    "convert": {
+      "title": "Change the kind",
+      "summary": "Word, PDF, web page, Markdown, OpenDocument or e-book.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "to"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Document",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["letter.md"]
+          },
+          "to": {
+            "type": "string",
+            "title": "Into",
+            "description": "The new kind.",
+            "enum": ["docx", "pdf", "html", "md", "odt", "epub", "rtf"],
+            "default": "docx"
+          }
+        }
+      },
+      "example": { "path": "report.md", "to": "docx" },
+      "uses": ["tools/documents/format-convert#document"]
+    },
+    "clean": {
+      "title": "Take out hidden details",
+      "summary": "A copy of a picture without place, camera and date inside.",
+      "risk": "write",
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Picture",
+            "description": "It is not changed.",
+            "format": "file",
+            "maxLength": 4096,
+            "examples": ["photo.jpg"]
+          }
+        }
+      },
+      "example": { "path": "face.png" },
+      "uses": ["tools/media/image-studio#strip_metadata"]
+    }
+  },
+  "data": {
+    "made": {
+      "title": "Made here",
+      "key": "id",
+      "limit": 200,
+      "full": "drop-oldest",
+      "fields": {
+        "what": { "type": "string", "label": "What" },
+        "from": { "type": "string", "label": "From" },
+        "file": { "type": "string", "label": "New file" },
+        "bytes": { "type": "number", "label": "Size", "format": "bytes" },
+        "at": { "type": "datetime", "label": "When" }
+      }
+    }
+  },
+  "views": [
+    {
+      "id": "form-form_photo",
+      "type": "form",
+      "title": "Photo or signature for a form",
+      "action": "form_photo"
+    },
+    { "id": "say-look", "type": "text", "title": "", "action": "look", "source": "answer" },
+    {
+      "id": "lsum",
+      "type": "tiles",
+      "title": "The file",
+      "action": "look",
+      "tiles": [
+        { "label": "Kind", "value": "kind" },
+        { "label": "Size", "value": "bytes", "format": "bytes" },
+        { "label": "Pages", "value": "pages" },
+        { "label": "Width", "value": "width" },
+        { "label": "Height", "value": "height" }
+      ]
+    },
+    {
+      "id": "can",
+      "type": "table",
+      "title": "What you can do with it here",
+      "action": "look",
+      "source": "can",
+      "columns": [{ "key": "job", "label": "Job" }],
+      "empty": "Nothing on this desk."
+    },
+    {
+      "id": "say-form_photo_look",
+      "type": "text",
+      "title": "",
+      "action": "form_photo_look",
+      "source": "answer"
+    },
+    {
+      "id": "psum",
+      "type": "tiles",
+      "title": "The photo",
+      "action": "form_photo_look",
+      "tiles": [
+        { "label": "Now", "value": "from" },
+        { "label": "Then", "value": "to" },
+        { "label": "Limit", "value": "limit" },
+        { "label": "Cut away", "value": "cut" }
+      ]
+    },
+    {
+      "id": "say-form_photo",
+      "type": "text",
+      "title": "",
+      "action": "form_photo",
+      "source": "answer"
+    },
+    {
+      "id": "fsum",
+      "type": "tiles",
+      "title": "Result",
+      "action": "form_photo",
+      "tiles": [
+        { "label": "Size", "value": "size" },
+        { "label": "KB", "value": "kb" },
+        { "label": "Quality", "value": "quality" }
+      ]
+    },
+    { "id": "say-join", "type": "text", "title": "", "action": "join", "source": "answer" },
+    {
+      "id": "join-r",
+      "type": "tiles",
+      "title": "Result",
+      "action": "join",
+      "tiles": [
+        { "label": "New file", "value": "file" },
+        { "label": "Before", "value": "before", "format": "bytes" },
+        { "label": "Now", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    { "id": "say-cut", "type": "text", "title": "", "action": "cut", "source": "answer" },
+    {
+      "id": "cut-r",
+      "type": "tiles",
+      "title": "Result",
+      "action": "cut",
+      "tiles": [
+        { "label": "New file", "value": "file" },
+        { "label": "Before", "value": "before", "format": "bytes" },
+        { "label": "Now", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    { "id": "say-shrink", "type": "text", "title": "", "action": "shrink", "source": "answer" },
+    {
+      "id": "shrink-r",
+      "type": "tiles",
+      "title": "Result",
+      "action": "shrink",
+      "tiles": [
+        { "label": "New file", "value": "file" },
+        { "label": "Before", "value": "before", "format": "bytes" },
+        { "label": "Now", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    { "id": "say-to_pdf", "type": "text", "title": "", "action": "to_pdf", "source": "answer" },
+    {
+      "id": "to_pdf-r",
+      "type": "tiles",
+      "title": "Result",
+      "action": "to_pdf",
+      "tiles": [
+        { "label": "New file", "value": "file" },
+        { "label": "Before", "value": "before", "format": "bytes" },
+        { "label": "Now", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    { "id": "say-convert", "type": "text", "title": "", "action": "convert", "source": "answer" },
+    {
+      "id": "convert-r",
+      "type": "tiles",
+      "title": "Result",
+      "action": "convert",
+      "tiles": [
+        { "label": "New file", "value": "file" },
+        { "label": "Before", "value": "before", "format": "bytes" },
+        { "label": "Now", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    { "id": "say-clean", "type": "text", "title": "", "action": "clean", "source": "answer" },
+    {
+      "id": "clean-r",
+      "type": "tiles",
+      "title": "Result",
+      "action": "clean",
+      "tiles": [
+        { "label": "New file", "value": "file" },
+        { "label": "Before", "value": "before", "format": "bytes" },
+        { "label": "Now", "value": "bytes", "format": "bytes" }
+      ]
+    },
+    { "id": "say-read", "type": "text", "title": "", "action": "read", "source": "answer" },
+    { "id": "rt", "type": "text", "title": "Text", "action": "read", "source": "text" },
+    {
+      "id": "seen",
+      "type": "tiles",
+      "title": "Kept",
+      "tiles": [{ "label": "Files made here", "value": "data:made" }]
+    },
+    {
+      "id": "hist",
+      "type": "table",
+      "title": "Made here",
+      "source": "data:made",
+      "columns": [
+        { "key": "what", "label": "What" },
+        { "key": "from", "label": "From" },
+        { "key": "file", "label": "New file" },
+        { "key": "bytes", "label": "Size", "format": "bytes" },
+        { "key": "at", "label": "When", "format": "datetime" }
+      ],
+      "empty": "Nothing was made here yet."
+    }
+  ],
+  "selfTest": { "export": "self_test", "input": {} }
+}

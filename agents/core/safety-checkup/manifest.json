@@ -1,0 +1,38 @@
+{
+  "name": "Safety checkup",
+  "version": "1.0.0",
+  "summary": "Finds by name what could leak a secret or run by surprise",
+  "description": "Looks for private keys, password files and .env files lying around, disguised files and scripts in Downloads, entries of the hosts file, programs that start with Windows and the extensions of your browsers. It goes by names and places and never reads a key or a password out.",
+  "category": "security",
+  "tags": ["keys", "extensions", "startup", "hosts"],
+  "entry": "index.cjs",
+  "inputs": ["folder"],
+  "permissions": ["fs.read"],
+  "risk": "safe",
+  "enabled": false,
+  "approvalPrompt": "FRIDAY's safety checkup only reads names and places; it changes nothing.",
+  "phrases": [
+    "look for keys and password files lying around on my pc",
+    "pc me khuli padi password files dhundo",
+    "पीसी में खुली पड़ी पासवर्ड फाइलें ढूंढो",
+    "find secrets lying open in my folders",
+    "are there unsafe files lying on my pc",
+    "pc me khule pade secrets dhundo",
+    "mere folder me koi khatarnak file padi hai kya",
+    "मेरे फोल्डर में खुले पड़े सीक्रेट ढूंढो",
+    "मेरे फोल्डर में कोई खतरनाक फाइल पड़ी है क्या"
+  ],
+  "aliases": [
+    "agents/core/browser-extension-inventory",
+    "agents/core/env-presence-auditor",
+    "agents/core/executable-download-scanner",
+    "agents/core/hosts-file-snapshot",
+    "agents/core/private-key-path-alert",
+    "agents/core/secret-filename-scanner",
+    "agents/core/ssh-folder-permission-auditor",
+    "agents/core/ssh-public-key-inventory",
+    "agents/core/startup-program-auditor",
+    "agents/core/suspicious-extension-scanner",
+    "agents/core/world-writable-scanner"
+  ]
+}

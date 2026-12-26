@@ -1,3 +1,4 @@
+import { HudPanel } from "@/components/friday/ui";
 import { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import {
@@ -19,12 +20,11 @@ import {
   useModelLive,
 } from "@/lib/friday/model-live";
 import { LiveNotReady } from "./LiveNotReady";
-import { ModelPanel } from "./ModelPanel";
 
 const TOP = 5;
 
 /**
- * Block "usage" (Limits > Manage): what has been used so far, counts only (no prompt text is kept), the models used
+ * Block "usage" (Limits): what has been used so far, counts only (no prompt text is kept), the models used
  * most, and the one place to reset the counts (it asks first). Says loading, offline or error with Retry until a read
  * really succeeded, and a reset that failed says so.
  */
@@ -45,7 +45,7 @@ export function UsageSpend() {
     .sort((a, b) => b.promptTokens + b.completionTokens - (a.promptTokens + a.completionTokens))
     .slice(0, TOP);
   return (
-    <ModelPanel
+    <HudPanel
       title="Usage and spend"
       actions={
         <>
@@ -127,6 +127,6 @@ export function UsageSpend() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </ModelPanel>
+    </HudPanel>
   );
 }

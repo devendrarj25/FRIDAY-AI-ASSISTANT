@@ -38,6 +38,14 @@ const IGNORED = new Set([
   "dist",
   "release",
 ]);
+/** Folders no pack of any other kind takes along. (`dist` and `release` do come along there: a bundled entry lives in one.) */
+const NEVER_READ = new Set(["node_modules", ".git", ".venv", "__pycache__", ".cache", "__MACOSX"]);
+const ignoredFor = (tree) => (tree === "tools" ? IGNORED : NEVER_READ);
+/** The manifest file names of every kind: no file at the top of a pack may carry one, so nothing can stand in for the manifest. */
+const MANIFEST_NAMES = new Set([...Object.keys(KIND_FILES), "manifest.json"]);
+/** The manifest names of one tree, in the order discovery reads them (friday-contract.cjs TREES). */
+const manifestNamesOf = (tree) =>
+  require("./friday-contract.cjs").TREES[tree]?.names || ["manifest.json"];
 
 const STUB_RUN = `// FRIDAY · healed tool stub
 // Written because the imported pack had no loadable run(). Replace this with
@@ -60,19 +68,19 @@ def run(input):
 `;
 
 /**
- * A pack id in any spelling, or a full \`tools/<category>/<slug>\` id, as its folder name. A name with no Latin letter or
+ * A pack id in any spelling, or a full `<tree>/<segment>/<slug>` id, as its folder name. A name with no Latin letter or
  * digit (a tool named in Hindi) gets a short id made from the name, the same one every time.
  */
-const slugify = (value) => {
+const slugify = (value, noun = "tool") => {
   const name = String(value || "")
     .trim()
-    .replace(/^tools\/[a-z0-9-]+\//i, "");
+    .replace(/^(?:tools|plugins|skills|agents|modules|workflows)\/[a-z0-9-]+\//i, "");
   const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
   if (slug || !/[\p{L}\p{N}]/u.test(name)) return slug;
-  return `tool-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 8)}`;
+  return `${noun}-${crypto.createHash("sha256").update(name.normalize("NFC")).digest("hex").slice(0, 8)}`;
 };
 
 function canonicalTree(value) {
@@ -300,7 +308,8 @@ const NETWORK_PATTERNS = [
 ];
 const PYTHON_NETWORK =
   /^\s*(?:import|from)\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*){0,20}(?:aiohttp|ftplib|http|httpx|imaplib|poplib|requests|smtplib|socket|ssl|urllib3?|websockets?)\b/m;
-const EXEC_PERMISSIONS = /^(?:exec|shell|process|spawn|system\.exec|native)$/i;
+const EXEC_PERMISSIONS =
+  /^(?:exec|shell(?:\.\w+)?|process(?:\.\w+)?|spawn|system\.exec|native|git(?:\.\w+)?|electron|main-process|host|node)$/i;
 const WRITE_PERMISSIONS = /^(?:write|fs\.write|filesystem\.write|files\.write|delete)$/i;
 
 /**
@@ -490,6 +499,8 @@ function reachesOutside(text, file) {
       ),
     );
     if (target === ".." || target.startsWith("../")) return reason;
+    // A folder FRIDAY leaves out of a pack holds code nobody read.
+    if (target.split("/").some((part) => NEVER_READ.has(part))) return reason;
     const ext = path.posix.extname(target).toLowerCase();
     if (ext && ![".js", ".cjs", ".mjs", ".json"].includes(ext)) return reason;
   }
@@ -565,6 +576,8 @@ const VOLATILE_KEYS = new Set([
   "source",
   "shadowedSwitches",
 ]);
+/** What older runtimes counted inside a skill's own manifest. */
+const VOLATILE_SKILL_KEYS = new Set(["createdAt", "runs", "failures", "lastRunAt"]);
 
 const isBinary = (data) => data.subarray(0, 8192).includes(0);
 
@@ -578,17 +591,50 @@ function packRelative(value) {
   return parts.join("/");
 }
 
+/** Links and dependency folders inside a pack: files that would run without anyone having read them. */
+function unreadable(dir) {
+  const waiting = [""];
+  while (waiting.length) {
+    const rel = waiting.pop();
+    for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const name = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) return `${name} is a link`;
+      if (entry.name === "node_modules") return "it brings a node_modules folder";
+      if (entry.isDirectory() && !NEVER_READ.has(entry.name)) waiting.push(name);
+    }
+  }
+  return "";
+}
+
 /**
- * Every file of an installed tool folder except its manifest: `{ ok, files: [{ path, data }] }`, sorted. Links, caches and
- * dependency folders are not part of a tool and never reach a run. A folder above the limits is refused, not cut.
+ * Every file of an installed pack except its manifest: `{ ok, files: [{ path, data }] }`, sorted. Links, caches and
+ * dependency folders are not part of a tool and never reach a run; a pack of another kind that holds one is refused. A
+ * folder above the limits is refused, not cut. `manifest` is the manifest file that was read (another manifest name in the
+ * folder is a file like any other). A flat manifest (a file, not a folder) has no files.
  */
-function readPackFiles(dir) {
+function readPackFiles(dir, { tree = "tools", manifest = "" } = {}) {
+  const noun = tree === "tools" ? "tool" : tree.slice(0, -1);
+  if (tree !== "tools") {
+    try {
+      if (fs.statSync(dir).isFile()) return { ok: true, files: [] };
+      const problem = unreadable(dir);
+      if (problem)
+        return {
+          ok: false,
+          error: `This ${noun} cannot be checked: ${problem}. Put the code it needs into its own files.`,
+        };
+    } catch (error) {
+      return { ok: false, error: `This ${noun} could not be read: ${error?.message || error}` };
+    }
+  }
+  const own = manifest || manifestNamesOf(tree).find((name) => fs.existsSync(path.join(dir, name)));
   const files = [];
   let bytes = 0;
-  for (const entry of walkFiles(dir).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
-    if (entry.rel === "tool.json" || entry.rel === "manifest.json") continue;
+  const found = walkFiles(dir, dir, [], ignoredFor(tree));
+  for (const entry of found.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
+    if (entry.rel === own) continue;
     if (files.length >= MAX_PACK_FILES)
-      return { ok: false, error: `This tool holds more than ${MAX_PACK_FILES} files.` };
+      return { ok: false, error: `This ${noun} holds more than ${MAX_PACK_FILES} files.` };
     let data;
     try {
       data = fs.readFileSync(entry.full);
@@ -597,7 +643,7 @@ function readPackFiles(dir) {
     }
     bytes += data.length;
     if (bytes > MAX_PACK_BYTES)
-      return { ok: false, error: `This tool is larger than ${MAX_PACK_BYTES / 1048576} MB.` };
+      return { ok: false, error: `This ${noun} is larger than ${MAX_PACK_BYTES / 1048576} MB.` };
     files.push({ path: entry.rel, data });
   }
   return { ok: true, files };
@@ -618,16 +664,18 @@ const canonical = (value) =>
  * The SHA-256 the sandbox check pins and every run compares: the manifest contract (names, actions, parameters, tiers,
  * permissions, settings, keys) and every file. FRIDAY's own bookkeeping in tool.json and the README are left out.
  */
-function packHash(manifest, files) {
+function packHash(manifest, files, { tree = "tools" } = {}) {
   const hash = crypto.createHash("sha256");
   const contract = Object.fromEntries(
     Object.entries(manifest && typeof manifest === "object" ? manifest : {}).filter(
-      ([key]) => !VOLATILE_KEYS.has(key),
+      ([key]) => !VOLATILE_KEYS.has(key) && !(tree === "skills" && VOLATILE_SKILL_KEYS.has(key)),
     ),
   );
   hash.update(canonical(contract));
   for (const file of files || []) {
     if (/^readme\.md$/i.test(file.path)) continue;
+    // What a plugin remembers for itself (ctx.config) is its data, not its code.
+    if (tree === "plugins" && file.path === "config.json") continue;
     const data = Buffer.isBuffer(file.data) ? file.data : Buffer.from(String(file.data || ""));
     hash.update(`\u0000${file.path}\u0000${data.length}\u0000`).update(data);
   }
@@ -646,14 +694,15 @@ function languageOf(pack) {
  * The files an install writes for a pack: the entry first, then its own files with every path checked. A file that would
  * stand in for the entry or the manifest is dropped, so the code that was tiered is the code that is written.
  */
-function packFileSet(pack) {
+function packFileSet(pack, { entry: at = "", noun = "tool" } = {}) {
   const language = languageOf(pack);
   const code = String(pack?.code || "");
-  const entry = entryNameOf(language, code);
-  const files = [{ path: entry, data: Buffer.from(code, "utf8") }];
-  const seen = new Set([entry, "tool.json"]);
+  const entry = at || entryNameOf(language, code);
+  // Another kind keeps the entry where its manifest says it is; without code of its own the entry is one of its files.
+  const files = at && !code.trim() ? [] : [{ path: entry, data: Buffer.from(code, "utf8") }];
+  const seen = new Set(files.map((file) => file.path.toLowerCase()));
   const skipped = [];
-  let bytes = files[0].data.length;
+  let bytes = files.length ? files[0].data.length : 0;
   for (const file of Array.isArray(pack?.files) ? pack.files : []) {
     const rel = packRelative(file?.path || file?.name);
     if (!rel) {
@@ -661,13 +710,13 @@ function packFileSet(pack) {
         skipped.push({ file: String(file.path || file.name), reason: "its path is not allowed" });
       continue;
     }
-    if (rel.toLowerCase() === "manifest.json") {
+    if (MANIFEST_NAMES.has(rel.toLowerCase())) {
       skipped.push({ file: rel, reason: "FRIDAY uses that name itself; put it in a folder" });
       continue;
     }
     if (seen.has(rel.toLowerCase())) continue;
     if (PROGRAM_FILE.test(rel)) {
-      skipped.push({ file: rel, reason: "programs are not imported with a tool" });
+      skipped.push({ file: rel, reason: `programs are not imported with a ${noun}` });
       continue;
     }
     const data = Buffer.from(
@@ -679,7 +728,7 @@ function packFileSet(pack) {
       bytes + data.length > MAX_PACK_BYTES ||
       files.length >= MAX_PACK_FILES
     ) {
-      skipped.push({ file: rel, reason: "it is over the size limit of a tool" });
+      skipped.push({ file: rel, reason: `it is over the size limit of a ${noun}` });
       continue;
     }
     seen.add(rel.toLowerCase());
@@ -1251,7 +1300,7 @@ function prepareToolsOnly(payload, extra = {}) {
   };
 }
 
-function walkFiles(dir, base = dir, out = []) {
+function walkFiles(dir, base = dir, out = [], ignored = IGNORED) {
   let entries = [];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -1259,9 +1308,9 @@ function walkFiles(dir, base = dir, out = []) {
     return out;
   }
   for (const entry of entries) {
-    if (IGNORED.has(entry.name)) continue;
+    if (ignored.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, base, out);
+    if (entry.isDirectory()) walkFiles(full, base, out, ignored);
     else if (entry.isFile())
       out.push({
         name: entry.name,
@@ -1353,7 +1402,13 @@ const siblingCode = (dir) => siblingEntry(dir).code;
  * stays), as `{ path, content, encoding? }`. Everything that cannot come along is named in `skipped`, never dropped
  * silently. `stop(rel)` leaves out folders that are tools of their own.
  */
-function extraFiles(dir, skipNames, { stop = () => false, skipped = [], label = "" } = {}) {
+function extraFiles(
+  dir,
+  skipNames,
+  { stop = () => false, skipped = [], label = "", tree = "tools" } = {},
+) {
+  const ignored = ignoredFor(tree);
+  const noun = tree === "tools" ? "tool" : tree.slice(0, -1);
   const skip = new Set([...skipNames].map((name) => name.toLowerCase()));
   const files = [];
   let bytes = 0;
@@ -1368,21 +1423,21 @@ function extraFiles(dir, skipNames, { stop = () => false, skipped = [], label = 
     for (const entry of entries) {
       const rel = base ? `${base}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) miss(rel, "links are not imported");
-      else if (entry.isDirectory() && IGNORED.has(entry.name)) {
+      else if (entry.isDirectory() && ignored.has(entry.name)) {
         if (!/^(?:\.git|__MACOSX|__pycache__|\.cache)$/.test(entry.name))
           miss(rel, "this folder is left out of an import");
       } else if (entry.isDirectory()) left(path.join(folder, entry.name), rel);
     }
   };
   left(dir, "");
-  for (const entry of walkFiles(dir)) {
+  for (const entry of walkFiles(dir, dir, [], ignored)) {
     if (skip.has(entry.rel.toLowerCase()) || stop(entry.rel)) continue;
     if (!packRelative(entry.rel)) {
       miss(entry.rel, "its name does not work on Windows");
       continue;
     }
     if (PROGRAM_FILE.test(entry.name)) {
-      miss(entry.rel, "programs are not imported with a tool");
+      miss(entry.rel, `programs are not imported with a ${noun}`);
       continue;
     }
     let data;
@@ -1397,7 +1452,7 @@ function extraFiles(dir, skipNames, { stop = () => false, skipped = [], label = 
       continue;
     }
     if (bytes + data.length > MAX_PACK_BYTES || files.length >= MAX_PACK_FILES - 1) {
-      miss(entry.rel, "the tool is over its size limit");
+      miss(entry.rel, `the ${noun} is over its size limit`);
       continue;
     }
     bytes += data.length;
@@ -1652,6 +1707,16 @@ ${python ? 'ctx["secrets"].fetch("api", "https://api.example.com/v1/items")' : '
 }
 
 module.exports = {
+  KIND_FILES,
+  MANIFEST_NAMES,
+  PROGRAM_FILE,
+  MAX_FILE_BYTES,
+  packRelative,
+  walkFiles,
+  ignoredFor,
+  extraFiles,
+  readText,
+  readJson,
   slugify,
   derivePackRisk,
   usesNetwork,

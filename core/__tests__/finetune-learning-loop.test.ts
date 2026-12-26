@@ -695,6 +695,9 @@ describe("main.cjs joins the pieces", () => {
 
   it("exposes the due event through the preload bridge and the page", () => {
     expect(read("electron/preload.cjs")).toContain('onFinetuneDue: on("finetune:due")');
-    expect(read("src/lib/friday/self/finetune.ts")).toContain("export const onFinetuneDue");
+    // The shell listens itself, and loads the training rails only when the night schedule opens.
+    const hook = read("src/lib/friday/use-finetune-due.ts");
+    expect(hook).toMatch(/onFinetuneDue\?\.\(\(\) =>/);
+    expect(hook).toContain('import("./learn-from-me")');
   });
 });

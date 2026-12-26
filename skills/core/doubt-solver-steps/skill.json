@@ -1,0 +1,119 @@
+{
+  "id": "doubt-solver-steps",
+  "kind": "instructions",
+  "name": "Doubt solver",
+  "summary": "Solves a maths or physics doubt step by step, hint first, and checks the answer",
+  "description": "Solves a maths, physics or chemistry sum step by step for a student: a hint first when he wants to try, then each step with its reason, then a check that puts the answer back into the question. Use when the owner asks to solve a doubt, a numerical or an equation with steps.",
+  "category": "study",
+  "version": 1,
+  "author": "friday-core",
+  "license": "same as the FRIDAY repository",
+  "enabled": true,
+  "risk": "safe",
+  "capabilities": [],
+  "permissions": [],
+  "inputs": [
+    "prompt",
+    "equation",
+    "values",
+    "expression",
+    "derivative",
+    "integral",
+    "roots",
+    "degrees"
+  ],
+  "compute": "scripts/verify.mjs",
+  "allowedTools": ["tools/math/math-units#evaluate", "tools/documents/pdf-studio#ocr"],
+  "triggers": ["doubt solver", "doubt solve", "step by step solution", "solve with steps"],
+  "phrases": [
+    "solve this doubt step by step",
+    "explain this numerical with steps",
+    "give me a hint for this sum",
+    "ye doubt solve karo step by step",
+    "is numerical ko steps ke saath samjhao",
+    "is sawal ka hint do pehle",
+    "यह डाउट स्टेप बाय स्टेप हल करो",
+    "इस न्यूमेरिकल को स्टेप्स के साथ समझाओ",
+    "इस सवाल का हिंट दो पहले"
+  ],
+  "params": {
+    "type": "object",
+    "required": [],
+    "properties": {
+      "prompt": {
+        "type": "string",
+        "description": "The question in your own words, or the equation."
+      },
+      "equation": {
+        "type": "string",
+        "description": "One equation to check, like x^2-5x+6=0."
+      },
+      "values": {
+        "type": "object",
+        "description": "The value of each letter, like {\"x\": 2}."
+      },
+      "expression": {
+        "type": "string",
+        "description": "An expression to work out with the values."
+      },
+      "derivative": {
+        "type": "object",
+        "description": "{of, var, at, claim}: is this slope right?"
+      },
+      "integral": {
+        "type": "object",
+        "description": "{of, var, from, to, claim}: is this area right?"
+      },
+      "roots": {
+        "type": "object",
+        "description": "{equation, var, from, to}: every root in a range."
+      },
+      "degrees": {
+        "type": "boolean",
+        "description": "Angles are in degrees."
+      }
+    }
+  },
+  "examples": [
+    {
+      "input": {
+        "prompt": "solve x^2 - 5x + 6 = 0 step by step"
+      },
+      "expect": {
+        "roots": [2, 3]
+      }
+    },
+    {
+      "input": {
+        "equation": "v^2 = u^2 + 2*a*s",
+        "values": {
+          "v": 20,
+          "u": 0,
+          "a": 2,
+          "s": 100
+        }
+      },
+      "expect": {
+        "equation": {
+          "left": 400,
+          "right": 400,
+          "holds": true
+        }
+      }
+    },
+    {
+      "input": {
+        "integral": {
+          "of": "x^2",
+          "from": 0,
+          "to": 3,
+          "claim": 8
+        }
+      },
+      "expect": {
+        "holds": false,
+        "value": 9
+      }
+    }
+  ]
+}

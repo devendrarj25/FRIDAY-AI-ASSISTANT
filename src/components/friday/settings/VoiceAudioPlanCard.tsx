@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { Download, RefreshCw, RotateCcw } from "lucide-react";
+import { Download, RefreshCw, RotateCcw, Route } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { HudPanel, LoadingState, StatusPill } from "@/components/friday/ui";
@@ -120,13 +120,18 @@ export function VoiceAudioPlanCard() {
   return (
     <HudPanel
       title="Listening plan"
+      icon={Route}
       hint="FRIDAY chooses echo, noise and turn tuning for this PC; pin any of them by hand"
       actions={
         <>
           <Button
             size="sm"
             variant="outline"
-            onClick={read.reread}
+            onClick={() =>
+              read.reread().then(() => {
+                if (audioPlan.state().probe !== "partial") toast.success("This PC was read again");
+              })
+            }
             disabled={probe === "reading"}
             title="Read this PC again: the processor, the memory, the devices and what is installed"
           >
@@ -157,7 +162,7 @@ export function VoiceAudioPlanCard() {
           <ErrorState
             title="Part of this PC could not be read"
             error={new Error(problems.join("; "))}
-            onRetry={read.reread}
+            onRetry={() => void read.reread()}
             className="py-2"
           />
         ) : null}

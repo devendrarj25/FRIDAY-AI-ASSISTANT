@@ -1,3 +1,4 @@
+import { saveTextFile } from "@/components/friday/modules/save-text-file";
 import { useRef, useState } from "react";
 import { exportMemoryBackup, importMemoryBackup } from "@/lib/friday/brain/memory-fabric";
 import { toast } from "sonner";
@@ -5,12 +6,19 @@ import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HudPanel, ToggleRow } from "@/components/friday/ui";
 import { Row } from "@/components/friday/settings/fields";
+import { useBackupDate } from "@/components/friday/settings/use-backup-date";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { memory, memoryTiers } from "@/lib/friday/self/memory-engine";
 import { useMemory } from "@/lib/friday/self/use-self";
 import { useWorkspaceRootState } from "@/lib/friday/desktop";
 import { useAppVersion } from "@/lib/friday/version";
+import {
+  restoreDeskParts,
+  restoreOwnerParts,
+  saveDeskParts,
+  saveOwnerParts,
+} from "@/lib/friday/owner-backup";
 import { formatOwnerDate, SETTINGS_BACKUP_KIND } from "@/lib/friday/settings-runtime";
 
 export function BackupSettings() {
@@ -22,7 +30,8 @@ export function BackupSettings() {
   const backupFileRef = useRef<HTMLInputElement | null>(null);
   const prefsFileRef = useRef<HTMLInputElement | null>(null);
   const allFileRef = useRef<HTMLInputElement | null>(null);
-  const [backupAt, setBackupAt] = useState<number | null>(() => memory.lastBackupAt());
+  const [saved, setSaved] = useState<number | null>(null);
+  const backupAt = Math.max(saved ?? 0, useBackupDate() ?? 0) || null;
   const [busy, setBusy] = useState<string | null>(null);
   const isOn = (k: string) => prefs.toggles[k] === true;
 
@@ -33,6 +42,24 @@ export function BackupSettings() {
       await action();
     } catch (error) {
       toast.error(`${label} failed — ${String((error as Error).message ?? error)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const restoreNow = async (): Promise<void> => {
+    if (busy) return;
+    setBusy("restore");
+    try {
+      const { found, restored } = await memory.restoreSnapshot();
+      if (restored) toast.success(`Restored ${restored} records`);
+      else if (found)
+        toast.info("Nothing to restore: the snapshot is empty or holds only forgotten records");
+      else toast.error("No backup found");
+    } catch (error) {
+      toast.error(`Restore failed: ${error instanceof Error ? error.message : String(error)}`, {
+        action: { label: "Retry", onClick: () => void restoreNow() },
+      });
     } finally {
       setBusy(null);
     }
@@ -58,11 +85,11 @@ export function BackupSettings() {
       <div className="mt-4 flex flex-wrap gap-2">
         <Button
           size="sm"
-          disabled={busy === "snapshot"}
+          disabled={busy !== null}
           onClick={() => {
             void run("snapshot", "Snapshot", () => {
               const count = memory.backup();
-              setBackupAt(Date.now());
+              setSaved(memory.lastBackupAt());
               toast.success(`Snapshot saved (${count} records)`);
             });
           }}
@@ -72,27 +99,22 @@ export function BackupSettings() {
         <Button
           size="sm"
           variant="outline"
-          disabled={busy === "restore"}
+          disabled={busy !== null}
           onClick={() => {
-            void run("restore", "Restore", () => {
-              const count = memory.restoreBackup();
-              toast.success(count ? `Restored ${count} records` : "No local snapshot found");
-            });
+            void restoreNow();
           }}
         >
-          Restore memory snapshot
+          {busy === "restore" ? "Restoring…" : "Restore memory snapshot"}
         </Button>
         <Button
           size="sm"
           variant="outline"
           onClick={() => {
-            const blob = new Blob([exportMemoryBackup()], { type: "application/json" });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `friday-memory-${new Date().toISOString().slice(0, 10)}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
+            saveTextFile(
+              `friday-memory-${new Date().toISOString().slice(0, 10)}.json`,
+              exportMemoryBackup(),
+              "application/json",
+            );
             toast.success("Memory exported");
           }}
         >
@@ -105,13 +127,11 @@ export function BackupSettings() {
           size="sm"
           variant="outline"
           onClick={() => {
-            const blob = new Blob([preferences.exportJson()], { type: "application/json" });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `friday-preferences-${new Date().toISOString().slice(0, 10)}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
+            saveTextFile(
+              `friday-preferences-${new Date().toISOString().slice(0, 10)}.json`,
+              preferences.exportJson(),
+              "application/json",
+            );
             toast.success("Preferences exported");
           }}
         >
@@ -123,23 +143,23 @@ export function BackupSettings() {
         <Button
           size="sm"
           variant="outline"
+          disabled={busy !== null}
           onClick={() => {
-            const payload = {
-              kind: SETTINGS_BACKUP_KIND,
-              savedAt: Date.now(),
-              preferences: JSON.parse(preferences.exportJson()) as unknown,
-              memory: JSON.parse(exportMemoryBackup()) as unknown,
-            };
-            const blob = new Blob([JSON.stringify(payload, null, 2)], {
-              type: "application/json",
+            void run("all", "Export", async () => {
+              const payload = {
+                kind: SETTINGS_BACKUP_KIND,
+                savedAt: Date.now(),
+                preferences: JSON.parse(preferences.exportJson()) as unknown,
+                memory: JSON.parse(exportMemoryBackup()) as unknown,
+                own: { ...saveOwnerParts(), ...(await saveDeskParts()) },
+              };
+              saveTextFile(
+                `friday-backup-${new Date().toISOString().slice(0, 10)}.json`,
+                JSON.stringify(payload, null, 2),
+                "application/json",
+              );
+              toast.success("Combined backup exported");
             });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `friday-backup-${new Date().toISOString().slice(0, 10)}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
-            toast.success("Combined backup exported");
           }}
         >
           Export everything
@@ -149,6 +169,7 @@ export function BackupSettings() {
         </Button>
         <input
           ref={backupFileRef}
+          aria-label="Memory backup file"
           type="file"
           accept="application/json"
           className="hidden"
@@ -168,6 +189,7 @@ export function BackupSettings() {
         />
         <input
           ref={prefsFileRef}
+          aria-label="Preferences file"
           type="file"
           accept="application/json"
           className="hidden"
@@ -187,6 +209,7 @@ export function BackupSettings() {
         />
         <input
           ref={allFileRef}
+          aria-label="Combined backup file"
           type="file"
           accept="application/json"
           className="hidden"
@@ -194,12 +217,13 @@ export function BackupSettings() {
             const file = event.target.files?.[0];
             event.target.value = "";
             if (!file) return;
-            void file.text().then((text) => {
+            void file.text().then(async (text) => {
               try {
                 const parsed = JSON.parse(text) as {
                   kind?: string;
                   preferences?: unknown;
                   memory?: unknown;
+                  own?: unknown;
                 };
                 if (parsed.kind !== SETTINGS_BACKUP_KIND) {
                   toast.error("That file is not a FRIDAY combined backup");
@@ -212,8 +236,15 @@ export function BackupSettings() {
                 if (parsed.memory) {
                   added = importMemoryBackup(JSON.stringify(parsed.memory));
                 }
+                const came = [
+                  ...(added ? [`${added} memory record(s)`] : []),
+                  ...[
+                    ...restoreOwnerParts(parsed.own),
+                    ...(await restoreDeskParts(parsed.own)),
+                  ].map((part) => `${part.count} ${part.one}(s)`),
+                ];
                 toast.success(
-                  added ? `Imported settings and ${added} memory record(s)` : "Imported settings",
+                  came.length ? `Imported settings and ${came.join(", ")}` : "Imported settings",
                 );
               } catch (error) {
                 toast.error(String((error as Error).message ?? error));

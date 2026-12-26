@@ -26,6 +26,16 @@ function coded(code, message, extra = {}) {
 }
 
 /**
+ * How a server's command is started. On Windows `npx`, `npm` and every other `.cmd` file is a batch file, which cannot be
+ * started as a program: it runs through cmd.exe, with every word quoted.
+ */
+function launchPlan(parts, platform = process.platform) {
+  const winSpawn = require("./load-win-spawn.cjs").loadWinSpawn(__dirname);
+  if (!winSpawn.batchLauncher(parts[0], platform)) return { file: parts[0], args: parts.slice(1) };
+  return winSpawn.windowsCmdInvocation(parts[0], parts.slice(1));
+}
+
+/**
  * The only environment a server child gets: what a program needs to start and find its way, the proxy and locale
  * settings, and what the owner declared for that server. FRIDAY's own variables and every other secret stay out.
  */
@@ -163,11 +173,14 @@ function openStdio(
     detach = false,
     spawnImpl = spawn,
     maxCallMs = MAX_CALL_MS,
+    platform = process.platform,
   } = {},
 ) {
   const parts = Array.isArray(argv) && argv.length ? argv.map(String) : parseCommand(commandLine);
   if (!parts) throw new Error("Give a launch command for the MCP server.");
-  const child = spawnImpl(parts[0], parts.slice(1), {
+  const plan = launchPlan(parts, platform);
+  const child = spawnImpl(plan.file, plan.args, {
+    ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     cwd: cwd || process.cwd(),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
@@ -1054,6 +1067,7 @@ async function healthFromConfig(config = {}) {
 module.exports = {
   PROTOCOL,
   parseCommand,
+  launchPlan,
   isLoopbackUrl,
   importOpenApi,
   isolateToolOutput,

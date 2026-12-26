@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { load as parseYaml } from "js-yaml";
-import { toolsPageSource } from "./helpers/tools-page-source";
+import { CAPABILITY_PAGES, capabilityPage } from "./helpers/capability-page-source";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (rel: string) => readFileSync(join(root, rel), "utf8");
@@ -79,25 +79,34 @@ describe("production capability map", () => {
 
 describe("production must not present mock operational state", () => {
   it("gates every mock.ts import behind desktop/preview detection", () => {
-    const files = [
-      "src/routes/modules.tsx",
-      "src/routes/logs.tsx",
-      "src/lib/friday/use-kernel-status.ts",
-    ];
-    for (const file of files) {
-      const src = read(file);
-      expect(src, file).toMatch(/from ["']@\/lib\/friday\/mock["']|from ["']\.\/mock["']/);
-      expect(src, file).toMatch(/isDesktopApp|supported/);
+    // Every file that reads the sample data, wherever it is: a new one cannot slip in ungated.
+    const files = (readdirSync(resolve(root, "src"), { recursive: true }) as string[])
+      .map((name) => `src/${name.replace(/\\/g, "/")}`)
+      .filter(
+        (name) =>
+          /\.tsx?$/.test(name) &&
+          /from ["'](?:@\/lib\/friday|\.{1,2}(?:\/[\w.-]+)*)\/mock["']/.test(read(name)),
+      );
+    expect(files).toContain("src/lib/friday/use-kernel-status.ts");
+    // Logs shows no sample lines at all: without the desktop app it says so (logs-page.test.ts presses it).
+    expect(files.filter((file) => /routes\/logs|friday\/log-view\//.test(file))).toEqual([]);
+    for (const file of files) expect(read(file), file).toMatch(/isDesktopApp|supported/);
+    // A page on the shared capability page shows no sample rows at all: no mock import, and the honest desktop-only
+    // state in the words of its kind (stronger than gating the sample data).
+    for (const kind of CAPABILITY_PAGES) {
+      const { source, onKit } = capabilityPage(kind);
+      if (!onKit) continue;
+      expect(source, kind).not.toMatch(/\/mock["']|sampleRuntimes|sampleTools|sampleModules/);
+      expect(source, kind).toMatch(
+        /!supported \? \(\s*desktopOnly\(`\$\{words\.Many\} run in the desktop app`, config\.desktopHint\)/,
+      );
+      expect(source, kind).toMatch(/desktopHint: "[^"]{20,}"/);
     }
-    // Tools shows no sample rows at all: no mock import, the honest desktop-only state for tools, and no runtime
-    // rows outside the desktop (stronger than gating the sample data).
-    const tools = toolsPageSource();
-    expect(tools).not.toMatch(/from ["']@\/lib\/friday\/mock["']/);
-    expect(tools).not.toMatch(/sampleRuntimes|sampleTools/);
-    expect(tools).toMatch(
-      /!supported \? \(\s*<EmptyState[\s\S]{0,120}title="Tools run in the desktop app"/,
+    const tools = capabilityPage("tools");
+    expect(tools.onKit).toBe(true);
+    expect(tools.source).toMatch(
+      /const runtimes: RuntimeRow\[\] = supported\s*\?[\s\S]{0,600}: \[\];/,
     );
-    expect(tools).toMatch(/const runtimes: RuntimeRow\[\] = supported\s*\?[\s\S]{0,600}: \[\];/);
     expect(read("src/lib/friday/use-friday-live.ts")).not.toMatch(/from ["']\.\/hud["']/);
   });
 });

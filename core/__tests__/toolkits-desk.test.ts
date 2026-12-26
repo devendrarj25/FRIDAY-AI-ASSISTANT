@@ -98,6 +98,60 @@ afterAll(() => {
   for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+describe("what the to-do list gained", () => {
+  const PLAN = "productivity/task-planner";
+  const task = (title: string) =>
+    personalDesk.getSnapshot().tasks.find((one) => one.title === title)!;
+
+  it("a line keeps its repeat, project and person, and finishing opens the next one", async () => {
+    const made = await call(PLAN, "add_task", {
+      text: "har somvar subah 8 baje report bhejna +Office @Ravi",
+    });
+    expect(made).toMatchObject({ ok: true });
+    expect(made["answer"]).toMatch(/every Monday/);
+    expect(task("report bhejna")).toMatchObject({
+      project: "Office",
+      waitingOn: "Ravi",
+      repeat: { every: "week", weekdays: [1], hour: 8 },
+    });
+    expect(await call(PLAN, "list_tasks", { filter: "waiting" })).toMatchObject({ count: 1 });
+    expect(await call(PLAN, "list_tasks", { project: "office" })).toMatchObject({ count: 1 });
+    await call(PLAN, "complete", { task: "report" });
+    expect(personalDesk.list()).toHaveLength(1);
+    await call(PLAN, "edit", { task: "report", noRepeat: true });
+    expect(personalDesk.list()[0]!.repeat).toBeNull();
+    expect(await call(PLAN, "edit", { task: "report", repeat: "now and then" })).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/every monday/),
+    });
+  });
+
+  it("moves one or everything overdue, and ticks or adds a step", async () => {
+    personalDesk.add("a", NOW - 1000);
+    personalDesk.add("b", NOW - 2000);
+    personalDesk.add("c", NOW + 1000);
+    expect(await call(PLAN, "postpone", { overdue: true, to: "2031-01-05 11:00" })).toMatchObject({
+      ok: true,
+      moved: [{ title: expect.any(String) }, { title: expect.any(String) }],
+    });
+    expect(task("c").dueAt).toBe(NOW + 1000);
+    expect(task("a").dueAt).toBe(new Date(2031, 0, 5, 11, 0).getTime());
+    expect(await call(PLAN, "postpone", {})).toMatchObject({ ok: false });
+    expect(await call(PLAN, "step", { task: "c", step: "call" })).toMatchObject({ ok: false });
+    await call(PLAN, "step", { task: "c", step: "call", add: true });
+    expect((await call(PLAN, "step", { task: "c", step: "call" }))["answer"]).toMatch(/1 of 1/);
+  });
+
+  it("a ready list lands once, by a word for it in any language; an unclear name asks", async () => {
+    expect((await call(PLAN, "ready_lists"))["lists"].length).toBeGreaterThanOrEqual(12);
+    const first = await call(PLAN, "start_list", { name: "घर के बिल" });
+    expect(first).toMatchObject({ ok: true, added: 6 });
+    expect(personalDesk.list().every((one) => one.repeat && one.dueAt! > NOW)).toBe(true);
+    expect(await call(PLAN, "start_list", { name: "home-bills" })).toMatchObject({ added: 0 });
+    expect(await call(PLAN, "start_list", { name: "zebra" })).toMatchObject({ ok: false });
+  });
+});
+
 describe("the five manifests", () => {
   it("dispatch exactly what they declare, and answer the example of every action", async () => {
     for (const id of IDS) {
@@ -1069,33 +1123,47 @@ describe("Study Cards", () => {
     { front: "Capital of Italy?", back: "Rome" },
   ];
 
-  it("schedules like the study-tools skill, for every grade and state", async () => {
-    const { next, GRADES } = lib("knowledge/study-cards/lib/schedule.cjs");
-    const skill = await import("../../skills/core/study-tools/skill.mjs" as string);
-    for (const [grade, quality] of Object.entries<number>(GRADES))
-      for (const [reps, interval, ease] of [
-        [0, 0, 2.5],
-        [1, 1, 2.5],
-        [2, 6, 2.36],
-        [5, 40, 1.3],
-      ]) {
-        const mine = next({ reps, interval, ease, lapses: 0 }, grade, "2027-01-15");
-        const same = await skill.run({
-          part: "spaced-repetition",
-          quality,
-          repetitions: reps,
-          interval,
-          easeFactor: ease,
-        });
-        expect([mine["interval"], mine["reps"]], `${grade} ${reps}`).toEqual([
-          same["nextIntervalDays"],
-          same["repetitions"],
-        ]);
-        expect(mine["ease"]).toBeCloseTo(same["easeFactor"], 1);
-      }
-    expect(next({ reps: 1, interval: 1, ease: 2.5, lapses: 0 }, "good", "2027-02-27")["due"]).toBe(
-      "2027-03-05",
-    );
+  it("schedules like FSRS 6, to four digits, and sends a missed card back tomorrow", () => {
+    const { next, fresh } = lib("knowledge/study-cards/lib/schedule.cjs");
+    let card = fresh("2027-01-01");
+    // Worked out with the reference library (ts-fsrs 6.0.1, default weights, no short steps): grade, days since the
+    // last look, stability, difficulty, days to the next look.
+    for (const [grade, elapsed, stability, difficulty, days] of [
+      ["good", 0, 2.3065, 2.1181, 3],
+      ["good", 3, 13.8269, 2.1112, 14],
+      ["hard", 14, 39.7652, 4.7483, 40],
+      ["easy", 40, 176.1495, 2.9786, 176],
+      ["again", 176, 4.7441, 7.6774, 1],
+      ["good", 5, 11.5455, 7.6649, 12],
+      ["good", 12, 25.7313, 7.6525, 26],
+    ] as [string, number, number, number, number][]) {
+      card = next(card, grade, "2027-01-15", elapsed);
+      expect(card["stability"], grade).toBeCloseTo(stability, 2);
+      expect(card["difficulty"], grade).toBeCloseTo(difficulty, 2);
+      expect(card["interval"], grade).toBe(days);
+    }
+    expect(card).toMatchObject({ reps: 2, lapses: 1, due: "2027-02-10" });
+  });
+
+  it("goes on with the cards of an older deck from where they are, and keeps what an older FRIDAY reads", () => {
+    const { next } = lib("knowledge/study-cards/lib/schedule.cjs");
+    for (const [reps, interval, ease] of [
+      [1, 1, 2.5],
+      [2, 6, 2.36],
+      [5, 40, 1.3],
+      [6, 200, 2.8],
+    ] as [number, number, number][]) {
+      const old = { reps, interval, ease, lapses: 2 };
+      const days = ["again", "hard", "good", "easy"].map(
+        (grade) => next(old, grade, "2027-01-15")["interval"] as number,
+      );
+      expect(days[0]).toBe(1);
+      expect(days[1], `${interval}`).toBeGreaterThan(interval);
+      expect(days[2]).toBeGreaterThan(days[1]!);
+      expect(days[3]).toBeGreaterThan(days[2]!);
+      expect(next(old, "good", "2027-01-15")).toMatchObject({ ease, reps: reps + 1, lapses: 2 });
+      expect(next(old, "again", "2027-01-15")).toMatchObject({ reps: 0, lapses: 3 });
+    }
   });
 
   it("reviews in due order, comes back on the right day, and lets a grade be corrected", async () => {
@@ -1107,7 +1175,7 @@ describe("Study Cards", () => {
     expect(await call(K, "due_today")).toMatchObject({ count: 2 });
     expect((await call(K, "due_today"))["cards"][0]).not.toHaveProperty("back");
     expect(await call(K, "review", { card: "France", grade: "good" })).toMatchObject({
-      due: "2027-01-16",
+      due: "2027-01-18",
       left: 1,
     });
     // A second grade on one day replaces the first, it is no second review.
@@ -1115,36 +1183,42 @@ describe("Study Cards", () => {
       due: "2027-01-16",
     });
     expect(await call(K, "review", { card: "France", grade: "good" })).toMatchObject({
-      due: "2027-01-16",
+      due: "2027-01-18",
     });
     expect(await call(K, "review", { card: "Capital", grade: "good" })).toMatchObject({
       needsChoice: true,
     });
+    for (const back of ["2027-01-17", "2027-01-18"]) {
+      clock += DAY;
+      expect(await call(K, "review", { card: "Japan", grade: "again" })).toMatchObject({
+        due: back,
+      });
+    }
     clock += DAY;
     expect((await call(K, "due_today"))["cards"].map((c: Json) => c["front"])).toEqual([
       "Capital of France?",
       "Capital of Japan?",
     ]);
     expect(await call(K, "review", { card: "France", grade: "good" })).toMatchObject({
-      intervalDays: 6,
+      intervalDays: 14,
     });
     clock += DAY;
     // Ahead of its day: knowing it early does not push it further out.
     expect(await call(K, "review", { card: "France", grade: "easy" })).toMatchObject({
-      due: "2027-01-22",
-      intervalDays: 5,
+      due: "2027-02-01",
+      intervalDays: 13,
     });
     expect(await call(K, "review", { card: "France", grade: "again" })).toMatchObject({
-      due: "2027-01-18",
+      due: "2027-01-20",
     });
     await call(K, "review", { card: "France", grade: "hard" });
     const got = await call(K, "progress");
     expect(got).toMatchObject({
-      streakDays: 3,
-      reviews30Days: 3,
-      recallPercent: 100,
+      streakDays: 5,
+      reviews30Days: 5,
+      recallPercent: 60,
       cards: 2,
-      seen: 1,
+      seen: 2,
     });
     clock += 3 * DAY;
     expect(await call(K, "progress")).toMatchObject({ streakDays: 0 });

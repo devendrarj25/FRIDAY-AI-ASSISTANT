@@ -329,15 +329,18 @@ function createCapabilityHost({
     );
   }
 
+  /** What a running item takes a place in: nothing when it lives in a process others share (`rec.shared`). */
+  const groupOfRec = (rec) => (rec?.shared === true ? null : groupOf(rec?.kind));
+
   function liveInGroup(group, exceptId) {
     return [...entries.values()].filter(
-      (e) => e.id !== exceptId && LIVE.has(e.state) && groupOf(e.kind) === group,
+      (e) => e.id !== exceptId && LIVE.has(e.state) && groupOfRec(e.rec) === group,
     );
   }
 
   /** Free room under the group's cap (LRU of the idle, never a pinned or an in-use one); throws when none can go. */
   function reserveRoom(rec) {
-    const group = groupOf(rec.kind);
+    const group = groupOfRec(rec);
     const cap = group ? capFor(group, tierNow(), cfg) : null;
     if (cap === null) return [];
     const live = liveInGroup(group, rec.id);
@@ -672,7 +675,7 @@ function createCapabilityHost({
       });
       if (row[entry.state] !== undefined) row[entry.state] += 1;
       if (LIVE.has(entry.state) || entry.state === "failed") row.total += 1;
-      const group = groupOf(entry.kind);
+      const group = groupOfRec(entry.rec);
       if (group && LIVE.has(entry.state)) groups[group] = (groups[group] || 0) + 1;
       if (entry.state === "cold" && !entry.failures) continue;
       const ttl = ttlOf(entry, level);

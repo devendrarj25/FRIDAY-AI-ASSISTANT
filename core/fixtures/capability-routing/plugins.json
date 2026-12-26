@@ -1,0 +1,511 @@
+{
+ "about": "What the owner says about plugins in English, Hinglish and Hindi and the command or item it must become, on the small list below; everyday talk that must be left alone.",
+ "items": [
+  {
+   "id": "plugins/installed/break-reminder",
+   "name": "Break reminder",
+   "phrases": [
+    "when is my next break",
+    "agla break kab hai",
+    "अगला ब्रेक कब है"
+   ],
+   "keywords": [
+    "next break"
+   ]
+  },
+  {
+   "id": "plugins/installed/peak-hours",
+   "name": "Peak hours",
+   "phrases": [
+    "when am I most active",
+    "main sabse zyada kab active hoon",
+    "मैं सबसे ज़्यादा कब एक्टिव हूँ"
+   ],
+   "keywords": [
+    "most active hours"
+   ]
+  },
+  {
+   "id": "plugins/installed/error-digest",
+   "name": "Error digest",
+   "phrases": [
+    "sum up the errors of today",
+    "aaj ki errors ka saar do",
+    "आज की एरर का सार दो"
+   ],
+   "keywords": [
+    "errors of today"
+   ]
+  },
+  {
+   "id": "plugins/installed/download-watch",
+   "name": "Download watch",
+   "phrases": [
+    "tell me when the download is ready",
+    "download ho jaye to batana",
+    "डाउनलोड हो जाए तो बताना"
+   ],
+   "keywords": [
+    "download ready"
+   ]
+  }
+ ],
+ "requests": [
+  {
+   "say": "what plugins do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "tumhare paas kaun se plugins hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "सभी प्लगइन दिखाओ",
+   "lang": "hi",
+   "do": "list"
+  },
+  {
+   "say": "which plugins are off",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "kitne plugins on hain",
+   "lang": "hinglish",
+   "do": "list"
+  },
+  {
+   "say": "how many plugins do you have",
+   "lang": "en",
+   "do": "list"
+  },
+  {
+   "say": "turn off the break reminder plugin",
+   "lang": "en",
+   "do": "disable",
+   "item": "break-reminder"
+  },
+  {
+   "say": "break reminder plugin band karo",
+   "lang": "hinglish",
+   "do": "disable",
+   "item": "break-reminder"
+  },
+  {
+   "say": "ब्रेक रिमाइंडर प्लगइन बंद करो",
+   "lang": "hi",
+   "do": "disable",
+   "item": "break-reminder"
+  },
+  {
+   "say": "turn on the peak hours plugin",
+   "lang": "en",
+   "do": "enable",
+   "item": "peak-hours"
+  },
+  {
+   "say": "peak hours wala plugin chalu kar do",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "peak-hours"
+  },
+  {
+   "say": "ब्रेक रिमाइंडर प्लगइन चालू करो",
+   "lang": "hi",
+   "do": "enable",
+   "item": "break-reminder"
+  },
+  {
+   "say": "plugin error-digest on karo",
+   "lang": "hinglish",
+   "do": "enable",
+   "item": "error-digest"
+  },
+  {
+   "say": "what does the peak hours plugin do",
+   "lang": "en",
+   "do": "describe",
+   "item": "peak-hours"
+  },
+  {
+   "say": "error digest plugin kya karta hai",
+   "lang": "hinglish",
+   "do": "describe",
+   "item": "error-digest"
+  },
+  {
+   "say": "ब्रेक रिमाइंडर प्लगइन क्या करता है",
+   "lang": "hi",
+   "do": "describe",
+   "item": "break-reminder"
+  },
+  {
+   "say": "run the break reminder plugin",
+   "lang": "en",
+   "do": "run",
+   "item": "break-reminder"
+  },
+  {
+   "say": "download watch plugin chalao",
+   "lang": "hinglish",
+   "do": "run",
+   "item": "download-watch"
+  },
+  {
+   "say": "ब्रेक रिमाइंडर प्लगइन चलाओ",
+   "lang": "hi",
+   "do": "run",
+   "item": "break-reminder"
+  },
+  {
+   "say": "why is the break reminder plugin off",
+   "lang": "en",
+   "do": "why",
+   "item": "break-reminder"
+  },
+  {
+   "say": "peak hours plugin band kyun hai",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "peak-hours"
+  },
+  {
+   "say": "why did the error digest plugin fail",
+   "lang": "en",
+   "do": "why",
+   "item": "error-digest"
+  },
+  {
+   "say": "error digest plugin kyun fail hua",
+   "lang": "hinglish",
+   "do": "why",
+   "item": "error-digest"
+  },
+  {
+   "say": "ब्रेक रिमाइंडर प्लगइन क्यों बंद है",
+   "lang": "hi",
+   "do": "why",
+   "item": "break-reminder"
+  },
+  {
+   "say": "test the download watch plugin",
+   "lang": "en",
+   "do": "test",
+   "item": "download-watch"
+  },
+  {
+   "say": "download watch plugin test karo",
+   "lang": "hinglish",
+   "do": "test",
+   "item": "download-watch"
+  },
+  {
+   "say": "test plugin break-reminder",
+   "lang": "en",
+   "do": "test",
+   "item": "break-reminder"
+  },
+  {
+   "say": "fix the break reminder plugin",
+   "lang": "en",
+   "do": "repair",
+   "item": "break-reminder"
+  },
+  {
+   "say": "peak hours plugin theek karo",
+   "lang": "hinglish",
+   "do": "repair",
+   "item": "peak-hours"
+  },
+  {
+   "say": "fix my plugins",
+   "lang": "en",
+   "do": "repair-all"
+  },
+  {
+   "say": "delete the error digest plugin",
+   "lang": "en",
+   "do": "remove",
+   "item": "error-digest"
+  },
+  {
+   "say": "error digest plugin hatao",
+   "lang": "hinglish",
+   "do": "remove",
+   "item": "error-digest"
+  },
+  {
+   "say": "ब्रेक रिमाइंडर प्लगइन हटाओ",
+   "lang": "hi",
+   "do": "remove",
+   "item": "break-reminder"
+  },
+  {
+   "say": "which plugins did you use today",
+   "lang": "en",
+   "do": "history"
+  },
+  {
+   "say": "aaj kaun se plugins use kiye",
+   "lang": "hinglish",
+   "do": "history"
+  },
+  {
+   "say": "which plugin failed today",
+   "lang": "en",
+   "do": "failed"
+  },
+  {
+   "say": "show the versions of the break reminder plugin",
+   "lang": "en",
+   "do": "versions",
+   "item": "break-reminder"
+  },
+  {
+   "say": "roll back the break reminder plugin",
+   "lang": "en",
+   "do": "rollback",
+   "item": "break-reminder"
+  },
+  {
+   "say": "peak hours plugin ko rollback karo",
+   "lang": "hinglish",
+   "do": "rollback",
+   "item": "peak-hours"
+  },
+  {
+   "say": "export the download watch plugin",
+   "lang": "en",
+   "do": "export",
+   "item": "download-watch"
+  },
+  {
+   "say": "download watch plugin export karo",
+   "lang": "hinglish",
+   "do": "export",
+   "item": "download-watch"
+  },
+  {
+   "say": "make a copy of the peak hours plugin",
+   "lang": "en",
+   "do": "duplicate",
+   "item": "peak-hours"
+  },
+  {
+   "say": "update the error digest plugin",
+   "lang": "en",
+   "do": "update",
+   "item": "error-digest"
+  },
+  {
+   "say": "update my plugins",
+   "lang": "en",
+   "do": "update-all"
+  },
+  {
+   "say": "pin the break reminder plugin",
+   "lang": "en",
+   "do": "pin",
+   "item": "break-reminder"
+  },
+  {
+   "say": "reset the peak hours plugin",
+   "lang": "en",
+   "do": "reset",
+   "item": "peak-hours"
+  },
+  {
+   "say": "show the code of the peak hours plugin",
+   "lang": "en",
+   "do": "show-code",
+   "item": "peak-hours"
+  },
+  {
+   "say": "change my peak hours plugin to answer in hindi",
+   "lang": "en",
+   "do": "edit",
+   "item": "peak-hours"
+  },
+  {
+   "say": "peak hours plugin me hindi jawab add karo",
+   "lang": "hinglish",
+   "do": "edit",
+   "item": "peak-hours"
+  },
+  {
+   "say": "create a plugin that tells me when a download is ready",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek plugin banao jo download hone par bataye",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक प्लगइन बनाओ जो डाउनलोड होने पर बताए",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "create a plugin that notes each finished turn",
+   "lang": "en",
+   "do": "create"
+  },
+  {
+   "say": "ek plugin banao jo har turn ka note likhe",
+   "lang": "hinglish",
+   "do": "create"
+  },
+  {
+   "say": "एक प्लगइन बनाओ जो हर टर्न का नोट लिखे",
+   "lang": "hi",
+   "do": "create"
+  },
+  {
+   "say": "make a new plugin",
+   "lang": "en",
+   "do": "create-ask"
+  },
+  {
+   "say": "naya plugin banao",
+   "lang": "hinglish",
+   "do": "create-ask"
+  },
+  {
+   "say": "नया प्लगइन बनाओ",
+   "lang": "hi",
+   "do": "create-ask"
+  },
+  {
+   "say": "is my new plugin ready",
+   "lang": "en",
+   "do": "forge-status"
+  },
+  {
+   "say": "install plugins from https://github.com/owner/repo",
+   "lang": "en",
+   "do": "import"
+  },
+  {
+   "say": "open the plugins page",
+   "lang": "en",
+   "do": "open"
+  },
+  {
+   "say": "disable all plugins",
+   "lang": "en",
+   "do": "disable-all"
+  },
+  {
+   "say": "stop the break reminder plugin",
+   "lang": "en",
+   "do": "stop",
+   "item": "break-reminder"
+  },
+  {
+   "say": "what did my plugins notice",
+   "lang": "en",
+   "do": "insights"
+  },
+  {
+   "say": "plugins ne kya notice kiya",
+   "lang": "hinglish",
+   "do": "insights"
+  },
+  {
+   "say": "when is my next break",
+   "lang": "en",
+   "pick": "break-reminder"
+  },
+  {
+   "say": "agla break kab hai",
+   "lang": "hinglish",
+   "pick": "break-reminder"
+  },
+  {
+   "say": "अगला ब्रेक कब है",
+   "lang": "hi",
+   "pick": "break-reminder"
+  },
+  {
+   "say": "when am I most active",
+   "lang": "en",
+   "pick": "peak-hours"
+  },
+  {
+   "say": "main sabse zyada kab active hoon",
+   "lang": "hinglish",
+   "pick": "peak-hours"
+  },
+  {
+   "say": "मैं सबसे ज़्यादा कब एक्टिव हूँ",
+   "lang": "hi",
+   "pick": "peak-hours"
+  },
+  {
+   "say": "sum up the errors of today",
+   "lang": "en",
+   "pick": "error-digest"
+  },
+  {
+   "say": "aaj ki errors ka saar do",
+   "lang": "hinglish",
+   "pick": "error-digest"
+  },
+  {
+   "say": "आज की एरर का सार दो",
+   "lang": "hi",
+   "pick": "error-digest"
+  },
+  {
+   "say": "ask the peak hours plugin when I work best",
+   "lang": "en",
+   "pick": "peak-hours"
+  },
+  {
+   "say": "tell me when the download is ready",
+   "lang": "en",
+   "pick": "download-watch"
+  },
+  {
+   "say": "download ho jaye to batana",
+   "lang": "hinglish",
+   "pick": "download-watch"
+  }
+ ],
+ "talk": [
+  "which plugin does wordpress need for seo",
+  "I wrote a plugin for vscode yesterday and it was fun",
+  "is there a chrome plugin that blocks ads",
+  "wordpress plugin kaise banate hain",
+  "my photoshop plugin crashed yesterday",
+  "plugin aur extension me kya farak hai",
+  "the audio plugin market is huge",
+  "figma plugins are nice",
+  "वर्डप्रेस का प्लगइन महंगा है",
+  "प्लगइन क्या होता है",
+  "ब्राउज़र के प्लगइन सुरक्षित हैं क्या",
+  "plugin hybrid cars in india",
+  "plug in the charger",
+  "which vst plugins do producers use",
+  "obsidian plugins for students",
+  "is a plugin the same as a theme",
+  "plugin ka price kya hai market me",
+  "I bought a plugin for my website",
+  "the plugin page of wordpress is slow",
+  "jquery plugins are old",
+  "gradle plugin version mismatch",
+  "what does a webpack plugin do",
+  "kya plugin hybrid gaadi achhi hai",
+  "गाड़ी का प्लग खराब है",
+  "good evening",
+  "aaj mausam accha hai",
+  "sing a song",
+  "who are you",
+  "my friend sells plugins",
+  "elementor plugin ka license khatam ho gaya"
+ ]
+}

@@ -2,12 +2,16 @@
  * FRIDAY · tool forge
  *
  * What the rest of the app reads about tools: the catalogue, one invoke, the run log, the calls to the main process's
- * tool lifecycle, and the forge runs. The part that writes, tests and installs a tool (tool-forge-engine.ts) loads
- * when the first tool is written, so it is not in the first bundle.
+ * lifecycle (an id of any kind: tools, skills, plugins, agents, workflows, modules), and the forge runs of every kind.
+ * The parts that write, test and install (tool-forge-engine.ts for tools, tool-forge-packs.ts for the other kinds) load
+ * when the first one is written, so they are not in the first bundle.
  */
 
 import type { ForgedManifest, ToolForgeOptions, ToolForgeSpec } from "./tool-forge-engine";
+import type { ForgePack } from "./tool-forge-packs";
+import type { CapabilityKindTree } from "./capability-words";
 import type { Pipeline } from "./orchestrator";
+import type { AgentSpec } from "../agent-runtime";
 import {
   normalizeToolActions,
   normalizeToolAliases,
@@ -20,6 +24,10 @@ import {
   type ToolUsageReport,
 } from "../capability-trees";
 
+import { pluginToolCatalog } from "../plugin-hooks";
+import { treeOf } from "./capability-words";
+
+export type { PackForgeHost } from "./tool-forge-packs";
 export type { ToolForgeHost, ToolForgeOptions, ToolForgeSpec } from "./tool-forge-engine";
 
 /** Where an added tool came from, so it can be updated from there. */
@@ -68,6 +76,8 @@ export type ToolForgeStage =
 
 export type ToolForgeRun = {
   id: string;
+  /** What is being written; a tool when it is left out. */
+  tree?: CapabilityKindTree;
   goal: string;
   stage: ToolForgeStage;
   attempts: number;
@@ -92,7 +102,7 @@ export type ToolForgeRun = {
   /** What the new version changes, for a tool that existed. */
   diff?: ToolDraftDiff;
   /** The last draft the coder model wrote; a failed run keeps it, so nothing is lost. */
-  draft?: { code: string; manifest: ForgedManifest | null };
+  draft?: { code: string; manifest: ForgedManifest | null; pack?: ForgePack };
   /** Who asked (chat, voice, page), so the answer goes back there. */
   origin?: string;
 };
@@ -118,6 +128,8 @@ export type ToolRunRecord = {
   ok: boolean;
   ms: number;
   error?: string;
+  /** Why it did not work: "input", "needsInstall", "offline", "denied", "cancelled", "timeout", "tool". */
+  failure?: string;
 };
 
 /** A draft the sandbox tries once, without installing it. */
@@ -140,6 +152,19 @@ export type ToolCandidateResult = {
   /** The tier the main process read from the code. */
   derivedRisk?: string;
   riskDerived?: string;
+};
+
+/** What the throwaway check of a draft of any other kind answers (its own examples, really run). */
+export type CapabilityDraftCheck = {
+  ok: boolean;
+  error?: string;
+  output?: string;
+  checks?: { name: string; ok: boolean; detail?: string }[];
+  derivedRisk?: string;
+  risk?: string;
+  ms?: number;
+  /** An agent as main read it: its own examples run on it in the window (self/agent-evals.ts). */
+  spec?: AgentSpec;
 };
 
 /** Every answer of a tool call that did not work: the plain reason. */
@@ -292,16 +317,50 @@ export function onForgeFinished(cb: (run: ToolForgeRun) => void): () => void {
   };
 }
 
-/** Writes a new tool, or a new version of an added one (`repairOf`). Never throws: the run says how it ended. */
+/** Writes a new item of one kind: a tool, a skill, a plugin, an agent, a workflow or a module. */
+export const forgeCapability = (
+  tree: CapabilityKindTree,
+  goal: string,
+  options: ToolForgeOptions = {},
+): Promise<ToolForgeRun> => forgeTool({ goal, tree }, options);
+
+/** The same, with the new item's id also under the name the page of that kind reads (`skillId`, `agentId` …). */
+export async function forgeNamed<K extends string>(
+  tree: CapabilityKindTree,
+  key: K,
+  spec: string | ToolForgeSpec,
+  options: Omit<ToolForgeOptions, "onProgress"> & {
+    onProgress?: (run: ToolForgeRun & Record<K, string | null>) => void;
+  } = {},
+): Promise<ToolForgeRun & Record<K, string | null>> {
+  const named = (run: ToolForgeRun) =>
+    ({ ...run, [key]: run.toolId }) as ToolForgeRun & Record<K, string | null>;
+  const { onProgress, ...rest } = options;
+  return named(
+    await forgeTool(
+      { ...(typeof spec === "string" ? { goal: spec } : spec), tree },
+      { ...rest, ...(onProgress ? { onProgress: (run) => onProgress(named(run)) } : {}) },
+    ),
+  );
+}
+
+/** The runs of one kind, newest first. */
+export const forgeRunsOf = (tree: CapabilityKindTree): ToolForgeRun[] =>
+  forgeRuns.filter((run) => (run.tree ?? "tools") === tree);
+
+/** Writes a new item, or a new version of an added one (`repairOf`). Never throws: the run says how it ended. */
 export async function forgeTool(
   goalOrSpec: string | ToolForgeSpec,
   options: ToolForgeOptions = {},
 ): Promise<ToolForgeRun> {
   const spec: ToolForgeSpec =
     typeof goalOrSpec === "string" ? { goal: goalOrSpec } : { ...goalOrSpec };
+  const tree = spec.tree ?? (spec.repairOf ? treeOf(spec.repairOf.id) : "tools");
+  spec.tree = tree;
   runCount += 1;
   const run: ToolForgeRun = {
-    id: `tool-forge-${Date.now().toString(36)}-${runCount}`,
+    id: `${tree === "tools" ? "tool" : tree.slice(0, -1)}-forge-${Date.now().toString(36)}-${runCount}`,
+    ...(tree === "tools" ? {} : { tree }),
     goal: String(spec.goal || spec.change || "").trim(),
     stage: "planning",
     attempts: 0,
@@ -316,8 +375,13 @@ export async function forgeTool(
   };
   publish(run);
   try {
-    const { buildTool } = await import("./tool-forge-engine");
-    await buildTool(run, spec, options, update);
+    if (tree === "tools") {
+      const { buildTool } = await import("./tool-forge-engine");
+      await buildTool(run, spec, options, update);
+    } else {
+      const { buildPack } = await import("./tool-forge-packs");
+      await buildPack(run, spec, options, update);
+    }
   } catch (error) {
     run.stage = "failed";
     run.error = reasonOf(error);
@@ -333,7 +397,18 @@ export async function listToolPacks(): Promise<ToolPackManifest[]> {
   const api = toolBridge();
   if (!api?.listToolPacks) return [];
   const result = await api.listToolPacks();
-  const tools = result?.tools ?? [];
+  return readPacks(result?.tools ?? []);
+}
+
+/** The tools the owner's plugins bring, in the shape of a toolkit each ("plugins/installed/x#tool" runs one). */
+export async function listPluginTools(): Promise<ToolPackManifest[]> {
+  if (!toolBridge()) return [];
+  return readPacks((await pluginToolCatalog()) as unknown as ToolPackManifest[]).filter(
+    (pack) => pack.actions?.length,
+  );
+}
+
+function readPacks(tools: readonly ToolPackManifest[]): ToolPackManifest[] {
   return tools.map((item) => {
     const enabled = Boolean(item.enabled);
     const actions = normalizeToolActions((item as { actions?: unknown }).actions, enabled);
@@ -437,6 +512,35 @@ export const writeToolPack = (
   options: ToolWriteOptions = {},
 ): Promise<ToolWriteResult> => callMain<ToolWriteResult>("writeToolPack", pack, options);
 
+/**
+ * Checks a draft of any other kind in a throwaway folder. Nothing is installed. An agent's own examples are then run
+ * through the real run (plan, act, check, report) with their answers in place of the tools, so one that would skip a step
+ * or say the wrong thing is found before it is offered.
+ */
+export async function checkCapabilityDraft(
+  tree: CapabilityKindTree,
+  pack: Record<string, unknown>,
+): Promise<CapabilityDraftCheck> {
+  const checked = await callMain<CapabilityDraftCheck>("verifyToolPack", { tree, pack });
+  const spec = "spec" in checked ? checked.spec : undefined;
+  if (tree !== "agents" || !checked.ok || !spec?.evals?.length) return checked;
+  const { runAgentEvals } = await import("../self/agent-evals");
+  const { ok, results } = await runAgentEvals(spec, {
+    id: String(pack["id"] ?? "agents/custom/draft"),
+    name: String(pack["name"] ?? "Draft"),
+  });
+  const bad = results.find((row) => !row.ok);
+  return {
+    ...checked,
+    ok,
+    checks: [
+      ...(checked.checks ?? []),
+      ...results.map((row) => ({ name: `Example: ${row.name}`, ok: row.ok, detail: row.detail })),
+    ],
+    ...(bad ? { error: `Example "${bad.name}": ${bad.detail}` } : {}),
+  };
+}
+
 /** The kept previous versions of a tool, newest first. */
 export const toolPackVersions = (id: string) =>
   callMain<{ ok: true; versions: ToolPackVersion[] }>("toolPackVersions", id);
@@ -456,11 +560,18 @@ export const checkToolUpdate = (id: string): Promise<ToolUpdateCheck> =>
 export const updateToolPackFromSource = (id: string): Promise<ToolUpdateResult> =>
   callMain<ToolUpdateResult>("updateToolPackFromSource", id);
 
-export const importToolPaths = (paths: string[]): Promise<ToolImportResult> =>
-  callMain<ToolImportResult>("importToolPaths", paths);
+export const importToolPaths = (
+  paths: string[],
+  tree?: CapabilityKindTree,
+): Promise<ToolImportResult> =>
+  callMain<ToolImportResult>("importToolPaths", paths, ...(tree ? [tree] : []));
 
-export const saveToolTemplate = (kind: ToolPackLanguage): Promise<ToolFileResult> =>
-  callMain<ToolFileResult>("saveToolTemplate", kind);
+/** A sample to start from: a tool by its language, or any other kind by its name. */
+export const saveToolTemplate = (
+  kind: ToolPackLanguage | CapabilityKindTree,
+  language?: ToolPackLanguage,
+): Promise<ToolFileResult> =>
+  callMain<ToolFileResult>("saveToolTemplate", kind, ...(language ? [language] : []));
 
 export const openToolFolder = (id: string): Promise<{ ok: boolean; error?: string }> =>
   callMain<{ ok: boolean; error?: string }>("openToolFolder", id);

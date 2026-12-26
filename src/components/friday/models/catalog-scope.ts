@@ -33,8 +33,8 @@ export type CatalogScopeName = "local" | "cloud";
 
 /** Rows each Show more adds to a catalogue list. */
 export const CATALOG_PAGE = 40;
-/** Rows a catalogue list draws before any Show more, so the long list never crowds the block. */
-export const CATALOG_FIRST = 3;
+/** Rows a catalogue list draws before any Show more. */
+export const CATALOG_FIRST = 12;
 
 function useCatalogScopeState(scope: CatalogScopeName) {
   const { state } = useModelsPage();

@@ -13,8 +13,19 @@
 import type { ToolActionInfo, ToolParamSchema, ToolParamsSchema } from "../capability-trees";
 import { capabilityRegistry } from "./capability-registry";
 import { foldScript, routable } from "./lexicon";
-import { calendarDayIn, dueFromText, parseWhen } from "../speech-parse";
-import { invokeToolPack, listToolPacks, type ToolPackManifest } from "./tool-forge";
+import {
+  calendarDayIn,
+  dueFromText,
+  parseRecurrence,
+  parseWhen,
+  scheduleTextOf,
+} from "../speech-parse";
+import {
+  invokeToolPack,
+  listPluginTools,
+  listToolPacks,
+  type ToolPackManifest,
+} from "./tool-forge";
 import {
   aligned,
   barePercent,
@@ -35,6 +46,7 @@ import {
   phraseAsks,
   PhraseBook,
   phraseRefuses,
+  refuses,
   phraseTells,
   plainForms,
   pointsBack,
@@ -52,6 +64,7 @@ import {
   WIN_PATH_RE,
   winPath,
 } from "./tool-phrases";
+import { treeOf } from "./capability-words";
 import { turnDone, turnMark } from "./turn-timing";
 
 export type ToolRun = {
@@ -252,10 +265,23 @@ export type ActionExtras = {
 export const extrasOf = (action: ToolActionInfo | null | undefined): ActionExtras =>
   (action ?? {}) as ActionExtras;
 
-const phrasesOf = (action: ToolActionInfo | null | undefined): string[] =>
-  Array.isArray(extrasOf(action).phrases)
-    ? (extrasOf(action).phrases as unknown[]).map(String).slice(0, 8)
-    : [];
+const phraseLists = new WeakMap<object, string[]>();
+/** The example phrases of an action. "Is this a scam: {text}" is also said by what stands before its colon. */
+const phrasesOf = (action: ToolActionInfo | null | undefined): string[] => {
+  const given = action && extrasOf(action).phrases;
+  if (!action || !Array.isArray(given)) return [];
+  const known = phraseLists.get(action);
+  if (known) return known;
+  const list = (given as unknown[])
+    .map(String)
+    .slice(0, 60)
+    .flatMap((phrase) => {
+      const head = /^(.{6,}?):\s*\{\w+\??\}\s*$/.exec(phrase)?.[1];
+      return head ? [phrase, head] : [phrase];
+    });
+  phraseLists.set(action, list);
+  return list;
+};
 
 /** The names an action's requirements give (programs and Python modules), as findable words. */
 const requiresText = (action: ToolActionInfo | null | undefined): string => {
@@ -398,8 +424,11 @@ function phraseBook(tools: ToolPackManifest[]): PhraseBook<string> {
   return book;
 }
 
+let packIndex: ToolIndex | null = null;
+
 export function resetToolIndex(): void {
   cachedIndex = null;
+  packIndex = null;
   lastRank = null;
   lastScored = 0;
 }
@@ -409,6 +438,13 @@ export function lastToolScoredCount(): number {
 }
 
 export function toolIndex(tools: ToolPackManifest[]): ToolIndex {
+  // The other kinds, ranked by the same rules (capability-choice.ts), keep their own index beside the toolkits'.
+  if (tools[0] && !tools[0].id.startsWith("tools/")) {
+    if (packIndex?.tools !== tools)
+      packIndex =
+        packIndex?.signature === signatureOf(tools) ? { ...packIndex, tools } : buildIndex(tools);
+    return packIndex;
+  }
   if (cachedIndex?.tools === tools) return cachedIndex;
   const signature = signatureOf(tools);
   if (cachedIndex && cachedIndex.signature === signature) {
@@ -1038,7 +1074,7 @@ const folderWord = (value: string): string | undefined =>
 
 /** Words that are no program, window or thing to act on, whatever verb is said with them. */
 const NOT_A_NAME =
-  /^(?:(?:all|every|any|some|saari|saare|sab)(?:\s.*)?|it|this|that|them|everything|light|lights|tv|fan|ac|door|gate|window|music|song|gaana|gana|bakwas|mazak|natak|shor|baat|baatein|book|eyes|mouth|muh|aankhen|darwaza|darwaja|khidki|pankha|batti|dukaan|time|yourself|myself|himself|herself|chal|chala|chalti|chalta|screen|laptop|computer|pc|life|love|zindagi|pyar|aaj|kal|today|tomorrow|latest|new|enough|up|down|wifi|bluetooth|internet|net|by|to|all|आज|कल)$/iu;
+  /^(?:(?:all|every|any|some|saari|saare|sab)(?:\s.*)?|it|this|that|them|everything|light|lights|tv|fan|ac|door|gate|window|music|song|gaana|gana|bakwas|mazak|natak|shor|baat|baatein|book|eyes|mouth|muh|aankhen|darwaza|darwaja|khidki|pankha|batti|dukaan|time|yourself|myself|himself|herself|chal|chala|chalti|chalta|screen|mic|mike|microphone|notifications?|(?:kuch|koi)(?:\s.*)?|laptop|computer|pc|life|love|zindagi|pyar|aaj|kal|today|tomorrow|latest|new|enough|up|down|wifi|bluetooth|internet|net|by|to|all|आज|कल)$/iu;
 
 /** The same, by meaning: "गाना band karo", "timer band karo", "brightness kholo" name no program. */
 const NO_PROGRAM = new Set(
@@ -1216,6 +1252,32 @@ function intoFolder(
   // A whole path or a name in quotes is taken as he wrote it.
   if (!isFileName(name) || /[\\/:."\s]/.test(to)) return;
   out["to"] = `${to}/${name}`;
+}
+
+/** "data folder me sales.csv ka total", "sales.csv in the data folder": the file inside that folder. */
+function insideFolder(said: string, out: Record<string, unknown>): void {
+  const files = Object.entries(out).filter(
+    ([name, value]) =>
+      /^(?:path|file|input|source|from)$/.test(name) &&
+      typeof value === "string" &&
+      isFileName(value) &&
+      !/[\\/:]/.test(value),
+  );
+  if (files.length !== 1) return;
+  const [name, file] = files[0] as [string, string];
+  const at = escape(file);
+  const word = "([\\p{L}\\p{N}_][\\p{L}\\p{M}\\p{N}_.-]*)";
+  const folder =
+    new RegExp(
+      `${word}\\s+${FOLDER_NOUN}\\s+(?:me|mein|mai|ke|ki|ka|में|के|की|का)\\s+(?:[^,;]{0,30}\\s)?${at}`,
+      "iu",
+    ).exec(said)?.[1] ??
+    new RegExp(
+      `${at}(?:\\s+file)?\\s+(?:in|inside|from|of)\\s+(?:the\\s+|my\\s+)?${word}\\s+${FOLDER_NOUN}`,
+      "iu",
+    ).exec(said)?.[1];
+  const known = folder && folderWord(folder);
+  if (known) out[name] = `${known}/${file}`;
 }
 
 /** Codes that show by their shape what they are, for the param that takes one. */
@@ -1602,6 +1664,10 @@ function rankAll(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
       }
     }
   }
+  // A "do not" is meant for the action whose own phrase refuses, never for the one that would do it.
+  if (refuses(commandPart(prompt).command))
+    for (const [key, pick] of best)
+      if (changesThings(pick) && pick.by !== undefined && !phraseRefuses(pick.by)) best.delete(key);
   // An action the request gives every argument to outranks a near match it cannot run (worth more than the
   // tie-break words, less than a whole tier), and one that uses what the request gave ("diff "a" and "b"" → the
   // text diff, not the repository diff) outranks one that ignores it.
@@ -1785,7 +1851,13 @@ export function proposeAction(
   const top = ranked.find((pick) => changesThings(pick) || routableEntry(pick));
   if (!top?.action || !changesThings(top) || top.action.sensitive) return null;
   if (top.tool.warnings?.length) return null;
-  if (top.tool.runnable === false || (top.close ?? 0) < MIN_ORDER_SCORE) return null;
+  // "Mute" and nothing else is one of its own phrases, word for word: how rare that word is does not matter then.
+  const whole = (line: string) =>
+    foldScript(line)
+      .replace(/[\s.!?।]+/gu, " ")
+      .trim();
+  const word = phrasesOf(top.action).some((phrase) => whole(phrase) === whole(command));
+  if (top.tool.runnable === false || (!word && (top.close ?? 0) < MIN_ORDER_SCORE)) return null;
   // "Do not let the pc sleep" is an order because the action's own phrase says it that way; any other "not" is none.
   // "I spent 450 on groceries" is one the same way, when it names an amount of money.
   const saidSo =
@@ -2194,13 +2266,19 @@ function momentOf(prompt: string): { at: string; clock: string; day: boolean } |
 const WHEN_WORDS =
   /(?<![\p{L}\p{M}\p{N}])(?:(?:on |by |at )?(?:tomorrow|today|tonight|day after tomorrow|(?:next |this |on )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?: (?:morning|afternoon|evening|night))?|(?:kal|aaj|parso)(?: (?:subah|shaam|sham|raat|dopahar))?|(?:subah|shaam|sham|raat|dopahar)(?= (?:ko |me )?\d)|(?:at )?\d{1,2}(?::\d{2})? ?(?:am|pm|a\.m\.|p\.m\.|baje(?: ko)?)|at \d{1,2}(?::\d{2})?|in \d+ (?:minutes?|mins?|hours?|days?)|\d+ (?:minute|min|ghante|ghanta) (?:baad|me|mein)|कल|आज|परसों|(?:सुबह|शाम|रात|दोपहर)|\d{1,2} बजे|\d+ (?:मिनट|घंटे) (?:बाद|में))(?![\p{L}\p{M}\p{N}])/giu;
 
+const REPEAT_WORDS =
+  /(?<![\p{L}\p{M}\p{N}])(?:(?:every|each|har|हर)\s+(?:day|morning|evening|night|week|month|weekday|(?:mon|tues|wednes|thurs|fri|satur|sun)day|din|roz|subah|shaam|sham|raat|hafte|mahine|somvar|somwar|mangalvar|mangalwar|budhvar|budhwar|guruvar|guruwar|shukravar|shukrawar|shanivar|shaniwar|ravivar|raviwar|दिन|रोज़?|सुबह|शाम|रात|हफ़्ते|हफ्ते|महीने|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार)|daily|roz(?:ana)?|रोज़?|रोज़ाना|रोजाना)(?:\s+(?:ko|को))?(?![\p{L}\p{M}\p{N}])/giu;
+
 /** What to be reminded of, without the time words around it. */
 const withoutWhen = (text: string): string => {
   const left = text
+    .replace(REPEAT_WORDS, " ")
     .replace(WHEN_WORDS, " ")
     .replace(/\s+/g, " ")
+    .trim()
     .replace(/^(?:(?:mujhe|mujhko|मुझे|please|friday)\s+)+/iu, "")
     .replace(/^(?:to|ki|कि|ko|for)\s+/i, "")
+    .replace(/(?<=\p{L}\p{M}*(?:ne|ना|ने|na))\s+(?:ko|को|ka|का)$/iu, "")
     .trim();
   return left.length >= 2 ? left : text;
 };
@@ -2371,6 +2449,14 @@ function pieces(prompt: string): Pieces {
     paths.push(path.replace(/[.,;:!?)\]]+$/, ""));
     return ` ${m.slice(path.length)}`;
   });
+  // "D drive", "d: drive me", "D ड्राइव में": the root of that drive.
+  rest = rest.replace(
+    /(?<![\p{L}\p{M}\p{N}])([B-HJ-Zb-hj-z])\s*:?[\s-]*(?:drive|ड्राइव)(?![\p{L}\p{M}])/giu,
+    (_m, letter: string) => {
+      paths.push(`${letter.toUpperCase()}:\\`);
+      return " ";
+    },
+  );
   rest = rest.replace(UNIX_PATH_RE, (_m, p: string) => {
     paths.push(p.replace(/[.,;:!?)\]]+$/, ""));
     return " ";
@@ -2416,6 +2502,9 @@ const ENUM_SYNONYMS: Record<string, string[]> = {
   lent: ["udhaar diya", "udhaar diye", "gave", "उधार दिया", "उधार दिए"],
   borrowed: ["udhaar liya", "udhaar liye", "took", "उधार लिया", "उधार लिए"],
   month: ["mahina", "mahine", "महीना", "महीने"],
+  "last-month": ["pichle mahine", "pichhle mahine", "पिछले महीने"],
+  "last-week": ["pichle hafte", "pichhle hafte", "पिछले हफ्ते", "पिछले हफ़्ते"],
+  year: ["saal", "साल"],
   overdue: ["late"],
   pypi: ["pip", "python package"],
   crates: ["cargo", "crates.io", "rust crate"],
@@ -2672,10 +2761,15 @@ export function extractArgs(
   }
   placesInOrder(said, properties, out);
   intoFolder(properties, out);
+  insideFolder(said, out);
   // The moment is read from the whole request ("subah 6 baje", "shaam 5 baje kal"), not from the one slot.
   if ("at" in out && moment && kind(properties["at"]!) === "string")
     out["at"] = moment.day ? moment.at : moment.clock;
-  if ("dueAt" in out && moment) out["dueAt"] = moment.at;
+  if ("dueAt" in out && moment) {
+    // "Remind me every day at 9 pm" is a rule, not the next nine o'clock.
+    const rule = parseRecurrence(String(out["dueAt"])) ?? parseRecurrence(p.rest);
+    out["dueAt"] = rule && rule.every !== "interval" ? scheduleTextOf(rule) : moment.at;
+  }
   if ("dueAt" in properties && typeof out["text"] === "string")
     out["text"] = withoutWhen(out["text"]);
   if ("value" in properties && "from" in properties && "to" in properties)
@@ -3247,10 +3341,13 @@ async function invokeOne(pick: ActionPick, prompt: string, previous: ToolRun[]):
 /** One call through the main process, which gates it (a write or exec action asks the owner there). */
 async function invokeWith(pick: ActionEntry, args: Record<string, unknown>): Promise<ToolRun> {
   const base = runBase(pick);
-  const input = pick.action ? { action: pick.action.name, ...args } : args;
+  // A toolkit reads its action from the input; a tool of a plugin is called by its own name.
+  const plugin = treeOf(pick.tool.id) === "plugins" && pick.action !== null;
+  const id = plugin ? `${pick.tool.id}#${pick.action!.name}` : pick.tool.id;
+  const input = pick.action && !plugin ? { action: pick.action.name, ...args } : args;
   turnMark("tool", "invoke");
   try {
-    const result = await invokeToolPack(pick.tool.id, input);
+    const result = await invokeToolPack(id, input);
     const ok = Boolean(result?.ok);
     turnDone("tool", "invoke", ok ? "ok" : "failed");
     const env = environmentOf(result);
@@ -3453,6 +3550,8 @@ export function hintsFor(prompt: string, tools: ToolPackManifest[]): string[] {
   const request = requestOf(prompt, toolIndex(tools).book);
   const near = new Map<string, number>();
   for (const tool of candidateTools(prompt, tools)) {
+    // The kernel offers toolkit actions; a plugin's tool is run by the router alone.
+    if (!tool.id.startsWith("tools/")) continue;
     if (tool.runnable === false || tool.healthy === false || tool.warnings?.length) continue;
     for (const entry of actionEntries(tool)) {
       if (!entry.action?.enabled || entry.action.sensitive) continue;
@@ -3467,11 +3566,20 @@ export function hintsFor(prompt: string, tools: ToolPackManifest[]): string[] {
     .map(([key]) => key);
 }
 
+/** What the router chooses from: the toolkits, and the tools the owner's plugins bring. */
+export async function routablePacks(): Promise<ToolPackManifest[]> {
+  const [tools, fromPlugins] = await Promise.all([
+    listToolPacks(),
+    listPluginTools().catch(() => [] as ToolPackManifest[]),
+  ]);
+  return fromPlugins.length ? [...tools, ...fromPlugins] : tools;
+}
+
 export async function routeTools(prompt: string, options: RouteOptions = {}): Promise<ToolRun[]> {
   turnMark("tool", "list");
   let tools: ToolPackManifest[];
   try {
-    tools = await listToolPacks();
+    tools = await routablePacks();
   } catch {
     turnDone("tool", "list", "failed");
     return [];

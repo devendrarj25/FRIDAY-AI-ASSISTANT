@@ -123,7 +123,7 @@ export function chatStatusLabel(input: {
   executeDetail: string;
   hasAnswerText: boolean;
 }): string {
-  if (!input.busy) return `${input.count} messages`;
+  if (!input.busy) return `${input.count} ${input.count === 1 ? "message" : "messages"}`;
   const detail = input.executeDetail.trim();
   if (/^(checking|repairing|waiting for your approval|cross-checking)/i.test(detail)) return detail;
   if (/^streaming/i.test(detail) || input.hasAnswerText) return "streaming…";

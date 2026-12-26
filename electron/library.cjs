@@ -8,10 +8,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { writeJsonSafe } = require("./safe-write.cjs");
+const { rmWithRetry, writeJsonSafe } = require("./safe-write.cjs");
 let shell = { openPath: () => false };
 try {
-  ({ shell } = require("electron"));
+  shell = require("electron").shell || shell;
 } catch {
   /* vitest / node — reveal is a no-op */
 }
@@ -78,6 +78,9 @@ function classify(name, mime) {
   return "other";
 }
 
+/** An id is one plain folder name; "." or a path would reach the whole Library or outside it. */
+const plainId = (id) => /^[\w-][\w.-]{0,119}$/.test(String(id || "")) && !String(id).includes("..");
+
 function itemFolder(id) {
   const dir = path.join(itemsDir(), String(id));
   fs.mkdirSync(dir, { recursive: true });
@@ -114,6 +117,7 @@ function ingest(payload = {}) {
   const current = readIndex();
   const existing = current.find((item) => item.hash === hash && item.name === name);
   const id = String(payload.id || existing?.id || newId());
+  if (!plainId(id)) return { ok: false, error: "Invalid Library id." };
   const folder = itemFolder(id);
   const filePath = path.join(folder, name);
   fs.writeFileSync(filePath, buf.length ? buf : Buffer.from(String(payload.text || ""), "utf8"));
@@ -189,15 +193,17 @@ function get(id) {
 
 function remove(id) {
   const target = String(id || "");
-  if (!target || target.includes("..")) return { ok: false, error: "Invalid Library id." };
-  const items = readIndex().filter((row) => row.id !== target);
-  writeIndex(items);
-  const folder = path.join(itemsDir(), target);
+  if (!plainId(target)) return { ok: false, error: "Invalid Library id." };
+  // The files first: an item taken off the list while its folder stays would come back with the next scan.
   try {
-    fs.rmSync(folder, { recursive: true, force: true });
-  } catch {
-    /* missing folder is fine */
+    rmWithRetry(path.join(itemsDir(), target), { recursive: true });
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Its file is in use by another program (${error.code || error.message}).`,
+    };
   }
+  writeIndex(readIndex().filter((row) => row.id !== target));
   return { ok: true };
 }
 
@@ -206,7 +212,10 @@ function reveal(id) {
   const root = paths.root();
   if (!root) return false;
   const target = item?.relativePath ? path.join(root, item.relativePath) : libraryDir();
-  shell.openPath(target);
+  if (!fs.existsSync(target)) return false;
+  // Shown in its folder: a file from the Library is never started by a press on Reveal.
+  if (item && shell.showItemInFolder) shell.showItemInFolder(target);
+  else shell.openPath(target);
   return true;
 }
 
@@ -256,8 +265,8 @@ function pin(id, pinned) {
   const items = readIndex();
   const item = items.find((row) => row.id === String(id || ""));
   if (!item) return { ok: false, error: "Library item not found." };
+  // A mark is not a change of the file: "Added" and the newest-first order stay as they are.
   item.pinnedForAuto = Boolean(pinned);
-  item.updatedAt = now();
   writeIndex(items);
   return { ok: true, item };
 }
@@ -269,7 +278,6 @@ function patch(id, fields = {}) {
   if (fields.pinnedForAuto != null) item.pinnedForAuto = Boolean(fields.pinnedForAuto);
   if (fields.hisabLinked != null) item.hisabLinked = Boolean(fields.hisabLinked);
   if (Array.isArray(fields.memoryIds)) item.memoryIds = fields.memoryIds.map(String);
-  item.updatedAt = now();
   writeIndex(items);
   return { ok: true, item };
 }
@@ -312,8 +320,10 @@ function scan() {
       version: 1,
     });
   }
-  writeIndex(kept);
-  return { ok: true, items: kept };
+  // The page looks every 30 seconds: the index is written only when the folder really changed.
+  if (kept.length !== listed.length || kept.some((item, at) => item !== listed[at]))
+    writeIndex(kept);
+  return { ok: true, items: kept, dir: libraryDir() };
 }
 
 /**

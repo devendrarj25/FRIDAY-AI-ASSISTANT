@@ -1,4 +1,5 @@
 // FRIDAY · workflows barrel
+export * from "./core";
 export * from "./active";
 export * from "./saved";
 export * from "./templates";

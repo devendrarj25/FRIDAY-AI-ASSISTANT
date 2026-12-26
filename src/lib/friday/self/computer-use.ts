@@ -7,6 +7,7 @@
  * captcha or secure-desktop prompt is handed to the owner.
  */
 
+import { OWN_PART_START } from "../brain/capability-words";
 import { codeContextFor, type CodeMapPort } from "./code-context";
 import { pickControl } from "./ui-target";
 import { aliasesFor, launchPostcondition } from "./app-profiles";
@@ -206,10 +207,8 @@ const LAUNCH_HINGLISH =
  * "weather tool chalu karo", "मौसम टूल चालू करो" switches one of FRIDAY's own tools on: it never starts a program
  * called "weather tool". Windows' own Snipping Tool is the exception.
  */
-const OWN_TOOL_SWITCH =
-  /(?:\b(?:tools?|toolkits?)|टूल(?:्स)?|औज़ार|औजार)\s+(?:ko\s+|को\s+)?(?:chalu(?!\S)|shuru(?!\S)|चालू|शुरू)/iu;
 const switchesOwnTool = (text: string): boolean =>
-  OWN_TOOL_SWITCH.test(text) && !/\bsnipping\s+tool\b/i.test(text);
+  OWN_PART_START.test(text) && !/\bsnipping\s+tool\b/i.test(text);
 
 /** Screen text is data. A hostile line is marked, never followed. */
 export function screenTextIsData(text: string): {

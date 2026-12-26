@@ -69,20 +69,24 @@ export function usePermissions() {
   const [status, setStatus] = useState<PermissionStatus>(isDesktopApp() ? "loading" : "no-desktop");
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  /** Reads the list again and gives it back; null when Windows did not answer. */
+  const load = useCallback(async (): Promise<PermissionList | null> => {
     const api = bridge();
     if (!api?.permissionsList) {
       setStatus("no-desktop");
-      return;
+      return null;
     }
     setStatus((current) => (current === "ready" ? current : "loading"));
     try {
-      setList(await api.permissionsList());
+      const read = await api.permissionsList();
+      setList(read);
       setError("");
       setStatus("ready");
+      return read;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
       setStatus("error");
+      return null;
     }
   }, []);
 

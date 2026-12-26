@@ -1,0 +1,145 @@
+{
+  "schema": 2,
+  "id": "topic-watch",
+  "name": "Topic watch",
+  "version": "2.0.0",
+  "summary": "Every morning only what is new about a topic you follow. Silent when nothing is.",
+  "description": "Every morning only what is new about a topic you follow. Silent when nothing is.",
+  "category": "work",
+  "enabled": false,
+  "author": "FRIDAY library",
+  "keywords": ["topic watch", "follow topic", "news watch"],
+  "phrases": [
+    "tell me what is new on my topic",
+    "watch this topic in the news",
+    "follow a topic for me every day",
+    "is topic pe naya kya hai batao",
+    "is topic ki khabar pe nazar rakho",
+    "roz is topic ki nayi khabar do",
+    "इस विषय पर नया क्या है बताओ",
+    "इस विषय की खबर पर नज़र रखो",
+    "रोज़ इस विषय की नई खबर दो"
+  ],
+  "aliases": ["workflows/saved/research-harvest-week"],
+  "example": "Topic “solar subsidy”: 2 new since yesterday.",
+  "inputs": [
+    {
+      "name": "topic",
+      "label": "The topic",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "language",
+      "label": "Language of the news",
+      "type": "choice",
+      "options": ["en", "hi"],
+      "default": "en",
+      "required": true
+    }
+  ],
+  "triggers": [
+    {
+      "kind": "schedule",
+      "when": "daily 8:15am"
+    }
+  ],
+  "ifRunning": "skip",
+  "notify": "problems",
+  "steps": [
+    {
+      "id": "news",
+      "label": "The news of today",
+      "kind": "tool",
+      "ref": "tools/knowledge/news-feeds",
+      "action": "headlines",
+      "args": {
+        "topic": "{{input.topic}}",
+        "lang": "{{input.language}}",
+        "limit": 10
+      },
+      "risk": "safe",
+      "retry": {
+        "times": 2,
+        "waitSeconds": 5
+      },
+      "onError": "stop"
+    },
+    {
+      "id": "first",
+      "label": "Is this the first look?",
+      "kind": "branch",
+      "if": {
+        "value": "{{last.news}}",
+        "op": "empty"
+      },
+      "then": [
+        {
+          "id": "start",
+          "label": "Show the first list",
+          "kind": "notify",
+          "title": "{{input.topic}}: where it stands",
+          "text": "{{steps.news.answer}}",
+          "ref": "notify",
+          "risk": "safe"
+        },
+        {
+          "id": "kept",
+          "label": "The list is kept",
+          "kind": "stop",
+          "message": "The first list is kept. From now on only new ones are told.",
+          "ref": "stop",
+          "risk": "safe"
+        }
+      ],
+      "ref": "branch",
+      "risk": "safe"
+    },
+    {
+      "id": "each",
+      "label": "Each headline",
+      "kind": "for-each",
+      "items": "{{steps.news.items}}",
+      "steps": [
+        {
+          "id": "new",
+          "label": "Is it new?",
+          "kind": "branch",
+          "if": {
+            "value": "{{last.news}}",
+            "op": "not-contains",
+            "than": "{{item.title}}"
+          },
+          "then": [
+            {
+              "id": "tell",
+              "label": "Say it",
+              "kind": "notify",
+              "title": "New on {{input.topic}}",
+              "text": "{{item.title}}\n{{item.link}}",
+              "ref": "notify",
+              "risk": "safe"
+            }
+          ],
+          "ref": "branch",
+          "risk": "safe"
+        }
+      ],
+      "limit": 10,
+      "ref": "for-each",
+      "risk": "safe"
+    }
+  ],
+  "onFail": [
+    {
+      "id": "f1",
+      "label": "Say what went wrong",
+      "kind": "notify",
+      "title": "Topic watch did not finish",
+      "text": "{{failed.step || \"Stopped\"}}: {{failed.error}}",
+      "level": "warn",
+      "ref": "notify",
+      "risk": "safe"
+    }
+  ]
+}

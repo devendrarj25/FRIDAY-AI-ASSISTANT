@@ -13,6 +13,12 @@ const engines = require("./sandbox-engines.cjs");
 
 const WIN = process.platform === "win32";
 
+/** The engines that can run a file of the run folder and leave its answer there; any other one gets the guarded process. */
+const CODE_ENGINES = new Set(["process", "venv", "docker", "podman", "firejail", "bwrap"]);
+
+/** How often everything was stopped: a run that was still getting ready then does not start after it. */
+let stops = 0;
+
 /** The containers of the runs going on now. Ending the docker client does not end its container, so each has a name. */
 const containers = new Set();
 
@@ -26,8 +32,21 @@ function removeContainer({ bin, name }) {
   }
 }
 
+/** Resolves when a killed child is really gone (at most 5 s): until then Windows keeps the run's folder locked. */
+function childGone(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 /** Ends the container of every run going on now (Stop everything). */
 function stopContainers() {
+  stops += 1;
   for (const container of containers) removeContainer(container);
 }
 
@@ -118,7 +137,8 @@ function run(command, args, cwd, timeoutMs) {
   return new Promise((resolve) => {
     let output = "";
     let done = false;
-    const env = { ...process.env, CI: "1", FORCE_COLOR: "0" };
+    // Checks of a copy of the project run its own scripts: they get no key or token either.
+    const env = { ...sandboxEnv(process.env), CI: "1", FORCE_COLOR: "0" };
     const child =
       WIN && commandNeedsWindowsShell(command)
         ? require("./load-win-spawn.cjs").loadWinSpawn(__dirname).spawnChild(command, args, {
@@ -142,7 +162,8 @@ function run(command, args, cwd, timeoutMs) {
       } catch {
         /* already gone */
       }
-      resolve({ ok: false, timedOut: true, output: `${output}\ntimed out after ${timeoutMs}ms` });
+      const answer = { timedOut: true, output: `${output}\ntimed out after ${timeoutMs}ms` };
+      void childGone(child).then(() => resolve({ ok: false, ...answer }));
     }, timeoutMs);
     const consume = (chunk) => {
       output += engines.decodeOutput(chunk);
@@ -189,10 +210,11 @@ const MISSING = (tool, why) =>
   `${tool} is not installed — open Install Manager and install ${tool} so this check can run. (${why})`;
 
 /**
- * Verify the current workspace contents in isolation.
+ * Verify the current workspace contents in isolation. `overlay` puts files over the copy first (`{full, dest}`), so what
+ * is tested is FRIDAY with an import in place, and not only FRIDAY as she is.
  * @returns {{ ok:boolean, dir:string|null, checks:{id:string,label:string,ok:boolean,detail:string}[] }}
  */
-async function verify({ root, areas = [], onProgress = () => {} } = {}) {
+async function verify({ root, areas = [], overlay = [], onProgress = () => {} } = {}) {
   if (!root || !fs.existsSync(root)) {
     return { ok: false, dir: null, checks: [], error: "No FRIDAY workspace is selected." };
   }
@@ -207,6 +229,23 @@ async function verify({ root, areas = [], onProgress = () => {} } = {}) {
       ok: copied > 0,
       detail: `${copied} file(s) copied to ${dir}`,
     });
+    let laid = 0;
+    for (const file of overlay) {
+      const target = path.resolve(dir, String(file.dest || ""));
+      const rel = path.relative(dir, target);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(file.full, target);
+      laid += 1;
+    }
+    if (overlay.length) {
+      checks.push({
+        id: "overlay",
+        label: "Import in place",
+        ok: laid === overlay.length,
+        detail: `${laid} of ${overlay.length} file(s) of the import put into the copy`,
+      });
+    }
     const linked = linkModules(root, dir);
 
     const scripts = scriptsOf(dir);
@@ -444,6 +483,7 @@ async function runIsolated({
   nodeArgs = [],
 } = {}) {
   const started = Date.now();
+  const stopsBefore = stops;
   if (!root) return { ok: false, output: "No FRIDAY workspace is selected.", dir: "", ms: 0 };
   if (!code || !String(code).trim())
     return { ok: false, output: "No code to run.", dir: "", ms: 0 };
@@ -485,6 +525,19 @@ async function runIsolated({
       detail: "guarded process in the project folder",
     };
   }
+  // The code names files by their place on this PC. On Windows a Linux container has no such place.
+  const lost =
+    WIN && ["docker", "podman"].includes(selected.id) && extraBinds?.length
+      ? "has no place for the folders of this PC that the run needs"
+      : CODE_ENGINES.has(selected.id)
+        ? ""
+        : "does not hand back what the run wrote";
+  if (lost)
+    selected = {
+      id: "process",
+      isolated: false,
+      detail: `${selected.label || selected.id} ${lost}; ran in the guarded process.`,
+    };
   env.FRIDAY_SANDBOX_ENGINE = selected.id;
   env.FRIDAY_SANDBOX_ISOLATED = engines.isOsIsolated(selected.id) ? "1" : "0";
   const fileName = python ? "main.py" : "main.mjs";
@@ -492,7 +545,8 @@ async function runIsolated({
   const isolatedRun = engines.isOsIsolated(selected.id);
   let usedEngine = selected.id;
   let isolated = isolatedRun;
-  let wrapNote = isolatedRun ? selected.detail : selected.warning || "no OS isolation engine ready";
+  let wrapNote =
+    isolatedRun || lost ? selected.detail : selected.warning || "no OS isolation engine ready";
 
   let result;
   if (isolatedRun) {
@@ -500,9 +554,12 @@ async function runIsolated({
       ? useContainer
         ? `python3 ${fileName}`
         : `python ${fileName}`
-      : useContainer
-        ? `node ${fileName}`
-        : `${process.execPath.replace(/"/g, "")} ${fileName}`;
+      : // The same limits hold the code here as in the guarded process: the image has the Node line FRIDAY takes, which
+        // knows every flag her own Node knows.
+        useContainer
+        ? ["node", ...guestArgs(nodeArgs), fileName].join(" ")
+        : [process.execPath.replace(/"/g, ""), ...shellArgs(nodeArgs), fileName].join(" ");
+    const image = useContainer ? containerImage(selected.id, python) : undefined;
     const container = useContainer
       ? { bin: selected.id, name: `friday-run-${randomBytes(8).toString("hex")}` }
       : null;
@@ -512,7 +569,7 @@ async function runIsolated({
       ...(container ? { name: container.name } : {}),
       network: allowNetwork,
       extraBinds: [root, ...(Array.isArray(extraBinds) ? extraBinds : [])],
-      image: python && useContainer ? pythonContainerImage() : undefined,
+      image,
       // A container or WSL shell does not inherit `env`: the markers cross by name.
       env: {
         CI: env.CI,
@@ -523,7 +580,11 @@ async function runIsolated({
         FRIDAY_SANDBOX_ISOLATED: env.FRIDAY_SANDBOX_ISOLATED,
       },
     });
-    if (wrapped.ok) {
+    const ready =
+      wrapped.ok && container ? await engines.ensureImage(selected.id, image) : { ok: wrapped.ok };
+    if (stops !== stopsBefore)
+      result = { ok: false, output: "Stop everything was pressed, so this run was not started." };
+    else if (ready.ok) {
       usedEngine = wrapped.engine;
       isolated = Boolean(wrapped.isolated);
       wrapNote = wrapped.note;
@@ -551,11 +612,8 @@ async function runIsolated({
           } catch {
             /* already gone */
           }
-          resolve({
-            ok: false,
-            timedOut: true,
-            output: `${output}\ntimed out after ${timeoutMs}ms`,
-          });
+          const answer = { timedOut: true, output: `${output}\ntimed out after ${timeoutMs}ms` };
+          void childGone(child).then(() => resolve({ ok: false, ...answer }));
         }, timeoutMs);
         const consume = (chunk) => {
           output += engines.decodeOutput(chunk);
@@ -580,7 +638,9 @@ async function runIsolated({
     } else {
       usedEngine = "process";
       isolated = false;
-      wrapNote = wrapped.error || "engine could not wrap this command; ran unisolated";
+      wrapNote = ready.error
+        ? `${ready.error} Ran in the guarded process.`
+        : wrapped.error || "engine could not wrap this command; ran unisolated";
     }
   }
 
@@ -595,6 +655,18 @@ async function runIsolated({
     isolated = false;
     wrapNote =
       "Docker is in Windows container mode and cannot run Linux images; ran in the guarded process.";
+    result = null;
+  }
+
+  // The engine itself could not start the container (125 is its own exit code), so nothing of the code has run yet.
+  if (
+    result?.code === 125 &&
+    /^(?:docker:|error)/im.test(result.output || "") &&
+    !fs.existsSync(path.join(dir, "result.json"))
+  ) {
+    usedEngine = "process";
+    isolated = false;
+    wrapNote = `${selected.id} could not start its container; ran in the guarded process.`;
     result = null;
   }
 
@@ -622,7 +694,8 @@ async function runIsolated({
         } catch {
           /* already gone */
         }
-        resolve({ ok: false, timedOut: true, output: `${output}\ntimed out after ${timeoutMs}ms` });
+        const answer = { timedOut: true, output: `${output}\ntimed out after ${timeoutMs}ms` };
+        void childGone(child).then(() => resolve({ ok: false, ...answer }));
       }, timeoutMs);
       const consume = (chunk) => {
         output += engines.decodeOutput(chunk);
@@ -672,15 +745,33 @@ async function runIsolated({
   };
 }
 
+/**
+ * FRIDAY's own Node flags as words of the shell line they go into. cmd.exe has no quoting that survives every engine's own
+ * line, so there a set with an odd character (a folder with a space) is left out as a whole: the engine still isolates it.
+ */
+function shellArgs(args) {
+  if (!WIN) return guestArgs(args);
+  return args.every((value) => /^[\w:\\/.=*~-]+$/.test(value)) ? args : [];
+}
+
+/** The same flags for the shell inside a container, which is a POSIX one on every PC. */
+const guestArgs = (args) => args.map((value) => `'${String(value).replace(/'/g, "'\\''")}'`);
+
 /** The container image of an isolated Python run: the one series FRIDAY takes now (the python-fit answer), never a typed minor. */
 function pythonContainerImage(policy) {
   const pack = require("./toolchain-pack.cjs");
   return `python:${pack.pythonNames(pack.pythonSeries(policy)).series}-alpine`;
 }
 
+/** The image a container engine runs Python or Node code in. Podman has no default registry for a short name. */
+const containerImage = (engineId, python) =>
+  `${engineId === "podman" ? "docker.io/library/" : ""}${python ? pythonContainerImage() : engines.nodeContainerImage()}`;
+
 module.exports = {
+  containerImage,
   pythonContainerImage,
   stopContainers,
+  removeContainer,
   verify,
   copyProject,
   runIsolated,

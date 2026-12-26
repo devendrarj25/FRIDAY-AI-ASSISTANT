@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FilterTabs } from "@/components/friday/ui";
+import { FilterTabs, HudPanel } from "@/components/friday/ui";
 import { modelRegistry, type UsagePolicy } from "@/lib/friday/model-registry";
 import {
   COST_POLICY_CHOICES,
@@ -9,10 +9,9 @@ import {
 import { useBilling } from "@/lib/friday/use-billing";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import { SameSetting } from "./chat/chat-bits";
-import { ModelPanel } from "./ModelPanel";
 
 /**
- * Limits > Manage > Cost policy: how the router weighs free against paid. It is the same stored setting as Settings > AI
+ * Limits > Cost policy: how the router weighs free against paid. It is the same stored setting as Settings > AI
  * (one value, two doors), and the router still applies the privacy and billing rules first: a paid policy does nothing
  * while Paid AI access is off. A write that fails is reported under the tabs and the stored value is read back.
  */
@@ -41,7 +40,7 @@ export function CostPolicy() {
   };
 
   return (
-    <ModelPanel title="Cost policy">
+    <HudPanel title="Cost policy">
       <div className="space-y-3" data-cost-policy="">
         <div aria-label="Cost policy">
           <FilterTabs
@@ -66,6 +65,6 @@ export function CostPolicy() {
         <p className="text-meta-sm text-muted-foreground">{POLICY_ALIAS_NOTE}</p>
         <SameSetting where="Settings > AI" />
       </div>
-    </ModelPanel>
+    </HudPanel>
   );
 }

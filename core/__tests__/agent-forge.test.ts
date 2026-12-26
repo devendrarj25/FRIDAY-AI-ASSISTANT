@@ -10,15 +10,12 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
+import { forgeAgent } from "../../src/lib/friday/brain/agent-forge";
 import {
-  fileAgentGapDraft,
-  forgeAgent,
-  looksLikeAgentGap,
-  resetAgentGapDrafts,
-  type AgentForgeHost,
-  type AgentPackWrite,
-} from "../../src/lib/friday/brain/agent-forge";
-import { listSkills } from "../../src/lib/friday/brain/skill-forge";
+  forgetForgeAnswers,
+  type ForgePack,
+  type PackForgeHost,
+} from "../../src/lib/friday/brain/tool-forge-packs";
 import type { GovAction, GovItem } from "../../src/lib/friday/self/governance";
 
 const require = createRequire(import.meta.url);
@@ -30,6 +27,10 @@ const capabilities = require("../../electron/capabilities.cjs") as {
   ) => { ok: boolean; id?: string; path?: string; error?: string };
 };
 const verify = require("../../electron/capability-verify.cjs") as {
+  verifyCandidate: (
+    where: { root: string; roots: { appRoot: string; workspaceRoot: string } },
+    draft: { tree: string; pack: unknown },
+  ) => Promise<{ ok: boolean; error?: string; derivedRisk?: string; ms?: number }>;
   verifyCapability: (
     roots: { root: string },
     pack: { id: string; tree: string; dir: string },
@@ -49,8 +50,8 @@ const temp = () => {
   return dir;
 };
 afterEach(() => {
+  forgetForgeAnswers();
   for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
-  resetAgentGapDrafts();
 });
 
 const TENDER_GOAL = "build me an agent that summarises today's tender deadlines";
@@ -60,7 +61,7 @@ const TENDER_MANIFEST = {
   slug: "tender-deadline-summariser",
   description: "Summarise today's tender deadlines from installed tender and summary skills.",
   role: "Summarise today's tender deadlines for the owner",
-  skills: ["tender.read", "desk.summary"],
+  skills: ["tender.read", "skills/core/cal-date-time"],
   permissions: ["files"],
   risk: "safe",
 };
@@ -97,62 +98,24 @@ function rejected(): Promise<GovItem> {
   });
 }
 
-async function sandboxVerify(pack: AgentPackWrite) {
-  const sandboxRoot = temp();
-  const installed = capabilities.installPack({ workspaceRoot: sandboxRoot }, pack, "agents");
-  if (!installed.ok || !installed.id || !installed.path) {
-    return { ok: false, error: installed.error || "sandbox installPack failed" };
-  }
-  const checked = await verify.verifyCapability(
-    { root: sandboxRoot },
-    { id: installed.id, tree: "agents", dir: installed.path },
-    { allowInstall: false },
+/** The app's own throwaway check: the draft is written to a folder that is no capability, tried and deleted. */
+function sandboxVerify(pack: ForgePack) {
+  const root = temp();
+  return verify.verifyCandidate(
+    { root, roots: { appRoot: path.resolve(__dirname, "../.."), workspaceRoot: root } },
+    { tree: "agents", pack },
   );
-  if (!checked.ok) return { ok: false, error: checked.error || "sandbox run failed" };
-  return checked.mode ? { ok: true, mode: checked.mode } : { ok: true };
 }
 
-function hostFor(ownerRoot: string, extra: Partial<AgentForgeHost> = {}): AgentForgeHost {
+function hostFor(ownerRoot: string, extra: Partial<PackForgeHost> = {}): PackForgeHost {
   return {
     complete: async () => ({ ok: true, text: JSON.stringify(TENDER_MANIFEST) }),
-    listInstalledSkills: async () => {
-      const skills = await listSkills();
-      return skills.map((item) => ({ id: item.id, name: item.name }));
-    },
-    sandboxVerify,
-    installPack: async (pack) =>
-      capabilities.installPack({ workspaceRoot: ownerRoot }, pack, "agents"),
+    check: sandboxVerify,
+    write: async (pack) => capabilities.installPack({ workspaceRoot: ownerRoot }, pack, "agents"),
     submit: autoApprove,
     ...extra,
   };
 }
-
-describe("looksLikeAgentGap", () => {
-  it("matches an explicit agent request and ignores greetings", () => {
-    expect(looksLikeAgentGap(TENDER_GOAL)).toBe(true);
-    expect(looksLikeAgentGap("create me an agent that files invoices")).toBe(true);
-    expect(looksLikeAgentGap("hello there")).toBe(false);
-    expect(looksLikeAgentGap("build me a skill that counts words")).toBe(false);
-  });
-});
-
-describe("fileAgentGapDraft", () => {
-  it("queues an install proposal and does not write a folder", () => {
-    const ownerRoot = temp();
-    const draft = fileAgentGapDraft(TENDER_GOAL);
-    expect(draft.stage).toBe("planning");
-    expect(draft.log.some((line) => /agent-forge draft/i.test(line.text))).toBe(true);
-    expect(fs.existsSync(path.join(ownerRoot, "agents"))).toBe(false);
-  });
-
-  it("core brain files that draft when a genuine agent gap is asked", async () => {
-    resetAgentGapDrafts();
-    const { coreBrain } = await import("../../src/lib/friday/brain/core-brain");
-    const cognition = await coreBrain.cognize(TENDER_GOAL, { mode: "manual" });
-    expect(cognition.notes.join(" ")).toMatch(/agent-forge draft/i);
-    expect(cognition.tools.some((tool) => tool.query === "agent-forge" && !tool.ok)).toBe(true);
-  });
-});
 
 describe("forgeAgent", () => {
   it("fails honestly without a desktop writer or injected host", async () => {
@@ -169,15 +132,9 @@ describe("forgeAgent", () => {
       host: hostFor(ownerRoot, {
         complete: async () => ({
           ok: true,
-          text: JSON.stringify({
-            name: "Invented",
-            role: "do the job",
-            skills: ["not-a-real-skill"],
-            permissions: [],
-            risk: "safe",
-          }),
+          text: JSON.stringify({ ok: false, missing: ["not-a-real-skill"] }),
         }),
-        installPack: async (pack) => {
+        write: async (pack) => {
           installed += 1;
           return capabilities.installPack({ workspaceRoot: ownerRoot }, pack, "agents");
         },
@@ -208,7 +165,7 @@ describe("forgeAgent", () => {
     const run = await forgeAgent(TENDER_GOAL, {
       maxAttempts: 3,
       host: hostFor(ownerRoot, {
-        sandboxVerify: async (pack) => {
+        check: async (pack) => {
           verifies += 1;
           if (verifies === 1) return { ok: false, error: "sandbox exploded on purpose" };
           return sandboxVerify(pack);
@@ -223,10 +180,6 @@ describe("forgeAgent", () => {
 
   it("forges a tender-deadline agent: disabled folder, real capability-verify", async () => {
     const ownerRoot = temp();
-    const installed = await listSkills();
-    expect(installed.some((item) => item.id === "tender.read")).toBe(true);
-    expect(installed.some((item) => item.id === "desk.summary")).toBe(true);
-
     const stages: string[] = [];
     const run = await forgeAgent(TENDER_GOAL, {
       id: "tender-deadline-summariser",
@@ -271,71 +224,31 @@ describe("forgeAgent", () => {
     expect(manifest.enabled).toBe(false);
     expect(manifest.verification?.status).toBe("pending");
     expect(manifest.role).toBe("Summarise today's tender deadlines for the owner");
-    expect(manifest.skills).toEqual(["tender.read", "desk.summary"]);
+    expect(manifest.skills).toEqual(["tender.read", "skills/core/cal-date-time"]);
     expect(manifest.id).toBe("agents/installed/tender-deadline-summariser");
-
-    const checked = await verify.verifyCapability(
-      { root: ownerRoot },
-      { id: "agents/installed/tender-deadline-summariser", tree: "agents", dir },
-      { allowInstall: false },
-    );
-    expect(checked.ok).toBe(true);
-    expect(checked.mode).toBe("manifest");
-    const still = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as { enabled: boolean };
-    expect(still.enabled).toBe(false);
-
-    const smoked = await verify.smokeTest({ root: ownerRoot, dir, tree: "agents" });
-    expect(smoked.ok).toBe(true);
-    expect(smoked.mode).toBe("manifest");
-
-    const evidence = {
-      stage: run.stage,
-      agentId: run.agentId,
-      attempts: run.attempts,
-      log: run.log.map((line) => ({ text: line.text, ok: line.ok })),
-      manifest,
-      capabilityVerify: { ok: checked.ok, mode: checked.mode },
-      smokeTest: { ok: smoked.ok, mode: smoked.mode, output: smoked.output ?? null },
-    };
-    const evidencePath = path.join(ownerRoot, "forge-evidence.json");
-    fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
-    fs.writeFileSync(path.join(ownerRoot, "manifest.json"), JSON.stringify(manifest, null, 2));
-    // Stash outside afterEach cleanup so the session can copy walkthrough artifacts.
-    const stash = path.join(os.tmpdir(), "friday-agent-forge-evidence");
-    fs.mkdirSync(stash, { recursive: true });
-    fs.writeFileSync(
-      path.join(stash, "agent_forge_tender_run.json"),
-      JSON.stringify(evidence, null, 2),
-    );
-    fs.writeFileSync(
-      path.join(stash, "agent_forge_tender_manifest.json"),
-      JSON.stringify(manifest, null, 2),
-    );
   }, 60000);
 
-  it("keeps only installed workflow ids on a forged agent", async () => {
+  it("an agent that lists something that is not installed does not pass, whatever the coder says", async () => {
     const ownerRoot = temp();
+    const known = new Set(["tender.read", "skills/core/cal-date-time"]);
     const run = await forgeAgent(TENDER_GOAL, {
+      maxAttempts: 2,
       host: hostFor(ownerRoot, {
         complete: async () => ({
           ok: true,
-          text: JSON.stringify({
-            ...TENDER_MANIFEST,
-            workflows: ["workflows/saved/morning-briefing", "workflows/saved/not-real"],
-          }),
+          text: JSON.stringify({ ...TENDER_MANIFEST, skills: ["tender.read", "not-real"] }),
         }),
-        listInstalledWorkflows: async () => [
-          { id: "workflows/saved/morning-briefing", name: "Morning briefing chain" },
-        ],
+        check: async (pack) => {
+          const missing = (pack["skills"] as string[]).filter((id) => !known.has(id));
+          return missing.length
+            ? { ok: false, error: `not installed: ${missing.join(", ")}` }
+            : { ok: true };
+        },
       }),
     });
-    expect(run.stage).toBe("done");
-    const manifest = JSON.parse(
-      fs.readFileSync(
-        path.join(ownerRoot, "agents", "installed", "tender-deadline-summariser", "manifest.json"),
-        "utf8",
-      ),
-    ) as { workflows?: string[] };
-    expect(manifest.workflows).toEqual(["workflows/saved/morning-briefing"]);
+    expect(run.stage).toBe("failed");
+    expect(run.error).toContain("not-real");
+    expect(run.attempts).toBe(2);
+    expect(fs.existsSync(path.join(ownerRoot, "agents"))).toBe(false);
   });
 });

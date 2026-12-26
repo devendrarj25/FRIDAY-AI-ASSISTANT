@@ -121,6 +121,12 @@ export function parseRouteSource(text: string): {
   };
 }
 
+/** The file a thin route draws its page from ("@/components/friday/library/LibraryPage"), or null. */
+export function pageFileOf(route: string): string | null {
+  const from = /from "@\/(components\/friday\/[\w/-]+Page)"/.exec(route)?.[1];
+  return from ? `src/${from}.tsx` : null;
+}
+
 function statusFor(item: NavItem): string[] {
   try {
     return systemMap
@@ -193,11 +199,22 @@ export async function buildGuide(item: NavItem): Promise<FeatureGuide> {
   const result = await readSource(file);
   if (!result.ok) return guide;
 
-  const parsed = parseRouteSource(result.text);
+  let parsed = parseRouteSource(result.text);
   guide.source = result.path;
+  const page = parsed.headline ? null : pageFileOf(result.text);
+  const drawn = page ? await readSource(page) : null;
+  if (drawn?.ok) {
+    parsed = parseRouteSource(drawn.text);
+    guide.source = drawn.path;
+  }
   guide.headline = parsed.headline;
   guide.subtitle = parsed.subtitle;
-  guide.panels = parsed.panels.slice(0, 12);
+  const { PAGE_ADDRESSES } = await import("../page-addresses");
+  const tabs = PAGE_ADDRESSES.find((row) => row.path === item.to)?.sections ?? [];
+  guide.panels = [
+    ...tabs.map((tab) => ({ title: tab.label, hint: "a tab" })),
+    ...parsed.panels.filter((panel) => !tabs.some((tab) => tab.label === panel.title)),
+  ].slice(0, 12);
   return guide;
 }
 
@@ -333,10 +350,7 @@ function describeLiveModels(): string {
  * underlying registry says it was measured or verified.
  */
 export function describeLiveSelf(_prompt = ""): string {
-  const parts = [
-    "One live picture. Ask for one part if you want it narrower.",
-    "Answer from these live registries only. Do not claim a capability is proven unless the line says measured. Do not invent models that are not listed.",
-  ];
+  const parts = ["One live picture. Ask for one part if you want it narrower."];
   let answered = false;
   try {
     const skills = describeLiveSkills();
@@ -402,7 +416,7 @@ function describeLiveFabricSignals(): string {
     "Live intelligence-fabric signals (existing registries, not a second map):",
   ];
   try {
-    const pending = governance.pending();
+    const pending = governance.waiting();
     lines.push(
       `• Pending owner approvals (governance queue): ${pending.length}${
         pending[0] ? ` — next: ${pending[0].title}` : ""

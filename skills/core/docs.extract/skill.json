@@ -1,0 +1,22 @@
+{
+  "id": "docs.extract",
+  "name": "Extract document text",
+  "summary": "Read real text and rows out of CSV, XLSX, DOCX and text-based PDFs, or pasted document text.",
+  "category": "documents",
+  "capabilities": ["fs.read"],
+  "risk": "safe",
+  "inputs": ["path", "filename", "text", "url", "prompt"],
+  "version": 1,
+  "author": "friday-core",
+  "enabled": true,
+  "permissions": ["fs.read"],
+  "phrases": ["extract the text of {file}", "{file} ka text nikalo", "{file} का टेक्स्ट निकालो"],
+  "triggers": [
+    "extract document text",
+    "extract text from document",
+    "document ka text nikalo",
+    "दस्तावेज़ का टेक्स्ट निकालो"
+  ],
+  "description": "Reads the real text and rows of a CSV, XLSX, DOCX or text PDF, from a file, a link or pasted text. A scanned PDF has no text to read and says so. Runs on this PC.",
+  "native": true
+}
