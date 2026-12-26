@@ -23,7 +23,7 @@ Contents: [1. How to read and update it](#1-how-to-read-and-update-it) · [2. Ch
 | Lint | `npm run lint` | 2026-12-26: **0 errors** (14 warnings about fast refresh). Ruff: `All checks passed!`, `396 files already formatted`. |
 | Types | `npm run typecheck` | 2026-12-26: clean. |
 | Tests | `npm test` | 2026-12-26, in four parts with 60 s for each test, the PowerShell tests run again with PowerShell 7: all 2019 files passed, 37969 tests passed, 15 skipped, 0 failed. |
-| Kernel tests | `npm run test:kernel` | 2026-12-26: 5574 passed, 20 skipped, 0 failed. |
+| Kernel tests | `npm run test:kernel` | 2026-12-26: 5575 passed, 20 skipped, 0 failed. |
 | Kernel types | `npm run typecheck:py` | 2026-12-26: 4 passed, at or under the pyright ceiling of 68 (`kernel/pyright-baseline.txt`; it may shrink, never grow). |
 | Documents | `npm run docs:check` | 2026-12-26: clean. Nothing missing, unregistered, duplicated, thin or mistitled; index, maps, routes, flow registry and capability counts equal the disk. |
 | Versions | `npm run verify:version` | 2026-12-26: all version sources and governed documents are in sync (public version and npm encoding). |
@@ -75,7 +75,7 @@ Eleven workflows and four composite actions. The runs below were started by the 
 
 | Workflow | Last evidence |
 | --- | --- |
-| PR Validation | Run 676 (2026-12-25, pull request 117, head `e2e71c7`) green in every job that ran: `gate`, `static`, `kernel`, `kernel-windows`, `tests-linux` 1 to 4, `tests-windows` 1 to 4, `package-windows`, `lifecycle-windows`, `update-windows`, `root-update-windows`, `secrets`, `audit`, `validate`. The branch in work (pull request 118): run 680 (2026-12-26, head `4644acc`) green in `package-windows`, `lifecycle-windows`, `update-windows`, `root-update-windows`, `static`, `secrets`, `audit`, `tests-linux` 1 to 4 and `tests-windows` 1 and 4; red in `kernel` and `kernel-windows` (stopped at the document repair, before any kernel test), `tests-windows` 2 (`stt-worker-adopt`, `capabilities-owner-orders`) and `tests-windows` 3 (`boot-startup-real`, `update-brings-everything`), so in `validate` too. The causes are repaired in later commits; no run has confirmed them. |
+| PR Validation | Run 676 (2026-12-25, pull request 117, head `e2e71c7`) green in every job that ran: `gate`, `static`, `kernel`, `kernel-windows`, `tests-linux` 1 to 4, `tests-windows` 1 to 4, `package-windows`, `lifecycle-windows`, `update-windows`, `root-update-windows`, `secrets`, `audit`, `validate`. The branch in work (pull request 118), 2026-12-26: run 680 (head `4644acc`) green in `package-windows`, `lifecycle-windows`, `update-windows` and `root-update-windows`; run 682 (head `6f97d57`) green in every job but `kernel-windows` (`test_voice_memory_admit`) and `update-windows` (the smoke script gave the started app too little time to close), both repaired since. What the newest run says: `npm run pr:status`. |
 | FRIDAY Release | The release of 2026-12-16 is published (section 6). The last run read job by job is run 2 (2026-11-03): all 23 jobs green, the release pull request merged through Safe Merge, the assets read back, the release branch removed. |
 | FRIDAY Test Build | Run by the owner on 2026-12-16 and reported working. Read here: run 5 (2026-11-21) green; run 6 (2026-12-15) failed at the credential removal, repaired and covered by Linux tests. |
 | Safe Merge | Ran inside FRIDAY Release and merged its pull request each time. |
