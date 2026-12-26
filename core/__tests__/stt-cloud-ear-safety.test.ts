@@ -150,6 +150,9 @@ describe("the live engine with a fake speech child and a fake cloud lane", () =>
       cloudTranscribe: upload,
       now: () => clock,
       earDeadlineMs: 40,
+      // A working lane reads the provider's list behind the answer: without this it would ask the real network, and its
+      // late tries would be counted in the next test.
+      cloudModels: async () => null,
       ...extra,
     };
     // The fake worker installs its own hooks; the cloud hooks ride along with them.
@@ -293,7 +296,12 @@ describe("the live engine with a fake speech child and a fake cloud lane", () =>
   });
 
   it("Local mode never touches the network, whatever the caller or the gate says", async () => {
-    const { upload, record, gate } = pc(async () => ({ ok: true, text: "never" }), {}, "local");
+    const { upload, record, gate } = pc(
+      async () => ({ ok: true, text: "never" }),
+      // The real reader of the list: whatever Local mode would ask is seen below.
+      { cloudModels: undefined },
+      "local",
+    );
     const net = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network"));
     const out = await hear();
     expect(out).toMatchObject({ ok: true, text: "hello" });
