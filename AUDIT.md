@@ -22,8 +22,8 @@ Contents: [1. How to read and update it](#1-how-to-read-and-update-it) · [2. Ch
 | --- | --- | --- |
 | Lint | `npm run lint` | 2026-12-26: **0 errors** (14 warnings about fast refresh). Ruff: `All checks passed!`, `396 files already formatted`. |
 | Types | `npm run typecheck` | 2026-12-26: clean. |
-| Tests | `npm test` | 2026-12-26, in six parts with 60 s for each test: all 2017 files passed, 37896 tests passed, 16 skipped, 0 failed. |
-| Kernel tests | `npm run test:kernel` | 2026-12-26: 5568 passed, 20 skipped, 0 failed. |
+| Tests | `npm test` | 2026-12-26, in four parts with 60 s for each test, the PowerShell tests run again with PowerShell 7: all 2019 files passed, 37969 tests passed, 15 skipped, 0 failed. |
+| Kernel tests | `npm run test:kernel` | 2026-12-26: 5574 passed, 20 skipped, 0 failed. |
 | Kernel types | `npm run typecheck:py` | 2026-12-26: 4 passed, at or under the pyright ceiling of 68 (`kernel/pyright-baseline.txt`; it may shrink, never grow). |
 | Documents | `npm run docs:check` | 2026-12-26: clean. Nothing missing, unregistered, duplicated, thin or mistitled; index, maps, routes, flow registry and capability counts equal the disk. |
 | Versions | `npm run verify:version` | 2026-12-26: all version sources and governed documents are in sync (public version and npm encoding). |
