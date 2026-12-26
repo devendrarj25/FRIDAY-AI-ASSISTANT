@@ -9,7 +9,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const load = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -52,6 +52,7 @@ const forget = () => {
   delete load.cache[SANDBOX];
 };
 afterEach(() => {
+  vi.restoreAllMocks();
   process.env["PATH"] = realPath;
   Object.defineProperty(process, "platform", { value: realPlatform });
   forget();
@@ -244,13 +245,16 @@ describe("on Windows", () => {
     );
   }
 
-  it("hands an engine its command whole, whatever is in it", () => {
+  // Windows has no user number; a runner that plays Windows may be root or not.
+  it.each([0, 1001])("hands an engine its command whole, whatever is in it (user %s)", (user) => {
+    if (process.getuid) vi.spyOn(process, "getuid").mockReturnValue(user);
     const { engines } = fresh("docker", "win32");
     const command = `node -e "a && b" 'x | y' > out.txt`;
     const words = received(
       engines.wrap("docker", { command, dir: "/run folder", env: { MARK: "a b" } }).line,
     );
-    expect(words.slice(0, 5)).toEqual(["docker", "run", "--rm", "-e", "MARK=a b"]);
+    expect(words.slice(0, 3)).toEqual(["docker", "run", "--rm"]);
+    expect(words[words.indexOf("-e") + 1]).toBe("MARK=a b");
     expect(words[words.indexOf("-v") + 1]).toMatch(/run folder:\/work$/);
     expect(words.slice(-3)).toEqual(["sh", "-lc", command]);
     const wsl = received(engines.wrap("wsl", { command, dir: "/run", env: {} }).line);
