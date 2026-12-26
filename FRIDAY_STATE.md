@@ -85,7 +85,7 @@ Eleven workflow files and four composite actions (`checkout`, `friday-node`, `py
 
 - The owner starts by hand what is started by hand and merges the work pull requests; schedules, pull requests and the two bots start the rest; an agent never does either ([AGENTS.md](AGENTS.md), Actions, pull, and merge).
 - GitHub workflows may be changed with care, and no second yes is asked, when the task's own work needs it. A tidy is never a need. They are verified and hash-locked; the same change records the new hashes with `node scripts/workflow-lock.cjs --write`.
-- The last PR Validation that was green in every job, Windows jobs included, is run 676. The newest, run 679 on the branch in work, is red in three test shards ([AUDIT.md](AUDIT.md) section 4). FRIDAY Release and FRIDAY Test Build ran green when 1.3.5.7 was published. The next scheduled Security Scan has to confirm the repair of its last red run.
+- The last PR Validation that was green in every job, Windows jobs included, is run 676. The newest, run 680 on the branch in work, built the EXE and passed install, uninstall, the app update and the folder update on Windows; it is red in the two kernel jobs and two test shards, repaired since ([AUDIT.md](AUDIT.md) section 4). FRIDAY Release and FRIDAY Test Build ran green when 1.3.5.7 was published. The next scheduled Security Scan has to confirm the repair of its last red run.
 - Two behaviours that are no fault. A pull request merged seconds after it is marked ready finds a head `main` already holds: the step "Branch contains the current main" then passes with a notice, and still fails a branch that is really behind. Wait for the run to finish and merge through Safe Merge.
 
 ## Deliberate design decisions
