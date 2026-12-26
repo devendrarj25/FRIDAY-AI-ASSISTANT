@@ -292,7 +292,7 @@ describe("the screens", () => {
     expect(manager).not.toContain("<LlmEnginePanel");
     expect(manager).toContain("<ModelsLinkCard />");
     const card = read("src/components/friday/install/ModelsLinkCard.tsx");
-    expect(card).toContain('to: "/settings", search: { section: "general" }');
+    expect(card).toContain('to: "/settings", search: { section: "brain" }');
     expect(card).toContain("Chat engine");
     expect(brain).toContain("<LlmEnginePanel />");
     // One copy, always with the choice and the bench: the read-only variant the Install Manager used is gone.
