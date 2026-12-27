@@ -77,7 +77,7 @@ export function ComfyPanel() {
             size="sm"
             variant="outline"
             onClick={() =>
-              void navigator.clipboard
+              navigator.clipboard
                 .writeText(folderConfig)
                 .then(() => toast.success("Copied"))
                 .catch(() => toast.error("It could not be copied. Select the lines instead."))

@@ -268,7 +268,7 @@ describe("everything else keeps its own handler", () => {
     const submit = vi
       .spyOn(taskGraph, "submit")
       .mockReturnValue({ id: "g1", position: 1, queued: false } as never);
-    expect(await turn("snipping tool chalao")).toMatch(/Started on the desktop/);
+    expect(await turn("snipping tool chalao")).toMatch(/^Shuru kar diya, 1 step/);
     expect(submit).toHaveBeenCalledTimes(1);
     expect(calls).toEqual([]);
   }, 30_000);

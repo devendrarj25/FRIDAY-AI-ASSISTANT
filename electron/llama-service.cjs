@@ -129,7 +129,9 @@ function cleanLine(line) {
  */
 function createLlamaService(deps = {}) {
   const runtime = deps.runtime || require("./llama-runtime.cjs");
-  const request = deps.fetch || ((...args) => fetch(...args));
+  // A call names its own limit; one that names none ends after a minute.
+  const request =
+    deps.fetch || ((url, init) => fetch(url, { signal: AbortSignal.timeout(60_000), ...init }));
   const now = deps.now || Date.now;
   const log = deps.log || (() => {});
   const nap = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));

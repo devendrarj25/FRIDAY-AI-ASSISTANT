@@ -18,7 +18,9 @@ const RETRY_AFTER_MS = 60 * 1000;
 function createSideServer(deps) {
   const runtime = deps.runtime || require("./llama-runtime.cjs");
   const clock = deps.now || Date.now;
-  const request = deps.fetch || ((...args) => fetch(...args));
+  // A call names its own limit; one that names none ends after a minute.
+  const request =
+    deps.fetch || ((url, init) => fetch(url, { signal: AbortSignal.timeout(60_000), ...init }));
   const admit = deps.admit || ((run) => run());
   let server = null; // { child, port, key, file }
   let starting = null; // { file, job }

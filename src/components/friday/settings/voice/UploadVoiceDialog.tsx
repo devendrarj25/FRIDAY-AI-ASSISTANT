@@ -182,7 +182,7 @@ export function UploadVoiceDialog({
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  void router?.navigate({
+                  router?.navigate({
                     to: "/models",
                     search: { section: "local", open: "get", kind: "voices" } as never,
                   })
@@ -240,7 +240,7 @@ export function UploadVoiceDialog({
                   ? "Tick that you may use this voice first"
                   : undefined
             }
-            onClick={() => void make()}
+            onClick={() => make()}
           >
             {busy === "making" ? "Importing…" : "Make this voice"}
           </Button>

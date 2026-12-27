@@ -286,7 +286,7 @@ describe("everyday work, in English, Hinglish and Hindi, with no model to be rea
 
   it("copies the file into the folder he names, and no file name to the clipboard", async () => {
     const got = await say("copy notes.txt to data folder");
-    expect(got.text).not.toMatch(/Started on the desktop/);
+    expect(got.text).not.toMatch(/Started on the desktop|Shuru kar diya/);
     expect(fs.readFileSync(file("data/notes.txt"), "utf8")).toBe(
       fs.readFileSync(file("notes.txt"), "utf8"),
     );

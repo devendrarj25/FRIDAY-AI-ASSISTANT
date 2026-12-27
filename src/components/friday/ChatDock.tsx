@@ -476,7 +476,7 @@ const Attached = memo(function Attached({ onTakeBack }: { onTakeBack: () => void
             type="button"
             aria-label="Remove the waiting message"
             onClick={() => composer.takeQueued()}
-            className="text-accent/70 hover:text-accent"
+            className="text-accent/90 hover:text-accent"
           >
             <X className="size-2.5" />
           </button>

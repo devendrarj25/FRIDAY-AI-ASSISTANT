@@ -181,7 +181,7 @@ export function TurnTestCard() {
           variant="outline"
           disabled={!ready || busy}
           title={ready ? undefined : "The test runs in the FRIDAY desktop app"}
-          onClick={() => void run()}
+          onClick={() => run()}
         >
           {busy ? (
             <Loader2 className="size-4 animate-spin" aria-hidden="true" />

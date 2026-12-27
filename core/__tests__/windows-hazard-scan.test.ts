@@ -362,6 +362,8 @@ function statementGuarded(text: string, index: number): boolean {
  * count. Assertion strings such as expect(x).toBe("/tmp/x") are not calls.
  */
 function scanPosixRoots(file: string, raw: string, findings: string[]) {
+  // Every finding starts at a literal with such a root; a file without one needs no character walk.
+  if (!/["'`]\/(?:tmp|var|home|usr|etc|opt|mnt)\b/.test(raw)) return;
   const text = stripComments(raw);
   const mask = maskNonCode(text);
   const tainted = taintedNames(text);

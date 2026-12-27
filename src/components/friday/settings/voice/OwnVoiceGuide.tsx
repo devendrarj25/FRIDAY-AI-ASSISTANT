@@ -178,7 +178,7 @@ export function OwnVoiceGuide({
             size="sm"
             disabled={!desktop || busy}
             title={desktop ? undefined : "Recording runs in the installed FRIDAY app"}
-            onClick={() => void start()}
+            onClick={() => start()}
           >
             <Mic className="mr-1 size-3" aria-hidden="true" />
             {!consented

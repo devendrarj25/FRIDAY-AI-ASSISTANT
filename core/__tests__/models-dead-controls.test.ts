@@ -55,7 +55,9 @@ describe("models controls are wired", () => {
       const switches = openingTags(source, "Switch");
       const selects = openingTags(source, "select");
       for (const tag of buttons) {
-        expect(tag, tag).toMatch(/onClick=/);
+        // The send button of a form is wired by the form itself.
+        if (/type="submit"/.test(tag)) expect(source, tag).toMatch(/<form[^>]*\sonSubmit=\{/);
+        else expect(tag, tag).toMatch(/onClick=/);
         expect(tag).not.toMatch(/\sdisabled(?:\s|>|=\{true\})/);
       }
       for (const tag of switches) {

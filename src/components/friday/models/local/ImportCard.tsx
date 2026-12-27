@@ -185,7 +185,7 @@ export function ImportCard({
 
       <div className="flex flex-wrap gap-2">
         {refused ? null : (
-          <Button size="sm" onClick={() => void add()}>
+          <Button size="sm" onClick={() => add()}>
             <Plus className="size-4" aria-hidden="true" />
             {chosen ? "Add this model" : "Keep the file"}
           </Button>

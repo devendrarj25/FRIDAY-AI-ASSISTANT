@@ -75,10 +75,10 @@ export function EngineFacts({ engineId }: { engineId: string }) {
             placeholder={provider.endpoint}
             className="h-8 min-w-0 flex-1 font-mono text-xs"
           />
-          <Button size="sm" type="button" variant="outline" onClick={() => void save(address)}>
+          <Button size="sm" type="button" variant="outline" onClick={() => save(address)}>
             Save
           </Button>
-          <Button size="sm" type="button" variant="ghost" onClick={() => void save("")}>
+          <Button size="sm" type="button" variant="ghost" onClick={() => save("")}>
             Default address
           </Button>
         </form>

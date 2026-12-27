@@ -19,6 +19,13 @@ const spent = async (bench: WorkflowBench, query: string) =>
   }[];
 const texts = (result: { notices: { title: string; text: string }[] }) =>
   result.notices.map((notice) => `${notice.title}\n${notice.text}`).join("\n\n");
+/** A day so many days from this PC's real one: a plugin runs in a worker of its own, which the test clock does not reach. */
+const daysOn = (days: number) => {
+  const now = new Date(vi.getRealSystemTime());
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const two = (part: number) => String(part).padStart(2, "0");
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+};
 const BILL = "Tax Invoice No. ST-88\nSharma Traders\nGSTIN 27AAPFU0939F1ZV\nTotal 11,800.00";
 
 const CASES: WorkflowCase[] = [
@@ -104,15 +111,15 @@ const CASES: WorkflowCase[] = [
     id: "due-date-guard",
     setup: async (bench) => {
       for (const [name, due] of [
-        ["EMI Bajaj", "2026-12-28"],
-        ["Card HDFC", "2026-12-30"],
+        ["EMI Bajaj", daysOn(2)],
+        ["Card HDFC", daysOn(4)],
       ])
         await bench.tool("plugins/core/bill-radar#add_bill", { name, amount: 7000, due });
     },
     breaks: "plugins/core/bill-radar#bills_due",
     check: (result) => {
       // Two days before: said. Four days before is no day to speak up.
-      expect(texts(result)).toMatch(/EMI Bajaj: 2 day\(s\) left\n₹7000, due 2026-12-28/);
+      expect(texts(result)).toContain(`EMI Bajaj: 2 day(s) left\n₹7000, due ${daysOn(2)}`);
       expect(texts(result)).not.toContain("Card HDFC");
     },
   },

@@ -56,7 +56,7 @@ export function OwnEarButtons({ name, label }: { name: string; label: string }) 
         >
           {used ? "Back to her own ears" : busy ? "Testing" : "Use as ear"}
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy || !ask} onClick={() => void test(false)}>
+        <Button size="sm" variant="ghost" disabled={busy || !ask} onClick={() => test(false)}>
           Test hearing
         </Button>
       </div>

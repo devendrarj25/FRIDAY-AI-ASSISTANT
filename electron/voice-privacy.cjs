@@ -338,8 +338,9 @@ const REPLY_CLIP = /^(?:[0-9a-f]{16}\.(?:webm|ogg|wav)|[0-9a-f]{40}\.(?:mp3|wav)
 const UPLOAD_FOLDER = /^voice-upload-[A-Za-z0-9]{6}$/;
 const UPLOAD_CLIP = /^recording\.[a-z0-9]{3,4}$/;
 
-/** Every audio cache location with the group it is counted under. A `names` filter limits a shared folder. */
-function cacheTargets() {
+/** Every audio cache location with the group it is counted under. A `names` filter limits a shared folder.
+ * The left-over uploads are found by a folder walk; a caller that only wants the replies leaves it out. */
+function cacheTargets({ uploads = true } = {}) {
   const targets = [];
   const cache = paths.dir("cache");
   if (paths.root()) {
@@ -349,7 +350,7 @@ function cacheTargets() {
       { group: "rawClips", dir: path.join(cache, "stt-in"), base, own: true },
       { group: "wakeClips", dir: path.join(cache, "wake-in"), base, own: true },
       { group: "rawClips", dir: path.join(cache, "voice-enroll-in"), base, own: true },
-      ...uploadFolders(cache).map((dir) => ({
+      ...(uploads ? uploadFolders(cache) : []).map((dir) => ({
         group: "rawClips",
         dir,
         base,
@@ -463,7 +464,7 @@ function boundTtsCache({
 } = {}) {
   const none = { removed: 0, freed: 0, kept: 0, keptBytes: 0 };
   resetTtsCacheIndex();
-  const target = cacheTargets().find((entry) => entry.group === "replies");
+  const target = cacheTargets({ uploads: false }).find((entry) => entry.group === "replies");
   if (!target || !insideBase(target)) return none;
   const protectedNames = new Set(keep.map((file) => path.basename(String(file))));
   let entries = [];
@@ -552,7 +553,7 @@ async function lstatRegular(file) {
 }
 
 async function buildTtsIndex(key) {
-  const target = cacheTargets().find((entry) => entry.group === "replies");
+  const target = cacheTargets({ uploads: false }).find((entry) => entry.group === "replies");
   if (!target || !(await insideBaseAsync(target))) return null;
   let entries;
   try {

@@ -180,7 +180,7 @@ export function MakeVoiceDialog({ onMade }: { onMade: () => void }) {
                   {job.phase}: {job.detail}
                 </p>
               ) : (
-                <Button size="sm" onClick={() => void voiceDesigner.install()}>
+                <Button size="sm" onClick={() => voiceDesigner.install()}>
                   Download the voice designer ({status.downloadGb} GB)
                 </Button>
               )}
@@ -274,7 +274,7 @@ export function MakeVoiceDialog({ onMade }: { onMade: () => void }) {
 
         <DialogFooter>
           {working ? (
-            <Button variant="outline" onClick={() => void voiceDesigner.cancel()}>
+            <Button variant="outline" onClick={() => voiceDesigner.cancel()}>
               Cancel
             </Button>
           ) : null}
@@ -299,14 +299,14 @@ export function MakeVoiceDialog({ onMade }: { onMade: () => void }) {
                       ? "Give the voice a name first"
                       : undefined
                 }
-                onClick={() => void keep()}
+                onClick={() => keep()}
               >
                 {saving ? "Saving…" : "Keep this voice"}
               </Button>
             </>
           ) : null}
           {status?.fits && status.installed && state.phase === "idle" ? (
-            <Button onClick={() => void voiceDesigner.design(wish)}>Make three voices</Button>
+            <Button onClick={() => voiceDesigner.design(wish)}>Make three voices</Button>
           ) : null}
         </DialogFooter>
       </DialogContent>

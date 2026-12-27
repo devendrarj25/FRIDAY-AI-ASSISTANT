@@ -118,7 +118,7 @@ const ASKS: Record<string, Ask[]> = {
     ["padhai ke liye kya kar sakti ho", /Study Coach/],
     ["aaj kya kya schedule par hai", /^By the clock:/],
     ["what automations are running", /automations that are on:/],
-    ["mera naam kya hai", /have not told me your name yet/],
+    ["mera naam kya hai", /^Aapne abhi tak apna naam nahi bataya/],
     ["undo", /nothing to take back/],
     ["open settings", /^Settings is open\./],
     ["कनेक्टर्स खोलो", /^Connectors & MCP is open\./],

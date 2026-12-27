@@ -185,7 +185,7 @@ export function VoiceLibraryPanel() {
                 old voice file, import it again to use it
               </span>
             </span>
-            <Button size="sm" variant="outline" onClick={() => void removeVoiceModel(model.id)}>
+            <Button size="sm" variant="outline" onClick={() => removeVoiceModel(model.id)}>
               Remove
             </Button>
           </div>
@@ -285,11 +285,11 @@ function VoiceCard({ row, active }: { row: HerVoice; active: boolean }) {
             Test
           </Button>
           {own ? (
-            <Button size="sm" variant="outline" onClick={() => void save()}>
+            <Button size="sm" variant="outline" onClick={() => save()}>
               Export
             </Button>
           ) : null}
-          <Button size="sm" variant="outline" onClick={() => void remove()}>
+          <Button size="sm" variant="outline" onClick={() => remove()}>
             Remove
           </Button>
         </div>
