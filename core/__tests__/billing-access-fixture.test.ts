@@ -240,7 +240,12 @@ describe("Free group and free route", () => {
         verification: "VERIFIED",
         evidence: { source: "provider_free_plan" },
       },
-      meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-3.5-flash-lite", connected: true },
+      meta: {
+        providerId: "gemini",
+        kind: "cloud",
+        modelName: "gemini-3.5-flash-lite",
+        connected: true,
+      },
     };
     const paid = {
       id: "openrouter:anthropic/claude",

@@ -335,8 +335,7 @@ describe("the new rows the doctor could never fix", () => {
   it("a row whose own fix is the bare doctor gets the exact command of its phase", () => {
     const base = { required: true, ok: false, fix: "npm run doctor", found: "x", want: "y" };
     expect(
-      probes.envRow({ ...base, name: "Chat model: qwen3.5:4b", group: "local-models" })
-        .fix,
+      probes.envRow({ ...base, name: "Chat model: qwen3.5:4b", group: "local-models" }).fix,
     ).toBe("node scripts/setup-python.cjs --phase ollama-models");
     expect(
       probes.envRow({ ...base, name: "tool", group: "agent-toolkit", noticeId: "Pandoc" }).fix,

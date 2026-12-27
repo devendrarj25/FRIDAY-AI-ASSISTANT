@@ -136,7 +136,8 @@ describe("the files", () => {
     expect(files.find("half:1b", at)).toBeNull();
     expect(files.find("lora:1b", at)).toBeNull();
     put("cut:1b");
-    writeFileSync(path.join(files.folderOf(root, "cut:1b"), "model.gguf"), "short");
+    const cut = files.folderOf(root, "cut:1b");
+    writeFileSync(path.join(cut, "model.gguf"), "short");
     expect(files.find("cut:1b", at)).toBeNull();
     expect(files.find("../../etc/passwd", at)).toBeNull();
   });

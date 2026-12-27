@@ -36,6 +36,7 @@ function memoryFrom(file) {
       return spawn(command, args, options);
     const env = {
       ...(options?.env ?? process.env),
+      // The folder of python/sitecustomize.py, which Python imports by itself.
       PYTHONPATH: path.join(__dirname, "python"),
       FRIDAY_PROOF_FREE_MB: file,
     };

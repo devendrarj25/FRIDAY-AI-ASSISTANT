@@ -37,7 +37,12 @@ const cloud = {
   providerId: "gemini",
   providerModelId: "gemini-3.5-flash-lite",
   contextK: 1000,
-  meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-3.5-flash-lite", connected: true },
+  meta: {
+    providerId: "gemini",
+    kind: "cloud",
+    modelName: "gemini-3.5-flash-lite",
+    connected: true,
+  },
 };
 const MODELS = [local("small:2b"), local("big:9b"), cloud];
 

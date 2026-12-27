@@ -124,7 +124,8 @@ describe("the Hinglish lexicon data", () => {
     const added = json.sureHindiAdded.flatMap(([v]) => v.split("|"));
     const scored = new Set(lexiconLines().map((l) => l.split("|")[1]));
     for (const w of added) expect(scored.has(w), w).toBe(true);
-    for (const w of ["ruko", "rukiye", "dekh", "ji", "badhao", "chalao"]) expect(scored.has(w), w).toBe(true);
+    for (const w of ["ruko", "rukiye", "dekh", "ji", "badhao", "chalao"])
+      expect(scored.has(w), w).toBe(true);
   });
 });
 
