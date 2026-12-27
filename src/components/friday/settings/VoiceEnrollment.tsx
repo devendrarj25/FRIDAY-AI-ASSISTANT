@@ -75,6 +75,8 @@ export function VoiceEnrollment() {
   const [privacy, setPrivacy] = useState<VoicePrivacyStatus | null>(null);
   const recorder = useRef<EnrollRecorder | null>(null);
   const playing = useRef<HTMLAudioElement | null>(null);
+  const opening = useRef(false);
+  const alive = useRef(true);
 
   const wakeWord = prefs.voice.wakeWord || "Friday";
   const counts = status?.counts;
@@ -90,30 +92,47 @@ export function VoiceEnrollment() {
     reloadPrivacy();
   }, []);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
       recorder.current?.cancel();
       playing.current?.pause();
-    },
-    [],
-  );
+    };
+  }, []);
 
   const takesFor = (prompt: EnrollPrompt) =>
     (status?.samples ?? []).filter((sample) => sample.promptId === prompt.id);
 
+  /** The microphone is opened by one press at a time: a second press while it still opens would leave it open. */
+  const openMicrophone = async (options: Parameters<typeof startEnrollRecording>[0]) => {
+    if (opening.current || recorder.current) return null;
+    opening.current = true;
+    const started = await startEnrollRecording(options).finally(() => {
+      opening.current = false;
+    });
+    if (!started.ok) {
+      setNote(started.error);
+      return null;
+    }
+    // He left the page while it opened: nothing is recorded behind his back.
+    if (!alive.current) {
+      started.recorder.cancel();
+      return null;
+    }
+    recorder.current = started.recorder;
+    return started.recorder;
+  };
+
   const record = async (prompt: EnrollPrompt, take: number) => {
     if (recordingId) return;
     setNote(null);
-    const started = await startEnrollRecording({
+    const mine = await openMicrophone({
       deviceId: prefs.voice.inputDeviceId || null,
       onLevel: setLevel,
       onAutoStop: (recording) => void keep(prompt, take, recording),
     });
-    if (!started.ok) {
-      setNote(started.error);
-      return;
-    }
-    recorder.current = started.recorder;
+    if (!mine) return;
     setRecordingId(`${prompt.id}-${take}`);
   };
 
@@ -171,14 +190,11 @@ export function VoiceEnrollment() {
   const test = async (guest: boolean) => {
     if (recordingId || testing) return;
     setTestResult(null);
-    const started = await startEnrollRecording({
+    const mine = await openMicrophone({
       deviceId: prefs.voice.inputDeviceId || null,
       onLevel: setLevel,
     });
-    if (!started.ok) {
-      setNote(started.error);
-      return;
-    }
+    if (!mine) return;
     setTesting(guest ? "guest" : "me");
     setNote(
       guest
@@ -186,7 +202,9 @@ export function VoiceEnrollment() {
         : "Listening for 4 seconds. Say a sentence.",
     );
     await new Promise((resolve) => setTimeout(resolve, 4000));
-    const recording = await started.recorder.stop();
+    if (!alive.current) return;
+    const recording = await mine.stop();
+    recorder.current = null;
     setLevel(0);
     const api = desktopApi();
     const result = await api
@@ -476,7 +494,7 @@ export function VoiceEnrollment() {
         />
         <ToggleRow
           label="Only answer my voice"
-          hint={`${owner.line} When she is not sure, she shows it and asks you to say it again. It cannot cover a Live conversation, so none is opened while this is on.`}
+          hint={`${owner.line} When she is not sure, she shows it and asks you to say it again. In a Live conversation every sentence is checked on this PC first and goes out as words.`}
           on={onlyMe}
           disabled={!onlyMe && !owner.ready}
           onToggle={() => preferences.setVoice({ ownerVoiceOnly: !onlyMe })}

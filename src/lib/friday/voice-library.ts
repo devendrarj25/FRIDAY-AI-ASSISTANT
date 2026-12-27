@@ -87,7 +87,13 @@ import { finishWavBase64 } from "./voice-engine/pcm-clip-player";
 import type { SpeakingEngineId } from "./tts-ladder";
 import { captionWords, spokenCaptions, type ClauseCaption } from "./voice-engine/spoken-captions";
 import type { PcmStream } from "./voice-engine/pcm-clip-player";
-import { cleanOwnStyle, makeOwnVoice, type OwnVoice, type OwnVoiceConsent } from "./own-voices";
+import {
+  cleanOwnStyle,
+  makeOwnVoice,
+  removeOwnVoice,
+  type OwnVoice,
+  type OwnVoiceConsent,
+} from "./own-voices";
 
 export type { VoiceModel };
 
@@ -393,9 +399,17 @@ export function applyVoicePreset(id: VoicePresetId | "") {
   }
 }
 
-/** Reset FRIDAY's voice to the best-known one: Swara and Neerja, the natural preset. The owner's library is kept. */
+/** Back to FRIDAY's own voice on Auto mood with neutral sliders. The owner's library and his other engine picks are kept. */
 export function resetToBestVoice() {
-  preferences.setVoice({ ...bestVoiceFields(), activeId: "", voiceName: "", speechLang: "hi-IN" });
+  const { supertonic: _picked, ...engineVoices } =
+    preferences.getSnapshot().voice.engineVoices ?? {};
+  preferences.setVoice({
+    ...bestVoiceFields(),
+    engineVoices,
+    activeId: "",
+    voiceName: "",
+    speechLang: "hi-IN",
+  });
 }
 
 export function selectVoiceModel(id: string) {
@@ -412,22 +426,33 @@ export function selectVoiceModel(id: string) {
   void preferences.flush();
 }
 
-/** Remove a voice; imported files are deleted from the workspace too. */
-export async function removeVoiceModel(id: string) {
+/**
+ * Remove a voice; imported files are deleted from the workspace too. One of his own voices leaves the list only when it
+ * is really gone from the disk: the answer is the reason when it is not, else "".
+ */
+export async function removeVoiceModel(id: string): Promise<string> {
   const model = currentModels().find((m) => m.id === id);
+  const style = model?.kind === "file" ? cleanOwnStyle(model.style) : "";
+  if (style) {
+    const gone = await removeOwnVoice(style.slice("own:".length)).catch((error: unknown) => ({
+      ok: false,
+      code: "failed",
+      reason: String((error as Error)?.message ?? error),
+    }));
+    // "gone": its folder was deleted by hand, so only the entry is left to take away.
+    if (!gone.ok && gone.code !== "gone") return gone.reason || "The voice could not be removed";
+  }
   const next = currentModels().filter((m) => m.id !== id);
   const activeId = preferences.getSnapshot().voice.activeId === id ? "" : undefined;
   writeModels(next, activeId);
-  if (model?.kind === "file" && cleanOwnStyle(model.style)) {
-    const { removeOwnVoice } = await import("./own-voices");
-    await removeOwnVoice(cleanOwnStyle(model.style).slice("own:".length));
-  } else if (model?.kind === "file" && model.filePath) {
+  if (!style && model?.kind === "file" && model.filePath) {
     try {
       await bridge()?.removeVoiceModel?.(model.filePath);
     } catch {
       /* file already gone — the entry is removed either way */
     }
   }
+  return "";
 }
 
 /* --------------------------------------------------------- neural voices */
@@ -774,8 +799,9 @@ export const NO_INDIAN_VOICE =
 export function statusWithVoice(label: string): string {
   const route = lastSpeechRoute();
   if (route.note) return route.note;
-  if (route.voiceId && !route.cloud) return `${label} · ${route.voiceId}`;
-  return label;
+  const named = ` · ${route.voiceId}`;
+  // Every clause of a reply asks again with the line that is on screen: the voice is named once.
+  return route.voiceId && !route.cloud && !label.endsWith(named) ? `${label}${named}` : label;
 }
 
 /** Female Indian names first. A male or non-Indian voice is not a silent pick. */
@@ -2984,7 +3010,8 @@ export function activeVoiceSettings() {
   return {
     kind: active?.kind,
     voiceName: active?.voiceName ?? voice.voiceName,
-    lang: active?.lang ?? voice.speechLang,
+    // A voice made from a recording speaks every language she does: the reply language stays the one he set.
+    lang: (active?.kind === "file" ? undefined : active?.lang) ?? voice.speechLang,
     rate: active?.rate ?? voice.rate,
     pitch: active?.pitch ?? voice.pitch,
     volume: active?.volume ?? voice.volume,

@@ -190,6 +190,16 @@ describe("Answering chat now", () => {
     }
   });
 
+  it("Multi without a pick says that, and never that no model is ready", async () => {
+    patch({ ...base(), routeMode: "multi", selected: [] });
+    const root = await show(createElement(AnsweringChatNow));
+    const brain = q(root, "[data-brain-now]")!;
+    expect(brain.textContent).toContain("No model is picked.");
+    expect(brain.textContent).not.toContain("No chat model is ready yet.");
+    await click(buttonText(brain, "Models you can use"));
+    expect(page.jump).toHaveBeenCalledWith({ section: "chat", open: "usable" });
+  });
+
   it("explains the mode and what will really happen, from the router preview", async () => {
     const root = await show(createElement(AnsweringChatNow));
     expect(q(root, "[data-mode-description]")?.textContent?.length).toBeGreaterThan(10);

@@ -164,9 +164,15 @@ function result(
  * as the Stop everything button. `reduceVoice` stays pure because it also runs as a preview; the live turn calls
  * this once. `now` is the line for what stopped at once, `settled` the line once the kernel and the terminal answered.
  */
-export function stopEverythingFromVoice(): { now: string; settled: Promise<string> } {
+export function stopEverythingFromVoice(hinglish = false): {
+  now: string;
+  settled: Promise<string>;
+} {
   const report = autonomy.stopEverything();
-  return { now: describeStop(report.stopped), settled: report.settled.then(describeStop) };
+  return {
+    now: describeStop(report.stopped, hinglish),
+    settled: report.settled.then((summary) => describeStop(summary, hinglish)),
+  };
 }
 
 /**

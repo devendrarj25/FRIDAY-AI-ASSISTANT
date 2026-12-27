@@ -355,9 +355,17 @@ export function loadedEar(facts: VoiceFacts): VoiceEngine | null {
   return earEngineOf(stt.engine || "", stt.model || "");
 }
 
+/** The folder name of an added ear, which is what the pick stores (`imported-mera-ear` is `mera-ear`). */
+export const ownEarName = (registeredAs: string | undefined): string =>
+  (registeredAs ?? "").replace(/^imported-/, "");
+
 /** The ear the owner pinned for a language, or "auto". */
 export const earPickFor = (voice: Pick<VoicePreferences, "earEngines">, lang: VoiceLang): string =>
   voice.earEngines?.[lang] ?? "auto";
+
+/** Where the key of a voice provider is typed: the two speech-only ones have their field beside the cloud voice. */
+const keyPlace = (id: string): string =>
+  id === "sarvam" || id === "azure-speech" ? "Settings > Voice, Cloud voice" : "Cloud, Keys";
 
 function cloudEarState(
   engine: VoiceEngine,
@@ -397,7 +405,7 @@ function cloudEarState(
   if (!row.keySaved) {
     return {
       state: stateChip({ needsKey: true }),
-      reason: "Add a key and allow cloud voice first (Settings > Voice).",
+      reason: `Add a key (${keyPlace(lane.id)}) and allow cloud voice first (Settings > Voice, Cloud voice).`,
     };
   }
   return {
@@ -848,7 +856,13 @@ export function voiceCard(
   const mode = stageMode(facts.voice, "speaker");
   const chips: ModelChip[] = [];
   const tags: string[] = [];
-  let name = "Not set";
+  // The same words as the ear's card: nothing is called unset before it was read.
+  let name =
+    facts.statusPhase === "ready"
+      ? "No voice is set up"
+      : facts.statusPhase === "loading"
+        ? "Reading..."
+        : "Not read yet";
   let leaves = false;
   let dataLine = "Text stays on this PC";
   if (now) {
@@ -857,11 +871,8 @@ export function voiceCard(
     if (now.licence) tags.push(now.licence.text);
     leaves = now.leaves;
     dataLine = now.leaves ? `Text leaves this PC (${now.place.label.toLowerCase()})` : now.dataLine;
-  } else if (facts.statusPhase === "ready") {
-    name = "Not read yet";
-    chips.push(stateNotRead());
   } else {
-    chips.push(stateNotRead());
+    chips.push(facts.statusPhase === "ready" ? stateChip({ installed: false }) : stateNotRead());
   }
   if (facts.privacyMode || mode === "local") {
     dataLine = `${dataLine.startsWith("Text leaves") ? "Text stays on this PC" : dataLine} (${facts.privacyMode ? "privacy mode" : "voice mode Local"})`;
@@ -896,7 +907,11 @@ export type Gate = {
 export const GATE_LABELS: ReadonlyArray<{ id: Gate["id"]; label: string; where: string }> = [
   { id: "cloud-voice", label: "Cloud voice is on", where: "Settings > Voice" },
   { id: "provider", label: "Provider allowed", where: "Settings > Voice" },
-  { id: "key", label: "Key saved", where: "Settings > Voice (the key is never shown)" },
+  {
+    id: "key",
+    label: "Key saved",
+    where: "Cloud, Keys on this page; Sarvam and Azure in Settings > Voice",
+  },
   { id: "privacy", label: "Privacy mode off", where: "Settings > Voice" },
   { id: "sensitive", label: "No SENSITIVE text", where: "Checked for each turn" },
   { id: "billing", label: "Billing", where: "Limits tab and Settings > Voice" },

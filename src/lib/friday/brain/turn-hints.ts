@@ -82,22 +82,33 @@ export type ReplyLanguageName = "english" | "hindi" | "hinglish";
  */
 export type ReplyLetters = "latin" | "mixed" | "devanagari";
 
-/** The one line for each answer, with a sample, because a small model follows a sample better than a rule. */
+/** How the line that names the language of one answer opens (kernel/router.py `_TURN_LANGUAGE` reads it too). */
+export const TURN_LANGUAGE = "Reply language for this turn:";
+
+/**
+ * The one line for each answer, with a sample, because a small model follows a sample better than a rule. The smallest
+ * one also repeats it word for word (Qwen 3.5 2B, 2026-12-27), so a sample never says that something was done.
+ */
 const SCRIPT_LINE: Record<string, string> = {
   "hinglish/latin":
-    'Reply in Hinglish written only in Latin letters, the way he types, e.g. "Haan, ho gaya. Ab next step dekhte hain." Never use Devanagari letters.',
+    'Reply in Hinglish written only in Latin letters, the way he types, e.g. "Haan, ye idea mujhe pasand aaya." Never use Devanagari letters.',
   "hinglish/mixed":
-    'Speak natural Hinglish: Hindi words in Devanagari, English words in Latin letters, e.g. "हाँ, हो गया। अब next step देखते हैं।" Never write Hindi words in Latin letters.',
+    'Speak natural Hinglish: Hindi words in Devanagari, English words in Latin letters, e.g. "हाँ, ये idea मुझे पसंद आया।" Never write Hindi words in Latin letters.',
   "hindi/devanagari":
     "Reply in Hindi written in Devanagari; names, technical terms and code stay in Latin letters.",
   "hindi/mixed": "Speak Hindi in Devanagari; names and technical terms stay in Latin letters.",
   "english/latin": "Reply in simple Indian English.",
 };
 
-/** The short form for one turn: the standing rule of the prompt holds the sample. */
+/**
+ * The short form for one turn. The spoken one carries a sample of its own: Gemma 4 E4B, which speaks on small cards,
+ * wrote no Hindi word in Devanagari on the rule alone and some with it (a few answers, our own test, 2026-12-27). What
+ * still comes in Latin letters is put into Devanagari before it is spoken (kernel/tts_frontend.py).
+ */
 const TURN_LINE: Record<string, string> = {
   "hinglish/latin": "Hinglish, only in Latin letters (no Devanagari).",
-  "hinglish/mixed": "Hinglish, Hindi words in Devanagari, English words in Latin letters.",
+  "hinglish/mixed":
+    'Hinglish, Hindi words in Devanagari, English words in Latin letters, e.g. "अरे, tension मत लो!"',
   "hindi/devanagari": "Hindi in Devanagari.",
   "hindi/mixed": "Hindi in Devanagari.",
   "english/latin": "English.",
@@ -167,9 +178,9 @@ export function replyLanguageLine(
     hints.mix < MIX_REPLY_SHARE &&
     !(hints.romanised === true && hints.mix === 0)
   )
-    return `Reply language for this turn: he spoke mostly one language with a few words of the other. Answer in that main language: ${TURN_LINE["english/latin"]!.replace(".", "")}, or ${replyScript(surface, "hi")!.turnLine}`;
+    return `${TURN_LANGUAGE} he spoke mostly one language with a few words of the other. Answer in that main language: ${TURN_LINE["english/latin"]!.replace(".", "")}, or ${replyScript(surface, "hi")!.turnLine}`;
   const script = replyScript(surface, hints.lang);
-  return script ? `Reply language for this turn: ${script.turnLine}` : "";
+  return script ? `${TURN_LANGUAGE} ${script.turnLine}` : "";
 }
 
 /** True when the ear was not sure enough for this line to be acted on. An unknown confidence never blocks. */

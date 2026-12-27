@@ -1,5 +1,5 @@
 import { ModeSwitchView } from "@/components/friday/mode-switch-view";
-import { assistantMode } from "@/lib/friday/assistant-mode";
+import { assistantLive } from "@/lib/friday/assistant-live";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 
 /** The Manual / Auto switch wired to the voice engine. Loaded lazily by the title strip. */
@@ -17,7 +17,7 @@ export default function TitleModeSwitch() {
       error={error ?? ""}
       status={status ?? ""}
       heard={heard ?? ""}
-      onToggle={() => assistantMode.toggle()}
+      onToggle={() => void assistantLive.ready().then((session) => session.toggle())}
     />
   );
 }

@@ -1049,6 +1049,8 @@ module.exports = {
   speechSelfTest,
   hearingSelfTest,
   hearingRow,
+  pcm16To16k,
+  wavAtPeak,
   loopbackHearing,
   loopbackRows,
   loopbackSummary,

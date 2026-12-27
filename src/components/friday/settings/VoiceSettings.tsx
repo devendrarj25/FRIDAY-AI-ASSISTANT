@@ -33,7 +33,19 @@ const HEARS_HER = new Set<VoiceTab>(["overview", "speaking", "library", "cloud"]
 
 function HearHerInAuto() {
   const auto = useAssistantSlice((state) => state.mode === "auto");
-  if (auto) return null;
+  const muted = useAssistantSlice((state) => state.muted);
+  if (auto && !muted) return null;
+  if (auto)
+    return (
+      <div className="hud-tile flex flex-wrap items-center justify-between gap-2 rounded-ctl px-3 py-2">
+        <span className="min-w-0 flex-1 text-meta-sm text-muted-foreground">
+          Voice is muted, so the Hear and Test buttons stay silent.
+        </span>
+        <Button size="sm" variant="outline" onClick={() => assistantMode.setMuted(false)}>
+          Unmute to hear her
+        </Button>
+      </div>
+    );
   return (
     <div className="hud-tile flex flex-wrap items-center justify-between gap-2 rounded-ctl px-3 py-2">
       <span className="min-w-0 flex-1 text-meta-sm text-muted-foreground">

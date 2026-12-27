@@ -1,5 +1,5 @@
 {
-  "note": "One table of PCs for the speech size on a verified GPU. Only the card's TOTAL video memory and the TOTAL RAM decide (the chat models are never subtracted): from 3 GB turbo on a PC with 8 GB of RAM or more (the floor is 8 GB, so an 8 GB PC that reports 7.7 GB is a supported PC), at float16 from 7 GB and int8_float16 below; from 1.2 GB the small ear runs on the GPU at int8_float16, below that on the CPU. `tier` is the speech plan tier (T8, T16, T32 on the CPU; G6 for a verified NVIDIA card with 6 GB or more). Read by core/__tests__/voice-vram-budget.test.ts and kernel/tests/test_stt_vram_select.py.",
+  "note": "One table of PCs for the speech size on a verified GPU. Only the card's TOTAL video memory and the TOTAL RAM decide, never what is free or loaded right now: from 11 GB turbo sits beside the brain on a PC with 8 GB of RAM or more (the floor is 8 GB, so an 8 GB PC that reports 7.7 GB is a supported PC), at int8_float16, and at float16 from 30 GB; from 3.5 to 11 GB the card belongs to the brain and the ears run on the processor; from 1.2 GB to 3.5 GB the small ear runs on the GPU at int8_float16. `tier` is the speech plan tier (T8, T16, T32 on the CPU; G6 for a verified NVIDIA card with room for the ear beside the brain). Read by core/__tests__/voice-vram-budget.test.ts and kernel/tests/test_stt_vram_select.py.",
   "rows": [
     {
       "label": "CPU only, 8 GB RAM (7.7 reported, the floor)",
@@ -20,13 +20,13 @@
       "tier": "T8"
     },
     {
-      "label": "GPU 6 GB, RAM 8 GB (7.7 reported: the 8 GB line is drawn with the floor slack, turbo on the card)",
+      "label": "GPU 6 GB, RAM 8 GB (7.7 reported): the card is the brain's",
       "ramGb": 7.7,
       "vramGb": 6,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16",
-      "tier": "G6"
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T8"
     },
     {
       "label": "CPU only, 16 GB RAM",
@@ -65,40 +65,40 @@
       "tier": "T16"
     },
     {
-      "label": "GPU 6 GB, RAM 8 GB (the 8 GB RAM floor is met: turbo on the card)",
+      "label": "GPU 6 GB, RAM 8 GB: the card is the brain's",
       "ramGb": 8,
       "vramGb": 6,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16",
-      "tier": "G6"
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T8"
     },
     {
-      "label": "GPU 4 GB, RAM 16 GB",
+      "label": "GPU 4 GB, RAM 16 GB: the card is the brain's",
       "ramGb": 16,
       "vramGb": 4,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16",
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
       "tier": "T16"
     },
     {
-      "label": "GPU 6 GB, RAM 16 GB",
+      "label": "GPU 6 GB, RAM 16 GB: the card is the brain's",
       "ramGb": 16,
       "vramGb": 6,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16",
-      "tier": "G6"
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T16"
     },
     {
-      "label": "GPU 8 GB, RAM 16 GB",
+      "label": "GPU 8 GB, RAM 16 GB: the card is the brain's",
       "ramGb": 16,
       "vramGb": 8,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "float16",
-      "tier": "G6"
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T16"
     },
     {
       "label": "GPU 12 GB, RAM 16 GB",
@@ -106,7 +106,7 @@
       "vramGb": 12,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16",
+      "compute": "int8_float16",
       "tier": "G6"
     },
     {
@@ -115,35 +115,35 @@
       "vramGb": 24,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16",
+      "compute": "int8_float16",
       "tier": "G6"
     },
     {
-      "label": "GPU 4 GB, RAM 32 GB",
+      "label": "GPU 4 GB, RAM 32 GB: the card is the brain's",
       "ramGb": 32,
       "vramGb": 4,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16",
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
       "tier": "T32"
     },
     {
-      "label": "GPU 6 GB, RAM 32 GB",
+      "label": "GPU 6 GB, RAM 32 GB: the card is the brain's",
       "ramGb": 32,
       "vramGb": 6,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16",
-      "tier": "G6"
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T32"
     },
     {
-      "label": "GPU 8 GB, RAM 32 GB",
+      "label": "GPU 8 GB, RAM 32 GB: the card is the brain's",
       "ramGb": 32,
       "vramGb": 8,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "float16",
-      "tier": "G6"
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T32"
     },
     {
       "label": "GPU 12 GB, RAM 32 GB",
@@ -151,13 +151,40 @@
       "vramGb": 12,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16",
+      "compute": "int8_float16",
       "tier": "G6"
     },
     {
       "label": "GPU 24 GB, RAM 32 GB",
       "ramGb": 32,
       "vramGb": 24,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16",
+      "tier": "G6"
+    },
+    {
+      "label": "GPU 10 GB, RAM 16 GB: the card is the brain's",
+      "ramGb": 16,
+      "vramGb": 10,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T16"
+    },
+    {
+      "label": "GPU 12 GB, RAM 8 GB (7.7 reported: the 8 GB line is drawn with the floor slack)",
+      "ramGb": 7.7,
+      "vramGb": 12,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16",
+      "tier": "G6"
+    },
+    {
+      "label": "GPU 32 GB, RAM 32 GB",
+      "ramGb": 32,
+      "vramGb": 32,
       "size": "large-v3-turbo",
       "device": "cuda",
       "compute": "float16",

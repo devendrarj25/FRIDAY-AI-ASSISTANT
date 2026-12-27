@@ -302,6 +302,7 @@ const RUNNER_PACKAGE: Record<string, string> = {
   llamacpp: "llama.cpp",
   jan: "Jan",
   koboldcpp: "KoboldCpp",
+  onnx: "ONNX runner",
   transformers: "Hugging Face runner",
   localai: "LocalAI",
   vllm: "vLLM",

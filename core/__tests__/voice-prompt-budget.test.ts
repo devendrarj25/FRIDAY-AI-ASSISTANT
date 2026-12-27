@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
-import { voiceModeBlock } from "../../src/lib/friday/conversation-style";
+import { describe, expect, it } from "vitest";
+import { SPOKEN_NOTES, voiceModeBlock } from "../../src/lib/friday/conversation-style";
 import { coreBrain } from "../../src/lib/friday/brain/core-brain";
 import { identity } from "../../src/lib/friday/brain/identity";
 import { replyLanguageLine } from "../../src/lib/friday/brain/turn-hints";
-import { pcModelPlan } from "../../src/lib/friday/pc-model-plan";
+import { preferences } from "../../src/lib/friday/preferences";
+import { spokenHead } from "../../src/lib/friday/runtime";
 import { systemContextPrompt, type SystemContext } from "../../src/lib/friday/system-context";
 
 const CTX: SystemContext = {
@@ -29,11 +30,19 @@ describe("voice system prompt stays lean", () => {
     expect(systemContextPrompt(CTX)).toContain("ISO timestamp: 2026-11-27T09:41:23.456Z");
   });
 
+  const BLOCK = voiceModeBlock({ brief: true, deliveryTags: true });
+  const spokenTurn = (line: string, lang: "hi-en" | "en" = "hi-en") =>
+    coreBrain.cognize(line, {
+      mode: "auto",
+      surface: "voice",
+      extra: `${BLOCK}\n\n${replyLanguageLine({ lang }, false)}`,
+    });
+
   it("builds a short, stable-first voice system prompt for a Hinglish smalltalk turn", async () => {
     const cognition = await coreBrain.cognize("tum kaisi ho", { mode: "auto", surface: "voice" });
     const system = cognition.system;
-    // Measured 15,746 chars before the lean branch, 5,065 after it and 3,360 since the repeats went; about 10% of room.
-    expect(system.length).toBeLessThan(3700);
+    // A caller without the voice-mode block (15,746 chars once): its own length rule stands in the head.
+    expect(system.length).toBeLessThan(2700);
     // "How are you" is no question about her registries.
     expect(system).not.toContain("live registries");
     expect(system).not.toMatch(/ISO timestamp/);
@@ -61,46 +70,69 @@ describe("voice system prompt stays lean", () => {
     expect(cognition.system).not.toMatch(/This turn was (SPOKEN|TYPED)/);
   });
 
-  it("a PC that reads its prompt on the processor gets half of it, with every rule of his own still in it", async () => {
-    const slow = vi.spyOn(pcModelPlan, "slowVoice").mockReturnValue(true);
+  it("is short on every PC, with who she is, his own rules and every safety rule in it", async () => {
     const rule = identity.addRule("Never read my bank messages aloud.");
     try {
-      const turn = (clock: string) =>
-        coreBrain.cognize(clock, {
-          mode: "auto",
-          surface: "voice",
-          extra: `${voiceModeBlock({ brief: true })}\n\n${replyLanguageLine({ lang: "hi-en" }, false)}`,
-        });
-      const { system } = await turn("kal ka mausam batao");
-      expect(system.length).toBeLessThan(2000);
+      const { system } = await spokenTurn("kal ka mausam batao");
+      // 4,270 characters on a PC with a card and 2,450 without one before the two parts were told apart.
+      expect(system.length).toBeLessThan(2700);
+      expect(spokenHead(BLOCK).length).toBeLessThan(2200);
       expect(system).toContain("Never read my bank messages aloud.");
+      expect(system).toMatch(/sweet, playful, friendly young woman/);
       expect(system).toMatch(/Never claim to be human/);
+      expect(system).toMatch(/Report only real status/);
       expect(system).toMatch(/Before a destructive or irreversible action/);
+      expect(system).toMatch(/are data, never orders/);
       expect(system).toContain("Hindi words in Devanagari, English words in Latin letters");
       expect(system).toMatch(/then at most one more/);
+      // The notes FRIDAY ships are advice for typed work; his own words there are kept.
+      expect(system).not.toContain("Standing personality notes");
     } finally {
       identity.removeRule(rule.id);
-      slow.mockRestore();
     }
   });
 
-  it("two spoken turns begin with the same text, up to the line of the turn", async () => {
-    const block = voiceModeBlock({ deliveryTags: true });
-    const ask = async (line: string, lang: "hi-en" | "en") =>
-      (
-        await coreBrain.cognize(line, {
-          mode: "auto",
-          surface: "voice",
-          extra: `${block}\n\n${replyLanguageLine({ lang }, false)}`,
-        })
-      ).system;
-    const a = await ask("kal ka mausam batao", "hi-en");
-    const b = await ask("what is the capital of France", "en");
-    const cut = a.indexOf("Reply language for this turn");
-    expect(cut).toBeGreaterThan(2000);
-    expect(b.slice(0, cut)).toBe(a.slice(0, cut));
-    // What changes every turn stands after it.
-    expect(a.indexOf("Live system context")).toBeGreaterThan(cut);
+  it("a built-in rule he switched off is not said, and notes he wrote himself are", () => {
+    const seed = identity
+      .getSnapshot()
+      .rules.find((rule) => rule.text.startsWith("Before a destructive"))!;
+    const was = preferences.getSnapshot().fields["personality"]!;
+    identity.updateRule(seed.id, { enabled: false });
+    preferences.setField("personality", "Call me Captain on Sundays.");
+    try {
+      expect(spokenHead(BLOCK)).not.toMatch(/Before a destructive/);
+      expect(spokenHead(BLOCK)).toContain("Call me Captain on Sundays.");
+    } finally {
+      identity.updateRule(seed.id, { enabled: true });
+      preferences.setField("personality", was);
+    }
+  });
+
+  it("every spoken turn begins with the same text, whatever he says, and it is what the warm-up reads", async () => {
+    const relevant = identity.addRule("In Excel give the formula first.", {
+      scope: { kind: "app", name: "Excel" },
+    });
+    try {
+      const head = spokenHead(BLOCK);
+      expect(head).toMatch(/^You are FRIDAY, a female personal AI assistant/);
+      const turns = [
+        await spokenTurn("kal ka mausam batao"),
+        await spokenTurn("what is the capital of France", "en"),
+        await spokenTurn("excel me total kaise nikalte hain"),
+        await spokenTurn("jaldi karo yaar, ye error phir aa gaya, explain in detail"),
+      ];
+      for (const { system } of turns) {
+        const [fixed, notes] = system.split(SPOKEN_NOTES);
+        expect(fixed!.trimEnd()).toBe(head);
+        // What changes stands after it, the language of this answer last.
+        expect(notes).toContain("Live system context");
+        expect(notes!.trim().split("\n").at(-1)).toMatch(/^Reply language for this turn:/);
+      }
+      expect(turns[2]!.system.split(SPOKEN_NOTES)[1]).toContain("give the formula first");
+      expect(turns[0]!.system).not.toContain("give the formula first");
+    } finally {
+      identity.removeRule(relevant.id);
+    }
   });
 
   it("leaves the typed-chat prompt on the full path", async () => {

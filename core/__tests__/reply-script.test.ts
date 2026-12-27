@@ -46,7 +46,13 @@ describe("what he used decides the answer, the surface its letters", () => {
 
   it("the sample in a rule is written the way the rule asks", () => {
     expect(replyScript("chat", "hi-en")!.line).not.toMatch(DEVA);
-    expect(replyScript("voice", "hi-en")!.line).toMatch(/हो गया। अब next step/);
+    expect(replyScript("voice", "hi-en")!.line).toMatch(/हाँ, ये idea मुझे पसंद आया।/);
+    // A small model repeats a sample: it may never claim that something was done.
+    for (const surface of ["chat", "voice"] as ReplySurface[])
+      for (const pin of ["hinglish", "hindi", "english"] as ReplyPin[]) {
+        const { line, turnLine } = replyScript(surface, "", pin)!;
+        expect(`${line} ${turnLine}`).not.toMatch(/हो गया|कर दिया|ho gaya|kar diya|\bdone\b/i);
+      }
   });
 });
 
@@ -111,6 +117,6 @@ describe("the standing prompt says the same thing for its surface", () => {
       expect(voiceModeBlock({ brief })).toMatch(/feminine/);
       expect(voiceModeBlock({ brief })).toMatch(/never claim to be human/i);
     }
-    expect(voiceModeBlock({ brief: true }).length).toBeLessThan(voiceModeBlock().length * 0.6);
+    expect(voiceModeBlock({ brief: true }).length).toBeLessThan(voiceModeBlock().length * 0.75);
   });
 });

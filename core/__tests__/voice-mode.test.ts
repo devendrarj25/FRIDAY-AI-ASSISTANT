@@ -660,13 +660,19 @@ describe("the page: one mode toggle, live rows, every state, same tokens", () =>
   const pickers = read("src/components/friday/settings/VoiceAudioPickers.tsx");
 
   it("has a real toggle wired to the store, with the cloud switches moved by one tested helper", () => {
-    expect(picker).toContain("<SegmentedControl");
-    expect(picker).toMatch(/earMode: next/);
-    expect(picker).toMatch(/speakerMode: next/);
-    expect(picker).toMatch(/Listening/);
-    expect(picker).toMatch(/Speaking/);
-    expect(picker).toMatch(/cloudPrefsForMode\(/);
-    expect(picker).toMatch(/ENGINE_MODE_PICKS\.map/);
+    // One control for all three parts and one row for each, the same two components as in Models.
+    expect(picker).toContain("<VoiceRunsOn");
+    expect(picker).toMatch(/VOICE_PARTS\.map\(\(part\) => \(\s*<StageModeControl/);
+    const row = read("src/components/friday/models/voice/StageModeControl.tsx");
+    expect(row).toContain("<SegmentedControl");
+    expect(row).toContain("Listening mode");
+    expect(row).toContain("Speaking mode");
+    expect(row).toContain("Brain for voice mode");
+    // Every write goes through the one setup function, which opens what a cloud choice needs and asks first.
+    expect(read("src/components/friday/models/voice/use-voice-setup.ts")).toContain(
+      "applyVoiceSetup(",
+    );
+    expect(`${picker}${row}`).not.toMatch(/earMode:|speakerMode:|cloudPrefsForMode/);
   });
 
   it("shows loading, an error with Retry, the browser-preview state and a refresh without a timer", () => {
@@ -888,7 +894,8 @@ describe("one mode per stage: the ear and the speaker", () => {
     });
   });
 
-  it("the picker offers a Listening and a Speaking choice and writes each to its own word", () => {
+  it("the picker shows one control first; the three rows open with Custom", () => {
+    // Pressed on screen in voice-overview-page.test.ts; here the first draw of a fresh install.
     const html = renderToStaticMarkup(
       createElement(VoiceModePicker, {
         state: { phase: "offline" },
@@ -896,8 +903,8 @@ describe("one mode per stage: the ear and the speaker", () => {
         onChanged: () => undefined,
       }),
     );
-    expect(html).toContain('aria-label="Listening mode"');
-    expect(html).toContain('aria-label="Speaking mode"');
+    expect(html).toContain('aria-label="Voice runs on"');
+    expect(html).not.toContain('aria-label="Listening mode"');
   });
 });
 

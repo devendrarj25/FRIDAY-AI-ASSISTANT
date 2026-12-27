@@ -227,6 +227,7 @@ def guard(
     *,
     explicit_paid: bool = False,
     policy: str | None = None,
+    budget: Any = None,
     now: int | None = None,
 ) -> dict[str, Any]:
     """The final check. Mirrors ``guardProviderRequest`` in the main process."""
@@ -262,6 +263,16 @@ def guard(
         }
 
     state = normalise(billing)
+    authorised = explicit_paid or grant_active(state, now) or state["autoPaidUsage"]
+    capped = budget_block(budget, usd_per_million(model)) if authorised else None
+    if capped:
+        return {
+            "allowed": False,
+            "billingClass": klass,
+            "requiresApproval": True,
+            "blockKind": "budget",
+            "reason": capped,
+        }
     if explicit_paid or grant_active(state, now):
         return {"allowed": True, "billingClass": klass, "reason": "owner authorised this request"}
     if state["autoPaidUsage"]:
@@ -276,6 +287,90 @@ def guard(
         "requiresApproval": True,
         "reason": "automatic routing may not spend — pick this model explicitly",
     }
+
+
+NO_PRICE_UNDER_CAP = (
+    "a spending cap is set and FRIDAY cannot read what this costs, so it could not be counted. "
+    "Pick a model with a published price, or take the cap off in Models > Limits"
+)
+
+
+def normalise_budget(raw: Any) -> dict[str, Any]:
+    """The desktop's verdict on the owner's spending cap. ``leftUsd`` is what may still be spent, or None."""
+    source = raw if isinstance(raw, dict) else {}
+    left = source.get("leftUsd")
+    return {
+        "configured": source.get("configured") is True,
+        "allows": source.get("allows") is not False,
+        "reason": str(source.get("reason") or "")[:200],
+        "leftUsd": float(left) if isinstance(left, (int, float)) and not isinstance(left, bool) else None,
+    }
+
+
+def usd_per_million(model: Any) -> tuple[float, float] | None:
+    """Dollars per million input and output tokens as the desktop read them, or None: unknown is never 0."""
+    price = (getattr(model, "options", None) or {}).get("usdPerMillion")
+    if not isinstance(price, dict):
+        return None
+    pair = [
+        float(value)
+        for value in (price.get("input"), price.get("output"))
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+    ]
+    return (pair[0], pair[1]) if len(pair) == 2 else None
+
+
+def budget_block(budget: Any, price: tuple[float, float] | None) -> str | None:
+    """Why the owner's spending cap stops a paid call, or None. Mirrors ``budgetBlock`` in the main process."""
+    state = normalise_budget(budget)
+    if not state["configured"]:
+        return None
+    if not state["allows"]:
+        return f"{state['reason']}. Free and local models still answer; the cap is in Models > Limits"
+    return None if price else NO_PRICE_UNDER_CAP
+
+
+class UseMeter:
+    """What one billable call really used: the counts the provider reported, and an estimate for a request it reported
+    nothing for (an answer stopped half way is billed too)."""
+
+    def __init__(self, model_id: str) -> None:
+        self.model_id = model_id
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.reports = 0
+        self.loose_text = 0.0
+        self.estimated = False
+
+    def reported(self, prompt_tokens: int, completion_tokens: int) -> None:
+        self.prompt_tokens += prompt_tokens
+        self.completion_tokens += completion_tokens
+        self.reports += 1
+        self.loose_text = 0.0
+
+    def text(self, tokens: float) -> None:
+        self.loose_text += tokens
+
+    def close(self, prompt_estimate: float, requests: int, *, failed: bool, before_work: bool) -> dict[str, Any] | None:
+        """The row to count, or None when nothing was billed. ``requests`` is how many the wire really sent."""
+        open_request = self.loose_text > 0 or (failed and not before_work)
+        rounds = 1 if open_request else 0
+        if not self.reports and not (failed and before_work):
+            rounds = max(rounds, requests)
+        if requests <= 0:
+            rounds = 0
+        if rounds:
+            self.prompt_tokens += round(max(0.0, prompt_estimate) * rounds)
+            self.completion_tokens += round(self.loose_text)
+            self.estimated = True
+        if not (self.prompt_tokens or self.completion_tokens):
+            return None
+        return {
+            "modelId": self.model_id,
+            "promptTokens": self.prompt_tokens,
+            "completionTokens": self.completion_tokens,
+            "estimated": self.estimated,
+        }
 
 
 def consume_grant(billing: Any) -> dict[str, Any]:

@@ -5,6 +5,8 @@ import { modelRegistry } from "@/lib/friday/model-registry";
 import { modelLiveState, useModelLive } from "@/lib/friday/model-live";
 import { providers } from "@/lib/friday/model-catalog";
 import { attentionItems, countCooling, type AttentionItem } from "@/lib/friday/models-strip";
+import { mainRunnerFault, stoppedWorthSaying } from "@/lib/friday/runners-view";
+import { useRunners } from "@/lib/friday/use-runners";
 import { useSharedVoiceStatus } from "@/lib/friday/use-shared-voice-status";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
@@ -58,6 +60,7 @@ function useAttentionFacts(registryAt: number) {
 /** The problems the page can name from state it already holds, worst first. Exported for the tests of the row. */
 export function useAttentionItems(): AttentionItem[] {
   const { state, registry, counts } = useModelsPage();
+  const runners = useRunners().state;
   const live = useModelLive();
   const voice = useSharedVoiceStatus();
   const facts = useAttentionFacts(registry.at);
@@ -98,7 +101,8 @@ export function useAttentionItems(): AttentionItem[] {
         ? usable.length === 0
         : state.bridge !== "desktop" && counts.installed === 0 && counts.cloud === 0,
       noCloudProvider: counts.cloud === 0,
-      runnersStopped: facts.stopped,
+      runnersStopped: stoppedWorthSaying(facts.stopped, runners),
+      mainRunner: mainRunnerFault(runners),
       keyProblems: [...keyProblems].map(([id, name]) => ({ id, name })),
       quarantined: quarantinedIds.size,
       cooling,
@@ -106,7 +110,17 @@ export function useAttentionItems(): AttentionItem[] {
       pricingAgeMs: facts.pricingAgeMs,
       updates: counts.updates,
     });
-  }, [registry, state.bridge, state.providerState, counts, live.byId, now, voice.state, facts]);
+  }, [
+    registry,
+    state.bridge,
+    state.providerState,
+    counts,
+    live.byId,
+    now,
+    voice.state,
+    facts,
+    runners,
+  ]);
 }
 
 /**

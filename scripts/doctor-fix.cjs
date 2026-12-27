@@ -337,6 +337,14 @@ function phasesOf(rows, allowed) {
   return seen.size ? allowed.filter((phase) => seen.has(phase)) : allowed.slice();
 }
 
+/** The model phases of `rows`; a damaged model file may be a chat file, so the chat phase, which fetches those, runs too. */
+function chatPhasesOf(rows) {
+  const phases = ["ollama-models", "local-models"];
+  return (rows || []).some((row) => text(row?.id) === "model-files")
+    ? phases
+    : phasesOf(rows || [], phases);
+}
+
 /** Builds one entry with the defaults every entry shares. */
 function entry(def) {
   const full = {
@@ -909,7 +917,7 @@ const CATALOGUE = Object.freeze([
   entry({
     id: "engines",
     order: 10,
-    title: "Ollama and llama.cpp",
+    title: "llama.cpp and Ollama",
     phase: "engines",
     timeoutMs: 10 * MIN,
     needsNetwork: true,
@@ -926,7 +934,7 @@ const CATALOGUE = Object.freeze([
       // ways above), so the updater is offered only when a matching runner is there to update.
       ...((rows || []).some(
         (row) =>
-          idIs(row, /^(llama-backend|llamacpp-runtime|ollama|ollama-update)$/i) &&
+          idIs(row, /^(llama-backend|llama-answers|llamacpp-runtime|ollama|ollama-update)$/i) &&
           !/(^|\W)(missing|not installed)\b/i.test(text(row.found)),
       )
         ? [
@@ -984,9 +992,9 @@ const CATALOGUE = Object.freeze([
     stamps: ["ollama-models", "local-models"],
     matches: (row) => ["ollama-models", "local-models"].includes(phaseOf(row)),
     // A model file whose structure check failed is moved aside first (`.bad-<time>`, never deleted); a model Ollama lists but
-    // cannot open is pulled again; then the phases of setup-python.
+    // cannot open is pulled again; then the phases of setup-python (a damaged chat file is fetched again by the chat phase).
     command: (ctx, rows) => {
-      const phases = phasesOf(rows || [], ["ollama-models", "local-models"]);
+      const phases = chatPhasesOf(rows);
       const pulls = (rows || [])
         .filter((row) => /^model-open:/.test(text(row.id)))
         .map((row) => ({
@@ -1010,7 +1018,7 @@ const CATALOGUE = Object.freeze([
     },
     rungs: (ctx, rows) => {
       const steps = CATALOGUE_BY_ID.models.steps(ctx, rows);
-      const phases = phasesOf(rows || [], ["ollama-models", "local-models"]).join(",");
+      const phases = chatPhasesOf(rows).join(",");
       return [
         { label: `setup-python.cjs --phase ${phases}`, steps },
         {
@@ -1179,7 +1187,7 @@ const CATALOGUE = Object.freeze([
   entry({
     id: "runners",
     order: 16,
-    title: "Local runners (Ollama, llama.cpp)",
+    title: "Local runners (llama.cpp, Ollama)",
     phase: "runners",
     // Above the updater's own limits (per runner: 15 min update, 10 min installer, 10 min restore, 15 min repair), the same
     // backstop as the Doctor step: a kill in the middle of a restore would leave the runner half swapped.

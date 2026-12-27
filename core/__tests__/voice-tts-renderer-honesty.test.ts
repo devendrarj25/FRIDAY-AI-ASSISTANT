@@ -276,7 +276,7 @@ describe("the FRIDAY Voice Doctor rows", () => {
   });
 
   it("the Doctor scan passes the failure of the call on", () => {
-    const engine = source("src/lib/friday/doctor-engine.ts");
+    const engine = source("src/lib/friday/doctor-voice.ts");
     expect(engine).toMatch(/noteFridayVoiceStatus\(null, failure/);
     expect(engine).not.toMatch(/catch \{\s*noteFridayVoiceStatus\(null\);/);
   });
@@ -321,15 +321,15 @@ describe("the Settings previews", () => {
   const picker = page.slice(page.indexOf("function LocalVoicePicker"));
 
   it("use the speaker icon, not the microphone", () => {
-    const body = picker.slice(0, picker.indexOf("function VoiceLibraryPanel"));
+    const body = source("src/components/friday/settings/voice/LocalVoicePicker.tsx");
     expect(body).toContain("Volume2");
     expect(body).not.toContain("<Mic");
     expect(page).toMatch(/Volume2,?\s*\} from "lucide-react"/);
   });
 
-  it("name the chosen voice on the main button and are icon-only per row with a label", () => {
-    expect(picker).toContain("aria-label={`Preview ${chosenLabel}`}");
-    expect(picker).toContain("aria-label={`Preview ${choice.label}`}");
+  it("are icon-only per row with a label, beside a Use button that names its voice", () => {
+    expect(picker).toContain("aria-label={`Preview ${row.label}`}");
+    expect(picker).toContain("aria-label={`Use ${row.label}`}");
     const row = picker.slice(picker.indexOf("<li key"), picker.indexOf("</li>"));
     expect(row).not.toMatch(/>\s*Preview\s*</);
     expect(row).toContain("<Volume2");

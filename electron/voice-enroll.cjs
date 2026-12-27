@@ -293,19 +293,27 @@ async function decryptProfile() {
   }
 }
 
-/** Encrypt and save the profile. The old file stays if encryption or the write fails. */
-async function saveProfile(profile, summary, builtAt = Date.now()) {
+/**
+ * Counts "Forget my voice". Building takes minutes and runs by itself, so its answer can come after he deleted
+ * everything: a profile from before the last forget is never written, and never handed to the worker.
+ */
+let forgets = 0;
+
+/** Encrypt and save the profile. The old file stays if encryption or the write fails. False when he has forgotten it. */
+async function saveProfile(profile, summary, since, builtAt = Date.now()) {
   const enc = await secretBox.encryptText(JSON.stringify(profile));
+  if (since !== forgets) return false;
   writeJson(profileFile(), { v: PROFILE_VERSION, enc, builtAt, summary });
   ownSettled.clear();
+  return true;
 }
 
 /** What the running worker added to the profile (a turn of his, or her own voice). Kept only while he still has one. */
-async function keepGrown(result) {
+async function keepGrown(result, since) {
   const file = readProfileFile();
   if (!file || !result?.profile || !result.summary?.built) return;
   try {
-    await saveProfile(result.profile, result.summary, file.builtAt);
+    await saveProfile(result.profile, result.summary, since, file.builtAt);
   } catch {
     /* the saved profile stays as it was; the worker knows it until it ends */
   }
@@ -401,13 +409,22 @@ async function statusFresh() {
 
 // ----------------------------------------------------------------------------- the worker
 async function ensureLoaded() {
+  const since = forgets;
   const { result, generation } = await wake().workerCall({ op: "enroll_summary" }, 30_000);
   if (generation === loadedGeneration && result?.summary?.built) return true;
   const profile = await decryptProfile();
-  if (!profile) return false;
+  if (!profile || since !== forgets) return false;
   const loaded = await wake().workerCall({ op: "enroll_load", profile }, 30_000);
   loadedGeneration = loaded.generation;
   return Boolean(loaded.result?.ok);
+}
+
+/** He deleted his voice while it was being built: the worker, which holds what it just made, lets it go as well. */
+async function forgottenMeanwhile() {
+  await wake()
+    .workerCall({ op: "enroll_clear" }, 10_000)
+    .catch(() => undefined);
+  return { ok: false, reason: "forgotten", error: "your voice was deleted meanwhile" };
 }
 
 async function build() {
@@ -428,6 +445,7 @@ async function build() {
     kind: row.kind,
     path: path.join(samplesDir(), `${row.id}.wav`),
   }));
+  const since = forgets;
   let answer;
   try {
     answer = await wake().workerCall({ op: "enroll_build", samples, consent: true }, 180_000);
@@ -443,7 +461,7 @@ async function build() {
     };
   }
   try {
-    await saveProfile(result.profile, result.summary);
+    if (!(await saveProfile(result.profile, result.summary, since))) return forgottenMeanwhile();
   } catch {
     return { ok: false, reason: "save-failed", error: "the profile could not be saved encrypted" };
   }
@@ -453,10 +471,11 @@ async function build() {
     const saved = Array.isArray(result.ownerEmbedding)
       ? await voiceprint.save(result.ownerEmbedding)
       : { ok: false };
-    if (!saved.ok) voiceprint.clear();
+    if (!saved.ok || since !== forgets) voiceprint.clear();
   } catch {
     /* no centroid: the speaker stays unknown */
   }
+  if (since !== forgets) return forgottenMeanwhile();
   loadedGeneration = answer.generation;
   return { ok: true, summary: result.summary, skipped: result.skipped || [] };
 }
@@ -478,6 +497,7 @@ async function score({ audioBytes, mime, learn } = {}) {
     audioBytes && (audioBytes.length || audioBytes.byteLength) ? Buffer.from(audioBytes) : null;
   if (!bytes) return { ok: false, reason: "no-audio" };
   const file = tempAudio(mime);
+  const since = forgets;
   try {
     fs.writeFileSync(file, bytes);
     if (!(await ensureLoaded())) return { ok: false, reason: "profile-unreadable" };
@@ -486,7 +506,7 @@ async function score({ audioBytes, mime, learn } = {}) {
       30_000,
     );
     if (!result?.ok) return { ok: false, reason: result?.reason || "score-failed" };
-    if (result.profile) await keepGrown(result);
+    if (result.profile) await keepGrown(result, since);
     return {
       ok: true,
       enrolled: Boolean(result.speaker?.enrolled),
@@ -560,6 +580,7 @@ function noteOwnVoice({ pcm, sampleRate, voice } = {}) {
 }
 
 async function teachOwnVoice(voice, clips) {
+  const since = forgets;
   const files = clips.map((clip) => {
     const file = tempAudio("audio/wav");
     fs.writeFileSync(file, clip);
@@ -569,7 +590,7 @@ async function teachOwnVoice(voice, clips) {
     if (!(await ensureLoaded())) return false;
     const { result } = await wake().workerCall({ op: "enroll_self", voice, audio: files }, 30_000);
     if (!result?.ok) return false;
-    await keepGrown(result);
+    await keepGrown(result, since);
     return true;
   } finally {
     clips.fill(null);
@@ -590,6 +611,7 @@ function clearRecordings() {
 
 /** Everything: the recordings, the profile, the older voiceprint file, and the worker's copy. */
 async function forget() {
+  forgets += 1;
   try {
     fs.rmSync(baseDir(), { recursive: true, force: true });
   } catch {

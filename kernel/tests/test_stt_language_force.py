@@ -147,15 +147,19 @@ def test_the_final_decode_reads_a_roman_hindi_segment_again_in_hindi(monkeypatch
 
     def fake_consume(model, payload, kwargs, on_partial):
         calls.append((kwargs.get("language"), len(payload)))
-        if kwargs.get("language") == "hi":
+        if len(calls) > 1:
             return _reading("और मुझे मीटिंग दिखाओ", "hi", [{"text": "और मुझे मीटिंग दिखाओ", "start": 0.0, "end": 1.5}])
         return _reading("open the calendar aur mujhe meeting dikhao", "en", segments)
 
     monkeypatch.setattr(stt.hindi_ear, "tries_ear", lambda *a: False)
     monkeypatch.setattr(stt, "get_model", lambda *a, **k: object())
     monkeypatch.setattr(stt, "_consume_whisper", fake_consume)
-    result = stt._transcribe_prepared("x.wav", [0.01] * 48000, "base", "hi-en", "", None, "hi-en")
+    # An English opening closes the turn to English; the Hindi half that follows still gets its own look.
+    monkeypatch.setattr(stt.hindi_ear, "transcribe", lambda samples: None)
+    monkeypatch.setattr(stt, "ear_language_cue", lambda samples: {"en": 0.97, "hi": 0.01})
+    result = stt._transcribe_prepared("x.wav", [0.01] * 48000, "base", "", "", None, "auto")
     assert result["text"] == "open the calendar और मुझे मीटिंग दिखाओ"
+    assert calls[0][0] == "en"
     assert calls[1] == ("hi", int(2.6 * 16000) - int(0.9 * 16000))  # one forced look, only that segment
     assert len(calls) == 2
     assert "again in their own language" in result["languageNote"]
@@ -176,7 +180,7 @@ def test_the_final_decode_leaves_a_one_language_reading_alone(monkeypatch):
     assert result["text"] == "open the calendar" and calls == ["en"]
     calls.clear()
     result = stt._transcribe_prepared("x.wav", [0.01] * 16000, "base", "hi-en", "", None, "hi-en")
-    assert result["text"] == "open the calendar" and calls == [None]  # Hinglish is never locked, nothing re-read
+    assert result["text"] == "open the calendar" and calls == ["hi"]  # Hinglish: never open, nothing re-read
 
 
 def test_no_samples_or_a_policy_drop_means_no_second_look():

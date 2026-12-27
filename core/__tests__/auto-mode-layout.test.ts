@@ -104,7 +104,10 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
       const html = renderAt(level);
       for (const label of ["Mute voice", "New chat", "Chat history", "Devices", "Hands-free"])
         expect(html, `${label} at ${level}`).toContain(`aria-label="${label}"`);
-      for (const label of ["Voice mode", "Recognition language", "Speaking speed"])
+      // The voice mode and the model name what they are set to, so the name goes on after the word.
+      expect(html, `Voice mode at ${level}`).toMatch(/aria-label="Voice mode: \w+/);
+      expect(html, `Model at ${level}`).toMatch(/aria-label="Model: \w+/);
+      for (const label of ["Recognition language", "Speaking speed"])
         expect(html, `${label} at ${level}`).toContain(`aria-label="${label}"`);
     }
   });
@@ -212,8 +215,9 @@ describe("Auto Mode levels: Compact, Expanded, Transcript", () => {
     );
     expect(css).toContain(".friday-voice .voice-captions,\n.friday-voice aside {\n  cursor: text;");
     expect(css).toContain(".hud-viewport .neural-circuit {\n  cursor: default;");
-    expect(css).toContain("@container voice-bar (max-width: 60rem)");
-    // The bar measures its controls again when it crosses that width.
+    // The bar says itself when its labels go (voice-bar-fit.test.ts): below 60rem, and where its fixed controls would
+    // not fit with them.
+    expect(css).toContain(".voice-bar[data-icons] {");
     expect(source("src/components/friday/VoiceControlBar.tsx")).toContain("BAR_LABELS_REM = 60;");
     expect(css).toContain("content: attr(data-label);");
     // Only the Blur setting switches the voice blur off. Neon glow never does.

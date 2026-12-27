@@ -505,13 +505,17 @@ describe("source pins: the tags hold no authority", () => {
     const importers = walk(root)
       .filter((file) => /from\s+["'][^"']*brain\/turn-hints["']/.test(readFileSync(file, "utf8")))
       .map((file) => file.slice(root.length + 1).replaceAll("\\", "/"));
-    // The conductor and the typed-chat guide read the pure reply-language line; the hint rules themselves, the cleaning
-    // and the clarification, stay in the Brain engine alone.
+    // The conductor and the typed-chat guide read the pure reply-language line, the prompt builder knows how it opens;
+    // the hint rules themselves, the cleaning and the clarification, stay in the Brain engine alone.
     expect(importers).toEqual([
       "lib/friday/assistant-mode.ts",
       "lib/friday/brain-engine.ts",
       "lib/friday/chat-turn.ts",
+      "lib/friday/runtime.ts",
     ]);
+    expect(readFileSync(join(root, "lib/friday/runtime.ts"), "utf8")).toMatch(
+      /import \{ TURN_LANGUAGE \} from "\.\/brain\/turn-hints";/,
+    );
     const typed = readFileSync(join(root, "lib/friday/chat-turn.ts"), "utf8");
     expect(typed).toMatch(
       /import \{ asksForDevanagari, replyLanguageLine \} from "\.\/brain\/turn-hints";/,
@@ -573,13 +577,13 @@ describe("the surface is chat unless a caller says voice (L3)", () => {
     expect(startRunCalls).toHaveLength(1);
     expect(startRunCalls[0]!.options).toMatchObject({ routingSurface: "chat" });
     expect(startRunCalls[0]!.options.extra || "").not.toContain(
-      voiceModeBlock({ deliveryTags: true }),
+      voiceModeBlock({ brief: true, deliveryTags: true }),
     );
   });
 
   it("only an explicit routingSurface voice gets the voice block, in Auto mode or not", async () => {
     const { voiceModeBlock } = await import("../../src/lib/friday/conversation-style");
-    const block = voiceModeBlock({ deliveryTags: true });
+    const block = voiceModeBlock({ brief: true, deliveryTags: true });
     brain.setAutoMode(true);
     brain.send("summarise the open tasks", { routingSurface: "voice" });
     brain.stop("all");
@@ -591,6 +595,44 @@ describe("the surface is chat unless a caller says voice (L3)", () => {
       expect(call.options.extra).toContain(block);
     }
     expect(startRunCalls).toHaveLength(2);
+  });
+
+  it("a line that asks for detail gets it from a note: the voice block, which an engine has read, stays the same", async () => {
+    const { voiceModeBlock } = await import("../../src/lib/friday/conversation-style");
+    const { noteSpokenTurn, resetSpokenManner } =
+      await import("../../src/lib/friday/voice-engine/spoken-manner");
+    const block = voiceModeBlock({ brief: true, deliveryTags: true });
+    noteSpokenTurn({ text: "explain gravity in detail" });
+    brain.send("explain gravity in detail", { routingSurface: "voice" });
+    resetSpokenManner();
+    const extra = String(startRunCalls[0]!.options.extra);
+    expect(extra.startsWith(`${block}\n\n`)).toBe(true);
+    expect(extra).toContain("Length of this answer: a short first sentence, then up to five more");
+    inner.state.activeRunId = null;
+    brain.send("time kya hua hai", { routingSurface: "voice" });
+    expect(startRunCalls[1]!.options.extra).toContain(block);
+    expect(startRunCalls[1]!.options.extra).not.toContain("Length of this answer");
+  });
+
+  it("the head that is read ahead is the head the main process finds in a real spoken turn", async () => {
+    const { readSpokenHeadAhead } = await import("../../src/lib/friday/brain-engine");
+    const { prepareTurn } = await import("../../src/lib/friday/runtime");
+    const { voiceModeBlock } = await import("../../src/lib/friday/conversation-style");
+    const { createRequire } = await import("node:module");
+    const { spokenHead } = createRequire(import.meta.url)("../../electron/model-prewarm.cjs");
+    const asked: Array<Record<string, unknown>> = [];
+    const bridge = window.friday as unknown as Record<string, unknown>;
+    const before = bridge["prewarmModel"];
+    bridge["prewarmModel"] = async (payload: Record<string, unknown>) => asked.push(payload);
+    try {
+      readSpokenHeadAhead();
+    } finally {
+      bridge["prewarmModel"] = before;
+    }
+    const block = voiceModeBlock({ brief: true, deliveryTags: true });
+    const { system } = prepareTurn("kya haal hai", { surface: "voice", extra: block });
+    expect(asked).toEqual([{ trigger: "voice-mode", head: spokenHead(system) }]);
+    expect(String(asked[0]!["head"]).length).toBeGreaterThan(500);
   });
 
   it("exports one line to ask for the voice surface, and a resolver that fails safe to chat", async () => {
@@ -747,7 +789,7 @@ describe("lane and turnId are accepted and carried; a refusal is typed (L11)", (
 describe("a draft and a quick-lane answer keep the reply language and the voice block (F3)", () => {
   const HI_TURN = { lang: "hi" as const, mix: 0, confidence: 0.9 };
   const HI_LINE =
-    "Reply language for this turn: Hinglish, Hindi words in Devanagari, English words in Latin letters.";
+    'Reply language for this turn: Hinglish, Hindi words in Devanagari, English words in Latin letters, e.g. "अरे, tension मत लो!"';
   const EN_TURN = { lang: "en" as const, mix: 0, confidence: 0.9 };
   const systemOf = (index = sentChats.length - 1) => String(sentChats[index]?.["system"] ?? "");
   afterEach(() => brain.setAutoMode(false));
@@ -759,7 +801,7 @@ describe("a draft and a quick-lane answer keep the reply language and the voice 
     const system = systemOf();
     expect(system.startsWith(DRAFT_SYSTEM)).toBe(true);
     expect(system).toContain(HI_LINE);
-    expect(system).toContain(voiceModeBlock({ deliveryTags: true }));
+    expect(system).toContain(voiceModeBlock({ brief: true, deliveryTags: true }));
     expect(system.indexOf(HI_LINE)).toBeLessThan(
       system.indexOf("Voice mode (this reply is spoken)"),
     );

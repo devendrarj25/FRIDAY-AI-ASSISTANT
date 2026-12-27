@@ -231,7 +231,7 @@ describe("a chat GGUF is fetched at the commit the source names and reused when 
   });
   const go = async (resolveFile: (r: string, f: string) => unknown, present: boolean) => {
     const dir = temp();
-    const target = path.join(dir, "models", "chat", "qwen3.5_2b-q4_K_M");
+    const target = path.join(dir, "models", "chat", "qwen3.5--2b-q4_k_m");
     if (present) {
       mkdirSync(target, { recursive: true });
       writeFileSync(path.join(target, "m.gguf"), body);

@@ -273,15 +273,13 @@ describe("the Settings screen", () => {
   it("shows FRIDAY's voice first and keeps one set of sliders, not two", () => {
     const page = voiceSettingsSource();
     expect(page.split("<FridayVoice />")).toHaveLength(2);
-    // First in the Speaking tab, before what is less often changed.
-    expect(page.indexOf("<FridayVoice />")).toBeLessThan(page.indexOf('title="How she speaks"'));
-    expect(page.indexOf('title="How she speaks"')).toBeLessThan(
-      page.indexOf("<VoiceIdentityCard />"),
-    );
+    // On the first page, before the switches.
+    expect(page.indexOf("<FridayVoice />")).toBeLessThan(page.indexOf('title="Voice now"'));
     const panel = read("src/components/friday/settings/FridayVoice.tsx");
     for (const label of [
-      "Hindi voice",
-      "English voice",
+      "Local voice",
+      "How she sounds (mood)",
+      "Spoken answers",
       "Speaking rate",
       "Pitch",
       "Volume",
@@ -292,6 +290,10 @@ describe("the Settings screen", () => {
     ]) {
       expect(panel, label).toContain(label);
     }
+    // The online voices are not hers: they stand under Cloud voice, each with its own Hear button.
+    expect(panel).not.toContain("Hindi voice");
+    for (const label of ["Hindi voice", "English voice"])
+      expect(read("src/components/friday/settings/voice/OnlineVoices.tsx")).toContain(label);
     // the sliders moved into the new panel; the old section no longer carries a second copy
     expect(page).not.toContain('label="Speaking rate"');
     expect(page).toContain("resetToBestVoice()");

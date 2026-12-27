@@ -5,13 +5,15 @@ import { Button } from "@/components/ui/button";
 import { modelByTag } from "@/lib/friday/model-catalog";
 import { formatGb, isJobActive, models as engine, tagJobId } from "@/lib/friday/models-engine";
 import { pcModelPlan } from "@/lib/friday/pc-model-plan";
+import { runnerName, runnerRowOf, runsOnLine } from "@/lib/friday/runners-view";
+import { useRunners } from "@/lib/friday/use-runners";
 import { useModelsPage } from "../use-models-page";
 
 const nameOf = (tag: string) => modelByTag(tag)?.name ?? tag;
 
 /**
  * The brains FRIDAY plans for this PC, from the one plan setup, the Doctor and the router read (`models:pc-plan`): who
- * writes in chat, who speaks, and the better one this PC could still have. Nothing downloads before he presses Get.
+ * writes in chat, who speaks, who takes the hard tasks, and the better one this PC could still have. Nothing downloads before he presses Get.
  */
 export function PcPlanCard() {
   const plan = useSyncExternalStore(
@@ -20,8 +22,15 @@ export function PcPlanCard() {
     pcModelPlan.getSnapshot,
   );
   const { state } = useModelsPage();
+  const runners = useRunners().state;
+  // What runs it here now, or what will: the first runner of the order.
+  const runsOn = (tag: string) => {
+    const served = runnerRowOf(runners, tag);
+    if (served) return runsOnLine(served, runners?.main);
+    return runners ? `Runs on ${runnerName(runners.enabled ? runners.main : "ollama")}` : "";
+  };
   if (!plan?.ok) return null;
-  const { chat, voice } = plan;
+  const { chat, voice, hard } = plan;
   const speed =
     voice?.inUse && voice.firstWordMs
       ? `first word in about ${(voice.firstWordMs / 1000).toFixed(1)} s (estimate)`
@@ -29,6 +38,7 @@ export function PcPlanCard() {
   const rows = [
     { role: "Chat", ...chat, detail: "" },
     ...(voice ? [{ role: "Voice", ...voice, detail: speed }] : []),
+    ...(hard ? [{ role: "Hard tasks", ...hard, detail: "code, reasoning, pictures" }] : []),
   ];
   return (
     <section
@@ -49,12 +59,17 @@ export function PcPlanCard() {
               data-plan-role={row.role}
               className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
             >
-              <span className="w-12 shrink-0 text-muted-foreground">{row.role}</span>
+              <span className="w-20 shrink-0 text-muted-foreground">{row.role}</span>
               <span className="font-medium">{nameOf(row.inUse ?? row.planned)}</span>
               <StatusPill
                 label={row.inUse ? "In use" : "Not on this PC yet"}
                 tone={row.inUse ? "accent" : "warning"}
               />
+              {runsOn(row.inUse ?? row.planned) ? (
+                <span className="text-meta text-muted-foreground" data-plan-runner="">
+                  {runsOn(row.inUse ?? row.planned)}
+                </span>
+              ) : null}
               {row.detail ? (
                 <span className="text-meta text-muted-foreground">{row.detail}</span>
               ) : null}

@@ -19,6 +19,7 @@ import path from "node:path";
 
 const require_ = createRequire(import.meta.url);
 const importer = require_("../../electron/model-import.cjs");
+const chatFiles = require_("../../electron/chat-files.cjs");
 const hf = require_("../../electron/hf-runner.cjs");
 const table = require_("../../config/model-runners.json");
 
@@ -99,6 +100,21 @@ function transformers(folder: string, config: unknown = { architectures: ["Llama
   return path.join(dir, folder);
 }
 
+/** A CTranslate2 folder: the file begins with a version and the name of what it holds. */
+function whisperFolder(folder: string, spec = "WhisperSpec") {
+  const name = Buffer.from(`${spec}\0`);
+  const size = Buffer.alloc(2);
+  size.writeUInt16LE(name.length);
+  put(`${folder}/config.json`, { lang_ids: [1] });
+  put(`${folder}/vocabulary.json`);
+  put(`${folder}/tokenizer.json`);
+  writeFileSync(
+    path.join(dir, folder, "model.bin"),
+    Buffer.concat([u32(6), size, name, Buffer.alloc(64, 1)]),
+  );
+  return path.join(dir, folder);
+}
+
 const look = async (...paths: string[]) => importer.inspectImport(paths);
 const first = async (...paths: string[]) => (await look(...paths)).items[0];
 
@@ -106,14 +122,15 @@ describe("looking at an own model before anything is copied", () => {
   it("names the kind and the program from the file's own facts", async () => {
     const chat = await first(gguf("own-Q4_K_M.gguf"));
     expect(chat).toMatchObject({ format: "GGUF", kind: "chat", quant: "Q4_K_M", runsCode: false });
-    expect(chat.runners.map((r: { id: string }) => r.id)).toEqual(["ollama", "llamacpp"]);
+    expect(chat.runners.map((r: { id: string }) => r.id)).toEqual(["llamacpp", "ollama"]);
     expect((await first(gguf("e.gguf", { "general.architecture": "nomic-bert" }))).kind).toBe(
       "embedding",
     );
     const rank = await first(
       gguf("r.gguf", { "general.architecture": "bert", "bert.pooling_type": 4 }),
     );
-    expect(rank).toMatchObject({ kind: "rerank", runners: [] });
+    expect(rank.kind).toBe("rerank");
+    expect(rank.runners.map((r: { id: string }) => r.id)).toEqual(["llamacpp"]);
     expect((await first(gguf("f.gguf", { "general.architecture": "flux" }))).runners[0].id).toBe(
       "comfyui",
     );
@@ -142,15 +159,61 @@ describe("looking at an own model before anything is copied", () => {
   });
 
   it("does not take a faster-whisper folder for a PyTorch chat model", async () => {
-    put("fw/model.bin", "weights");
-    put("fw/vocabulary.json");
-    put("fw/config.json", { lang_ids: [1] });
-    expect(await first(path.join(dir, "fw"))).toMatchObject({
-      format: "CTranslate2",
-      kind: "ear",
-      runners: [],
-      runsCode: false,
+    const folder = whisperFolder("fw");
+    const seen = await first(folder);
+    expect(seen).toMatchObject({ format: "CTranslate2", kind: "ear", runsCode: false });
+    expect(seen.runners).toMatchObject([{ id: "speech", installed: true }]);
+    // The same container holds translators too: its own header says what it is, and that one is only kept.
+    const other = await first(whisperFolder("nllb", "TransformerSpec"));
+    expect(other).toMatchObject({ format: "CTranslate2", kind: "unknown", runners: [] });
+    expect(other.reason).toContain("no runner");
+  });
+
+  it("says plainly what has no engine here: a Whisper folder of another format, a voice file", async () => {
+    const hfEar = await first(
+      transformers("hf-ear", { architectures: ["WhisperForConditionalGeneration"] }),
+    );
+    expect(hfEar.reason).toMatch(/cannot be FRIDAY's ear.*faster-whisper/);
+    const voice = await first(transformers("vits", { architectures: ["VitsModel"] }));
+    expect(voice.runners).toEqual([]);
+    expect(voice.reason).toContain("no engine for this kind of voice file");
+  });
+
+  it("an own Whisper folder becomes an ear only when it really heard the test line", async () => {
+    const source = whisperFolder("Mera Ear");
+    const add = (test: (slug: string) => Promise<unknown>) =>
+      importer.importModel({ path: source }, { root, speech: { test } });
+    const asked: string[] = [];
+    const ready = await add(async (slug) => {
+      asked.push(slug);
+      return { ok: true, text: "aap aa gaye" };
     });
+    expect(asked).toEqual(["mera-ear"]);
+    expect(ready).toMatchObject({
+      state: "ready",
+      engine: "speech",
+      registeredAs: "imported-mera-ear",
+      kind: "ear",
+    });
+    expect(ready.note).toContain("aap aa gaye");
+    expect(existsSync(path.join(root, "models", "imported", "mera-ear", "tokenizer.json"))).toBe(
+      true,
+    );
+    const deaf = await add(async () => ({ ok: false, error: "it heard no words" }));
+    expect(deaf).toMatchObject({ ok: true, state: "not-responding" });
+    expect(deaf.note).toContain("it heard no words");
+  });
+
+  it("an own Whisper folder without its tokenizer is kept and says what it lacks", async () => {
+    const source = whisperFolder("half");
+    rmSync(path.join(source, "tokenizer.json"));
+    const result = await importer.importModel(
+      { path: source },
+      { root, speech: { test: async () => expect.unreachable("it cannot hear") } },
+    );
+    expect(result.state).toBe("stored");
+    expect(result.registeredAs).toBeUndefined();
+    expect(result.note).toContain("no tokenizer.json");
   });
 
   it("knows a Stable Diffusion checkpoint and a LoRA by their tensors, and points a lone weight file at its folder", async () => {
@@ -265,6 +328,19 @@ describe("adding an own model", () => {
     [1, 2].forEach((n) => gguf(`big/m-0000${n}-of-00002.gguf`));
     await importer.importModel({ path: path.join(dir, "big") }, deps);
     expect(calls[1]!["shards"]).toHaveLength(2);
+    // llama.cpp reads all of them where they lie: the record beside the files names every part.
+    const llama = {
+      installed: () => true,
+      record: async (tag: string, at: string, record: Record<string, unknown>) =>
+        Boolean(chatFiles.writeRecord(root, tag, record, { dir: at })),
+      test: async () => ({ ok: true }),
+    };
+    for (const name of ["eye", "big"])
+      await importer.importModel({ path: path.join(dir, name) }, { ...deps, llama });
+    const at = { root, env: {}, homeDir: root };
+    expect(chatFiles.find("imported-eye", at).mmproj).toMatch(/mmproj-a\.gguf$/);
+    expect(chatFiles.find("imported-big", at).shards).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it("imports the file the owner chose out of a folder", async () => {
@@ -284,8 +360,10 @@ describe("adding an own model", () => {
     expect(file).toMatch(/a-Q8_0\.gguf$/);
   });
 
-  it("tests an embedding model as one, and starts llama.cpp when the owner picked it", async () => {
+  it("gives a GGUF to llama.cpp where it lies, tests it as its kind, and to Ollama when that fails or he picked it", async () => {
     const kinds: string[] = [];
+    const seen: Array<[string, string]> = [];
+    let loads = true;
     const deps = {
       root,
       register: async () => ({ ok: true }),
@@ -295,24 +373,77 @@ describe("adding an own model", () => {
       },
       llama: {
         installed: () => true,
-        start: async (file: string) => ({ ok: existsSync(file) }),
-        verify: async () => ({ ok: true }),
+        record: async (tag: string, at: string, record: Record<string, unknown>) =>
+          Boolean(chatFiles.writeRecord(root, tag, record, { dir: at })),
+        test: async (tag: string, kind: string) => {
+          seen.push([tag, kind]);
+          return loads ? { ok: true } : { ok: false, error: "unknown model architecture" };
+        },
       },
     };
     await importer.importModel(
       { path: gguf("mem.gguf", { "general.architecture": "bert" }) },
       deps,
     );
-    expect(kinds).toEqual(["embedding"]);
+    expect(seen).toEqual([["imported-mem", "embedding"]]);
     const own = gguf("own.gguf");
-    expect(await importer.importModel({ path: own, runner: "llamacpp" }, deps)).toMatchObject({
+    expect(await importer.importModel({ path: own }, deps)).toMatchObject({
       state: "ready",
-      engine: "llamacpp",
+      runner: "llamacpp",
+      registeredAs: "imported-own",
     });
+    // Both runners name it by one tag, and the record says where its file is.
+    const at = { root, env: {}, homeDir: root };
+    expect(chatFiles.find("imported-own", at)).toMatchObject({ source: "friday", kind: "chat" });
+    expect(kinds).toEqual([]);
+    loads = false;
+    const second = await importer.importModel({ path: own }, deps);
+    expect(second).toMatchObject({ state: "ready", runner: "ollama", engine: "ollama" });
+    expect(second.note).toContain("unknown model architecture");
+    seen.length = 0;
+    expect(await importer.importModel({ path: own, runner: "ollama" }, deps)).toMatchObject({
+      runner: "ollama",
+    });
+    expect(seen).toEqual([]);
     // A runner the table does not give this model is not used.
+    loads = true;
     expect(await importer.importModel({ path: own, runner: "comfyui" }, deps)).toMatchObject({
-      engine: "ollama",
+      runner: "llamacpp",
     });
+  });
+
+  it("gives an ONNX folder to the ONNX runner with its big weights, and names a reranker so the job finds it", async () => {
+    put("onnx/config.json", { architectures: ["BertModel"], model_type: "bert" });
+    put("onnx/onnx/model.onnx", "graph");
+    put("onnx/onnx/model.onnx.data", "weights");
+    const asked: string[] = [];
+    const onnx = {
+      ready: () => true,
+      test: async (slug: string, kind: string) => {
+        asked.push(`${slug}:${kind}`);
+        return { ok: true };
+      },
+    };
+    const done = await importer.importModel({ path: path.join(dir, "onnx") }, { root, onnx });
+    expect(done).toMatchObject({ state: "ready", engine: "onnx", registeredAs: "imported-onnx" });
+    expect(asked).toEqual(["onnx:embedding"]);
+    expect(existsSync(path.join(root, "models/imported/onnx/onnx/model.onnx.data"))).toBe(true);
+    const tags: string[] = [];
+    const llama = {
+      installed: () => true,
+      record: async (tag: string) => tags.push(tag) > 0,
+      test: async () => ({ ok: true }),
+    };
+    await importer.importModel(
+      {
+        path: gguf("jina-v3.gguf", {
+          "general.architecture": "bert",
+          "bert.pooling_type": 4,
+        }),
+      },
+      { root, llama },
+    );
+    expect(tags).toEqual(["imported-reranker-jina-v3"]);
   });
 
   it("refuses what cannot run without copying it, and wants a yes for weights that can run code", async () => {
@@ -346,6 +477,17 @@ describe("adding an own model", () => {
     expect(
       readFileSync(path.join(root, "models/imported/model-2/model.gguf")).equals(readFileSync(b)),
     ).toBe(true);
+  });
+
+  it("gives a folder name Windows can hold, whatever the model is called", () => {
+    const slugOf = importer.slugOf as (name: string) => string;
+    const long = `${"a".repeat(59)}.-b`;
+    for (const name of ["", ".", "..", "../..", "aux.gguf", "CON", "nul.x", "model.", long]) {
+      const slug = slugOf(name);
+      expect(slug, name).toMatch(/^[a-z0-9]([a-z0-9._-]*[a-z0-9_])?$/);
+      expect(slug, name).not.toMatch(/^(con|aux|nul)(\.|$)/);
+    }
+    expect(slugOf("Qwen3-4B-Q4_K_M.gguf")).toBe("qwen3-4b-q4_k_m");
   });
 
   it("leaves nothing behind when the owner cancels", async () => {

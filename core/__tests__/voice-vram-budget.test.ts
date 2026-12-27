@@ -96,9 +96,11 @@ const probeOf = (ramGb: number, vramGb: number) => ({
 });
 
 describe("the speech size on a GPU PC is chosen from the card's total video memory", () => {
-  it("the shared table covers CPU 16, 32 GB and GPU 1, 2, 4, 6, 8, 12, 24 GB", () => {
+  it("the shared table covers CPU 16, 32 GB and GPU 1, 2, 4, 6, 8, 10, 12, 24, 32 GB", () => {
     expect(table.rows.length).toBeGreaterThanOrEqual(14);
-    expect(new Set(table.rows.map((r) => r.vramGb))).toEqual(new Set([0, 1, 2, 4, 6, 8, 12, 24]));
+    expect(new Set(table.rows.map((r) => r.vramGb))).toEqual(
+      new Set([0, 1, 2, 4, 6, 8, 10, 12, 24, 32]),
+    );
     expect(table.rows.every((r) => !("chatVramGb" in r) && !("vramLeftGb" in r))).toBe(true);
   });
 
@@ -131,11 +133,12 @@ describe("the speech size on a GPU PC is chosen from the card's total video memo
     });
   }
 
-  it("the shared table has rows on both sides of the small-on-GPU line (1.2 GB) and the turbo line (3 GB)", () => {
+  it("the shared table has rows on both sides of the small-on-GPU line (1.2 GB) and the turbo line (11 GB)", () => {
     const gpuRows = table.rows.filter((r) => r.vramGb > 0);
     expect(gpuRows.some((r) => r.vramGb < SMALL_ON_GPU_FROM_GB)).toBe(true);
-    expect(gpuRows.some((r) => r.vramGb >= SMALL_ON_GPU_FROM_GB && r.vramGb < 3)).toBe(true);
-    expect(gpuRows.some((r) => r.vramGb >= 3)).toBe(true);
+    expect(gpuRows.some((r) => r.vramGb >= SMALL_ON_GPU_FROM_GB && r.vramGb < 3.5)).toBe(true);
+    expect(gpuRows.some((r) => r.vramGb >= 3.5 && r.vramGb < 11)).toBe(true);
+    expect(gpuRows.some((r) => r.vramGb >= 11)).toBe(true);
   });
 
   it("the chat models never take video memory off speech: the old chat-share input is ignored", () => {
@@ -150,23 +153,16 @@ describe("the speech size on a GPU PC is chosen from the card's total video memo
         }),
       ).toEqual(plain);
     }
-    expect(plain).toMatchObject({
-      sttSize: "large-v3-turbo",
-      sttDevice: "cuda",
-      sttCompute: "int8_float16",
-    });
+    expect(plain).toMatchObject({ sttSize: "small", sttDevice: "cpu", sttCompute: "int8" });
     expect(plain.notes.join(" ")).not.toMatch(/left after the chat models/);
   });
 
-  it("the owner's PC (15.8 GB RAM, 6 GB card): turbo listens on the GPU at int8_float16", () => {
+  it("the owner's PC (15.8 GB RAM, 6 GB card): the ears run on the processor, the card is the brain's", () => {
     const b = weights.budgetForProbe(probeOf(15.8, 6));
-    expect(b).toMatchObject({
-      sttSize: "large-v3-turbo",
-      sttDevice: "cuda",
-      sttCompute: "int8_float16",
-    });
-    expect(b.speechTier.tier).toBe("G6");
-    // the GPU carries speech, so there is no CPU-only final decoder to keep on disk
+    expect(b).toMatchObject({ sttSize: "small", sttDevice: "cpu", sttCompute: "int8" });
+    expect(b.speechTier.tier).toBe("T16");
+    // English has its own ear on the processor (parakeet), so there is no second final decoder to keep on disk
+    expect(b.optionalInstall).toContain("parakeet-ear");
     expect(b.finalDecoder).toBeUndefined();
   });
 
@@ -192,16 +188,16 @@ describe("the speech size on a GPU PC is chosen from the card's total video memo
     const owner = plan.buildSetupPlan(nvidia(6, 15.8), deps);
     expect(owner.voice).toMatchObject({
       planned: true,
-      sttDevice: "cuda",
-      sttSize: "large-v3-turbo",
-      sttCompute: "int8_float16",
+      sttDevice: "cpu",
+      sttSize: "small",
+      sttCompute: "int8",
     });
     const big = plan.buildSetupPlan(nvidia(24, 32), deps);
     expect(big.voice).toMatchObject({
       planned: true,
       sttDevice: "cuda",
       sttSize: "large-v3-turbo",
-      sttCompute: "float16",
+      sttCompute: "int8_float16",
     });
   });
 
@@ -223,8 +219,9 @@ describe("the speech size on a GPU PC is chosen from the card's total video memo
   it("the tier ladder agrees with the kernel on the 8 GB RAM floor and the measured CPU promotion", () => {
     const ladder = (extra: Record<string, unknown>) =>
       applySttTier({ auto: true, battery: false, ...extra } as Parameters<typeof applySttTier>[0]);
-    expect(ladder({ ramGb: 8, gpu: true, cardVramGb: 6 })).toBe("large-v3-turbo");
-    expect(ladder({ ramGb: 8, gpu: true, cardVramGb: 2.9 })).toBe("small");
+    expect(ladder({ ramGb: 8, gpu: true, cardVramGb: 12 })).toBe("large-v3-turbo");
+    for (const card of [2.9, 4, 6, 10.9])
+      expect(ladder({ ramGb: 16, gpu: true, cardVramGb: card })).toBe("small");
     expect(ladder({ ramGb: 12, gpu: true })).toBe("small"); // an unknown card keeps the 15 GB rule
     expect(ladder({ ramGb: 15.8, gpu: true })).toBe("large-v3-turbo");
     expect(ladder({ ramGb: 32, gpu: false, cores: 8, cpuBenchRtf: 0.5 })).toBe("large-v3-turbo");

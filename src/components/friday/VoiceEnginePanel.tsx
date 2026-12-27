@@ -1,7 +1,15 @@
+import { lazy, Suspense } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { VoiceAudioPickers } from "@/components/friday/settings/VoiceAudioPickers";
+import { LoadingState } from "@/components/friday/ui";
+
+/** The rows are Settings pages: they load when this panel opens, not with the main window. */
+const VoiceAudioPickers = lazy(() =>
+  import("@/components/friday/settings/VoiceAudioPickers").then((page) => ({
+    default: page.VoiceAudioPickers,
+  })),
+);
 
 /**
  * The Voice engine panel of the Auto window: the same live rows as Settings > Voice (mode Auto, Local, Cloud or
@@ -30,7 +38,9 @@ export function VoiceEnginePanel() {
           Fine-tune in Settings
         </Button>
       </div>
-      <VoiceAudioPickers />
+      <Suspense fallback={<LoadingState label="Reading the voice settings…" rows={2} />}>
+        <VoiceAudioPickers />
+      </Suspense>
     </section>
   );
 }

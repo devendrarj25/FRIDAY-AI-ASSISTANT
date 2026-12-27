@@ -32,7 +32,7 @@ describe("chat table: Qwen3.8 27b", () => {
       "gguf",
     ]);
     expect(JSON.stringify(t)).not.toMatch(/sha256|"commit"|qwen3\.6:27b/i);
-    expect(t.fastPin.ollamaTag).toBe("qwen3.5:2b");
+    expect(t.fastPin.ollamaTag).toBe("gemma4:e4b-it-qat");
   });
 
   it("offers the 8-bit build as the upgrade (30 GB) and as an alternative on the 64 GB RAM tier", () => {
@@ -104,7 +104,6 @@ describe("catalog rows", () => {
 
   it.each([
     ["harrier-oss-v1-0.6b", "Embedding", "MIT", 1.2],
-    ["embeddinggemma-2", "Embedding", "Apache-2.0", 1.5],
     ["qwen3-reranker-0.6b", "Reranking", "Apache-2.0", 1.2],
     ["qwen3-reranker-4b", "Reranking", "Apache-2.0", 8],
   ])("%s: %s, %s, %s GB, a local Hugging Face row that is not installed", (id, cat, lic, gb) => {
@@ -114,8 +113,15 @@ describe("catalog rows", () => {
     expect(m.installed).toBeNull();
   });
 
-  it("embeddinggemma-2 is labelled multimodal only and bge-m3 stays the installed embedding", () => {
-    expect(modelById.get("embeddinggemma-2")!.name).toMatch(/multimodal only/);
+  it("embeddinggemma-2 is offered as its text build and bge-m3 stays the installed embedding", () => {
+    // The plain tag of the library is the 1.3 GB build with eyes and ears; the offer names the 0.31 GB text one.
+    expect(modelById.get("embeddinggemma-2")).toMatchObject({
+      category: "Embedding",
+      license: "Apache-2.0",
+      sizeGb: 0.31,
+      installed: null,
+    });
+    expect(registryTag(modelById.get("embeddinggemma-2")!)).toMatch(/-text$/);
     expect(modelById.get("bge-m3")).toMatchObject({ installed: "1.0", license: "MIT" });
   });
 

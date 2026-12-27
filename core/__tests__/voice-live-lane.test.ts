@@ -223,6 +223,28 @@ describe("who answers a sentence", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("hands-free on is no open door: a talk in the room goes nowhere and closes the way out for its sound", async () => {
+    const { lane } = await start(true);
+    Object.assign(d, { roomLineTimes: [], liveStreamAt: 0 });
+    d["turnClock"] = { ...d["turnClock"], heardAt: Date.now() };
+    for (const line of [
+      "mummy khana laga do",
+      "haan main ghar aa raha hoon",
+      "usne kal bola tha",
+    ]) {
+      expect(host.streamAllowed(), line).toBe(true);
+      d["liveStreamAt"] = 0;
+      d.handleHeard(line);
+    }
+    await flush();
+    expect(lane.offered).toEqual([]);
+    expect(host.streamAllowed()).toBe(false);
+    d.handleHeard("friday what is the weather");
+    expect(lane.offered).toEqual([{ text: "what is the weather", streamed: false }]);
+    expect(host.streamAllowed()).toBe(true);
+    Object.assign(d, { roomLineTimes: [] });
+  });
+
   it("a nod over her Live answer lets her go on; real words cut her and are answered", async () => {
     const { lane } = await start(true);
     lane.session.speaking = true;

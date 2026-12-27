@@ -218,6 +218,7 @@ export function resetVoicePatch(defaults: ResetDefaults): Record<string, unknown
     replyLength: "short",
     loudnessTrimDb: 0,
     earEngines: {},
+    ownEar: "",
     idleAutoEndSec: 0,
     pauseMediaWhileSpeaking: false,
     duckOthers: true,
@@ -235,7 +236,16 @@ export type KeyWriter = { files: readonly string[]; label: string } | { internal
 
 const SETTINGS = "src/components/friday/settings/";
 /** The tabs of the page; a switch stands in one of them. */
-const PAGE = ["Overview", "Hearing", "Speaking", "Library", "Microphone", "Turns", "Privacy"]
+const PAGE = [
+  "Overview",
+  "Hearing",
+  "Speaking",
+  "Library",
+  "Microphone",
+  "Turns",
+  "Engines",
+  "Privacy",
+]
   .map((tab) => `${SETTINGS}voice/Voice${tab}Tab.tsx`)
   .concat(
     ["LocalVoicePicker", "VoiceLibraryPanel", "VoiceTasksCard"].map(
@@ -246,6 +256,11 @@ const TIMING = [`${SETTINGS}VoiceTimingCard.tsx`, `${SETTINGS}voice-timing-model
 const IDENTITY = [
   `${SETTINGS}VoiceIdentityCard.tsx`,
   `${SETTINGS}voice-identity-model.ts`,
+] as const;
+/** Where voice runs: one control and one row for each part, the same in Settings and in Models. */
+const MODE = [
+  "src/components/friday/models/voice/StageModeControl.tsx",
+  "src/lib/friday/voice-engine/voice-setup.ts",
 ] as const;
 const MANUAL = [`${SETTINGS}VoiceEnginesManual.tsx`, `${SETTINGS}voice-engines-model.ts`] as const;
 
@@ -271,8 +286,8 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
   engineMode: {
     internal: "the fallback of the ear and speaker modes, which have their own pickers",
   },
-  earMode: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
-  speakerMode: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
+  earMode: { files: MODE, label: "Listening mode" },
+  speakerMode: { files: MODE, label: "Speaking mode" },
   speechLang: {
     files: [...IDENTITY.slice(0, 1), `${SETTINGS}voice-timing-model.ts`],
     label: "Reply language",
@@ -306,7 +321,7 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     files: PAGE,
     label: "Cancel her own voice from the microphone (experimental)",
   },
-  cloudVoice: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
+  cloudVoice: { files: [`${SETTINGS}VoiceEngineSettings.tsx`], label: "Enable cloud AI" },
   pronunciations: { files: [`${SETTINGS}VoiceEngineSettings.tsx`], label: "said as" },
   tidyDictation: { files: PAGE, label: "Tidy the words shown for what I say" },
   liveWords: { files: PAGE, label: "Show words while I speak (experimental)" },
@@ -321,7 +336,7 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     files: [`${SETTINGS}VoiceEnrollment.tsx`],
     label: "Learn my voice from our talks",
   },
-  replyLength: { files: IDENTITY, label: "Spoken answers" },
+  replyLength: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Spoken answers" },
   personalWake: {
     files: [`${SETTINGS}VoiceEnrollment.tsx`],
     label: "Wake on my own recordings of the wake word",
@@ -330,8 +345,8 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     files: [`${SETTINGS}VoiceEnrollment.tsx`],
     label: "Words and names FRIDAY should expect (comma separated)",
   },
-  hindiVoice: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Hindi voice" },
-  englishVoice: { files: [`${SETTINGS}FridayVoice.tsx`], label: "English voice" },
+  hindiVoice: { files: [`${SETTINGS}voice/OnlineVoices.tsx`], label: "Hindi voice" },
+  englishVoice: { files: [`${SETTINGS}voice/OnlineVoices.tsx`], label: "English voice" },
   voicePreset: {
     files: [`${SETTINGS}FridayVoice.tsx`, "src/lib/friday/voice-presets.ts"],
     label: "Speaking rate",
@@ -352,13 +367,19 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     label: "Keep my spoken clips for diagnostics",
   },
   utteranceWavDays: { files: [`${SETTINGS}VoicePrivacy.tsx`], label: "Keep clips for" },
-  localVoiceStyle: { files: PAGE, label: "Local voice" },
+  localVoiceStyle: {
+    files: [`${SETTINGS}FridayVoice.tsx`, "src/lib/friday/her-voice.ts"],
+    label: "Local voice",
+  },
   sttSize: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Speech model size" },
   sttMultilingual: { files: PAGE, label: "Check the language on every phrase (experimental)" },
-  hinglishEar: { files: [`${SETTINGS}VoiceEarsSettings.tsx`], label: "Use the large Hinglish ear" },
+  hinglishEar: {
+    files: [`${SETTINGS}VoiceEnginesManual.tsx`],
+    label: "Use the large Hinglish ear",
+  },
   hinglishScript: { files: PAGE, label: "Hinglish script" },
   captionScript: { files: PAGE, label: "Caption letters" },
-  stageModes: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Brain for voice mode" },
+  stageModes: { files: MODE, label: "Brain for voice mode" },
   cloudVoiceByProvider: {
     files: [`${SETTINGS}VoiceModePicker.tsx`],
     label: "Cloud voice (Gemini speech)",
@@ -375,10 +396,14 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     label: "Let her use what she overheard in a cloud prompt",
   },
   engineVoices: { files: IDENTITY, label: "Voice of each engine" },
-  voiceMood: { files: IDENTITY, label: "How she sounds (mood)" },
+  voiceMood: {
+    files: [`${SETTINGS}FridayVoice.tsx`, "src/lib/friday/voice-presets.ts"],
+    label: "How she sounds (mood)",
+  },
   loudnessTrimDb: { files: IDENTITY, label: "Loudness trim" },
   speakingEngine: { files: MANUAL, label: "Engines (manual)" },
   earEngines: { files: MANUAL, label: "Engines (manual)" },
+  ownEar: { files: ["src/components/friday/models/voice/OwnEar.tsx"], label: "Use as ear" },
   idleAutoEndSec: { files: TIMING, label: "End Auto mode when nothing happens" },
   pauseMediaWhileSpeaking: { files: TIMING, label: "Lower other audio while FRIDAY speaks" },
   audioPins: {
@@ -390,5 +415,8 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
       "the measured-latency record the tuner writes (shown, and cleared, on the Measured tuning card); the owner pins values through audioPins",
   },
   models: { files: PAGE, label: "Voice Library" },
-  activeId: { files: PAGE, label: "Voice Library" },
+  activeId: {
+    files: [`${SETTINGS}voice/VoiceLibraryPanel.tsx`, "src/lib/friday/her-voice.ts"],
+    label: "Voice Library",
+  },
 };

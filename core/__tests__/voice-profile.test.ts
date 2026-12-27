@@ -427,7 +427,9 @@ describe("the wiring", () => {
     expect(stt).toContain("VOICE_PROBE_MS");
     expect(stt).toContain("voice,\n            wake,");
     const assistant = read("src/lib/friday/assistant-mode.ts");
-    expect(assistant).toContain("voiceProbe: ({ audioBytes, mime }) => scoreUtterance");
+    expect(assistant).toMatch(
+      /voiceProbe: \(\{ audioBytes, mime \}\) =>\s*scoreUtterance\(\{ audioBytes, mime, \.\.\.this\.learning\(\) \}\)/,
+    );
     expect(assistant).toContain(
       "this.turnVoice = meta?.voice ?? (cloudOnly ? this.cloudTurnVoice : null)",
     );

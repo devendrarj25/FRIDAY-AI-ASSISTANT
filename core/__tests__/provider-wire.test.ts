@@ -60,7 +60,7 @@ describe("provider wires through a fake server", () => {
     const { port } = await listen((req, res) => {
       if (req.method === "GET") {
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ data: [{ id: "gemini-2.5-flash" }] }));
+        res.end(JSON.stringify({ data: [{ id: "gemini-3.5-flash-lite" }] }));
         return;
       }
       chat += 1;
@@ -79,7 +79,7 @@ describe("provider wires through a fake server", () => {
     });
     expect(JSON.stringify(probed)).not.toContain("sk-aaaaaaaaaaaaaaaa");
     expect(probed.category).toBe("rate_limited");
-    expect(probed.modelId).toBe("gemini-2.5-flash");
+    expect(probed.modelId).toBe("gemini-3.5-flash-lite");
     expect(chat).toBe(1);
     const mapped = handlers.getHandler("gemini").mapError({
       status: 429,
@@ -94,7 +94,7 @@ describe("provider wires through a fake server", () => {
   it("reads one streamed clause from an OpenAI-compatible body", async () => {
     const { port } = await listen((req, res) => {
       if (req.method === "GET") {
-        res.end(JSON.stringify({ data: [{ id: "gemini-2.5-flash" }] }));
+        res.end(JSON.stringify({ data: [{ id: "gemini-3.5-flash-lite" }] }));
         return;
       }
       res.end(

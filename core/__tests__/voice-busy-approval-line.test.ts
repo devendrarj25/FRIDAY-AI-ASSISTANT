@@ -19,6 +19,7 @@ type Driver = {
   runApproved: (command: string) => void;
   voiceBrainApproval: (again?: boolean) => void;
   screenApprovalAt: number;
+  lastOwnerLine: string;
   emit: () => void;
 };
 const d = assistantMode as unknown as Driver;
@@ -71,6 +72,7 @@ describe("the conductor", () => {
   });
 
   afterEach(() => {
+    d.lastOwnerLine = "";
     autonomy.reset();
     vi.restoreAllMocks();
   });
@@ -96,6 +98,18 @@ describe("the conductor", () => {
     d.voiceBrainApproval();
     d.voiceBrainApproval();
     expect(said).toEqual(["That needs your tap on screen."]);
+  });
+
+  it("says it in Hinglish while nothing is known of his words yet, and after a Hinglish line", () => {
+    for (const heard of ["", "yaar wo purani file hata do"]) {
+      preferences.setVoice({ hinglish: true });
+      said.length = 0;
+      d.lastOwnerLine = heard;
+      d.screenApprovalAt = 0;
+      vi.spyOn(brain, "getSnapshot").mockReturnValue(waitingSnapshot());
+      d.voiceBrainApproval();
+      expect(said, heard).toEqual(["Is ke liye aapka tap screen par chahiye."]);
+    }
   });
 
   it("an approval of a background task is left to the task desk", () => {

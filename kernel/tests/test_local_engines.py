@@ -27,6 +27,7 @@ EXPECTED = {
     "jan": ("openai", "http://127.0.0.1:1337/v1"),
     "koboldcpp": ("openai", "http://127.0.0.1:5001/v1"),
     "transformers": ("openai", "http://127.0.0.1:8083/v1"),
+    "onnx": ("openai", "http://127.0.0.1:8084/v1"),
     "gpt4all": ("openai", "http://127.0.0.1:4891/v1"),
     "mlx": ("openai", "http://127.0.0.1:8082/v1"),
 }
@@ -71,7 +72,7 @@ def test_every_engine_reaches_each_kernel_consumer() -> None:
 
 
 def test_registry_prefix_is_stripped_only_for_engines_that_say_so() -> None:
-    stripped = {"ollama", "lmstudio", "llamacpp", "jan", "koboldcpp"}
+    stripped = {"ollama", "lmstudio", "llamacpp", "jan", "koboldcpp", "onnx"}
     assert local_engines.registry_prefix_ids() == stripped
     for engine_id in local_engines.engine_ids():
         model = router.Model(id=f"{engine_id}:qwen3:4b", label="m", provider=engine_id, endpoint="")

@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "checked": "2026-12-06",
-  "source": "https://ollama.com/library (qwen3.5, qwen3.6, gemma4, gpt-oss, llama3.2 pages read 2026-11-24; qwen3.8 and inkling-2-mini pages and tag tables, and the Qwen3.8, Inkling-2-Mini and gpt-oss Hugging Face cards, read 2026-12-06; qwen3.5, qwen3.6 and gemma4 tag tables and https://docs.ollama.com/gpu, https://docs.ollama.com/faq read 2026-11-28; Ollama tag sizes re-read from the tags pages 2026-11-28; layer, key-value head and head size figures from the Qwen and Gemma 4 model cards' config.json on huggingface.co read 2026-11-28); GGUF repositories and file names chosen from the Hugging Face model pages 2026-12-04; the commit, size and SHA-256 of every file are read from the Hugging Face API (https://huggingface.co/api/models/<repo>?blobs=true) at run time, never stored here",
+  "checked": "2026-12-26",
+  "source": "https://ollama.com/library (gemma4, qwen3.5, qwen3.6, qwen3.8 and qwen4 registry manifests, and the Google Gemma 4 QAT cards, files and GGUF headers, read 2026-12-26; qwen3.5, qwen3.6, gemma4, gpt-oss, llama3.2 pages read 2026-11-24; qwen3.8 and inkling-2-mini pages and tag tables, and the Qwen3.8, Inkling-2-Mini and gpt-oss Hugging Face cards, read 2026-12-06; qwen3.5, qwen3.6 and gemma4 tag tables and https://docs.ollama.com/gpu, https://docs.ollama.com/faq read 2026-11-28; Ollama tag sizes re-read from the tags pages 2026-11-28; layer, key-value head and head size figures from the Qwen and Gemma 4 model cards' config.json on huggingface.co read 2026-11-28); GGUF repositories and file names chosen from the Hugging Face model pages 2026-12-04; the commit, size and SHA-256 of every file are read from the Hugging Face API (https://huggingface.co/api/models/<repo>?blobs=true) at run time, never stored here",
   "note": "Data for electron/setup-plan.cjs chatModelFor: the ONE chat table. The PC is checked first (RAM, card, processor, disk) and every PC gets the best chat setup it can run well. Every tier names two models, `fast` and `best` (only two chat models per PC), each with a pin (`fastPin`, `bestPin`: the Ollama tag, the direct GGUF repository and file with a planning size hint, the vision projector for the best model, and the ordered sources: Ollama registry, hf.co, modelscope.cn, then the direct GGUF). The tier row is the PC's class (by TOTAL memory, never free memory) and names what runs WHOLE on that class; the planner then also tries every pinned model (the `bestPin` and `upgrade` rows) split between the card and RAM (a hybrid) or on RAM alone, and takes the best-ranked placement whose memory fits (rules.budget) and whose estimated speed reaches the floor (rules.speed). Nothing in the table is an offer: a model the PC can run well is the pick, what it cannot run is just not in its plan. Tags, download sizes, context and capabilities were read from ollama.com, weight sizes are planning hints (the exact size, commit and hash of a file are resolved at run time); every speed statement is a FRIDAY estimate that stays unverified until the owner's PC runs it. An `upgrade` row is a larger build of a model the planner may place when memory allows (catalog data), never a separate offer.",
   "rules": {
     "cpuFreeHeadroomGb": 1,
@@ -10,8 +10,13 @@
     "upgradeOfferRatio": 0.6,
     "ollamaMinVersion": {
       "default": "",
-      "byFamily": {},
-      "note": "The lowest Ollama version setup keeps without updating it (scripts/prefetch-models.cjs planOllamaUpdate): a working Ollama is not replaced by a 2 GB installer for a patch release. `default` applies to every plan, `byFamily` to a model family (the part of the tag before the colon, e.g. qwen3.5); empty means no floor. The model pages publish no minimum (https://ollama.com/library/qwen3.5 read 2026-12-18, none stated), so none is invented here: a registry that refuses a pull with 'requires a newer version of Ollama' makes setup update Ollama once and ask again. Fill a family in when its page or release notes name one."
+      "byFamily": {
+        "gemma4": "0.30.9",
+        "qwen3.5": "0.30.0",
+        "qwen3.6": "0.30.0",
+        "qwen3.8": "0.32.12"
+      },
+      "note": "The lowest Ollama version setup keeps without updating it (scripts/prefetch-models.cjs planOllamaUpdate): a working Ollama is not replaced by a 2 GB installer for a patch release. `default` applies to every plan, `byFamily` to a model family (the part of the tag before the colon); empty means no floor. The figures are the `requires` field of the tags' config blobs in the Ollama registry, read 2026-12-26 (the highest among the tags of this table). A registry that refuses a pull with 'requires a newer version of Ollama' still makes setup update Ollama once and ask again."
     },
     "ollamaMinDriver": "550",
     "ollamaMinComputeCap": 5,
@@ -56,11 +61,11 @@
       "q8CacheAboveCtx": 16384
     },
     "voiceCtx": 4096,
-    "pairNote": "Two chat models per PC, both chosen by TOTAL RAM and TOTAL video memory: `fast` (the model that speaks, chosen by rules.voiceBrain; where the best model speaks itself, the light model of the tier stands beside it as the spare one) and `best` (the strongest model of the tier that fits entirely in the device, never a partial offload). Both are judged with the same weights x 1.2 rule. When only the light model fits a PC, that PC gets one model. Research 2026-12-04: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags, Hugging Face API; speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate).",
+    "pairNote": "Two chat models per PC, both chosen by TOTAL RAM and TOTAL video memory: `fast` (the model that speaks, chosen by rules.voiceBrain; where the best model speaks itself, the light model of the tier stands beside it as the spare one) and `best` (the strongest model of the tier that fits entirely in the device). Both are judged with the budget below. When only the light model fits a PC, that PC gets one model. Speeds are estimates.",
     "speedGate": {
-      "minTokPerS": 4,
+      "minTokPerS": 5,
       "devices": ["gpu", "hybrid", "cpu"],
-      "note": "The floor of the placement (rules.speed.floorTokPerS). A best model that measures under it on this PC after the pull moves one step down: the planner takes the next best placement (the measurement is passed in as `measured`), the fallback is pulled, and the old model stays on disk, never deleted. Memory is never the reason, speed is."
+      "note": "The floor of the placement (rules.speed.floorTokPerS). A best model that measures under it on this PC after the pull moves one step down: the planner takes the next best placement (the measurement is passed in as `measured`), the fallback is pulled, and the old model stays on disk, never deleted. Memory is never the reason, speed is. Below 5 tokens a second in RAM a Hinglish answer is written slower than it is read; a card has to give 8, and what is slower than rules.everyday.comfortTokPerS only takes the hard work."
     },
     "budget": {
       "weightsOverhead": 1.03,
@@ -84,13 +89,14 @@
         }
       },
       "projectorOnCpuWhenTight": true,
-      "note": "What a model needs in memory is derived, not a flat margin: the weights x weightsOverhead (loader and dequantisation slack), the key-value cache of the fit window (`kvKbPerToken` x fitCtx, plus the row's fixed `kvFixedGb`), a compute buffer per device and, when the model sees images, the vision projector (on the card when it fits there, else in RAM: llama.cpp --no-mmproj-offload). RAM keeps what Windows and Electron take (osBaseGb, linear between the points by the PC's total RAM) plus the speech budget the voice plan really reserves (electron/voice-weights.cjs budgetFor speechBudgetGb). A card keeps max(minGb, share x its video memory) for the desktop; when the voice plan puts the speech ear on the card it keeps at least the display reserve (electron/resource-governor.cjs displayReserveMb) plus that ear (`gpuHeadroom.speechVramGb` by size class, the int8 figures of kernel/stt.py EAR_VRAM_GB), as the run-time margin (Core's --fit-target, Ollama's OLLAMA_GPU_OVERHEAD), so chat and speech fit on the card together; the pick itself is made with the first margin, so the ear never makes the chat model smaller. Every term only grows with the model and only shrinks with the PC's memory, so more RAM or video memory never yields a worse pick."
+      "note": "What a model needs in memory is derived, not a flat margin: the weights x weightsOverhead (loader and dequantisation slack), the key-value cache of the fit window (`kvKbPerToken` x fitCtx, plus the row's fixed `kvFixedGb`), a compute buffer per device and, when the model sees images, the vision projector (on the card when it fits there, else in RAM: llama.cpp --no-mmproj-offload). RAM keeps what Windows and Electron take (osBaseGb, linear between the points by the PC's total RAM) plus the speech budget the voice plan really reserves (electron/voice-weights.cjs budgetFor speechBudgetGb). A card keeps max(minGb, share x its video memory) for the desktop; when the voice plan puts the speech ear on the card it keeps at least the display reserve (electron/resource-governor.cjs displayReserveMb) plus that ear (`gpuHeadroom.speechVramGb` by size class, the int8 figures of kernel/stt.py EAR_VRAM_GB), as the run-time margin (Core's --fit-target, Ollama's OLLAMA_GPU_OVERHEAD), so chat and speech fit on the card together; the pick itself is made with the first margin, so the ear never makes the chat model smaller. Every term only grows with the model and only shrinks with the PC's memory, so more RAM or video memory never yields a worse pick. The per-layer table of Gemma 4 E2B and E4B (`ramTableGb`, the tensor per_layer_token_embd, 1.93 and 2.31 GB in the 4-bit files) is an input layer, and llama.cpp and Ollama always keep the input layer in normal RAM (llama.cpp src/llama-model.cpp, read 2026-12-26: 'there is very little benefit to offloading the input layer, so always keep it on the CPU'): it is counted in RAM wherever the model runs and never against the card. ramTableMinRamGb: a model with a per-layer table (ramTableGb) is planned from this much RAM on; an 8 GB PC needs that room for Windows, the ears and the voice, so it keeps the Qwen builds without one.",
+      "ramTableMinRamGb": 11
     },
     "speed": {
       "floorTokPerS": {
         "gpu": 8,
         "hybrid": 8,
-        "cpu": 4
+        "cpu": 5
       },
       "gpuBandwidthGBs": [
         [4, 110],
@@ -112,7 +118,7 @@
       },
       "noAvx2Factor": 0.6,
       "arm64Factor": 0.5,
-      "note": "Speed before the pull is an ESTIMATE: tokens a second = 1 / (bytes read per token / memory bandwidth), where the bytes are the ACTIVE weights (all of them for a dense model, active/total for a mixture of experts) split between the card and RAM by where they sit, and the bandwidth is a conservative constant per class (the card's class by its video memory, times gpuEfficiency because the table lists peak figures; the processor's class by its core count, already an effective figure; real RAM type and speed are not measured). A placement is taken only when its estimate reaches the floor of its kind (a model on the card, a card plus RAM, RAM only). The real speed is measured after the pull (speedGate) and moves the pick one step down when it is below the floor. Unverified on real hardware. No estimate is shown above capTokPerS (a decode that fast is limited by compute, not by memory).",
+      "note": "Speed before the pull is an ESTIMATE: tokens a second = 1 / (bytes read per token / memory bandwidth), where the bytes are the ACTIVE weights (all of them for a dense model, active/total for a mixture of experts) split between the card and RAM by where they sit, and the bandwidth is a conservative constant per class (the card's class by its video memory, times gpuEfficiency because the table lists peak figures; the processor's class by its core count, already an effective figure; real RAM type and speed are not measured). A placement is taken only when its estimate reaches the floor of its kind (a model on the card, a card plus RAM, RAM only). The real speed is measured after the pull (speedGate) and moves the pick one step down when it is below the floor. Unverified on real hardware. No estimate is shown above capTokPerS (a decode that fast is limited by compute, not by memory). A per-layer table (`ramTableGb`) is not in the bytes read per token: one row of a few KB is looked up.",
       "gpuEfficiency": 0.6,
       "capTokPerS": 150
     },
@@ -120,28 +126,55 @@
       "moeActiveWeight": 0.09,
       "quantFactor": {
         "Q8_0": 1.03,
+        "Q4_0": 1.03,
         "default": 1
       },
-      "note": "qualityOf ranks a model by its parameter count times its family factor; a mixture of experts counts as total^(1-w) x active^w (w = moeActiveWeight, so the 35B-A3B ranks about with the 27B dense model). Models are ordered by that quality first; between two placements of the same quality a whole-card placement beats a split, which beats RAM, and only then a Q8_0 build (quantFactor, 3 percent) beats the same model in 4 bits. A ranking heuristic, not a benchmark; it only orders models, the memory and speed gates decide what may be placed."
+      "note": "qualityOf ranks a model by its parameter count times its family factor; a mixture of experts counts as total^(1-w) x active^w (w = moeActiveWeight, so the 35B-A3B ranks about with the 27B dense model). Models are ordered by that quality first; between two placements of the same quality a whole-card placement beats a split, which beats RAM, and only then a Q8_0 build (quantFactor, 3 percent) beats the same model in 4 bits. A ranking heuristic, not a benchmark; it only orders models, the memory and speed gates decide what may be placed. An \"E\" build (gemma4:e2b, e4b) is named by its effective size while its per-layer table holds about as much again: effectiveFactor counts that, which puts E2B between the 2b and 4b and E4B between the 4b and 9b dense models, as an independent 20-question check (18 and 20 right against 14 and 19) and the Hindi results of https://arxiv.org/html/2608.09941 place them. A Q4_0 pin of this table is always Google's quantisation-aware build, which its maker puts beside the full weights: it ranks with Q8_0, so the larger 8-bit build is never taken for it.",
+      "effectiveFactor": 1.5
     },
     "voiceBrain": {
       "ctx": 8192,
       "displayGb": 0.7,
       "displayShare": 0.06,
-      "earVramGb": 2.2,
-      "minTokPerS": { "gpu": 20, "hybrid": 15, "cpu": 10 },
+      "earVramGb": [
+        [0, 0],
+        [11, 2.2],
+        [30, 3.2]
+      ],
+      "minTokPerS": {
+        "gpu": 20,
+        "hybrid": 15,
+        "cpu": 10
+      },
       "oneModelRatio": 0.6,
-      "promptTokens": 900,
-      "prefillFactor": { "gpu": 30, "hybrid": 15, "cpu": 5 },
+      "promptTokens": 250,
+      "prefillFactor": {
+        "gpu": 30,
+        "hybrid": 15,
+        "cpu": 5
+      },
       "slowFirstWordMs": 3000,
-      "note": "The brain of spoken turns (electron/setup-plan.cjs voiceBrainFor) is chosen by a rule from the rows of this table, never by a tag list: it must live on the card BESIDE the live ear and the display. Room = the card's total memory less displayGb (or displayShare of the card, the larger) and earVramGb (the turbo ear; its measured use replaces it, and a Vulkan card keeps none because the ear then runs on the processor); need = weights, cache at ctx, buffer and vision projector. The best-quality model that is whole on the card, or a dense one split between the card and RAM, at minTokPerS wins (a mixture of experts is never split for speech: its prompt is read in RAM); else one in RAM; else the lightest fast row. When the best model of the PC passes, or is the same model in another quantisation at oneModelRatio of the speed asked for, that one model serves chat and voice. firstWordMs is an ESTIMATE: promptTokens read at prefillFactor times the writing speed (llama.cpp reads a split model's prompt mostly on the card); Auto starts a spoken turn on a verified free cloud model when it is above slowFirstWordMs and nothing was measured yet. All of it is to be confirmed by measured turns on the owner's PC."
+      "note": "The brain of spoken turns (electron/setup-plan.cjs voiceBrainFor) is chosen by a rule from the rows of this table, never by a tag list: it must live on the card BESIDE the live ear and the display. Room = the card's total memory less displayGb (or displayShare of the card, the larger) and the ear of that card (earVramGb, [card from, GB]: below 11 GB the brain needs the card and the ear runs on the processor, from 11 GB the turbo ear sits there in its small build, from 30 GB in the full one (a 24 GB card gives the difference to the window of its 27b), the same lines as electron/voice-weights.cjs; a measured figure replaces it; a Vulkan card keeps none); need = weights, cache at ctx, buffer and vision projector. The best-quality model that is whole on the card at minTokPerS wins, then a dense one split between the card and RAM, then one in RAM, where a slow winner gives way to one of at least minQualityShare of its rank that writes quickInRam.tokPerS and is `ratio` times as fast; else the lightest fast row. A mixture of experts whose experts sit in RAM never speaks: its prompt is read there. When the best model of the PC sits whole on the card, or is the same model in another build, oneModelRatio of the speed asked for is enough: that one model serves chat and voice. firstWordMs is an ESTIMATE of reading and writing alone: promptTokens read at prefillFactor times the writing speed (llama.cpp reads a split model's prompt mostly on the card). promptTokens is what a spoken turn really has to read: the fixed head (about 500 tokens) stays read from turn to turn, and the five turns measured through the real router on 2026-12-27 added 152 to 228 tokens (it was 900 before, when almost the whole prompt was read again). It moves no pick, because a brain is chosen by its place and its writing speed; it moves only where Auto starts: a mid processor without a card now starts here (about 2.6 to 2.9 s, close to the line), a weak one on the cloud; Auto starts a spoken turn on a verified free cloud model when it is above slowFirstWordMs and nothing was measured yet. All of it is to be confirmed by measured turns on the owner's PC.",
+      "quickInRam": {
+        "tokPerS": 17,
+        "ratio": 1.5,
+        "minQualityShare": 0.5
+      }
     },
     "placement": {
       "hybridMinGpuShare": 0.15,
       "note": "A model that does not fit the card whole may still be placed as a hybrid: a dense model with its layers split between the card and RAM (llama.cpp -ngl auto with --fit-target), a mixture of experts with attention and cache on the card and every expert tensor in RAM (--n-cpu-moe all): the card holds moeSharedShare of the weights, the rest is RAM, and a token reads the shared part from the card and the active experts from RAM. The planner takes the best-ranked placement whose estimated speed reaches the floor; a model that fits the card whole is always preferred over the same model split. A split or RAM-only placement only counts for a model of a higher quality than anything that fits the card whole: a larger quantisation of the same model is never worth leaving the card for. A split keeps hybridSpareGb (half a gigabyte) of the card free so the window can grow: a split that fills the card to the last megabyte would leave a 4k window.",
       "moeSharedShare": 0.08,
       "hybridSpareGb": 0.5
-    }
+    },
+    "everyday": {
+      "comfortTokPerS": 15,
+      "minQualityShare": 0.5,
+      "minWorth": 1.2,
+      "note": "Who writes the ordinary typed answer (electron/setup-plan.cjs `chatOrder`). The best model of the PC does, unless it is a mixture of experts split between a card and RAM (it takes the hard work beside one everyday model, and is not planned where speaking and writing are two models already), or it writes slower than comfortTokPerS here and the voice brain, already loaded, is worth it: its share of the best model's rank (at least minQualityShare) times how many times faster it writes reaches minWorth. The best model then keeps the hard work (reasoning, code, research, long texts, pictures: `hardOrder`). Without a card a model under 8 tokens a second gives way to a quicker one by the same measure (the 9b on 16 GB of RAM to E4B). The same measure picks the best model itself where the first choice would write in RAM alone while the card stands idle, or would be split and slow although one with at least minWholeShare of its rank sits on the card whole (an 8 GB card: the 9b whole, not the 12b split).",
+      "minWholeShare": 0.7
+    },
+    "draftNote": "Speculative decoding with a model's OWN draft head (multi-token prediction). Published gains on NVIDIA cards are 1.4x to 2.5x, but it also loses (0.87x on an M1 Max, and with experts in RAM), so it runs only where this PC measured it at least a tenth faster (electron/llama-runtime.cjs speculativeDecision, electron/models.cjs measureDraft): Ollama is asked with draft_num_predict 0 and with the tag's own depth, llama.cpp with --spec-type draft-mtp and --spec-draft-n-max 2. Another, foreign draft model is never used. Sources read 2026-12-26: llama.cpp tools/server/README.md and docs/speculative.md, https://docs.ollama.com/modelfile (draft_num_predict), https://unsloth.ai/docs/models/mtp."
   },
   "ollamaSettings": {
     "options": {
@@ -158,7 +191,12 @@
     },
     "residency": {
       "note": "How much of this PC the local models may hold at once. `keepAliveByClass` is the ceiling Ollama keeps a model after its last use (the desktop in electron/models.cjs and the kernel in kernel/router.py read this one table; -1 = stay, 0 = unload at once); FRIDAY's own idle sweep (electron/resource-governor.cjs, the class idle times of config/capability-ttl.json scaled by PC tier) unloads sooner on a smaller PC, and the owner's pin or a live voice session keeps the fast model. `prewarm` lists the triggers (electron/model-prewarm.cjs) a PC tier may run to load the one model the owner is about to need; a T0 PC runs only the one of Auto mode, and `after-swap` loads the right model behind an answer the loaded one gave. `maxChatModels` is how many chat models may be resident at once by PC tier (the embedder and the speech worker are not counted); OLLAMA_MAX_LOADED_MODELS is that number plus one for the embedder. `marginGb` is the memory kept free when a second model is loaded beside another one: a model that fits alone is never refused for it. Proposals to tune on the owner's PC, unverified there.",
-      "maxChatModels": { "T0": 1, "T1": 2, "T2": 2, "T3": 3 },
+      "maxChatModels": {
+        "T0": 1,
+        "T1": 2,
+        "T2": 2,
+        "T3": 3
+      },
       "prewarm": {
         "T0": ["voice-mode"],
         "T1": ["voice-mode", "chat-focus", "after-swap"],
@@ -166,10 +204,22 @@
         "T3": ["voice-mode", "chat-focus", "model-switch", "workflow-due", "after-swap"]
       },
       "marginGb": {
-        "T0": { "ram": 1.5, "vram": 0.5 },
-        "T1": { "ram": 2, "vram": 0.5 },
-        "T2": { "ram": 3, "vram": 1 },
-        "T3": { "ram": 4, "vram": 1 }
+        "T0": {
+          "ram": 1.5,
+          "vram": 0.5
+        },
+        "T1": {
+          "ram": 2,
+          "vram": 0.5
+        },
+        "T2": {
+          "ram": 3,
+          "vram": 1
+        },
+        "T3": {
+          "ram": 4,
+          "vram": 1
+        }
       }
     },
     "env": {
@@ -195,8 +245,8 @@
     "llama3.2": 0.65
   },
   "ollamaFamilies": {
-    "checked": "2026-12-13",
-    "source": "https://registry.ollama.ai/v2/library/qwen3.5/manifests/<tag> (the config blob's renderer and parser, the params blob's sampling values) read 2026-12-13 for the tags 2b, 4b, 9b and 9b-q8_0; 0.8b carries the same values plus a draft setting that is not copied",
+    "checked": "2026-12-26",
+    "source": "https://registry.ollama.ai/v2/library/qwen3.5/manifests/<tag> (the config blob's renderer and parser, the params blob's sampling values) read 2026-12-13 for the tags 2b, 4b, 9b and 9b-q8_0; 0.8b carries the same values plus a draft setting that is not copied; gemma4 (e2b-it-qat, e4b-it-qat, 12b-it-qat, 26b-a4b-it-qat), qwen3.6 (35b-a3b) and qwen3.8 (27b-q4_K_M) read 2026-12-26, without their draft settings",
     "note": "The official Ollama build of a model names the prompt renderer, the output parser and the sampling parameters in its registry manifest. A GGUF that arrives by hf.co, modelscope.cn or a direct file is created with the same three fields, so it answers exactly like the registry copy. scripts/prefetch-models.cjs reads the family's manifest live when the registry answers and falls back to this copy; a family not listed here is created as before, with no extra field.",
     "families": {
       "qwen3.5": {
@@ -208,14 +258,79 @@
           "top_k": 20,
           "top_p": 0.95
         }
+      },
+      "gemma4": {
+        "renderer": "gemma4",
+        "parser": "gemma4",
+        "parameters": {
+          "temperature": 1,
+          "top_k": 64,
+          "top_p": 0.95
+        }
+      },
+      "qwen3.6": {
+        "renderer": "qwen3.5",
+        "parser": "qwen3.5",
+        "parameters": {
+          "min_p": 0,
+          "presence_penalty": 1.5,
+          "repeat_penalty": 1,
+          "temperature": 1,
+          "top_k": 20,
+          "top_p": 0.95
+        }
+      },
+      "qwen3.8": {
+        "renderer": "qwen3.8",
+        "parser": "qwen3.5",
+        "parameters": {
+          "min_p": 0,
+          "presence_penalty": 0,
+          "repeat_penalty": 1,
+          "temperature": 1,
+          "top_k": 20,
+          "top_p": 0.95
+        }
       }
     }
+  },
+  "visionParts": {
+    "note": "The vision part of a tag no tier row names one for (a fast model's row leaves it out of the memory rule). electron/chat-files.cjs pinOf merges it, so the files FRIDAY fetches for a tag are the same set Ollama ships.",
+    "source": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF and https://huggingface.co/unsloth/Qwen3.5-2B-GGUF (file lists), read 2026-12-27",
+    "rows": [
+      {
+        "ollamaTag": "qwen3.5:0.8b",
+        "gguf": {
+          "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+          "file": "Qwen3.5-0.8B-Q8_0.gguf",
+          "sizeHint": 811843840
+        },
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "sizeHint": 204987232
+        }
+      },
+      {
+        "ollamaTag": "qwen3.5:2b",
+        "gguf": {
+          "repo": "unsloth/Qwen3.5-2B-GGUF",
+          "file": "Qwen3.5-2B-Q8_0.gguf",
+          "sizeHint": 2012012800
+        },
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "sizeHint": 668227264
+        }
+      }
+    ]
   },
   "aliases": {
     "qwen3.5": "qwen3.5:9b",
     "qwen3.5:latest": "qwen3.5:9b",
     "qwen3": "qwen3:8b",
-    "qwen3:latest": "qwen3:8b"
+    "qwen3:latest": "qwen3:8b",
+    "gemma4": "gemma4:e4b",
+    "gemma4:latest": "gemma4:e4b"
   },
   "tiers": [
     {
@@ -300,7 +415,7 @@
       },
       "upgrade": null,
       "speedGate": {
-        "minTokPerS": 4,
+        "minTokPerS": 5,
         "fallbackBest": "qwen3.5:0.8b",
         "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
       }
@@ -315,7 +430,15 @@
       "contextK": 256,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
-      "alternatives": [],
+      "alternatives": [
+        {
+          "tag": "gemma4:e2b-it-qat",
+          "downloadGb": 4.3,
+          "note": "better Hindi than the 4b, weaker at code and tools; wants a PC with little else open",
+          "contextK": 128,
+          "ramTableGb": 1.93
+        }
+      ],
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
       "kvKbPerToken": 32,
       "pair": {
@@ -421,7 +544,7 @@
         "note": "the 8-bit build of the same model: a quality offer you can pull yourself with ollama pull, never pulled by setup"
       },
       "speedGate": {
-        "minTokPerS": 4,
+        "minTokPerS": 5,
         "fallbackBest": "qwen3.5:2b",
         "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
       }
@@ -431,108 +554,117 @@
       "device": "cpu",
       "minTotalGb": 15,
       "label": "no GPU, 16 GB of RAM",
-      "tag": "qwen3.5:9b",
-      "downloadGb": 6.6,
-      "contextK": 256,
-      "capabilities": ["vision", "tools", "thinking"],
+      "tag": "gemma4:e4b-it-qat",
+      "downloadGb": 6.1,
+      "contextK": 128,
+      "capabilities": ["vision", "audio", "tools", "thinking"],
       "licence": "Apache-2.0",
       "alternatives": [
         {
+          "tag": "qwen3.5:9b",
+          "downloadGb": 6.6,
+          "note": "stronger on hard questions, code and pictures; needs a quick processor",
+          "contextK": 256
+        },
+        {
           "tag": "gemma4:e4b",
           "downloadGb": 6.6,
-          "note": "128K context, also hears audio; eval-gated Hindi-script alternative",
-          "contextK": 128
+          "note": "the same model with its own draft layer (0.1 GB), not trained for 4 bits; 128K context",
+          "contextK": 128,
+          "ramTableGb": 2.3
         },
         {
           "tag": "mimo-v2.6:9b",
           "downloadGb": 6.6,
-          "note": "MIT licence (read on the Ollama model page 2026-12-06); code and agent tuned 9B, 256K context; eval-gated alternative, never the default until the eval gate says so",
+          "note": "MIT licence (read on the Ollama model page 2026-12-06); code and agent tuned 9B, 256K context; no Hindi evidence, so never the default",
           "contextK": 256
         }
       ],
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
-      "kvKbPerToken": 32,
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
+      "kvKbPerToken": 16,
       "pair": {
-        "fast": "qwen3.5:2b",
-        "best": "qwen3.5:9b"
+        "fast": "gemma4:e2b-it-qat",
+        "best": "gemma4:e4b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
-        "ollamaTag": "qwen3.5:9b",
-        "quant": "Q4_K_M",
-        "downloadGb": 6.6,
+        "ollamaTag": "gemma4:e4b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 6.1,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "file": "Qwen3.5-9B-Q4_K_M.gguf",
-          "sizeHint": 5680522464
+          "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E4B_q4_0-it.gguf",
+          "sizeHint": 5154941280,
+          "base": "google/gemma-4-E4B-it-qat-q4_0-unquantized"
         },
         "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 918166080
+          "file": "gemma-4-E4B-it-mmproj.gguf",
+          "sizeHint": 991552256
         },
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:9b"
+            "ref": "gemma4:e4b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-9B-GGUF:Q4_K_M"
+            "ref": "hf.co/google/gemma-4-E4B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-9B-GGUF"
+            "ref": "google/gemma-4-E4B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 32
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.05,
+        "ramTableGb": 2.31,
+        "contextK": 128
       },
       "upgrade": null,
       "speedGate": {
-        "minTokPerS": 4,
-        "fallbackBest": "qwen3.5:4b",
+        "minTokPerS": 5,
+        "fallbackBest": "gemma4:e2b-it-qat",
         "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
-      }
+      },
+      "kvFixedGb": 0.05,
+      "kvSource": "google/gemma-4-E4B-it-qat-q4_0-gguf header read 2026-12-26: 42 layers, the last 18 share the cache of earlier ones, so 24 hold one: 4 full-attention (2 key-value heads, head size 512) and 20 sliding-window (head size 256, window 512). Per token 4 x 2 x 2 x 512 x 2 bytes = 16 KB; the sliding layers hold a fixed 40 MiB (Ollama 0.40.26 loaded it so: 64 MiB at 4096 tokens and 40 MiB)."
     },
     {
       "id": "cpu-ram-24",
       "device": "cpu",
       "minTotalGb": 23,
       "label": "no GPU, 24 GB of RAM",
-      "tag": "gemma4:12b",
-      "downloadGb": 7.7,
+      "tag": "gemma4:12b-it-qat",
+      "downloadGb": 7.2,
       "contextK": 256,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
@@ -550,70 +682,72 @@
           "contextK": 256
         }
       ],
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
       "kvKbPerToken": 16,
       "pair": {
-        "fast": "qwen3.5:2b",
-        "best": "gemma4:12b"
+        "fast": "gemma4:e2b-it-qat",
+        "best": "gemma4:12b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
-        "ollamaTag": "gemma4:12b",
-        "quant": "Q4_K_M",
-        "downloadGb": 7.7,
+        "ollamaTag": "gemma4:12b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 7.2,
         "gguf": {
-          "repo": "unsloth/gemma-4-12b-it-GGUF",
-          "file": "gemma-4-12b-it-Q4_K_M.gguf",
-          "sizeHint": 7121861440
+          "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+          "file": "gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 6975879296,
+          "base": "google/gemma-4-12B-it-qat-q4_0-unquantized"
         },
         "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 175115840
+          "file": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 175115616
         },
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "gemma4:12b"
+            "ref": "gemma4:12b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/gemma-4-12b-it-GGUF:Q4_K_M"
+            "ref": "hf.co/google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/gemma-4-12b-it-GGUF"
+            "ref": "google/gemma-4-12B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 16
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.4
       },
       "upgrade": {
         "ollamaTag": "qwen3.5:9b-q8_0",
@@ -651,8 +785,8 @@
         "note": "the 8-bit build of the same model: a quality offer you can pull yourself with ollama pull, never pulled by setup"
       },
       "speedGate": {
-        "minTokPerS": 4,
-        "fallbackBest": "qwen3.5:9b",
+        "minTokPerS": 5,
+        "fallbackBest": "gemma4:e4b-it-qat",
         "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
       },
       "kvFixedGb": 0.4,
@@ -683,56 +817,57 @@
           "moe": true
         }
       ],
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
       "kvKbPerToken": 20,
       "kvFixedGb": 0.25,
       "kvSource": "google/gemma-4-26B-A4B-it config.json read 2026-12-04: 30 layers, 5 full-attention (2 global key-value heads, head size 512) and 25 sliding-window (8 key-value heads, head size 256, window 1024), 262144 positions. Per token only the 5 global layers grow: 5 x 2 x 2 x 512 x 2 bytes = 20 KB; the 25 sliding layers hold a fixed 25 x 2 x 8 x 256 x 2 bytes x 1024 tokens = 200 MiB, rounded up to 0.25 GB.",
       "pair": {
-        "fast": "qwen3.5:2b",
+        "fast": "gemma4:e2b-it-qat",
         "best": "gemma4:26b-a4b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
         "ollamaTag": "gemma4:26b-a4b-it-qat",
-        "quant": "UD-Q4_K_M",
+        "quant": "Q4_0",
         "downloadGb": 16,
         "gguf": {
-          "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
-          "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
-          "sizeHint": 16947541728
+          "repo": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+          "file": "gemma-4-26B_q4_0-it.gguf",
+          "sizeHint": 14439363584,
+          "base": "google/gemma-4-26B-A4B-it-qat-q4_0-unquantized"
         },
         "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 1193058784
+          "file": "gemma-4-26B-it-mmproj.gguf",
+          "sizeHint": 1194828160
         },
         "sources": [
           {
@@ -741,19 +876,19 @@
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_M"
+            "ref": "hf.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/gemma-4-26B-A4B-it-GGUF"
+            "ref": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf"
           }
         ],
         "kvKbPerToken": 20,
-        "note": "the Ollama tag is the quantisation-aware build; the direct GGUF is the Unsloth dynamic 4-bit build of the same model"
+        "kvFixedGb": 0.25
       },
       "speedGate": {
-        "minTokPerS": 4,
-        "fallbackBest": "qwen3.5:9b",
+        "minTokPerS": 5,
+        "fallbackBest": "gemma4:e4b-it-qat",
         "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
       }
     },
@@ -777,7 +912,7 @@
         },
         {
           "tag": "qwen4:35b-a3b",
-          "downloadGb": 36,
+          "downloadGb": 37,
           "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); mixture of experts, 1M context; eval-gated alternative, never the default until the eval gate says so",
           "contextK": 1000,
           "moe": true
@@ -787,38 +922,38 @@
       "kvKbPerToken": 20,
       "speed": "estimated",
       "pair": {
-        "fast": "qwen3.5:2b",
+        "fast": "gemma4:e2b-it-qat",
         "best": "qwen3.6:35b-a3b"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
         "ollamaTag": "qwen3.6:35b-a3b",
@@ -851,7 +986,7 @@
       },
       "upgrade": null,
       "speedGate": {
-        "minTokPerS": 4,
+        "minTokPerS": 5,
         "fallbackBest": "gemma4:26b-a4b-it-qat",
         "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
       }
@@ -870,7 +1005,7 @@
       "alternatives": [
         {
           "tag": "qwen4:35b-a3b",
-          "downloadGb": 36,
+          "downloadGb": 37,
           "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); mixture of experts, 1M context; eval-gated alternative, never the default until the eval gate says so",
           "contextK": 1000,
           "moe": true
@@ -885,38 +1020,38 @@
       "kvKbPerToken": 20,
       "speed": "estimated",
       "pair": {
-        "fast": "qwen3.5:2b",
+        "fast": "gemma4:e2b-it-qat",
         "best": "qwen3.6:35b-a3b-q8_0"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
         "ollamaTag": "qwen3.6:35b-a3b-q8_0",
@@ -948,7 +1083,7 @@
         "kvKbPerToken": 20
       },
       "speedGate": {
-        "minTokPerS": 4,
+        "minTokPerS": 5,
         "fallbackBest": "qwen3.6:35b-a3b",
         "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
       }
@@ -958,50 +1093,28 @@
       "device": "gpu",
       "minTotalGb": 3.5,
       "label": "graphics card with 4 GB of video memory",
-      "tag": "qwen3.5:2b-q4_K_M",
-      "downloadGb": 1.9,
-      "contextK": 256,
-      "capabilities": ["vision", "tools", "thinking"],
+      "tag": "gemma4:e2b-it-qat",
+      "downloadGb": 4.3,
+      "contextK": 128,
+      "capabilities": ["vision", "audio", "tools", "thinking"],
       "licence": "Apache-2.0",
-      "alternatives": [],
-      "notes": "best is the Q4_K_M build of qwen3.5:2b (1.9 GB), the smaller of the two builds; the Q8_0 build (2.7 GB) is not used on a 3.5 GB card",
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
-      "kvKbPerToken": 12,
+      "alternatives": [
+        {
+          "tag": "lfm3:1.7b",
+          "downloadGb": 1.1,
+          "textOnly": true,
+          "note": "text only, very light; LFM Open License v1.0, not Apache: read its terms first; no independent Hinglish result",
+          "contextK": 128
+        }
+      ],
+      "notes": "one model speaks and writes: about 1.4 GB of its weights sit on the card, its per-layer table (1.93 GB) in RAM",
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
+      "kvKbPerToken": 6,
       "pair": {
-        "fast": "qwen3.5:0.8b",
-        "best": "qwen3.5:2b-q4_K_M"
+        "fast": "qwen3.5:2b-q4_K_M",
+        "best": "gemma4:e2b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:0.8b",
-        "quant": "Q8_0",
-        "downloadGb": 1.3,
-        "gguf": {
-          "repo": "unsloth/Qwen3.5-0.8B-GGUF",
-          "file": "Qwen3.5-0.8B-Q8_0.gguf",
-          "sizeHint": 811843840
-        },
-        "mmproj": null,
-        "sources": [
-          {
-            "kind": "ollama-registry",
-            "ref": "qwen3.5:0.8b"
-          },
-          {
-            "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-0.8B-GGUF:Q8_0"
-          },
-          {
-            "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-0.8B-GGUF"
-          }
-        ],
-        "kvKbPerToken": 12
-      },
-      "bestPin": {
         "ollamaTag": "qwen3.5:2b-q4_K_M",
         "quant": "Q4_K_M",
         "downloadGb": 1.9,
@@ -1010,10 +1123,7 @@
           "file": "Qwen3.5-2B-Q4_K_M.gguf",
           "sizeHint": 1280835840
         },
-        "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 668227264
-        },
+        "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
@@ -1034,70 +1144,70 @@
         ],
         "kvKbPerToken": 12
       },
-      "upgrade": null
+      "bestPin": {
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
+        "gguf": {
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
+        },
+        "mmproj": {
+          "file": "gemma-4-E2B-it-mmproj.gguf",
+          "sizeHint": 986833664
+        },
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "gemma4:e2b-it-qat"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
+          },
+          {
+            "kind": "gguf",
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
+          }
+        ],
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
+      },
+      "upgrade": null,
+      "kvFixedGb": 0.02,
+      "kvSource": "google/gemma-4-E2B-it-qat-q4_0-gguf header read 2026-12-26: 35 layers, the last 20 share the cache of earlier ones, so 15 hold one: 3 full-attention (1 key-value head, head size 512) and 12 sliding-window (head size 256, window 512). Per token 3 x 2 x 512 x 2 bytes = 6 KB; the sliding layers hold a fixed 12 MiB."
     },
     {
       "id": "gpu-6",
       "device": "gpu",
       "minTotalGb": 5.5,
       "label": "graphics card with 6 GB of video memory",
-      "tag": "qwen3.5:4b",
-      "downloadGb": 3.3,
-      "contextK": 256,
-      "capabilities": ["vision", "tools", "thinking"],
+      "tag": "gemma4:e4b-it-qat",
+      "downloadGb": 6.1,
+      "contextK": 128,
+      "capabilities": ["vision", "audio", "tools", "thinking"],
       "licence": "Apache-2.0",
       "alternatives": [
         {
           "tag": "gemma4:e4b",
           "downloadGb": 6.6,
-          "note": "eval-gated alternative; 128K context, also hears audio",
-          "contextK": 128
-        },
-        {
-          "tag": "bonsai-2:9b",
-          "downloadGb": 3.2,
-          "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); ternary weights, 3.2 GB for a 9B vision model, 256K context; eval-gated alternative, never the default until the eval gate says so",
-          "contextK": 256
+          "note": "the same model with its own draft layer (0.1 GB), not trained for 4 bits; 128K context",
+          "contextK": 128,
+          "ramTableGb": 2.3
         }
       ],
-      "notes": "fast is the Ollama default build of qwen3.5:2b (Q8_0, 2.7 GB), not a Q4 file; best is the Q4_K_M build of qwen3.5:4b",
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
-      "kvKbPerToken": 32,
+      "notes": "best is Gemma 4 E4B: about 2.8 GB of its weights sit on the card, its per-layer table (2.31 GB) in RAM; fast is qwen3.5:4b, the stand-in that reads pictures and calls tools well",
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
+      "kvKbPerToken": 16,
       "pair": {
-        "fast": "qwen3.5:2b",
-        "best": "qwen3.5:4b"
+        "fast": "qwen3.5:4b",
+        "best": "gemma4:e4b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
-        "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
-        },
-        "mmproj": null,
-        "sources": [
-          {
-            "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
-          },
-          {
-            "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
-          }
-        ],
-        "kvKbPerToken": 12
-      },
-      "bestPin": {
         "ollamaTag": "qwen3.5:4b",
         "quant": "Q4_K_M",
         "downloadGb": 3.3,
@@ -1106,10 +1216,7 @@
           "file": "Qwen3.5-4B-Q4_K_M.gguf",
           "sizeHint": 2740937888
         },
-        "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 672423616
-        },
+        "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
@@ -1129,7 +1236,42 @@
           }
         ],
         "kvKbPerToken": 32
-      }
+      },
+      "bestPin": {
+        "ollamaTag": "gemma4:e4b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 6.1,
+        "gguf": {
+          "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E4B_q4_0-it.gguf",
+          "sizeHint": 5154941280,
+          "base": "google/gemma-4-E4B-it-qat-q4_0-unquantized"
+        },
+        "mmproj": {
+          "file": "gemma-4-E4B-it-mmproj.gguf",
+          "sizeHint": 991552256
+        },
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "gemma4:e4b-it-qat"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/google/gemma-4-E4B-it-qat-q4_0-gguf:latest"
+          },
+          {
+            "kind": "gguf",
+            "ref": "google/gemma-4-E4B-it-qat-q4_0-gguf"
+          }
+        ],
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.05,
+        "ramTableGb": 2.31,
+        "contextK": 128
+      },
+      "kvFixedGb": 0.05,
+      "kvSource": "google/gemma-4-E4B-it-qat-q4_0-gguf header read 2026-12-26: 42 layers, the last 18 share the cache of earlier ones, so 24 hold one: 4 full-attention (2 key-value heads, head size 512) and 20 sliding-window (head size 256, window 512). Per token 4 x 2 x 2 x 512 x 2 bytes = 16 KB; the sliding layers hold a fixed 40 MiB (Ollama 0.40.26 loaded it so: 64 MiB at 4096 tokens and 40 MiB)."
     },
     {
       "id": "gpu-8",
@@ -1143,9 +1285,9 @@
       "licence": "Apache-2.0",
       "alternatives": [
         {
-          "tag": "bonsai-2:9b",
-          "downloadGb": 3.2,
-          "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); ternary weights, 3.2 GB for a 9B vision model, 256K context; eval-gated alternative, never the default until the eval gate says so",
+          "tag": "mimo-v2.6:9b",
+          "downloadGb": 6.6,
+          "note": "MIT licence (read on the Ollama model page 2026-12-06); code and agent tuned 9B, 256K context; no Hindi evidence, so never the default",
           "contextK": 256
         }
       ],
@@ -1153,38 +1295,38 @@
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
       "kvKbPerToken": 32,
       "pair": {
-        "fast": "qwen3.5:2b",
+        "fast": "gemma4:e2b-it-qat",
         "best": "qwen3.5:9b"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
         "ollamaTag": "qwen3.5:9b",
@@ -1228,8 +1370,8 @@
       "device": "gpu",
       "minTotalGb": 9.5,
       "label": "graphics card with 10 GB of video memory",
-      "tag": "gemma4:12b",
-      "downloadGb": 7.7,
+      "tag": "gemma4:12b-it-qat",
+      "downloadGb": 7.2,
       "contextK": 256,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
@@ -1241,70 +1383,72 @@
           "contextK": 256
         }
       ],
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
       "kvKbPerToken": 16,
       "pair": {
-        "fast": "qwen3.5:2b",
-        "best": "gemma4:12b"
+        "fast": "gemma4:e2b-it-qat",
+        "best": "gemma4:12b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
-        "ollamaTag": "gemma4:12b",
-        "quant": "Q4_K_M",
-        "downloadGb": 7.7,
+        "ollamaTag": "gemma4:12b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 7.2,
         "gguf": {
-          "repo": "unsloth/gemma-4-12b-it-GGUF",
-          "file": "gemma-4-12b-it-Q4_K_M.gguf",
-          "sizeHint": 7121861440
+          "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+          "file": "gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 6975879296,
+          "base": "google/gemma-4-12B-it-qat-q4_0-unquantized"
         },
         "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 175115840
+          "file": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 175115616
         },
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "gemma4:12b"
+            "ref": "gemma4:12b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/gemma-4-12b-it-GGUF:Q4_K_M"
+            "ref": "hf.co/google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/gemma-4-12b-it-GGUF"
+            "ref": "google/gemma-4-12B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 16
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.4
       },
       "upgrade": null,
       "kvFixedGb": 0.4,
@@ -1315,78 +1459,87 @@
       "device": "gpu",
       "minTotalGb": 11.5,
       "label": "graphics card with 12 GB of video memory",
-      "tag": "gemma4:12b",
-      "downloadGb": 7.7,
+      "tag": "gemma4:12b-it-qat",
+      "downloadGb": 7.2,
       "contextK": 256,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
-      "alternatives": [],
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
+      "alternatives": [
+        {
+          "tag": "gemma4:12b",
+          "downloadGb": 8,
+          "note": "the 4-bit build that brings its own draft layer (0.47 GB): faster on NVIDIA cards with room for it",
+          "contextK": 256
+        }
+      ],
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
       "kvKbPerToken": 16,
       "kvFixedGb": 0.4,
       "kvSource": "google/gemma-4-12b-it config.json read 2026-11-28: 48 layers, 8 full-attention (1 global key-value head, head size 512) and 40 sliding-window (8 key-value heads, head size 256, window 1024). Per token only the 8 global layers grow: 8 x 2 x 1 x 512 x 2 bytes = 16 KB; the 40 sliding layers hold a fixed 40 x 2 x 8 x 256 x 2 bytes x 1024 tokens = 320 MiB, rounded up to 0.4 GB.",
       "pair": {
-        "fast": "qwen3.5:2b",
-        "best": "gemma4:12b"
+        "fast": "gemma4:e2b-it-qat",
+        "best": "gemma4:12b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
-        "ollamaTag": "gemma4:12b",
-        "quant": "Q4_K_M",
-        "downloadGb": 7.7,
+        "ollamaTag": "gemma4:12b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 7.2,
         "gguf": {
-          "repo": "unsloth/gemma-4-12b-it-GGUF",
-          "file": "gemma-4-12b-it-Q4_K_M.gguf",
-          "sizeHint": 7121861440
+          "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+          "file": "gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 6975879296,
+          "base": "google/gemma-4-12B-it-qat-q4_0-unquantized"
         },
         "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 175115840
+          "file": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 175115616
         },
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "gemma4:12b"
+            "ref": "gemma4:12b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/gemma-4-12b-it-GGUF:Q4_K_M"
+            "ref": "hf.co/google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/gemma-4-12b-it-GGUF"
+            "ref": "google/gemma-4-12B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 16
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.4
       },
       "upgrade": null
     },
@@ -1395,12 +1548,24 @@
       "device": "gpu",
       "minTotalGb": 15.5,
       "label": "graphics card with 16 GB of video memory",
-      "tag": "gemma4:12b-it-q8_0",
-      "downloadGb": 13,
+      "tag": "gemma4:12b-it-qat",
+      "downloadGb": 7.2,
       "contextK": 256,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
       "alternatives": [
+        {
+          "tag": "gemma4:12b-it-q8_0",
+          "downloadGb": 13,
+          "note": "the 8-bit build: fills a 16 GB card and leaves no room for the live ear",
+          "contextK": 256
+        },
+        {
+          "tag": "gemma4:12b",
+          "downloadGb": 8,
+          "note": "the 4-bit build that brings its own draft layer (0.47 GB): faster on NVIDIA cards with room for it",
+          "contextK": 256
+        },
         {
           "tag": "gpt-oss:20b",
           "downloadGb": 14,
@@ -1408,73 +1573,76 @@
           "textOnly": true
         }
       ],
-      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
+      "unverified": "tag, size, licence, context, capabilities and lowest Ollama version read from the Ollama registry manifest and the model card 2026-12-26; the file, its size and its layer figures read from the GGUF header on Hugging Face 2026-12-26; Hindi figures from https://arxiv.org/html/2608.09941; memory and speed are estimates (rules.budget, rules.speed), never a measurement on this PC",
       "kvKbPerToken": 16,
       "kvFixedGb": 0.4,
       "kvSource": "google/gemma-4-12b-it config.json read 2026-11-28: 48 layers, 8 full-attention (1 global key-value head, head size 512) and 40 sliding-window (8 key-value heads, head size 256, window 1024). Per token only the 8 global layers grow: 8 x 2 x 1 x 512 x 2 bytes = 16 KB; the 40 sliding layers hold a fixed 40 x 2 x 8 x 256 x 2 bytes x 1024 tokens = 320 MiB, rounded up to 0.4 GB.",
       "pair": {
-        "fast": "qwen3.5:2b",
-        "best": "gemma4:12b-it-q8_0"
+        "fast": "gemma4:e2b-it-qat",
+        "best": "gemma4:12b-it-qat"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e2b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 4.3,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E2B_q4_0-it.gguf",
+          "sizeHint": 3349516256,
+          "base": "google/gemma-4-E2B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e2b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E2B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E2B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 6,
+        "kvFixedGb": 0.02,
+        "ramTableGb": 1.93,
+        "contextK": 128
       },
       "bestPin": {
-        "ollamaTag": "gemma4:12b-it-q8_0",
-        "quant": "Q8_0",
-        "downloadGb": 13,
+        "ollamaTag": "gemma4:12b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 7.2,
         "gguf": {
-          "repo": "unsloth/gemma-4-12b-it-GGUF",
-          "file": "gemma-4-12b-it-Q8_0.gguf",
-          "sizeHint": 12669647680
+          "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+          "file": "gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 6975879296,
+          "base": "google/gemma-4-12B-it-qat-q4_0-unquantized"
         },
         "mmproj": {
-          "file": "mmproj-F16.gguf",
-          "sizeHint": 175115840
+          "file": "mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+          "sizeHint": 175115616
         },
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "gemma4:12b-it-q8_0"
+            "ref": "gemma4:12b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/gemma-4-12b-it-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/gemma-4-12b-it-GGUF"
+            "ref": "google/gemma-4-12B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 16
-      }
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.4
+      },
+      "notes": "the 4-bit build Google trained for 4 bits, not the 8-bit one: it keeps the quality of the full weights by its maker's account, runs about twice as fast and leaves room for the live ear and a large window"
     },
     {
       "id": "gpu-24",
@@ -1492,43 +1660,55 @@
           "downloadGb": 16,
           "note": "mixture of experts, fast for its size",
           "moe": true
+        },
+        {
+          "tag": "gemma4:31b-it-qat",
+          "downloadGb": 19,
+          "note": "the strongest Gemma 4 for Hindi (66.9 percent on L3Cube IndicQuest v2, https://arxiv.org/html/2608.15535)",
+          "contextK": 256
+        },
+        {
+          "tag": "muse-glimmer-1.5:30b",
+          "downloadGb": 19,
+          "note": "strong local coder, Apache-2.0 plus a usage policy, 1M context; always thinks and its Hindi is not documented, so never the default",
+          "contextK": 1000
         }
       ],
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
       "kvKbPerToken": 64,
       "pair": {
-        "fast": "qwen3.5:2b",
+        "fast": "gemma4:e4b-it-qat",
         "best": "qwen3.8:27b-q4_K_M"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e4b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 6.1,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E4B_q4_0-it.gguf",
+          "sizeHint": 5154941280,
+          "base": "google/gemma-4-E4B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e4b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E4B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E4B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.05,
+        "ramTableGb": 2.31,
+        "contextK": 128
       },
       "bestPin": {
         "ollamaTag": "qwen3.8:27b-q4_K_M",
@@ -1613,7 +1793,7 @@
         },
         {
           "tag": "qwen4:35b-a3b",
-          "downloadGb": 36,
+          "downloadGb": 37,
           "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); mixture of experts, 1M context; needs a CPU/GPU split here; eval-gated alternative, never the default until the eval gate says so",
           "contextK": 1000,
           "moe": true
@@ -1629,38 +1809,38 @@
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
       "kvKbPerToken": 64,
       "pair": {
-        "fast": "qwen3.5:2b",
+        "fast": "gemma4:e4b-it-qat",
         "best": "qwen3.8:27b-q4_K_M"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e4b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 6.1,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E4B_q4_0-it.gguf",
+          "sizeHint": 5154941280,
+          "base": "google/gemma-4-E4B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e4b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E4B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E4B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.05,
+        "ramTableGb": 2.31,
+        "contextK": 128
       },
       "bestPin": {
         "ollamaTag": "qwen3.8:27b-q4_K_M",
@@ -1747,7 +1927,7 @@
         },
         {
           "tag": "qwen4:35b-a3b",
-          "downloadGb": 36,
+          "downloadGb": 37,
           "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); mixture of experts, 1M context; eval-gated alternative, never the default until the eval gate says so",
           "contextK": 1000,
           "moe": true
@@ -1756,38 +1936,38 @@
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
       "kvKbPerToken": 64,
       "pair": {
-        "fast": "qwen3.5:2b",
+        "fast": "gemma4:e4b-it-qat",
         "best": "qwen3.8:27b-q8_0"
       },
       "fastPin": {
-        "ollamaTag": "qwen3.5:2b",
-        "quant": "Q8_0",
-        "downloadGb": 2.7,
+        "ollamaTag": "gemma4:e4b-it-qat",
+        "quant": "Q4_0",
+        "downloadGb": 6.1,
         "gguf": {
-          "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "file": "Qwen3.5-2B-Q8_0.gguf",
-          "sizeHint": 2012012800
+          "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+          "file": "gemma-4-E4B_q4_0-it.gguf",
+          "sizeHint": 5154941280,
+          "base": "google/gemma-4-E4B-it-qat-q4_0-unquantized"
         },
         "mmproj": null,
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.5:2b"
+            "ref": "gemma4:e4b-it-qat"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
-          },
-          {
-            "kind": "ollama-modelscope",
-            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+            "ref": "hf.co/google/gemma-4-E4B-it-qat-q4_0-gguf:latest"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.5-2B-GGUF"
+            "ref": "google/gemma-4-E4B-it-qat-q4_0-gguf"
           }
         ],
-        "kvKbPerToken": 12
+        "kvKbPerToken": 16,
+        "kvFixedGb": 0.05,
+        "ramTableGb": 2.31,
+        "contextK": 128
       },
       "bestPin": {
         "ollamaTag": "qwen3.8:27b-q8_0",
@@ -1863,12 +2043,24 @@
       "reason": "not from the official library"
     },
     {
-      "tag": "-mtp-, -mlx, -mxfp8, -nvfp4",
+      "tag": "-mlx, -mxfp8, -nvfp4",
       "reason": "Apple-oriented builds; never chosen on a Windows PC"
+    },
+    {
+      "tag": "-mtp-",
+      "reason": "not an Apple build: an ordinary GGUF with the model's own draft layer. Not a default, because the draft of the qwen3.5 builds is large (0.81 GB for the 4b, 2.43 GB for the 9b); an installed copy is ranked and used, and its draft stays on only where it measured faster (rules.draftNote)"
+    },
+    {
+      "tag": "bonsai-2:9b",
+      "reason": "garbled Hindi in an independent test and wrong tool calls in ours"
+    },
+    {
+      "tag": "qwen3.5:2b as the voice brain",
+      "reason": "near chance on Hindi MMLU-ProX Lite and weak at tools (https://arxiv.org/html/2608.09941); it stays for PCs with too little memory for gemma4:e2b-it-qat"
     }
   ],
   "voice": {
-    "tags": ["qwen3.5:0.8b", "qwen3.5:2b"],
+    "tags": ["qwen3.5:0.8b", "qwen3.5:2b", "gemma4:e2b-it-qat"],
     "note": "The small models that count as fast on a PC without a recorded plan (kernel/router.py and electron/model-router.cjs read this list then): the light picks of the tiers. With a plan, runtime/chat-ctx.json `voiceBrain` names who speaks (rules.voiceBrain). There is no separate voice twin download."
   },
   "skipReasons": {
@@ -1887,5 +2079,5 @@
     "lowDisk": "not enough disk space: needs {need} GB, {free} GB free",
     "windowsHome": "skipped: Windows Home has no Windows Sandbox"
   },
-  "pairNote": "Two chat models per PC: `fast` (the model that speaks, by rules.voiceBrain; a tier's own `fast` row is the light model that stands beside a best model that speaks itself, and the last stand-in) and `best` (the strongest model of the PC: whole on the card, split between the card and RAM, or in RAM, by rank, memory and estimated speed). When only the light model fits a PC, that PC gets one model. Research 2026-12-04 and 2026-12-06: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags (gemma4:12b-it-q8_0 13 GB and qwen3.8:27b-q4_K_M 18 GB and qwen3.8:27b-q8_0 30 GB read from the tags pages 2026-12-06), Hugging Face API, llama.cpp server README (-ngl auto, --fit-target, --n-cpu-moe read 2026-12-06); speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate)."
+  "pairNote": "Two chat models per PC: `fast` (the model that speaks, by rules.voiceBrain; a tier's own `fast` row is the light model that stands beside a best model that speaks itself, and the last stand-in) and `best` (the strongest model of the PC: whole on the card, split between the card and RAM, or in RAM, by rank, memory and estimated speed). When only the light model fits a PC, that PC gets one model. Judged by Hinglish and English first (2026-12-26): Gemma 4 E2B and E4B read and write Hindi far better than the Qwen3.5 models of their size, so they speak; Qwen3.5 4b and 9b are stronger at code, pictures and tools and stay for that; from 10 GB of card memory one model does both. Speeds are estimates until a PC measured them."
 }

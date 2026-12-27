@@ -276,7 +276,8 @@ function orderRoads(sources) {
 
 /** Pick the best GGUF in a repo for the requested quant preferences. */
 function pickGguf(files, match = []) {
-  const ggufs = files.filter((f) => f.toLowerCase().endsWith(".gguf"));
+  // The part that sees (mmproj) and a draft head (eagle3) belong to a model; neither is one.
+  const ggufs = files.filter((f) => /\.gguf$/i.test(f) && !/(^|\/)(mmproj|eagle\d)[^/]*$/i.test(f));
   if (!ggufs.length) return null;
   // Multi-part shards need every piece; prefer a single-file build.
   const single = ggufs.filter((f) => !/-0000\d-of-0000\d/i.test(f));
@@ -2439,6 +2440,26 @@ async function uploadBlob(call, file, digest, signal, onEvent) {
   return up.ok ? "" : await ollamaFailure(up);
 }
 
+/**
+ * The sources of a model the chat table knows (`pin`: electron/chat-files.cjs `pinOf`): its own official GGUF with the
+ * part that sees goes first, since one file serves both runners. A pin without that part stays behind the registry.
+ */
+function withOfficialGguf(sources, pin) {
+  const list = Array.isArray(sources) ? sources : [];
+  if (!pin?.gguf?.repo || !pin.gguf.file) return list;
+  const { repo, file } = pin.gguf;
+  const eyes = pin.mmproj?.file && (pin.mmproj.repo || repo) === repo ? pin.mmproj.file : "";
+  const own = {
+    kind: "hf-gguf",
+    repo,
+    match: [path.posix.basename(file)],
+    ...(eyes ? { projector: eyes } : {}),
+    label: `Hugging Face · ${repo}`,
+  };
+  const rest = list.filter((source) => !(source?.kind === "hf-gguf" && source.repo === repo));
+  return eyes ? [own, ...rest] : [...rest, own];
+}
+
 /** True when `/api/show` says the registered tag carries a projector (vision) layer. */
 async function projectorKnown(call, name, signal) {
   try {
@@ -3002,6 +3023,55 @@ async function filesStillMissing(dest, todo, meta, deps = {}) {
   return rest;
 }
 
+/** `{ repo, file }` of a Hugging Face file address, or null. */
+function hfFileOf(url) {
+  const hit = /^https:\/\/huggingface\.co\/([\w.-]+\/[\w.-]+)\/resolve\/[^/]+\/([^?#]+)/.exec(
+    String(url || ""),
+  );
+  return hit ? { repo: hit[1], file: decodeURIComponent(hit[2]) } : null;
+}
+
+/**
+ * The files a model needs beside its main one (an image model's text encoder and VAE, a vision model's projector), into
+ * the same folder. They come first, so the main file on the disk means the whole model is there. Each one is held to
+ * the publisher's size and SHA-256 from the repository listing; a file that already matches is kept.
+ */
+async function fetchParts(urls, folder, { onEvent, signal, control, listings, deps = {} }) {
+  for (const url of urls) {
+    if (signal?.aborted) throw abortError(signal);
+    const facts = await officialFile(url, listings, signal);
+    const name = path.basename(new URL(url).pathname);
+    const dest = path.join(folder, name);
+    const kept = fs.statSync(dest, { throwIfNoEntry: false })?.size;
+    if (
+      facts.size &&
+      kept === facts.size &&
+      (!facts.sha256 || (deps.hashFile || hashFile)(dest).toLowerCase() === facts.sha256)
+    )
+      continue;
+    await downloadUrl(url, dest, {
+      onEvent,
+      signal,
+      sha256: facts.sha256 || undefined,
+      needBytes: facts.size || undefined,
+      label: `downloading ${name}`,
+      control,
+    });
+  }
+}
+
+/** Size and SHA-256 the publisher lists for one file of a repository; empty when the listing does not name it. */
+async function officialFile(url, listings, signal) {
+  const at = hfFileOf(url);
+  if (!at) return { size: 0, sha256: "" };
+  if (!listings.has(at.repo)) listings.set(at.repo, await hfFiles(at.repo, signal));
+  const listing = listings.get(at.repo);
+  if (!listing.ok) throw new Error(listing.error);
+  const row = listing.meta?.[at.file];
+  if (!row) throw new Error(`${at.repo} no longer has ${at.file}`);
+  return { size: Number(row.size) || 0, sha256: String(row.sha256 || "").toLowerCase() };
+}
+
 async function downloadModelInner(job, onEvent, signal, deps = {}) {
   const { modelId, dir } = job;
   // The id becomes a folder name under the models root: a path is refused before anything is fetched or made.
@@ -3156,6 +3226,21 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
       if (source.kind === "github" || source.kind === "url") {
         const fileUrl = source.url;
         if (!fileUrl) throw new Error("source has no url");
+        if (Array.isArray(source.parts)) {
+          const listings = new Map();
+          await fetchParts(source.parts, path.join(root, modelId), {
+            onEvent,
+            signal,
+            control: job.control,
+            listings,
+            deps,
+          });
+          if (!source.sha256) {
+            const facts = await officialFile(fileUrl, listings, signal);
+            if (facts.sha256) source.sha256 = facts.sha256;
+            if (facts.size) source.bytes = facts.size;
+          }
+        }
         // A pin may name the file it must land as (the kernel looks it up by that name); a bare file name only.
         const pinned = typeof source.fileName === "string" ? source.fileName : "";
         const name =
@@ -3218,6 +3303,25 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const file = pickGguf(listing.files, source.match || []);
         if (!file) throw new Error(`no GGUF file in ${source.repo}`);
         const dest = path.join(root, modelId, path.basename(file));
+        // The part that sees: fetched first and registered with the model, so Ollama serves both as one.
+        const mmproj = source.projector
+          ? path.join(root, modelId, path.basename(source.projector))
+          : "";
+        if (mmproj)
+          await fetchParts(
+            [
+              `https://huggingface.co/${source.repo}/resolve/main/${encodeRepoPath(source.projector)}`,
+            ],
+            path.dirname(dest),
+            {
+              onEvent,
+              signal,
+              control: job.control,
+              listings: new Map([[source.repo, listing]]),
+              deps,
+            },
+          );
+        const withEyes = mmproj ? { mmproj } : {};
         // The newest commit of this file, its official SHA-256 and exact size, asked once per run (the resolver keeps one
         // answer per run id). Nothing answering leaves the listing's own digest and size as the judge.
         const friday = require("./friday-core.cjs");
@@ -3238,6 +3342,21 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const listed = listing.meta && listing.meta[file] ? listing.meta[file] : {};
         const wantSha = String(newest?.sha256 || listed.sha256 || "").toLowerCase();
         const wantSize = Number(newest?.size) || Number(listed.size) || 0;
+        // The main runner reads the file where it lies (`deps.adopt`: a record beside it gives it its tag). Only without one,
+        // or when that runner cannot take it, does Ollama get a copy of its own.
+        // It goes by the tag the asker knows it by, so the plan, his picks and both runners find the same model.
+        const name = job.tag || modelId;
+        const register = async () => {
+          const taken = await Promise.resolve(
+            deps.adopt?.(name, dest, {
+              ...withEyes,
+              repo: source.repo,
+              ...(newest?.version ? { commit: String(newest.version) } : {}),
+              ...(wantSha ? { sha256: wantSha } : {}),
+            }),
+          ).catch(() => null);
+          return taken?.ok ? taken : registerGgufWithFamily(name, dest, onEvent, signal, withEyes);
+        };
         const remember2 = (version) => {
           if (!version) return;
           try {
@@ -3287,7 +3406,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
               dest,
               sourceUrl: `https://huggingface.co/${source.repo}`,
             });
-            const already = await registerGgufWithFamily(modelId, dest, onEvent, signal);
+            const already = await register();
             return {
               ok: true,
               via: "hf-gguf",
@@ -3343,7 +3462,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         if (lastError) throw lastError;
         if (newest) remember2(newest.version);
         remember(root, job, { status: "installed", dest, sourceUrl: active.sourceUrl, bytes });
-        const registered = await registerGgufWithFamily(modelId, dest, onEvent, signal);
+        const registered = await register();
         return {
           ok: true,
           via: "hf-gguf",
@@ -4107,6 +4226,7 @@ module.exports = {
   pickGguf,
   headInfo,
   hashFile,
+  hashFileAsync,
   assertDiskRoom,
   assertSha256,
   downloadUrl,
@@ -4115,6 +4235,7 @@ module.exports = {
   acquireDestLock,
   sweepStaleLeftovers,
   withHfMirrorRoad,
+  withOfficialGguf,
   orderRoads,
   planSources,
   classifyFailure,

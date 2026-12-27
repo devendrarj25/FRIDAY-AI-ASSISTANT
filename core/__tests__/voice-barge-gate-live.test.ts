@@ -259,6 +259,30 @@ describe("a nod, a cough and her own voice never stop her", () => {
     expect(library.stops).toBe(0);
   });
 
+  it("the state leaves SPEAKING the moment he speaks, and the nod is still judged against her playing voice", () => {
+    const live = d as unknown as {
+      playingItem: { priority: string; text: string } | null;
+      to: (event: string) => boolean;
+      replyInPlay: () => boolean;
+    };
+    Object.assign(d.state, { voiceState: "SPEAKING" });
+    live.playingItem = { priority: "direct", text: "First open the report." };
+    speech = true;
+    d.beginInterruptCandidate();
+    live.to("vad-speech");
+    expect(d.state.speaking).toBe(false);
+    run(300);
+    expect(d.interruptGate.active).toBe(true);
+    expect(library.duck).toEqual([true]);
+    speech = false;
+    expect(d.settleInterruption("haan")).toBe(true);
+    expect(library.duck).toEqual([true, false]);
+    expect(stopCalls).toEqual([]);
+    live.playingItem = null;
+    Object.assign(d.state, { voiceState: "SPEAKING" });
+    expect(live.replyInPlay()).toBe(false);
+  });
+
   it("the volume also returns when she finishes by herself while the candidate waits", () => {
     speech = true;
     d.beginInterruptCandidate();
@@ -395,7 +419,7 @@ describe("the setting and the wiring", () => {
 
   it("the stop of the voice and every end of the candidate also restore her volume", () => {
     expect(modeSource).toMatch(
-      /private endInterruptCandidate\(restoreVolume = false\)[\s\S]{0,420}duckSpeech\(false\)/,
+      /private endInterruptCandidate\(restoreVolume = false\)[\s\S]{0,520}duckSpeech\(false\)/,
     );
     expect(modeSource).toMatch(
       /this\.discardEager\(\);\s*if \(!this\.gateKeep\) this\.endInterruptCandidate\(\);/,

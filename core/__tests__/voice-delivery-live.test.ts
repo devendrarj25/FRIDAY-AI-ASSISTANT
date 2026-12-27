@@ -403,9 +403,13 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
     expect(brain).toMatch(/const text = this\.onScreen\(run, stripDeliveryTags\(written\)\)/);
     expect(brain).toMatch(/const spoken = stripDeliveryTags\(reply\)/);
     expect(brain).toMatch(/const answer = stripDeliveryTags\(result\.answer/);
-    expect(brain).toMatch(/text = stripDeliveryTags\(text\);\s*this\.state\.messages = \[/);
+    expect(brain).toMatch(
+      /text = ownAnswer\(run\.prompt, stripDeliveryTags\(text\)\);\s*this\.state\.messages = \[/,
+    );
     // the failure line is the plain sentence of the error (plainFailure), tags stripped before it joins the thread
-    expect(brain).toMatch(/const plain = plainFailure\(error[\s\S]{0,80}\);/);
+    expect(brain).toMatch(
+      /const plain = ownAnswer\(\s*run\.prompt,\s*plainFailure\(error[\s\S]{0,80}\),?\s*\);/,
+    );
     expect(brain).toMatch(/stripDeliveryTags\(shown \?\? settled\.text \?\? plain\)/);
     // the end of a reply and a failure show the whole text
     expect(brain.match(/this\.flushAnswer\(run\)/g)?.length).toBe(2);
@@ -414,7 +418,11 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
   it("the voice-mode block describes the tags for a spoken turn only", () => {
     // one helper builds the block, and only for a spoken surface
     expect(brain).toMatch(
-      /options\.voice\s*\? voiceModeBlock\(\{\s*deliveryTags: options\.deliveryTags,\s*\.\.\.ownerManner\(\)[\s\S]{0,120}?\}\)\s*: ""/,
+      /voiceBlock: options\.voice \? spokenBlock\(options\.deliveryTags\) : ""/,
+    );
+    // It is the same text in every turn: the length he set, never what one line asked for, and no tags on a slow PC.
+    expect(brain).toMatch(
+      /voiceModeBlock\(\{\s*brief: true,\s*deliveryTags: deliveryTags && !pcModelPlan\.slowVoice\(\),\s*length: standingLength\(\),/,
     );
     // the full turn asks for the tags only on the voice surface; the quick lane never (its reply is stripped)
     expect(brain).toMatch(

@@ -10,73 +10,19 @@ import { rerunStartup } from "./startup";
 import { recentFailedStages } from "./brain/turn-timing";
 import { recentSkillGapDrafts } from "./brain/skill-forge";
 import { repairWaveCapability, waveCapabilityChecks } from "./failure-guard";
-import { speechDoctorRows } from "./speech-core";
-import { liveSttFromStatus, rememberedLiveStt, sttLadderDoctor } from "./speech-stt";
-import { cachedSttStatus } from "./voice-stt";
 import { toolchainDoctorRows } from "./toolchain-manifest";
-import { earsStatsNow } from "./voice-audio";
-import {
-  fridayVoiceDoctorRows,
-  noteFridayVoiceStatus,
-  voiceDoctorMarks,
-  voiceLayerChecks,
-} from "./voice-doctor";
-import { neuralVoiceStatus } from "./voice-library";
 import { preferences } from "./preferences";
 import { installer } from "./installer-engine";
 import { canonicalCommand } from "./installer-answers";
 import { autonomy } from "./self/autonomy";
 import { actionMode } from "./brain/action-risk";
-import { audioPlan } from "./voice-engine/audio-plan-live";
-import type { PlanRowView } from "./voice-engine/audio-plan-rows";
-import { echoDiagnostics } from "./voice-engine/echo-live";
 
-/** The stored listening choices with what was really measured (null when nothing ran); never throws. */
-function earsDoctorInput() {
-  let stats = null;
-  try {
-    stats = earsStatsNow();
-  } catch {
-    /* an unreadable front end is simply not measured */
-  }
-  const voice = preferences.getSnapshot().voice;
-  const plan = audioPlanView();
-  const status = cachedSttStatus();
-  const hinglish = {
-    pref: voice.hinglishEar,
-    ready: status?.hinglishEarTrelisReady ?? null,
-    ...(status?.hinglishEarSkipped ? { skipped: status.hinglishEarSkipped } : {}),
-  };
-  return {
-    prefs: voice.ears,
-    stats,
-    gate: voice.interruptGate,
-    hinglish,
-    ...(plan ? { plan } : {}),
-  };
-}
-
-/** The listening plan for this PC with its probe state and the echo counters; null when it cannot be read. */
-function audioPlanView(): PlanRowView | undefined {
-  try {
-    const echo = echoDiagnostics();
-    return {
-      plan: audioPlan.plan(),
-      probe: audioPlan.state().probe,
-      problems: audioPlan.state().problems,
-      tuning: audioPlan.record(),
-      echo: echo.attached
-        ? {
-            cancelledFrames: echo.cancelledFrames,
-            reductionDb: echo.reductionDb,
-            fellBack: echo.fellBack === true,
-          }
-        : null,
-    };
-  } catch {
-    return undefined;
-  }
-}
+/**
+ * The rows about her ear and her voice, with everything they read (the recogniser, the speech engines, the microphone
+ * code), load with the first scan and not with the first screen. Until then the panel has the other rows.
+ */
+let voiceRows: typeof import("./doctor-voice") | null = null;
+const loadVoiceRows = async () => (voiceRows ??= await import("./doctor-voice").catch(() => null));
 
 export type DoctorStatus =
   | "Ready"
@@ -463,17 +409,9 @@ class DoctorStore {
           this.push("error", `diagnostic failed: ${this.state.scanError}`);
         }
       }
+      const voice = await loadVoiceRows();
       // What the speech worker says about FRIDAY Voice, so the two voice rows below are real, not guessed.
-      if (desktop) {
-        try {
-          const answer = await neuralVoiceStatus();
-          if (answer?.fridayVoice) noteFridayVoiceStatus(answer.fridayVoice);
-          else
-            noteFridayVoiceStatus(null, answer?.reason || "the speech worker sent no voice status");
-        } catch (failure) {
-          noteFridayVoiceStatus(null, failure ?? "no answer");
-        }
-      }
+      if (desktop) await voice?.askVoiceStatus();
       // Cross-mode routing sync is a renderer-side truth: it compares what a
       // typed chat turn and an Auto Mode voice turn would really route to,
       // right now, from the same shared stores.
@@ -481,9 +419,7 @@ class DoctorStore {
         ...this.state.checks,
         await this.crossModeCheck(),
         ...waveCapabilityChecks({ toggles: preferences.getSnapshot().toggles }),
-        ...voiceLayerChecks(voiceDoctorMarks(), earsDoctorInput()),
-        ...fridayVoiceDoctorRows(),
-        ...sttLadderChecks(),
+        ...(voice?.voiceChecks() ?? []),
       ]).map((check) => {
         const enriched = enrichCheck(check, this.triedIds);
         if (enriched.repairKind === "none-needed") this.triedIds.delete(check.id);
@@ -884,26 +820,9 @@ function brainSurfaceChecks(): DoctorCheck[] {
   checks.push(...desktopUiaChecks());
   checks.push(...localLlamaChecks());
   checks.push(...waveCapabilityChecks({ toggles: preferences.getSnapshot().toggles }));
-  checks.push(...voiceLayerChecks(voiceDoctorMarks(), earsDoctorInput()));
-  checks.push(...fridayVoiceDoctorRows());
-  checks.push(...speechDoctorRows());
-  checks.push(...sttLadderChecks());
+  if (voiceRows) checks.push(...voiceRows.voiceChecks(), ...voiceRows.speechChecks());
   checks.push(...toolchainDoctorRows());
   return checks;
-}
-
-function sttLadderChecks(): DoctorCheck[] {
-  const remembered = rememberedLiveStt();
-  const state = cachedSttStatus();
-  if (remembered) return [sttLadderDoctor(remembered, state?.ownEars)];
-  if (!state || state.engine === "browser") return [];
-  const lang = preferences.getSnapshot().voice.recognitionLang || "auto";
-  return [
-    sttLadderDoctor(
-      liveSttFromStatus(state, lang, preferences.getSnapshot().voice.privacyMode === true),
-      state.ownEars,
-    ),
-  ];
 }
 
 /**
@@ -962,7 +881,7 @@ export function localLlamaChecks(): DoctorCheck[] {
       label: "llama.cpp CPU pack",
       group: "Models",
       without:
-        "Ollama and LM Studio run local models without it. Install Manager checks the pinned hash of the Windows CPU zip.",
+        "It is the main runner: until it is here Ollama runs your local models. Install Manager checks the pinned hash of the Windows CPU zip.",
     }),
   ];
 }

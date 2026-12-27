@@ -1064,8 +1064,8 @@ function doctorRows(rows, extra = {}) {
   for (const id of ["llama.cpp", "stable-diffusion.cpp", "FFmpeg (LGPL, portable)"]) {
     const row = pick(id);
     if (!row) continue;
-    // The llama.cpp engine runs FRIDAY Core: not installed is a NOTICE with the engine-install repair. The other
-    // engines stay optional.
+    // llama.cpp is the main runner of the local models: not installed is a NOTICE with the engine-install repair. The
+    // other engines stay optional.
     const needed = id === "llama.cpp";
     out.push({
       id: `engine:${id}`,
@@ -1074,7 +1074,7 @@ function doctorRows(rows, extra = {}) {
       detail: row.installed
         ? `${row.installedVersion || "installed"}${row.engine?.active?.backend ? `, ${row.engine.active.backend} build` : ""}`
         : needed
-          ? "not installed: the local FRIDAY Core engine is missing; install it here"
+          ? "not installed: the main runner of the local models is missing; install it here"
           : "optional: not installed",
       repair: row.installed ? { id, action: "repair" } : needed ? { id, action: "install" } : null,
     });

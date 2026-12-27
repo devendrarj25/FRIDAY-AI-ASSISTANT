@@ -18,6 +18,7 @@ const contract = require("./friday-contract.cjs");
 // Outbound HTTP goes through Chromium when Electron is up so the system proxy,
 // PAC config and corporate certificates apply (see net-fetch.cjs).
 const { fetchCompat } = require("./net-fetch.cjs");
+const cloudModels = require("./cloud-models.cjs");
 const modelAccess = require("./model-access.cjs");
 const setupPlan = require("./setup-plan.cjs");
 const modelRouter = require("./model-router.cjs");
@@ -203,6 +204,28 @@ const CLOUD = {
     verify: { mode: "chat", fromListing: 3 },
   },
 
+  // Workers AI: every address holds the owner's account id, and the token does not name it, so both are stored as one
+  // key (`<account id>:<token>`); `accountBase` builds the addresses from the first half.
+  cloudflare: {
+    name: "Cloudflare Workers AI",
+    env: "CLOUDFLARE_WORKERS_AI_KEY",
+    url: null,
+    chat: null,
+    accountBase: (account) => `https://api.cloudflare.com/client/v4/accounts/${account}/ai`,
+    keyHelp:
+      "Cloudflare needs the account id and the token as one key: the account id, a colon, then the token",
+    wire: "online",
+    headers: (k) => ({ Authorization: `Bearer ${k}` }),
+    // GET /ai/models/search answers `result` rows whose `name` is the id (@cf/...).
+    list: (j) => (j.result || []).map((m) => String(m.name || "")),
+    nextPage: (j, url) => {
+      const info = j?.result_info || {};
+      const page = Number(info.page) || 1;
+      return page * (Number(info.per_page) || 100) < Number(info.total_count || 0)
+        ? withParam(url, "page", String(page + 1))
+        : null;
+    },
+  },
   moonshot: {
     name: "Moonshot (Kimi)",
     env: "MOONSHOT_API_KEY",
@@ -560,8 +583,19 @@ async function writeKey(userData, id, apiKey) {
   return { ok: true, stored: saved.stored, encrypted: saved.encrypted };
 }
 
-const resolveKey = (userData, id) =>
+const storedKey = (userData, id) =>
   readKeys(userData)[id] || process.env[CLOUD[id]?.env || ""] || null;
+
+/** A provider whose addresses hold an account id keeps `<account id>:<token>` as its key; every other key is the token. */
+function keyParts(id, raw) {
+  const text = String(raw || "").trim();
+  if (!CLOUD[id]?.accountBase) return { account: null, token: text || null };
+  const hit = /^([a-f0-9]{32}):(\S+)$/i.exec(text);
+  return hit ? { account: hit[1], token: hit[2] } : { account: null, token: null };
+}
+
+/** The part of the stored key that goes into the Authorization header. */
+const resolveKey = (userData, id) => keyParts(id, storedKey(userData, id)).token;
 
 // -------------------------------------------------------- endpoint overrides
 /**
@@ -677,9 +711,18 @@ function writeEndpoint(userData, id, endpoint) {
  * The real URLs used for one cloud provider right now.
  * `custom` says whether the owner's endpoint replaced the documented default.
  */
-function resolveEndpoints(userData, id) {
+function resolveEndpoints(userData, id, rawKey = null) {
   const spec = CLOUD[id];
   const override = readEndpoints(userData)[id] || null;
+  if (spec?.accountBase && !override) {
+    const { account } = keyParts(id, rawKey || storedKey(userData, id));
+    const base = account ? spec.accountBase(account) : null;
+    return {
+      base: base && `${base}/v1`,
+      list: base && `${base}/models/search?per_page=100`,
+      custom: false,
+    };
+  }
   if (!spec) return override ? { base: override, list: `${override}/models`, custom: true } : null;
   if (!override) return { base: spec.chat || null, list: spec.url, custom: false };
   return { base: override, list: `${override}/models`, custom: true };
@@ -788,6 +831,82 @@ function filterByTier(models, tier, providerId = null) {
   return modelAccess.filterByTier(models, tier, providerId);
 }
 
+/* ------------------------------------------------------------------ the main runner
+ * A local model has one name, its tag, and rows, picks and bookings are kept under it. Which program serves it now is
+ * asked here and nowhere else: llama.cpp first (electron/llama-service.cjs), and what follows in each function is the way
+ * through Ollama. main.cjs hands both services in; without them (a test, a script) everything goes through Ollama.
+ */
+let mainRunner = null;
+let memoryRunner = null;
+function setMainRunner(service, embedder = null) {
+  mainRunner = service || null;
+  memoryRunner = embedder || null;
+}
+/** The runner of own models in the ONNX format (electron/onnx-runner.cjs), handed in the same way. */
+let onnxRunner = null;
+function setOnnxRunner(runner) {
+  onnxRunner = runner || null;
+}
+
+/** Its row in the lists. Nothing is asked over the network: it starts by itself, so a model on disk can answer. */
+function onnxEngine() {
+  const models = (onnxRunner?.list() || []).filter((model) => model.kind === "chat");
+  const able = models.length > 0 && require("./onnx-runner.cjs").ready("chat");
+  return {
+    id: "onnx",
+    name: LOCAL_ENGINES.onnx.name,
+    kind: "local",
+    endpoint: `${LOCAL_ENGINES.onnx.endpoint}/v1`,
+    online: able,
+    latencyMs: null,
+    error: able
+      ? null
+      : models.length
+        ? "the ONNX runner package is not installed"
+        : "no ONNX chat model",
+    models: models.map((model) => ({
+      id: model.tag,
+      name: model.tag,
+      provider: "onnx",
+      kind: "local",
+      sizeGb: gb(model.bytes),
+      format: "ONNX",
+      // It answers plain chat: this server takes no tools and no pictures.
+      catalogue: { name: model.tag, capabilities: ["completion"] },
+    })),
+  };
+}
+/** Would a turn of this model go to llama.cpp now? Its server starts by itself with the first one. */
+const mainRunnerServes = (tag) => Boolean(mainRunner?.serves(tag));
+
+/** When Ollama last answered. A closed port costs two seconds to ask on Windows, so it is only asked after a sign of life. */
+let ollamaSeenAt = 0;
+const OLLAMA_SEEN_MS = 2 * 60 * 1000;
+const ollamaSeen = () => Date.now() - ollamaSeenAt < OLLAMA_SEEN_MS;
+
+/**
+ * Have llama.cpp hold this model. Null when it does not take it: the caller goes on with Ollama. A copy Ollama still holds
+ * from before goes first, so one model never fills the memory twice.
+ */
+async function onMainRunner(tag) {
+  if (!mainRunner) return null;
+  if (mainRunnerServes(tag) && ollamaSeen() && !mainRunner.residents().some((m) => m.id === tag)) {
+    const held = await ollamaResidents(OLLAMA, 1500);
+    if (held.models.some((m) => sameCtxTag(m.id, tag))) await unloadFromOllama(tag);
+  }
+  const got = await mainRunner.ensure(tag);
+  // Called off (Stop, or a voice load that needs the place): the next runner must not load it after all.
+  if (got.ok || got.busy || got.stopped) return got;
+  if (got.tried) mainRunner.noteFallback(tag, "ollama", got.reason);
+  return null;
+}
+
+/** Ollama for a model llama.cpp could not take: started when it is down. The caller holds the load slot already. */
+async function ollamaInstead() {
+  if (!mainRunner || (await ollamaModels()).online) return;
+  await startEngineNow("ollama").catch(() => null);
+}
+
 function ollamaListError(res) {
   if (!res || res.ok) return null;
   return res.status ? res.error || `HTTP ${res.status}` : "Ollama not running";
@@ -819,6 +938,7 @@ async function ollamaModels(base = OLLAMA) {
       models: [],
       error: ollamaListError(res),
     };
+  if (root === OLLAMA) ollamaSeenAt = Date.now();
   return {
     online: true,
     latencyMs: res.latencyMs,
@@ -978,7 +1098,26 @@ async function ollamaPull(model, onEvent, signal) {
   return { ok: true, model, elapsedMs: Date.now() - started };
 }
 
+/**
+ * Delete a model for good, wherever it lies: FRIDAY's own folder of it, and Ollama's store through Ollama itself. Only
+ * the owner's Delete calls this. It leaves memory first, so no program holds a file that is about to go.
+ */
 async function ollamaDelete(model) {
+  if (!mainRunner) return deleteInOllama(model);
+  await mainRunner.refreshFiles();
+  await mainRunner.unload(model).catch(() => null);
+  const files = require("./chat-files.cjs");
+  const own = files.remove(model, { root: paths.root() || "" });
+  const inStore = files.find(model, { root: "" })?.source === "ollama";
+  if (inStore) await ollamaInstead();
+  let done = { ok: own.ok, ...(own.ok ? {} : { error: own.error }) };
+  // A model that only Ollama knows, and one that both have: Ollama lets go of its part.
+  if (inStore || !own.removed.length) done = await deleteInOllama(model);
+  await mainRunner.filesChanged().catch(() => null);
+  return done;
+}
+
+async function deleteInOllama(model) {
   const res = await request(`${OLLAMA}/api/delete`, {
     method: "DELETE",
     headers: { "content-type": "application/json" },
@@ -990,6 +1129,14 @@ async function ollamaDelete(model) {
 
 /** A real one-token generation, used for load/health and honest tok/s. */
 async function ollamaProbeRun(model, prompt = "Reply with the single word: ready.") {
+  const main = await onMainRunner(model);
+  if (main?.busy || main?.stopped) return { ok: false, error: main.reason };
+  if (main) {
+    const seen = await mainRunner.test(model, prompt);
+    if (seen.ok) return seen;
+    mainRunner.noteFallback(model, "ollama", seen.error);
+  }
+  await ollamaInstead();
   const started = Date.now();
   const res = await request(`${OLLAMA}/api/generate`, {
     method: "POST",
@@ -1097,6 +1244,19 @@ const errorLine = (body) => {
 
 /** The test of a memory (embedding) model: one short text must come back as numbers. */
 async function ollamaEmbedProbe(model) {
+  const at = await memoryRunner?.open(model).catch(() => null);
+  if (at?.ok) {
+    const res = await request(`${at.base}/embeddings`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${at.key}` },
+      body: JSON.stringify({ model, input: ["ready"] }),
+      timeout: 60000,
+    });
+    const vector = res.body?.data?.[0]?.embedding;
+    if (res.ok && Array.isArray(vector) && vector.length)
+      return { ok: true, latencyMs: res.latencyMs, dimensions: vector.length, runner: "llamacpp" };
+  }
+  await ollamaInstead();
   const res = await request(`${OLLAMA}/api/embed`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1110,8 +1270,16 @@ async function ollamaEmbedProbe(model) {
     : { ok: false, error: "it answered without a vector" };
 }
 
-/** Ollama keeps a model resident; keep_alive: 0 unloads it for real. */
+/** Take a model out of memory, whichever runner holds it. */
 async function ollamaUnload(model) {
+  const main = await mainRunner?.unload(model);
+  return main?.held
+    ? { ok: main.ok, ...(main.error ? { error: main.error } : {}) }
+    : unloadFromOllama(model);
+}
+
+/** Ollama keeps a model resident; keep_alive: 0 unloads it for real. */
+async function unloadFromOllama(model) {
   const res = await request(`${OLLAMA}/api/generate`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1275,6 +1443,22 @@ function writeChatCtxRecord(record, root) {
   }
 }
 
+/** The speeds setup measured after its pulls (runtime/chat-speed.json, scripts/prefetch-models.cjs), for this PC only. */
+function measuredSpeeds(root, fingerprint) {
+  try {
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "chat-speed.json"), "utf8"),
+    );
+    if (record?.schema !== 1 || !fingerprint || record.fingerprint !== fingerprint) return null;
+    const rows = Object.entries(record.measured || {})
+      .map(([tag, row]) => [tag.toLowerCase(), Number(row?.tokPerS)])
+      .filter(([, speed]) => speed > 0);
+    return rows.length ? Object.fromEntries(rows) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function computeChatPlan(options) {
   const now = typeof options.now === "function" ? options.now() : Date.now();
   try {
@@ -1291,11 +1475,17 @@ async function computeChatPlan(options) {
             name: m.name,
             size: m.catalogue?.size,
           })));
-    const plan = setupPlan.buildSetupPlan(facts, {
-      ...(options.tiers ? { tiers: options.tiers } : {}),
-      installedModels: held,
-      ...(measuredEarGb ? { earVramGb: measuredEarGb } : {}),
-    });
+    const build = (measured) =>
+      setupPlan.buildSetupPlan(facts, {
+        ...(options.tiers ? { tiers: options.tiers } : {}),
+        installedModels: held,
+        ...(measuredEarGb ? { earVramGb: measuredEarGb } : {}),
+        ...(measured ? { measured } : {}),
+      });
+    const first = build(null);
+    // What setup measured on this very PC counts here too, or the app would plan the model setup found too slow.
+    const seen = measuredSpeeds(options.root ?? paths.root(), first?.fingerprint);
+    const plan = seen ? build(seen) : first;
     const picked = plan?.chat;
     const chat =
       picked?.tag && Number.isInteger(picked.numCtx) && picked.numCtx > 0
@@ -1320,9 +1510,10 @@ async function computeChatPlan(options) {
               ? { fast: { tag: picked.fastModel.tag, numCtx: picked.fastModel.numCtx } }
               : {}),
             // Who speaks and who writes on this PC, each with what stands in for it when it is not installed
-            // (setup-plan.cjs voiceBrainFor, chatOrder): the router, the warm-up and the kernel read this record.
+            // (setup-plan.cjs voiceBrainFor, chatOrder, hardOrder): the router, the warm-up and the kernel read this record.
             ...(picked.voiceBrain ? { voiceBrain: picked.voiceBrain } : {}),
             ...(Array.isArray(picked.chatOrder) ? { chatOrder: picked.chatOrder } : {}),
+            ...(Array.isArray(picked.hardOrder) ? { hardOrder: picked.hardOrder } : {}),
             ...(picked.placement?.kind
               ? { placement: { kind: picked.placement.kind, tokPerS: picked.placement.tokPerS } }
               : {}),
@@ -1439,16 +1630,151 @@ function ollamaKeepAliveFor(
   return seconds(configured) <= 300 ? configured : KEEP_ALIVE_EVICTABLE;
 }
 
+/**
+ * Speculative decoding through Ollama. Some tags bring the model's own draft head (a draft layer, or heads inside the
+ * file) and a depth for it (`draft_num_predict`). It is faster on most cards and slower on some PCs, so FRIDAY asks each
+ * such model the same thing with and without it once, when it is installed or tested, and keeps the answer in
+ * <root>/runtime/draft-speed.json. Until then the tag's own setting stands and nothing is sent. The depth is part of how
+ * Ollama loads a model, so every request to one model carries the same value (kernel/router.py `ollama_draft_depth` reads
+ * the same record); another value would load it again.
+ */
+const DRAFT_FILE = ["runtime", "draft-speed.json"];
+const DRAFT_PROMPT =
+  "Explain in about eighty words, in simple Hinglish, how to plan a small home party.";
+let draftCache = { key: "", models: {} };
+
+function draftRecords(root = paths.root()) {
+  try {
+    const file = path.join(root, ...DRAFT_FILE);
+    const stat = fs.statSync(file);
+    const key = `${file}|${stat.mtimeMs}|${stat.size}`;
+    if (draftCache.key !== key) {
+      const found = JSON.parse(fs.readFileSync(file, "utf8"));
+      draftCache = { key, models: found?.schema === 1 && found.models ? found.models : {} };
+    }
+    return draftCache.models;
+  } catch {
+    return {};
+  }
+}
+
+/** `{ draft_num_predict }` of a model that was measured on this PC (0 where drafting lost), else nothing. */
+function ollamaDraftOptions(model, records = draftRecords()) {
+  const row = records[ctxTagKey(model)];
+  if (!row || !Number.isInteger(row.depth) || row.depth < 1) return {};
+  return { draft_num_predict: row.enabled === true ? row.depth : 0 };
+}
+
+/** The draft depth a tag brings, from Ollama's own description of it (`/api/show`), or 0 when it has no draft head. */
+function draftDepthOf(show) {
+  const set = /^\s*draft_num_predict\s+(\d+)/m.exec(String(show?.parameters || ""));
+  if (set) return Math.min(16, Number(set[1]));
+  const info = show?.model_info && typeof show.model_info === "object" ? show.model_info : {};
+  const heads = Object.entries(info).some(
+    ([k, v]) => k.endsWith(".nextn_predict_layers") && Number(v) > 0,
+  );
+  return heads ? 2 : 0;
+}
+
+/**
+ * Measure once whether a model's own draft head pays on this PC. `{ measured, depth, base, spec, enabled }`; `measured:
+ * false` with a reason when it has none, was measured already or could not be read. Never throws.
+ */
+async function measureDraft(
+  model,
+  { root = paths.root(), ask = request, force = false, now = Date.now } = {},
+) {
+  try {
+    const key = ctxTagKey(model);
+    if (!root || !key) return { measured: false, reason: "no-model" };
+    const known = draftRecords(root)[key];
+    if (known && !force) return { measured: false, reason: "known", ...known };
+    const main = ask === request && mainRunnerServes(model) ? mainRunner.fileOf(model) : null;
+    const show = main
+      ? null
+      : await ask(`${OLLAMA}/api/show`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model }),
+          timeout: 10000,
+        });
+    const depth = main
+      ? Math.min(
+          16,
+          Number(main.params?.draft_num_predict) || (main.draft || main.draftLayers ? 2 : 0),
+        )
+      : show?.ok
+        ? draftDepthOf(show.body)
+        : 0;
+    if (!depth) return { measured: false, reason: "no-draft-head" };
+    const window = ollamaNumCtx({ model });
+    const rate = async (draft) => {
+      if (main) return mainRunner.speedWithDraft(model, draft, DRAFT_PROMPT);
+      const res = await ask(`${OLLAMA}/api/generate`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model,
+          prompt: DRAFT_PROMPT,
+          stream: false,
+          think: false,
+          options: {
+            ...(window ? { num_ctx: window } : {}),
+            num_predict: 96,
+            temperature: 0,
+            draft_num_predict: draft,
+          },
+        }),
+        timeout: 180000,
+      });
+      const count = Number(res?.body?.eval_count);
+      const nanos = Number(res?.body?.eval_duration);
+      return res?.ok && count >= 16 && nanos > 0 ? count / (nanos / 1e9) : null;
+    };
+    const base = await rate(0);
+    const spec = base === null ? null : await rate(depth);
+    if (base === null || spec === null) return { measured: false, reason: "not-readable" };
+    const verdict = require("./llama-runtime.cjs").speculativeDecision({
+      baseTokPerSec: base,
+      specTokPerSec: spec,
+      ownHead: true,
+      depth,
+    });
+    const row = {
+      depth,
+      base: Math.round(base * 10) / 10,
+      spec: Math.round(spec * 10) / 10,
+      enabled: verdict.enabled,
+      at: new Date(now()).toISOString(),
+    };
+    const file = path.join(root, ...DRAFT_FILE);
+    const models = { ...draftRecords(root), [key]: row };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ schema: 1, models }, null, 2)}\n`, "utf8");
+    fs.renameSync(tmp, file);
+    return { measured: true, ...row };
+  } catch (error) {
+    return { measured: false, reason: String(error?.message || error) };
+  }
+}
+
+/** The options every request to one Ollama model shares: its window and its draft depth. */
+function ollamaLoadOptions(model, options = {}) {
+  const window = ollamaNumCtx({ ...options, model });
+  return { ...(window ? { num_ctx: window } : {}), ...ollamaDraftOptions(model) };
+}
+
 /** The warm-up request: an empty prompt loads the model; the window is the chat's, so the chat does not reload it. */
 function ollamaWarmBody(model, keepAlive = undefined, options = {}) {
   keepAlive = keepAlive === undefined ? ollamaKeepAlive(options) : keepAlive;
-  const window = ollamaNumCtx({ ...options, model });
+  const load = ollamaLoadOptions(model, options);
   return {
     model,
     prompt: "",
     keep_alive: keepAlive,
     stream: false,
-    ...(window ? { options: { num_ctx: window } } : {}),
+    ...(Object.keys(load).length ? { options: load } : {}),
   };
 }
 
@@ -1460,6 +1786,12 @@ async function ollamaWarm(model, keepAlive = undefined, options = {}) {
   if (!model) return { ok: false, error: "no model" };
   if (keepAlive === undefined) keepAlive = ollamaKeepAliveFor(model, options);
   await refreshChatPlan();
+  const held = await onMainRunner(model);
+  if (held)
+    return held.ok
+      ? { ok: true, runner: "llamacpp", cold: held.cold }
+      : { ok: false, runner: "llamacpp", error: held.reason };
+  await ollamaInstead();
   const res = await request(`${OLLAMA}/api/generate`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1469,36 +1801,20 @@ async function ollamaWarm(model, keepAlive = undefined, options = {}) {
   return res.ok ? { ok: true } : { ok: false, error: res.error || `HTTP ${res.status}` };
 }
 
-/** The request that reads the fixed head of a spoken prompt: the same window and no thinking, as the turn itself sends. */
-function ollamaPrimeBody(model, head, keepAlive, options = {}) {
-  const window = ollamaNumCtx({ ...options, model });
-  return {
-    model,
-    messages: [{ role: "system", content: String(head) }],
-    stream: false,
-    think: false,
-    keep_alive: keepAlive === undefined ? ollamaKeepAlive(options) : keepAlive,
-    options: { ...(window ? { num_ctx: window } : {}), num_predict: 1 },
-  };
-}
-
-/** Read the fixed head of the spoken prompt into a loaded model, so the first sentence waits only for its own words. Best effort. */
-async function ollamaPrime(model, head, keepAlive) {
-  if (!model || !String(head || "").trim()) return { ok: false, error: "nothing to read" };
-  const res = await request(`${OLLAMA}/api/chat`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(ollamaPrimeBody(model, head, keepAlive)),
-    timeout: 60000,
-  });
-  return res.ok ? { ok: true } : { ok: false, error: res.error || `HTTP ${res.status}` };
-}
-
-/** Models currently resident in memory, straight from /api/ps. */
+/** The chat and memory models in memory now, in both runners: `ok` when at least one of them answered. */
 async function ollamaRunning(base = OLLAMA) {
+  if (!mainRunner || String(base || OLLAMA).replace(/\/+$/, "") !== OLLAMA)
+    return ollamaResidents(base);
+  const [ollama, main] = await Promise.all([ollamaResidents(base), mainRunner.running()]);
+  return { ok: ollama.ok || mainRunner.isRunning(), models: [...main, ...ollama.models] };
+}
+
+/** Models Ollama holds in memory, straight from /api/ps. */
+async function ollamaResidents(base = OLLAMA, timeout = 3000) {
   const root = String(base || OLLAMA).replace(/\/+$/, "");
-  const res = await request(`${root}/api/ps`, { timeout: 3000 });
+  const res = await request(`${root}/api/ps`, { timeout });
   if (!res.ok) return { ok: false, models: [] };
+  if (root === OLLAMA) ollamaSeenAt = Date.now();
   return {
     ok: true,
     models: (res.body?.models || []).map((m) => ({
@@ -1639,6 +1955,7 @@ async function localEngine(id, userData = null) {
   const spec = LOCAL_ENGINES[id];
   const endpoints = localEndpointCandidates(id, userData);
   if (id === "lmstudio") return lmStudioEngine(endpoints);
+  if (id === "onnx") return onnxEngine();
   let endpoint = endpoints[0] || spec.endpoint;
   let res = null;
   for (const candidate of endpoints) {
@@ -1720,9 +2037,12 @@ function listModelEntries(spec, body, custom) {
     ? body.data
     : Array.isArray(body?.models)
       ? body.models
-      : Array.isArray(body)
-        ? body
-        : [];
+      : Array.isArray(body?.result)
+        ? // Cloudflare: the id is in `name`, the kind of model in `task.name`.
+          body.result.map((row) => ({ ...row, id: row?.name, task: row?.task?.name }))
+        : Array.isArray(body)
+          ? body
+          : [];
   const byId = new Map();
   for (const row of rows) {
     const rawId = String(row?.id || row?.name || "");
@@ -1822,11 +2142,58 @@ async function verifyKey(spec, key, headers, base, ids) {
   return { ok: true };
 }
 
+/** What the limits headers of its own answers said about the plan of a Groq key ("free" or "developer"), by key hash. */
+const groqPlans = new Map();
+const keyHash = (key) =>
+  require("node:crypto").createHash("sha256").update(String(key)).digest("hex").slice(0, 16);
+
+/** Read the plan off one answer. Returns it when the headers name it, else null. */
+function noteGroqPlan(id, key, modelId, headers) {
+  if (id !== "groq" || !key) return null;
+  const plan = modelAccess.groqPlanFromHeaders(modelId, headers);
+  if (plan) groqPlans.set(keyHash(key), plan);
+  return plan;
+}
+
+/**
+ * Is this model of this provider free for this key? Official evidence, the plan the key's own answers proved, and the
+ * owner's word (his cost choice for the provider, "this key is on the free plan", one model marked free or paid).
+ */
+function classifyFor(id, modelId, { userData, key, catalogue, account, custom, endpoint } = {}) {
+  const tier = (userData ? readAccessTiers(userData)[id] : null) || "auto";
+  const words = readOwnerDeclarations(userData);
+  const mark = words.models[`${id}/${modelId}`];
+  const plan = id === "groq" ? groqPlans.get(keyHash(key || "")) : null;
+  const ownerDeclaration = {
+    providerFreeTier: Boolean(words.providers[id]?.ownerFreeTier),
+    model: mark === "free" || mark === "paid" ? mark : null,
+  };
+  const record = modelAccess.classifyModel({
+    providerId: id,
+    modelId,
+    kind: "cloud",
+    catalogue: catalogue || { id: modelId },
+    account: plan ? { ...(account || {}), plan } : account,
+    declaredAccess: tier === "auto" ? null : tier,
+    ownerDeclaration,
+    customEndpoint: Boolean(custom),
+    endpoint,
+  });
+  // A test answer of the last half hour is newer evidence; his word about one model still stands above it.
+  const probed = cachedProbeRecord(id, modelId, key, tier);
+  if (!probed) return record;
+  return ownerDeclaration.model
+    ? modelAccess.applyOwnerDeclaration(probed, { model: ownerDeclaration.model }, Date.now(), id)
+    : probed;
+}
+
 async function cloudProvider(id, userData, { apiKey = null, force = false } = {}) {
   const spec = CLOUD[id];
   if (!spec) return { id, online: false, error: "unknown provider", models: [] };
-  const key = apiKey || resolveKey(userData, id);
-  const urls = resolveEndpoints(userData, id);
+  const key = apiKey ? keyParts(id, apiKey).token : resolveKey(userData, id);
+  const urls = resolveEndpoints(userData, id, apiKey);
+  // A key is there, but without its account id no address can be built from it.
+  const halfKey = !key && Boolean(spec.accountBase && (apiKey || storedKey(userData, id)));
   if (!key)
     return {
       id,
@@ -1835,9 +2202,9 @@ async function cloudProvider(id, userData, { apiKey = null, force = false } = {}
       endpoint: urls.list,
       customEndpoint: urls.custom,
       online: false,
-      configured: false,
+      configured: halfKey,
       latencyMs: null,
-      error: "no API key connected",
+      error: halfKey ? spec.keyHelp : "no API key connected",
       models: [],
       validation: modelAccess.validationState({ keyConfigured: false }),
     };
@@ -1945,18 +2312,14 @@ async function cloudProvider(id, userData, { apiKey = null, force = false } = {}
   const classified = online
     ? entries.map((entry) => {
         const catalogue = { id: entry.id, name: entry.name, ...(entry.raw || {}) };
-        const classifiedRecord = modelAccess.classifyModel({
-          providerId: id,
-          modelId: entry.id,
-          kind: "cloud",
+        const accessRecord = classifyFor(id, entry.id, {
+          userData,
+          key,
           catalogue,
           account: accountInfo,
-          declaredAccess: declared && declared !== "auto" ? declared : null,
-          customEndpoint: urls.custom,
+          custom: urls.custom,
           endpoint: base,
         });
-        const accessRecord =
-          cachedProbeRecord(id, entry.id, key, declared || "auto") || classifiedRecord;
         if (isStale) {
           accessRecord.stale = true;
           if (accessRecord.evidence) accessRecord.evidence.stale = true;
@@ -2152,11 +2515,25 @@ function localFolders({ workspace = null, userData = null } = {}) {
  * calls queue on the libuv pool, never on the window's thread). The answer is the same rows as scanModelFolder, in the
  * same order.
  */
-async function scanModelFolderAsync(dir, depth = 2, { fsApi = fs.promises } = {}) {
+async function scanModelFolderAsync(dir, depth = 2, { fsApi = fs.promises, atOnce = 16 } = {}) {
+  // A folder of thousands of files must not put thousands of reads in front of what the voice and the chat read.
+  let free = atOnce;
+  const waiting = [];
+  const limited = async (work) => {
+    if (free > 0) free -= 1;
+    else await new Promise((resolve) => waiting.push(resolve));
+    try {
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free += 1;
+    }
+  };
   const walk = async (current, level) => {
     let entries = [];
     try {
-      entries = await fsApi.readdir(current, { withFileTypes: true });
+      entries = await limited(() => fsApi.readdir(current, { withFileTypes: true }));
     } catch {
       return [];
     }
@@ -2168,7 +2545,7 @@ async function scanModelFolderAsync(dir, depth = 2, { fsApi = fs.promises } = {}
         if (!MODEL_EXT.has(ext)) return [];
         let size = 0;
         try {
-          size = (await fsApi.stat(full)).size;
+          size = (await limited(() => fsApi.stat(full))).size;
         } catch {
           size = 0;
         }
@@ -2245,16 +2622,24 @@ async function localFoldersAsync(
   return result;
 }
 
-/** Ollama's offline store read at most once a minute (it walks every manifest and blob when the daemon is down). */
+/**
+ * Ollama's offline store, read at most once a minute and in a worker thread: with the daemon down it walks every
+ * manifest and blob. Calls made while one runs share it.
+ */
 const OLLAMA_HELD_MEMO_MS = 60 * 1000;
 let ollamaHeldMemo = null;
-function ollamaHeldCached(env = process.env, { now = Date.now } = {}) {
-  const key = String(env.OLLAMA_MODELS || "");
+function ollamaHeldCached({
+  now = Date.now,
+  worker = require("./disk-worker.cjs").diskWorker,
+} = {}) {
+  const key = String(process.env.OLLAMA_MODELS || "");
   const t = now();
   if (ollamaHeldMemo && ollamaHeldMemo.key === key && t - ollamaHeldMemo.at < OLLAMA_HELD_MEMO_MS) {
     return ollamaHeldMemo.rows;
   }
-  const rows = require("./local-library.cjs").ollamaHeldFromManifests(env);
+  const rows = worker
+    .run({ job: "ollama-held" }, () => require("./local-library.cjs").ollamaHeldFromManifests())
+    .catch(() => null);
   ollamaHeldMemo = { key, at: t, rows };
   return rows;
 }
@@ -2264,19 +2649,48 @@ function ollamaHeldCached(env = process.env, { now = Date.now } = {}) {
  * models it holds on disk are still installed: they are read offline from its own store (local-library
  * ollamaHeldFromManifests: OLLAMA_MODELS or ~/.ollama/models, a model counts only with every layer blob whole) and listed
  * with `offline: true`, so the Models page shows them installed and never offers them for download again. Using one
- * starts the engine through the same path as any local turn. `held` is injectable for tests.
+ * starts the engine through the same path as any local turn. `held` is what `ollamaHeldCached` answered.
  */
-function ollamaProviderModels(ollama, { held } = {}) {
+function ollamaProviderModels(ollama, { held = null, files = null, serves = () => false } = {}) {
+  const rows = heldByOllama(ollama, held);
+  if (!files) return rows;
+  // One row a tag: what llama.cpp serves says so, and a file Ollama does not list (or while it is closed) joins the list.
+  const known = new Set(rows.map((row) => ctxTagKey(row.id)));
+  return [
+    ...rows.map((row) => {
+      if (!serves(row.id)) return row;
+      const { offline: _off, state: _said, ...rest } = row;
+      return { ...rest, runner: "llamacpp" };
+    }),
+    ...files
+      .filter((file) => !known.has(ctxTagKey(file.tag)) && (ollama?.online || serves(file.tag)))
+      .map((file) => ({
+        id: file.tag,
+        name: file.tag,
+        provider: "ollama",
+        kind: "local",
+        sizeGb: gb(file.bytes),
+        family: file.family || file.arch || null,
+        parameters: file.size || null,
+        quantization: file.quant || null,
+        format: "gguf",
+        installedAt: file.mtimeMs ? new Date(file.mtimeMs).toISOString() : null,
+        ...(serves(file.tag) ? { runner: "llamacpp" } : {}),
+        catalogue: {
+          name: file.tag,
+          size: file.bytes,
+          details: { family: file.family || file.arch || null, format: "gguf" },
+          ...(file.contextLength
+            ? { model_info: { "engine.context_length": file.contextLength } }
+            : {}),
+        },
+      })),
+  ];
+}
+
+function heldByOllama(ollama, held) {
   if (ollama?.online) return ollama.models || [];
-  let rows = held;
-  if (rows === undefined) {
-    try {
-      rows = ollamaHeldCached(process.env);
-    } catch {
-      rows = null;
-    }
-  }
-  return (Array.isArray(rows) ? rows : []).map((row) => ({
+  return (Array.isArray(held) ? held : []).map((row) => ({
     id: row.name,
     name: row.name,
     provider: "ollama",
@@ -2309,7 +2723,12 @@ async function inventory({ userData = null, workspace = null, voiceRoot = null }
     fs.existsSync(file),
   );
 
-  const ollamaHeld = ollamaProviderModels(ollama);
+  const files = mainRunner ? [...(await mainRunner.refreshFiles()).values()] : null;
+  const ollamaHeld = ollamaProviderModels(ollama, {
+    held: ollama.online ? null : await ollamaHeldCached(),
+    files,
+    serves: mainRunnerServes,
+  });
   const providers = [
     {
       id: "ollama",
@@ -2422,9 +2841,9 @@ async function testProviderChat(
   const cloud = CLOUD[id];
   if (!cloud)
     return { ok: false, id, category: "unknown-provider", detail: "not a cloud provider" };
-  const key = apiKey || resolveKey(userData, id);
+  const key = apiKey ? keyParts(id, apiKey).token : resolveKey(userData, id);
   if (!key) return { ok: false, id, category: "not-connected", detail: "no API key", usable: 0 };
-  const urls = resolveEndpoints(userData, id);
+  const urls = resolveEndpoints(userData, id, apiKey);
   const started = Date.now();
   const fetcher = fetchImpl || fetchCompat;
   let listed = [];
@@ -2466,6 +2885,12 @@ async function testProviderChat(
       modelName: target,
       connected: true,
     },
+    accessRecord: classifyFor(id, target, {
+      userData,
+      key,
+      custom: urls.custom,
+      endpoint: urls.base,
+    }),
   }));
   const plan = modelRouter.planRoute(pool, { mode: "auto", policy, task: "chat" });
   const winnerId = Array.isArray(plan.candidates) ? plan.candidates[0] : null;
@@ -2496,6 +2921,21 @@ async function testProviderChat(
     const latencyMs = Date.now() - started;
     const text = await res.text();
     const streamed = text.includes("data:");
+    if (noteGroqPlan(id, key, target, headerMap(res)) === "developer") {
+      invalidateProviderCache(id);
+      return {
+        ok: false,
+        id,
+        modelId: target,
+        display: winner.displayName || `${cloud.name} · ${target}`,
+        category: "paid-plan",
+        detail: "this key is on Groq's billed plan, so its models count as paid",
+        latencyMs,
+        stream: streamed,
+        list: listed.length,
+        usable: 0,
+      };
+    }
     if (!res.ok) {
       const category =
         res.status === 429
@@ -2575,7 +3015,9 @@ const ENGINE_CONTROL = {
   llamacpp: {
     stopHint:
       "llama.cpp is started with your own llama-server command line, so FRIDAY does not own the process.",
-    probe: () => localEngine("llamacpp").then((r) => r.online),
+    // FRIDAY's own server first; a llama-server the owner started on the stock port is listed and never stopped.
+    probe: async () =>
+      Boolean(mainRunner?.isRunning()) || (await localEngine("llamacpp").then((r) => r.online)),
     // No zero-argument start. A start argv is built only when exactly one GGUF
     // exists in the FRIDAY models folder (see resolveEngineStart).
     modelStart: {
@@ -2638,11 +3080,18 @@ const ENGINE_CONTROL = {
       const found = root ? hfRunner.detect(root) : null;
       return found?.installed ? hfRunner.serveCommand(root) : null;
     },
+    installed: () => Boolean(paths.root() && hfRunner.detect(paths.root())?.installed),
     startEnv: () => hfRunner.serveEnv(paths.root()),
     startTimeoutMs: 90000,
     stopHint:
       "Stop the Hugging Face runner from the Install Manager (Services), or use Stop everything.",
     probe: () => localEngine("transformers").then((r) => r.online),
+  },
+  onnx: {
+    installed: () => require("./onnx-runner.cjs").detect().installed,
+    stopHint:
+      "It starts by itself with the first use of an ONNX model and ends when nothing uses it.",
+    probe: async () => Boolean(onnxRunner?.running()),
   },
   gpt4all: {
     stopHint: "Open GPT4All → Settings → Application → Enable Local API Server (127.0.0.1:4891).",
@@ -2702,6 +3151,9 @@ async function killManaged(id) {
 async function stopManagedEngines() {
   await Promise.all([
     stopCore().catch(() => false),
+    mainRunner?.stop().catch(() => false),
+    memoryRunner?.stop(),
+    onnxRunner?.stop(),
     ...[...managedEngines.keys()].map((id) => killManaged(id).catch(() => false)),
   ]);
 }
@@ -3251,9 +3703,34 @@ function killStartingEngine(id) {
   killChild(child);
 }
 
+/** Is llama.cpp FRIDAY's own main runner here (switched on, installed, able to serve several models)? */
+const mainRunnerReady = () => {
+  const now = mainRunner?.state();
+  return Boolean(now?.enabled && now.installed && !now.needsUpdate);
+};
+
+/** Start the main runner; a model named by its file or tag is loaded with it. */
+async function startMainRunner(selection) {
+  const up = await mainRunner.start();
+  const told = (more) => ({ id: "llamacpp", running: mainRunner.isRunning(), ...more });
+  if (!up.ok) return told({ ok: false, error: up.reason });
+  const wanted = String(
+    typeof selection === "string" ? selection : selection?.modelPath || selection?.path || "",
+  ).replace(/^(llamacpp:)?(file:)?/, "");
+  const row = wanted
+    ? [...(await mainRunner.refreshFiles()).values()].find(
+        (file) => file.model === wanted || sameCtxTag(file.tag, wanted),
+      )
+    : null;
+  const held = row ? await mainRunner.ensure(row.tag) : null;
+  if (held && !held.ok) return told({ ok: false, error: held.reason });
+  return told({ ok: true, detail: row ? `llama.cpp holds ${row.tag}` : "llama.cpp is running" });
+}
+
 async function startEngineNow(id, options = {}) {
   const spec = ENGINE_CONTROL[id];
   if (!spec) return { ok: false, id, error: `unknown engine "${id}"` };
+  if (id === "llamacpp" && mainRunnerReady()) return startMainRunner(options.selectedModel);
   if (await spec.probe())
     return {
       ok: true,
@@ -3371,6 +3848,10 @@ async function ensureEngine(id, options = {}) {
 async function stopEngine(id) {
   const spec = ENGINE_CONTROL[id];
   if (!spec) return { ok: false, id, error: `unknown engine "${id}"` };
+  if (id === "llamacpp" && mainRunner?.isRunning()) {
+    await mainRunner.stop();
+    return { ok: true, id, running: false, detail: "stopped the server FRIDAY started" };
+  }
   if (!(await spec.probe())) return { ok: true, id, running: false, detail: "already stopped" };
   if (engineJobs.has(id)) return { ok: false, id, error: "a start/stop job is already running" };
   if (!spec.stop && managedEngines.has(id)) {
@@ -3395,11 +3876,26 @@ async function stopEngine(id) {
   }
 }
 
+/**
+ * Is the program of an engine on this PC? True or false when FRIDAY can see it, null for a desktop program she has no
+ * command of (Jan, GPT4All, KoboldCpp): then nobody may call it "installed but stopped".
+ */
+async function engineInstalled(spec) {
+  try {
+    if (spec.installed) return Boolean(spec.installed());
+    const bin = spec.start ? spec.start[0] : spec.modelStart?.bin;
+    return bin ? await commandAvailable(typeof bin === "function" ? bin() : bin) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function engineStatus() {
   const ids = Object.keys(ENGINE_CONTROL);
   const resolved = ids.map((id) => resolveEngineStart(id));
-  const [running, available] = await Promise.all([
+  const [running, there, available] = await Promise.all([
     Promise.all(ids.map((id) => ENGINE_CONTROL[id].probe().catch(() => false))),
+    Promise.all(ids.map((id) => engineInstalled(ENGINE_CONTROL[id]))),
     Promise.all(
       resolved.map((entry) =>
         entry.start || entry.needs
@@ -3408,10 +3904,12 @@ async function engineStatus() {
       ),
     ),
   ]);
+  const main = mainRunnerReady() ? mainRunner.state() : null;
   return ids.map((id, i) => ({
     id,
     name: id === "ollama" ? "Ollama" : LOCAL_ENGINES[id]?.name || id,
     running: running[i],
+    installed: running[i] ? true : there[i],
     canStart: Boolean(resolved[i].start) && available[i],
     canStop: Boolean(ENGINE_CONTROL[id].stop) || managedEngines.has(id),
     startModels: resolved[i].startModels || [],
@@ -3422,6 +3920,17 @@ async function engineStatus() {
       : resolved[i].start && !available[i]
         ? `${resolved[i].start[0]} is not installed or is not available on PATH`
         : resolved[i].hint || ENGINE_CONTROL[id].stopHint || null,
+    // The main runner needs no model to start and picks the models itself.
+    ...(id === "llamacpp" && main
+      ? {
+          installed: true,
+          canStart: true,
+          canStop: main.running || managedEngines.has(id),
+          startModels: [],
+          needsModel: false,
+          hint: main.reason || null,
+        }
+      : {}),
   }));
 }
 
@@ -3441,8 +3950,9 @@ function inferRole(name = "") {
 
 const contextKFor = (name = "") => {
   const n = String(name).toLowerCase();
-  if (/1m|gemini-(1\.5|2|3)/.test(n)) return 1000;
-  if (/128k|gpt-4|gpt-5|claude|llama-?3\.[12]/.test(n)) return 128;
+  if (/1m|gemini|deepseek-(flash|v4)/.test(n)) return 1000;
+  if (/128k|gpt-[4-9]|gpt-oss|claude|llama-?3\.[1-3]|gemma-?4|grok-[4-9]|glm-[45]|kimi/.test(n))
+    return 128;
   if (/32k|qwen|mistral-large/.test(n)) return 32;
   return 8;
 };
@@ -3464,11 +3974,11 @@ async function routable(ctx = {}) {
       )
     : new Map();
   const tiers = readAccessTiers(ctx.userData);
-  const declarations = readOwnerDeclarations(ctx.userData);
   const out = [];
 
   for (const provider of inv.providers) {
-    if (!provider.online) continue;
+    const servedHere = (m) => provider.id === "ollama" && m.runner === "llamacpp";
+    if (!provider.online && !(provider.models || []).some(servedHere)) continue;
     if (provider.id === "local") continue; // raw files need an engine to serve them
     const cloud = CLOUD[provider.id];
     // The owner's custom base URL is a documented streaming surface too, so a
@@ -3481,6 +3991,8 @@ async function routable(ctx = {}) {
     const tier = tiers[provider.id] || "auto";
 
     for (const model of filterByTier(provider.models, cloud ? tier : "auto", provider.id)) {
+      // Ollama is closed: only what llama.cpp serves can answer.
+      if (!provider.online && !servedHere(model)) continue;
       const wire = cloud
         ? urls.custom
           ? "online" // custom gateways are OpenAI-compatible
@@ -3497,14 +4009,6 @@ async function routable(ctx = {}) {
           kind: provider.kind,
           catalogue: model.catalogue || model,
           declaredAccess: cloud && tier !== "auto" ? tier : null,
-          ownerDeclaration: {
-            providerFreeTier: Boolean(declarations.providers[provider.id]?.ownerFreeTier),
-            model:
-              declarations.models[`${provider.id}/${model.id}`] === "free" ||
-              declarations.models[`${provider.id}/${model.id}`] === "paid"
-                ? declarations.models[`${provider.id}/${model.id}`]
-                : null,
-          },
           customEndpoint: Boolean(urls?.custom),
           endpoint,
         });
@@ -3526,7 +4030,7 @@ async function routable(ctx = {}) {
       const registryId = `${provider.id}:${model.id}`;
       const providerModelId = model.id;
       const modelTitle = model.name && model.name !== model.id ? model.name : model.id;
-      const displayName = `${provider.name} · ${modelTitle}`;
+      const displayName = `${servedHere(model) ? "llama.cpp" : provider.name} · ${modelTitle}`;
       const canonicalModelId = `${provider.id}/${model.id}`;
       const now = Date.now();
       const pricing = accessRecord?.pricing || accessRecord?.pricingEvidence || null;
@@ -3534,6 +4038,8 @@ async function routable(ctx = {}) {
       const verification = accessRecord?.verification || "UNVERIFIED";
       const lastSeen = now;
       const lastVerified = accessRecord?.lastVerified || 0;
+      // The kernel's own pick among cloud models follows the same evidence as the desktop's (kernel/router.py rank_key).
+      const quality = cloud ? cloudModels.kernelQuality(provider.id, model.id) : null;
 
       out.push({
         id: registryId,
@@ -3556,7 +4062,7 @@ async function routable(ctx = {}) {
         label: displayName,
         provider: wire,
         role: inferRole(model.id),
-        api_key: key,
+        api_key: provider.id === "onnx" ? (onnxRunner?.key ?? null) : key,
         params: model.parameters || "",
         contextK: reportedWindow ? capabilities.contextK : contextKFor(model.id),
         contextSource: reportedWindow ? "declared" : "inferred",
@@ -3580,6 +4086,7 @@ async function routable(ctx = {}) {
           lastVerified,
           access: modelAccess.coarseAccess(accessRecord),
           accessRecord,
+          ...(quality === null ? {} : { quality }),
           ...(model.notice ? { notice: model.notice } : {}),
           ...(model.loaded === false ? { loaded: false } : {}),
           ...(cloud?.chatPath && !urls.custom ? { chat_path: cloud.chatPath } : {}),
@@ -3589,6 +4096,9 @@ async function routable(ctx = {}) {
           registryId,
           providerId: provider.id,
           providerName: provider.name,
+          ...(provider.id === "ollama"
+            ? { runner: servedHere(model) ? "llamacpp" : "ollama" }
+            : {}),
           providerModelId,
           displayName,
           canonicalModelId,
@@ -3824,9 +4334,7 @@ const PROBE_TTL_MS = 30 * 60 * 1000;
 const probeCache = new Map();
 
 function probeCacheKey(providerId, modelId, key = "", accessScope = "auto") {
-  const secretHash = key
-    ? require("node:crypto").createHash("sha256").update(String(key)).digest("hex").slice(0, 16)
-    : "no-key";
+  const secretHash = key ? keyHash(key) : "no-key";
   return `${providerId}:${modelId}:${secretHash}:${accessScope || "auto"}`;
 }
 
@@ -3873,7 +4381,13 @@ async function probeAndStamp(spec) {
     return spec;
   }
   const result = await probeModel(spec);
-  const record = modelAccess.applyProbe(current, result);
+  const providerId = spec.meta?.providerId || spec.provider;
+  const modelId = spec.meta?.modelName || spec.options?.model || spec.id;
+  const plan = noteGroqPlan(providerId, spec.api_key, modelId, result.headers);
+  const record =
+    plan === "developer"
+      ? modelAccess.classifyModel({ providerId, modelId, kind: "cloud", account: { plan } })
+      : modelAccess.applyProbe(current, result);
   stampProbe(spec, record, result);
   probeCache.set(cacheKey, { at: Date.now(), record });
   return spec;
@@ -4264,6 +4778,10 @@ async function aiModelSuggestions({
 }
 
 module.exports = {
+  setMainRunner,
+  setOnnxRunner,
+  mainRunnerServes,
+  ollamaHeldCached,
   ollamaProviderModels,
   findOnPath,
   commandAvailable,
@@ -4300,8 +4818,6 @@ module.exports = {
   ollamaUnload,
   ollamaWarm,
   ollamaWarmBody,
-  ollamaPrimeBody,
-  ollamaPrime,
   ollamaKeepAlive,
   ollamaKeepAliveFor,
   planningFacts,
@@ -4309,6 +4825,9 @@ module.exports = {
   refreshChatPlan,
   chatPlanNow,
   setEarVramGb,
+  measureDraft,
+  draftDepthOf,
+  ollamaDraftOptions,
   resetChatPlan,
   ollamaRunning,
   coreOffload,

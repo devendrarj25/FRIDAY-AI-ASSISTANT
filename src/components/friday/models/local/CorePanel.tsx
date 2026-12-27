@@ -53,6 +53,9 @@ export function CorePanel() {
       <p role="status" className="mt-2 text-note text-muted-foreground">
         {coreLine({ desktop, error, status, on })}
       </p>
+      <p className="mt-1 text-meta-sm text-muted-foreground">
+        This is FRIDAY&apos;s own trained brain. Ordinary models run on llama.cpp without it.
+      </p>
       {note ? <p className="mt-1 text-note text-muted-foreground">{note}</p> : null}
       <div className="mt-3 flex flex-wrap gap-2">
         {status?.installed ? null : (

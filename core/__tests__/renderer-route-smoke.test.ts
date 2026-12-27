@@ -107,8 +107,8 @@ describe("route smoke: the main window and its lazy Auto mode", () => {
     "utf8",
   );
 
-  it("starts loading the Auto mode chunk when the window mounts, in either mode", () => {
-    expect(source).toMatch(/useEffect\(\(\) => \{[^}]*preloadAutoMode\(\);[^}]*\}, \[\]\)/s);
+  it("starts loading the Auto mode chunk right after the first frame, in either mode", () => {
+    expect(source).toMatch(/useEffect\(\(\) => afterFirstPaint\(preloadAutoMode\), \[\]\)/);
     expect(source).toContain('import("@/components/friday/AutoMode")');
     expect(source).not.toMatch(/import \{[^}]*\bAutoMode\b[^}]*\} from/);
   });

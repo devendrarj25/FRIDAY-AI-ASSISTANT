@@ -77,24 +77,24 @@ def test_resolve_model_name_reads_this_pcs_record(root, monkeypatch):
 
 
 def test_a_gpu_pc_needs_8_gb_of_ram_for_turbo_on_the_card_and_an_unknown_card_keeps_the_15_gb_rule():
-    assert stt.select_model(8, True, False, True, "small", 6.0) == "large-v3-turbo"
+    assert stt.select_model(8, True, False, True, "small", 12.0) == "large-v3-turbo"
     assert stt.select_model(8, True, False, True, "small", 2.9) == "small"
     # no base band by memory; the 8 GB line is drawn with the floor's slack (an 8 GB PC reports about 7.7 GB)
-    assert stt.select_model(7.7, True, False, True, "small", 6.0) == "large-v3-turbo"
-    assert stt.select_model(7.2, True, False, True, "small", 6.0) == "small"
+    assert stt.select_model(7.7, True, False, True, "small", 12.0) == "large-v3-turbo"
+    assert stt.select_model(7.2, True, False, True, "small", 12.0) == "small"
     assert stt.select_model(12, True, False, True, "small") == "small"
     assert stt.select_model(15.8, True, False, True, "small") == "large-v3-turbo"
     # a card below compute capability 6.1 is not used
-    assert stt.select_model(16, True, False, True, "small", 6.0, cc=6.0) == "small"
-    assert stt.select_model(16, True, False, True, "small", 6.0, cc=6.1) == "large-v3-turbo"
+    assert stt.select_model(16, True, False, True, "small", 12.0, cc=6.0) == "small"
+    assert stt.select_model(16, True, False, True, "small", 12.0, cc=6.1) == "large-v3-turbo"
 
 
 def test_compute_type_follows_the_compute_capability():
     assert stt.gpu_compute_type("large-v3-turbo", 8.0, None, 6.1) == "int8_float32"
     assert stt.gpu_compute_type("small", 8.0, None, 6.9) == "int8_float32"
-    assert stt.gpu_compute_type("large-v3-turbo", 8.0, None, 7.0) == "float16"
-    assert stt.gpu_compute_type("large-v3-turbo", 5.0, None, 7.5) == "int8_float16"
-    assert stt.gpu_compute_type("large-v3-turbo", 8.0, None, None) == "float16"
+    assert stt.gpu_compute_type("large-v3-turbo", 32.0, None, 7.0) == "float16"
+    assert stt.gpu_compute_type("large-v3-turbo", 12.0, None, 7.5) == "int8_float16"
+    assert stt.gpu_compute_type("large-v3-turbo", 32.0, None, None) == "float16"
 
 
 class Opened:
@@ -228,4 +228,4 @@ def test_the_ram_slack_is_the_one_of_the_setup_thresholds_file():
     assert stt.RAM_SLACK == thresholds["ramSlack"]
     # an 8 GB PC (the floor) reports about 7.7 GB and counts as 8 GB for turbo on the card
     assert thresholds["ramFloorGb"] * stt.RAM_SLACK <= 7.7
-    assert stt.select_model(thresholds["ramFloorGb"] * 0.96, True, False, True, "small", 6.0) == "large-v3-turbo"
+    assert stt.select_model(thresholds["ramFloorGb"] * 0.96, True, False, True, "small", 12.0) == "large-v3-turbo"

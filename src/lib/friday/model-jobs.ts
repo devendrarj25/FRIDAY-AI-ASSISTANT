@@ -218,10 +218,10 @@ export const MODEL_JOBS: readonly ModelJob[] = [
     group: "memory-media",
     label: "Reranking",
     accepts: ["Reranking"],
-    hint: "A chat model on this PC that scores how well each memory hit matches the question.",
+    hint: "A reranking model on this PC that scores how well each memory hit matches the question.",
     effect: "memory",
     reader:
-      "src/lib/friday/brain/vector-index.ts rerankModelProvider (kernel memory.rerank judge, loopback only)",
+      "src/lib/friday/brain/vector-index.ts rerankModelProvider (electron/rerank-server.cjs, loopback only; a chat model judges through the kernel's memory.rerank)",
     routerTask: null,
   }),
 ];

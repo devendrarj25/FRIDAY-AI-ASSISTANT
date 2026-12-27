@@ -9,7 +9,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { VoiceModePicker } from "../../src/components/friday/settings/VoiceModePicker";
+import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
 import { ENGINE_MODE_PICKS } from "../../src/lib/friday/voice-engine/voice-mode";
+import { applyVoiceSetup } from "../../src/lib/friday/voice-engine/voice-setup";
 
 const read = (file: string) =>
   fs.readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -19,19 +21,32 @@ const render = (state: Parameters<typeof VoiceModePicker>[0]["state"]) =>
   renderToStaticMarkup(createElement(VoiceModePicker, { state, onRetry: noop, onChanged: noop }));
 
 describe("the mode toggle", () => {
-  it("offers exactly Auto, Local, Cloud and Hybrid with an accessible group name", () => {
+  it("offers Auto, Local, Cloud, Hybrid and Custom with an accessible group name", () => {
     expect([...ENGINE_MODE_PICKS].sort()).toEqual(["auto", "cloud", "hybrid", "local"]);
     const html = render({ phase: "offline" });
-    for (const label of ["Auto", "Local", "Cloud", "Hybrid"]) expect(html).toContain(label);
+    for (const label of ["Auto", "Local", "Cloud", "Hybrid", "Custom"])
+      expect(html).toContain(label);
     expect(html).toContain('aria-label="Voice mode"');
   });
 
   it("writes the stored mode and keeps the cloud switches in step", () => {
     const src = read("src/components/friday/settings/VoiceModePicker.tsx");
-    expect(src).toContain("preferences.setVoice({");
-    expect(src).toContain("earMode: next");
-    expect(src).toContain("speakerMode: next");
-    expect(src).toContain("cloudPrefsForMode(");
+    // The mode is written by one function for every page (voice-setup.ts), and never by hand here.
+    expect(src).toContain("<VoiceRunsOn");
+    expect(src).not.toMatch(/earMode:|speakerMode:/);
+    const made = applyVoiceSetup(
+      DEFAULT_PREFERENCES.voice,
+      { mode: "cloud" },
+      { consent: true, keys: { gemini: true } },
+    );
+    expect(made).toMatchObject({
+      ok: true,
+      patch: { earMode: "cloud", speakerMode: "cloud", stageModes: { brain: "cloud" } },
+    });
+    expect(made.ok && made.patch.cloudVoice).toMatchObject({
+      cloudEnabled: true,
+      allowedProviders: ["gemini"],
+    });
   });
 
   it("renders loading, offline and error-with-Retry states and never invents rows", () => {

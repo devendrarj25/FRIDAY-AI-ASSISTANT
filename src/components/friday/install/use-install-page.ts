@@ -39,7 +39,7 @@ import {
   type InstallLink,
   type InstallSection,
 } from "@/lib/friday/installer-sections";
-import { useCapabilities } from "@/lib/friday/capability-trees";
+import { useCapabilityCards } from "@/lib/friday/capability-trees";
 import { packsForTree } from "@/lib/friday/marketplace";
 import { autonomy } from "@/lib/friday/self/autonomy";
 import { useUpdateStore } from "@/lib/friday/update-store";
@@ -179,7 +179,7 @@ export function useInstallPage(ask: (prompt: string) => void) {
   // The app update channel's own state (Settings › Updates), so the Application row reads the real check.
   const appUpdate = useUpdateStore();
   // What is really installed; the built-in lists stand in only until the desktop app has answered.
-  const { items } = useCapabilities();
+  const { items } = useCapabilityCards();
   const scopes = useMemo(() => {
     const listed = (tree: "plugins" | "modules" | "skills" | "agents") =>
       items.filter((item) => item.tree === tree && !item.hidden).length ||

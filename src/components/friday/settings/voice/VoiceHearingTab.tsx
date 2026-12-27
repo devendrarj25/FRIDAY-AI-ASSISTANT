@@ -1,7 +1,8 @@
 /** Settings > Voice > Hearing: the wake word, the languages, the words shown and the ears. */
 import { Captions, Ear, Languages } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
-import { VoiceAudioPickers } from "@/components/friday/settings/VoiceAudioPickers";
+import { WakeWordRows } from "@/components/friday/settings/VoiceTimingCard";
+import { useVoiceFacts } from "@/components/friday/models/voice/use-voice-facts";
 import { VoiceRecognitionPack } from "@/components/friday/settings/VoiceRecognitionPack";
 import { EditField } from "@/components/friday/settings/fields";
 import { HudPanel, ToggleRow } from "@/components/friday/ui";
@@ -11,6 +12,7 @@ import {
   sanitizeHinglishScript,
   sanitizeStreamEngine,
 } from "@/lib/friday/preferences";
+import { earCard } from "@/lib/friday/models-voice";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { cleanCaptionScript } from "@/lib/friday/voice-engine/roman-caption";
 import { SpeechModelCheck } from "./SpeechModelCheck";
@@ -20,6 +22,7 @@ import { RECOGNITION_LANGS } from "./recognition-langs";
 export function VoiceHearingTab() {
   const prefs = usePreferences();
   const router = useRouter({ warn: false });
+  const { facts } = useVoiceFacts();
   return (
     <>
       <HudPanel title="Voice & Wake Word" hint="used by auto mode in the title bar">
@@ -29,6 +32,7 @@ export function VoiceHearingTab() {
             value={prefs.voice.wakeWord}
             onChange={(v) => preferences.setVoice({ wakeWord: v })}
           />
+          <WakeWordRows />
           <ToggleRow
             label="Listen for the wake word live (needs a wake model)"
             hint="Auto mode, wake word required. Scores the microphone on this PC as you talk; nothing is sent anywhere. It needs a wake model for your wake word in the wake folder; without one it says so in Voice diagnostics and the normal wake matching carries on. Off by default and not yet tried on a real microphone."
@@ -102,7 +106,16 @@ export function VoiceHearingTab() {
             <p className="min-w-0 text-xs text-muted-foreground">
               Voice language packs: install Hindi, English or Hinglish in one click
             </p>
-            <Button size="sm" variant="outline" onClick={() => router?.navigate({ to: "/models" })}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                router?.navigate({
+                  to: "/models",
+                  search: { section: "voice", open: "packs" } as never,
+                })
+              }
+            >
               Open voice language packs
             </Button>
           </div>
@@ -136,7 +149,7 @@ export function VoiceHearingTab() {
         <div className="space-y-3">
           <ToggleRow
             label="Show words while I speak (experimental)"
-            hint="Auto mode only. Reads what you have said so far about once a second and shows the words two readings agree on. Uses more CPU while you talk; the answer still waits for the normal final reading. Off by default."
+            hint="Auto mode only. Reads what you have said so far about once a second and shows the words two readings agree on. Uses more CPU while you talk; the answer still waits for the normal final reading. On by default."
             on={prefs.voice.liveWords === true}
             onToggle={() => preferences.setVoice({ liveWords: prefs.voice.liveWords !== true })}
           />
@@ -176,7 +189,24 @@ export function VoiceHearingTab() {
       </HudPanel>
       <HudPanel title="Ears" icon={Ear} hint="which speech model hears you">
         <div className="space-y-3">
-          <VoiceAudioPickers part="ears" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="min-w-0 text-meta-sm text-muted-foreground">
+              Ear in use: <span className="text-foreground">{earCard(facts).name}</span>. The speech
+              models, their size and their downloads are in Models.
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                router?.navigate({
+                  to: "/models",
+                  search: { section: "voice", open: "ears" } as never,
+                })
+              }
+            >
+              Change in Models
+            </Button>
+          </div>
           <SpeechModelCheck />
         </div>
       </HudPanel>

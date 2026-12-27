@@ -67,20 +67,81 @@ async function status(options = {}) {
   }
 }
 
-/** Checkpoints ComfyUI can load, from GET /object_info/CheckpointLoaderSimple. */
-async function checkpoints(options = {}) {
-  const where = endpoint(options.env);
-  if (!where.ok) return [];
+/** The file names one ComfyUI loader lists (GET /object_info/<node>), or []. Never throws. */
+async function listedBy(node, field, options, base) {
   try {
-    const info = await getJson(
-      options.fetch || fetch,
-      `${where.base}/object_info/CheckpointLoaderSimple`,
-    );
-    const names = info?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0];
+    const info = await getJson(options.fetch || fetch, `${base}/object_info/${node}`);
+    const input = info?.[node]?.input?.required?.[field];
+    // Older versions list the names first; newer ones answer ["COMBO", { options: [...] }].
+    const names = Array.isArray(input?.[0]) ? input[0] : input?.[1]?.options;
     return Array.isArray(names) ? names.map(String) : [];
   } catch {
     return [];
   }
+}
+
+/** ComfyUI lists a file with the folder below its model root in front (`sub\\name` on Windows). */
+const bareName = (name) => String(name).split(/[\\/]/).pop();
+
+/**
+ * Image models that are a diffusion model, a text encoder and a VAE in separate files, by their catalogue id: the files
+ * of config/model-runners.json (`fileSets`) and the settings of ComfyUI's own templates `image_z_image_turbo` and
+ * `image_flux2_klein_text_to_image` (github.com/Comfy-Org/workflow_templates, read 2026-12-26).
+ */
+const SPLIT_MODELS = Object.freeze({
+  "z-image-turbo": { clip: "lumina2", steps: 8, sampler: "res_multistep" },
+  "flux2-klein-4b": { clip: "flux2", steps: 4, sampler: "euler" },
+});
+
+/** `{ unet, clip, vae }` file names of a split model, from the one table. */
+function splitFiles(id) {
+  const table = require("./resource-paths.cjs").readConfigJson("model-runners.json", null).value;
+  const [unet, clip, vae] = (table?.catalogue?.fileSets?.[id]?.files || []).map((url) =>
+    url.split("/").pop(),
+  );
+  return unet && clip && vae ? { unet, clip, vae } : null;
+}
+
+/** The split models ComfyUI has every file of: `{ id: { unet, clip, vae } }` in the names it lists them by. */
+async function splitModels(options = {}) {
+  const where = endpoint(options.env);
+  if (!where.ok) return {};
+  const [unets, clips, vaes] = await Promise.all([
+    listedBy("UNETLoader", "unet_name", options, where.base),
+    listedBy("CLIPLoader", "clip_name", options, where.base),
+    listedBy("VAELoader", "vae_name", options, where.base),
+  ]);
+  const out = {};
+  for (const id of Object.keys(SPLIT_MODELS)) {
+    const files = splitFiles(id);
+    if (!files) continue;
+    const pick = (list, name) => list.find((entry) => bareName(entry) === name);
+    const found = {
+      unet: pick(unets, files.unet),
+      clip: pick(clips, files.clip),
+      vae: pick(vaes, files.vae),
+    };
+    if (found.unet && found.clip && found.vae) out[id] = found;
+  }
+  return out;
+}
+
+/** What ComfyUI can draw with here: the split models by id, then its checkpoint files. */
+async function checkpoints(options = {}) {
+  const where = endpoint(options.env);
+  if (!where.ok) return [];
+  const [split, files] = await Promise.all([
+    splitModels(options),
+    listedBy("CheckpointLoaderSimple", "ckpt_name", options, where.base),
+  ]);
+  return [...Object.keys(split), ...files];
+}
+
+/** The graph for whatever `checkpoints` listed: a split model by its id, or a checkpoint file. */
+async function workflowFor(input = {}, options = {}) {
+  if (!(input.checkpoint in SPLIT_MODELS)) return textToImageWorkflow(input);
+  const files = (await splitModels(options))[input.checkpoint];
+  return files ? splitWorkflow(input, files) : null;
 }
 
 /**
@@ -108,14 +169,90 @@ function folderConfig(modelsDir) {
   } catch {
     /* nothing was added yet, or its note cannot be read */
   }
-  if (!folders.length) return "";
+  // A split model keeps its three files in its own folder; ComfyUI looks for each kind in a list of its own.
+  const split = Object.keys(SPLIT_MODELS).filter((id) => holds(path.join(modelsDir, id)));
+  if (!folders.length && !split.length) return "";
+  const block = (kind, list) =>
+    list.length ? [`  ${kind}: |`, ...list.map((folder) => `    ${folder}`)] : [];
   return [
     "friday:",
     `  base_path: ${JSON.stringify(modelsDir)}`,
-    "  checkpoints: |",
-    ...folders.map((folder) => `    ${folder}`),
+    ...block("checkpoints", folders),
+    ...["diffusion_models", "text_encoders", "vae"].flatMap((kind) => block(kind, split)),
     "",
   ].join("\n");
+}
+
+const clamp = (value, low, high, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(high, Math.max(low, Math.round(n))) : fallback;
+};
+const newSeed = (seed) => clamp(seed, 0, 2 ** 31 - 1, Math.floor(Math.random() * 2 ** 31));
+
+/** The graph of a split model: three loaders, one prompt (these models take no negative one), a few steps, save. */
+function splitWorkflow(input, files) {
+  const model = SPLIT_MODELS[input.checkpoint];
+  const side = (value) => clamp(value, 256, 1536, 1024) - (clamp(value, 256, 1536, 1024) % 16);
+  const size = { width: side(input.width), height: side(input.height) };
+  const seed = newSeed(input.seed);
+  const shared = {
+    1: { class_type: "UNETLoader", inputs: { unet_name: files.unet, weight_dtype: "default" } },
+    2: {
+      class_type: "CLIPLoader",
+      inputs: { clip_name: files.clip, type: model.clip, device: "default" },
+    },
+    3: { class_type: "VAELoader", inputs: { vae_name: files.vae } },
+    4: {
+      class_type: "CLIPTextEncode",
+      inputs: { text: String(input.prompt || ""), clip: ["2", 0] },
+    },
+    5: { class_type: "ConditioningZeroOut", inputs: { conditioning: ["4", 0] } },
+    11: { class_type: "SaveImage", inputs: { filename_prefix: "FRIDAY", images: ["10", 0] } },
+  };
+  if (input.checkpoint === "z-image-turbo")
+    return {
+      ...shared,
+      6: { class_type: "EmptySD3LatentImage", inputs: { ...size, batch_size: 1 } },
+      7: { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: 3 } },
+      8: {
+        class_type: "KSampler",
+        inputs: {
+          seed,
+          steps: model.steps,
+          cfg: 1,
+          sampler_name: model.sampler,
+          scheduler: "simple",
+          denoise: 1,
+          model: ["7", 0],
+          positive: ["4", 0],
+          negative: ["5", 0],
+          latent_image: ["6", 0],
+        },
+      },
+      10: { class_type: "VAEDecode", inputs: { samples: ["8", 0], vae: ["3", 0] } },
+    };
+  return {
+    ...shared,
+    6: { class_type: "EmptyFlux2LatentImage", inputs: { ...size, batch_size: 1 } },
+    7: { class_type: "Flux2Scheduler", inputs: { steps: model.steps, ...size } },
+    8: { class_type: "KSamplerSelect", inputs: { sampler_name: model.sampler } },
+    9: { class_type: "RandomNoise", inputs: { noise_seed: seed } },
+    12: {
+      class_type: "CFGGuider",
+      inputs: { model: ["1", 0], positive: ["4", 0], negative: ["5", 0], cfg: 1 },
+    },
+    13: {
+      class_type: "SamplerCustomAdvanced",
+      inputs: {
+        noise: ["9", 0],
+        guider: ["12", 0],
+        sampler: ["8", 0],
+        sigmas: ["7", 0],
+        latent_image: ["6", 0],
+      },
+    },
+    10: { class_type: "VAEDecode", inputs: { samples: ["13", 0], vae: ["3", 0] } },
+  };
 }
 
 /**
@@ -123,10 +260,6 @@ function folderConfig(modelsDir) {
  * two prompts, an empty latent, KSampler, VAE decode, save.
  */
 function textToImageWorkflow(input = {}) {
-  const clamp = (value, low, high, fallback) => {
-    const n = Number(value);
-    return Number.isFinite(n) ? Math.min(high, Math.max(low, Math.round(n))) : fallback;
-  };
   const size = (value) => clamp(value, 256, 2048, 1024) - (clamp(value, 256, 2048, 1024) % 8);
   return {
     4: { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: String(input.checkpoint) } },
@@ -145,7 +278,7 @@ function textToImageWorkflow(input = {}) {
     3: {
       class_type: "KSampler",
       inputs: {
-        seed: clamp(input.seed, 0, 2 ** 31 - 1, Math.floor(Math.random() * 2 ** 31)),
+        seed: newSeed(input.seed),
         steps: clamp(input.steps, 1, 80, 25),
         cfg: 7,
         sampler_name: "euler",
@@ -280,6 +413,8 @@ module.exports = {
   endpoint,
   status,
   checkpoints,
+  splitModels,
+  workflowFor,
   folderConfig,
   textToImageWorkflow,
   validateWorkflow,

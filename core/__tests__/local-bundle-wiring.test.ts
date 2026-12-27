@@ -163,7 +163,7 @@ describe("production callers", () => {
     );
     expect(main).toMatch(/stagedAssets\.adopt\(/);
     const record = functionSource("recordInventory");
-    expect(record).toMatch(/installInventory\.writeInventory\([^;]*localSources:/s);
+    expect(record).toMatch(/installInventory\.writeInventoryAsync\([^;]*localSources:/s);
   });
 
   it("recordInventory hands the inventory a reader of local builds that honours the setting", () => {
@@ -172,7 +172,7 @@ describe("production callers", () => {
     const record = build<(scan: unknown) => void>("recordInventory", {
       getWorkspaceRoot: () => "/r",
       installInventory: {
-        writeInventory: (_root: string, _scan: unknown, options: never) =>
+        writeInventoryAsync: async (_root: string, _scan: unknown, options: never) =>
           written.push({ options }),
       },
       discoverLocalBuilds: () => entries,

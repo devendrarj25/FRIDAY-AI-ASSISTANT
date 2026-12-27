@@ -16,8 +16,9 @@ ear wrote without any; the words themselves are never changed.
 
 The owner's own words (names, project terms) bias the ear while it decodes: ``with_hotwords(words)`` scopes them around
 a read, and the ear then gets a ``context_graph`` of those words and their Roman and Devanagari spellings
-(``hotword_bias``). Only FRIDAY's own runner takes them; the confidence and noise gates judge the biased reading by its
-acoustic scores, and with no words, or none that made it into the line, the reading is the plain greedy one.
+(``hotword_bias``). Only FRIDAY's own runner takes them; the confidence and noise gates judge the biased reading by the
+better of its own acoustic score and that of the plain reading, and with no words, or none that made it into the line,
+the reading is the plain greedy one.
 """
 
 from __future__ import annotations
@@ -166,6 +167,40 @@ def confident(mode: str, mean_logprob: float | None) -> bool:
     return float(mean_logprob) >= EAR_MIN_LOGPROB[mode]
 
 
+# One short word is the hardest thing for whisper and the easiest for this ear: with half a second of speech the
+# language guess is a coin toss, "हाँ" came back as "how", and "Stop!" or "Okay." as nothing at all after 15 seconds of
+# second passes. The ear reads them in a tenth of a second, English ones always in the same few wrong spellings.
+# Measured on twelve words in six synthetic voices: a word, its language, the least score, the spellings the ear gave.
+# "No" is left out ("नौ" is nine, "हैलो" is hello), and so is every spelling that is another Hindi word, but for "star":
+# nobody says that word alone to her, and "Stop!" over her voice came out as it four times of four. She talked on for
+# two seconds and more while whisper read it.
+SHORT_CLIP_SECONDS = 2.0
+_SHORT_WORDS: tuple[tuple[str, str, float, str], ...] = (
+    ("हाँ", "hi", -0.55, "हाँ|हां|हा|हाा"),
+    ("हाँ जी", "hi", -0.55, "हाँ जी|हां जी|हा जी|हाा जी|जी हाँ|जी हां|जी हा"),
+    ("नहीं", "hi", -0.55, "नहीं|नही"),
+    ("ठीक है", "hi", -0.5, "ठीक है"),
+    ("रुको", "hi", -0.6, "रुको|रको|रूको|रुकों"),
+    ("बस", "hi", -0.55, "बस"),
+    ("चुप", "hi", -0.7, "चुप|चु"),
+    ("Stop", "en", -0.9, "स्टॉप|स्टाप|स्टोप|स्टा|स्ट|स्टार|स्टॉपे|स्टापे|स्टॉपेड|स्टॉप है|स्टाप है|स्टॉप इट|स्टापिट"),
+    ("Okay", "en", -0.7, "ओके|ओकेय|ओकाय|ओंका|ओंकाय|ओका"),
+    ("Yes", "en", -0.35, "येस|यस"),
+)
+_SHORT_SPELLINGS = {
+    spelling: (word, language, floor) for word, language, floor, row in _SHORT_WORDS for spelling in row.split("|")
+}
+
+
+def short_word(text: str | None, mean_logprob: float | None) -> tuple[str, str] | None:
+    """The word a very short clip says and its language, when the ear's whole line is one of those it reads for sure."""
+    line = " ".join(re.sub(r"[।,.!?]+", " ", str(text or "")).split())
+    known = _SHORT_SPELLINGS.get(line)
+    if known is None or mean_logprob is None or float(mean_logprob) < known[2]:
+        return None
+    return known[0], known[1]
+
+
 _last_confidence: float | None = None
 
 
@@ -202,6 +237,12 @@ ENGLISH_FOLD_WORDS = (
 ).split()
 # Common Hindi words the shared lexicon does not list in Devanagari.
 HINDI_GRAMMAR_WORDS = "है में ने पर हो कर दो लो ना एक हम वह उस उन थोड़ी".split()
+# What an order or a question to her is made of and the lexicon does not list either: without them "notepad kholo" and
+# "ek joke sunao" had one known word, and the language guess of a small model decided over the ear.
+HINDI_GRAMMAR_WORDS += (
+    "खोल खोलना चला चलाओ बजा बजाओ बंद सुना सुनाओ सुनाना दिखा करके बढ़ा बढ़ाओ घटा घटाओ रोको ढूंढो दिला दिलाना समझाओ हटाओ "
+    "बनाओ मिलाओ उठा जगा छोड़ो चुप बस अच्छी गाना कहानी समय हुई साथ मत"
+).split()
 
 _DEVA_FOLD = dict.fromkeys("कख", "k") | dict.fromkeys("गघ", "g") | dict.fromkeys("चछ", "c") | dict.fromkeys("जझ", "j")
 _DEVA_FOLD |= dict.fromkeys("टठतथ", "t") | dict.fromkeys("डढदध", "d") | dict.fromkeys("णनं", "n")
@@ -277,7 +318,10 @@ def english_gate(text: str | None, confidence: float | None, hotwords: Sequence[
         elif key in _WEAK_KEYS or deva_fold(core) in folds:
             counts["weak"] += 1
     hindi, strong, words = counts["hindi"], counts["strong"], counts["words"]
-    if hindi and hindi >= strong:
+    # One Hindi word against one English one in a longer line says nothing: "Call Ananya Sharma about the project" is
+    # written with कल (tomorrow) and एंड. The clip's own guess decides.
+    even = hindi == strong == 1 and words >= 5
+    if hindi and hindi >= strong and not even:
         return verdict("keep", "hindi-words")
     share = (strong + counts["weak"]) / words
     if not hindi and (strong >= ENGLISH_GATE["strongMin"] or (strong and share >= ENGLISH_GATE["shareMin"])):
@@ -297,6 +341,78 @@ def cue_verdict(cue: Mapping[str, float] | None) -> str:
     if hi >= least and hi >= ratio * en:
         return "hi"
     return ""
+
+
+# The clip's own language guess is asked first and is a base-size model's on two seconds of sound: "Friday, abhi time
+# kya hua hai" opens with two English words, was called English, and came out as an English sentence nobody said ("What
+# is the time of Friday?"). When the ear itself is this sure of Hindi words the guess is outvoted. Measured on 60 lines
+# of recorded Hinglish speech and 38 synthetic lines: no English line passes, and the Hindi and Hinglish ones do. When
+# most of its words are Hindi a lower score is enough against a guess that is not sure either ("नाटपत खोल दो" for
+# "notepad khol do": 0.64 English). "Open the calculator." beside a fan came out as Hindi words too: its guess is 0.96.
+OUTVOTE = {"logprob": -0.25, "share": 0.3, "words": 3, "mostShare": 0.6, "mostLogprob": -0.55, "cueSure": 0.85}
+# A line that ends in a Hindi order is Hindi, however the English word before it came out: "Notepad khol do" was read
+# ना तोपत खोल दो (-0.38), guessed English at 0.9 and answered as "Not a bad cold though". Of 40 English orders spoken in
+# six voices not one ends like this (2026-12-27).
+ORDER_LOGPROB = -0.55
+_ORDER_END = re.compile(
+    r"(?:^|\s)(?:(?:खोल|कर|चला|लगा|बजा|बता|सुना|दिखा|भेज|लिख|बना|हटा|जगा|दिला|पढ़|ढूंढ|रोक) (?:दो|दे|देना|दीजिए)"
+    r"|खोलो|करो|चलाओ|लगाओ|बजाओ|बताओ|सुनाओ|दिखाओ|भेजो|लिखो|बनाओ|हटाओ|दिलाओ|पढ़ो|ढूंढो|रोको)(?: (?:ना|न|यार|प्लीज))?$"
+)
+# Under its own floor a line of Hindi words still beats what a small Whisper makes of it: "ek joke sunao na" (-0.54)
+# came back as "ett joktsu naona".
+STANDS = {"logprob": -0.6, "share": 0.5}
+# A clip locked to English on the language guess alone, whose ear line has Hindi words, has to score better than this:
+# English lines read -0.09 to -0.51, Hindi ones put into English -0.59 and worse ("Visitor end, we eat it ...").
+DOUBTED_ENGLISH_LOGPROB = -0.55
+SURELY_ENGLISH = {"logprob": -0.38, "strong": 3}
+
+
+def outvotes_cue(
+    text: str | None, mean_logprob: float | None, hotwords: Sequence[str] = (), cue: Mapping[str, float] | None = None
+) -> bool:
+    """True when the ear's own line is surely Hindi or Hinglish, whatever the clip's language guess said. With the guess
+    in hand (``cue``) a less sure line that is mostly Hindi words outvotes a guess that is not sure of English."""
+    if not text or mean_logprob is None:
+        return False
+    said, score = english_gate(text, mean_logprob, hotwords), float(mean_logprob)
+    hindi, words = said["hindi"], max(1, said["words"])
+    if said["strong"] or not hindi:
+        return False
+    if words >= 2 and score >= ORDER_LOGPROB and _ORDER_END.search(re.sub(r"[।,.!?\s]+", " ", text).strip()):
+        return True
+    unsure = cue is not None and float(cue.get("en") or 0.0) < OUTVOTE["cueSure"]
+    if unsure and score >= OUTVOTE["mostLogprob"] and hindi / words >= OUTVOTE["mostShare"]:
+        return True
+    return score >= OUTVOTE["logprob"] and (hindi / words >= OUTVOTE["share"] or hindi >= OUTVOTE["words"])
+
+
+def surely_english(text: str | None, mean_logprob: float | None, hotwords: Sequence[str] = ()) -> bool:
+    """True when the ear could make no Hindi of the clip: three words or more, none of them Hindi, and either a poor
+    score or English function words all over. The language guess is then not asked: on a PC without a card it costs as
+    much as the reading itself. Of 230 lines most English ones pass and no Hindi one."""
+    if not text or mean_logprob is None:
+        return False
+    said = english_gate(text, mean_logprob, hotwords)
+    if said["hindi"] or said["words"] < 3:
+        return False
+    return float(mean_logprob) <= SURELY_ENGLISH["logprob"] or said["strong"] >= SURELY_ENGLISH["strong"]
+
+
+def stands_on_its_words(text: str | None, mean_logprob: float | None, hotwords: Sequence[str] = ()) -> bool:
+    """True when a line under the ear's own floor is still Hindi by its words. The caller has no better reader for it,
+    and its language guess does not say English."""
+    if not text or mean_logprob is None or float(mean_logprob) < STANDS["logprob"]:
+        return False
+    said = english_gate(text, mean_logprob, hotwords)
+    return said["strong"] == 0 and said["hindi"] >= 2 and said["hindi"] / max(1, said["words"]) >= STANDS["share"]
+
+
+def doubts_english(text: str | None, mean_logprob: float | None, hotwords: Sequence[str] = ()) -> bool:
+    """True when the ear heard Hindi words in a clip that the language guess calls English."""
+    if not text:
+        return False
+    said = english_gate(text, mean_logprob, hotwords)
+    return said["hindi"] >= 2 and said["hindi"] >= said["strong"]
 
 
 def settle_gate(gate: Mapping[str, Any], cue: Mapping[str, float] | None, prior: str) -> dict:
@@ -385,6 +501,20 @@ def hotword_bias(
     return nemo_ear.hotword_bias(words, vocab, boost=boost, word_mark=word_mark)
 
 
+# The English words he says to her inside Hindi most often, as this ear should write them: it was made on Hindi and
+# writes "YouTube" and "time" by ear. Beside his own words they tip a close call. Measured: 100 recorded Hinglish lines
+# read as before (22.5 and 22.4 errors in a hundred words), the lines said to her better (17.2 and 16.6).
+_HER_LATIN = frozenset(
+    "alarm phone computer laptop email message reminder calendar battery internet bluetooth volume screenshot folder "
+    "download settings camera photo video music number time google youtube whatsapp chrome desktop window brightness "
+    "timer weather notification screen meeting traffic flight".split()
+)
+_HER_WORDS = (
+    *(s for s, latin in hinglish_lexicon._LOAN.items() if latin in _HER_LATIN),  # noqa: SLF001
+    *("नोटपैड", "कैलकुलेटर", "टेम्परेचर", "रिमाइंड"),
+)
+
+
 def _bias_for(model) -> dict:
     """``{"hotwords": graph}`` for the owner's words when this model takes them (FRIDAY's runner), else nothing."""
     global _bias
@@ -392,7 +522,7 @@ def _bias_for(model) -> dict:
     if not _owner_words or not callable(build):
         return {}
     if _bias is None or _bias[0] is not model or _bias[1] != _owner_words:
-        _bias = (model, _owner_words, build(list(_owner_words)))
+        _bias = (model, _owner_words, build([*_owner_words, *_HER_WORDS]))
     return {"hotwords": _bias[2]} if _bias[2] else {}
 
 
@@ -477,6 +607,20 @@ def group_words(tokens, timestamps, duration: float, text: str = "") -> list[dic
     return rows
 
 
+def _score(heard) -> float | None:
+    """How sure the ear is of this line: the mean of its pieces' scores. Where the owner's words changed the line their
+    letters score low by nature ("YouTube" over what sounded like "yutub": -0.64 for -0.12), and a line read right was
+    given to whisper, which made "let's go to youtube" of it. There the score of the sound as heard counts, in a line
+    of Hindi words: an English one ("Call Ananya about the project") that his words turned into stays a doubtful line.
+    """
+    scores = [float(v) for v in (getattr(heard, "logprobs", None) or [])]
+    mean = sum(scores) / len(scores) if scores else None
+    plain = getattr(heard, "plain_logprob", None)
+    if mean is None or plain is None or english_gate(getattr(heard, "text", ""), None)["hindi"] < 2:
+        return mean
+    return max(mean, float(plain))
+
+
 def _read_timed(model, audio):
     """``(text, mean token logprob or None, words)``; words are timed from the tokens when the runtime gives them."""
     global _timed
@@ -488,11 +632,9 @@ def _read_timed(model, audio):
     seconds = len(audio) / SAMPLE_RATE
     if timed is not None:
         heard = timed.recognize(audio, sample_rate=SAMPLE_RATE, **_bias_for(model))
-        scores = [float(v) for v in (getattr(heard, "logprobs", None) or [])]
-        mean = sum(scores) / len(scores) if scores else None
         text = str(getattr(heard, "text", "") or "").strip()
         words = group_words(getattr(heard, "tokens", None), getattr(heard, "timestamps", None), seconds, text)
-        return text, mean, words
+        return text, _score(heard), words
     text = str(model.recognize(audio, sample_rate=SAMPLE_RATE, **_bias_for(model)) or "").strip()
     return text, None, group_words(None, None, seconds, text)
 
@@ -507,9 +649,7 @@ def _read(model, audio):
         timed = _timed[1]
     if timed is not None:
         heard = timed.recognize(audio, sample_rate=SAMPLE_RATE, **_bias_for(model))
-        scores = [float(v) for v in (getattr(heard, "logprobs", None) or [])]
-        mean = sum(scores) / len(scores) if scores else None
-        return str(getattr(heard, "text", "") or "").strip(), mean
+        return str(getattr(heard, "text", "") or "").strip(), _score(heard)
     return str(model.recognize(audio, sample_rate=SAMPLE_RATE, **_bias_for(model)) or "").strip(), None
 
 

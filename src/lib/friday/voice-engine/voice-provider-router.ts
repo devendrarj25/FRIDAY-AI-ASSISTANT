@@ -60,7 +60,7 @@ export type ProviderCaps = {
 export const PROVIDERS: ProviderCaps[] = [
   {
     id: "local-ollama",
-    label: "Ollama (this PC)",
+    label: "Local model (this PC)",
     kind: "local",
     needs: ["text", "stream-text"],
     hindi: true,
@@ -280,7 +280,7 @@ export const PROVIDERS: ProviderCaps[] = [
     interruption: false,
     freeTier: "unknown",
     verified: false,
-    note: "Research 2026-12-13, unverified: a daily free allowance is stated for Workers AI but a call needs an account id as well as a token, and its voices have no Hindi (rejected). No connection is built here yet; hidden until proven.",
+    note: "Research 2026-12-13, unverified as an ear: Workers AI has a free daily allowance and FRIDAY uses it for chat and pictures, but its Whisper is not built here and its voices have no Hindi (rejected). Hidden.",
     lane: { costProof: "none", trainsOnData: "unknown", region: "unknown", codemixMode: "none" },
   },
 ];

@@ -158,6 +158,7 @@ extraResources:
       - "brain-wiring-ledger.json"
       - "capability-ttl.json"
       - "chat-tiers.json"
+      - "cloud-models.json"
       - "cmd-chain-lock.json"
       - "cognitive-baseline.json"
       - "download-hosts.json"

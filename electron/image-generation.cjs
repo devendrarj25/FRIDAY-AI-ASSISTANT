@@ -16,6 +16,8 @@
  *  · Hugging Face Inference Providers, hf-inference route:
  *    POST https://router.huggingface.co/hf-inference/models/<model> with
  *    {"inputs": prompt} answers the image bytes.
+ *  · Cloudflare Workers AI: POST <account base>/run/<model>. FLUX.2 takes a multipart form, the older models JSON, and
+ *    `result.image` comes back as base64. The account id is in the address, so the caller gives the model's endpoint.
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -30,7 +32,10 @@ const OPENAI_STYLE = {
 const HF_ROUTE = "https://router.huggingface.co/hf-inference/models/";
 
 /** Providers FRIDAY can draw with. */
-const PROVIDERS = Object.freeze([...Object.keys(OPENAI_STYLE), "huggingface"]);
+const PROVIDERS = Object.freeze([...Object.keys(OPENAI_STYLE), "huggingface", "cloudflare"]);
+
+const CLOUDFLARE_BASE =
+  /^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-f0-9]{32}\/ai(?=\/v1\/?$)/i;
 
 const MAX_BYTES = 25 * 1024 * 1024;
 
@@ -51,7 +56,24 @@ function sniffImage(buffer) {
 }
 
 /** The request for one provider. */
-function requestFor(providerId, model, prompt, key, size) {
+function requestFor(providerId, model, prompt, key, size, endpoint) {
+  if (providerId === "cloudflare") {
+    const base = CLOUDFLARE_BASE.exec(String(endpoint || ""))?.[0];
+    if (!base) return null;
+    const [width, height] = /^(\d+)x(\d+)$/.exec(String(size || ""))?.slice(1) || ["1024", "1024"];
+    const init = { method: "POST", headers: { authorization: `Bearer ${key}` } };
+    if (/flux-2/i.test(model)) {
+      // fetch writes the multipart boundary itself, so no content-type is set here.
+      init.body = new FormData();
+      init.body.append("prompt", prompt);
+      init.body.append("width", width);
+      init.body.append("height", height);
+    } else {
+      init.headers["content-type"] = "application/json";
+      init.body = JSON.stringify({ prompt });
+    }
+    return { url: `${base}/run/${model}`, init };
+  }
   if (providerId === "huggingface") {
     return {
       url: `${HF_ROUTE}${model}`,
@@ -99,7 +121,8 @@ async function failureText(res) {
   }
   try {
     const body = JSON.parse(text);
-    const message = body?.error?.message || body?.error || body?.message || "";
+    const message =
+      body?.error?.message || body?.error || body?.errors?.[0]?.message || body?.message || "";
     if (message) return `HTTP ${res.status}: ${String(message).slice(0, 240)}`;
   } catch {
     /* not JSON */
@@ -111,11 +134,11 @@ async function failureText(res) {
  * Ask one provider for one picture.
  * @returns {{ok:true,buffer:Buffer,type:string,ext:string}|{ok:false,error:string}}
  */
-async function draw({ providerId, model, prompt, key, size, fetchImpl = fetch, signal }) {
+async function draw({ providerId, model, prompt, key, size, endpoint, fetchImpl = fetch, signal }) {
   const text = String(prompt || "").trim();
   if (!text) return { ok: false, error: "there is nothing to draw — describe the picture" };
   if (!key) return { ok: false, error: `${providerId} has no key` };
-  const request = requestFor(providerId, model, text, key, size);
+  const request = requestFor(providerId, model, text, key, size, endpoint);
   if (!request) return { ok: false, error: `${providerId} cannot draw pictures from FRIDAY yet` };
   let res;
   try {
@@ -132,7 +155,9 @@ async function draw({ providerId, model, prompt, key, size, fetchImpl = fetch, s
     } else {
       const body = await res.json();
       const first = body?.data?.[0] || {};
-      if (first.b64_json) buffer = Buffer.from(String(first.b64_json), "base64");
+      if (providerId === "cloudflare" && body?.result?.image)
+        buffer = Buffer.from(String(body.result.image), "base64");
+      else if (first.b64_json) buffer = Buffer.from(String(first.b64_json), "base64");
       else if (first.url && /^https:\/\//i.test(first.url)) {
         const link = await fetchImpl(first.url, { signal });
         if (!link.ok) return { ok: false, error: `the picture link answered HTTP ${link.status}` };

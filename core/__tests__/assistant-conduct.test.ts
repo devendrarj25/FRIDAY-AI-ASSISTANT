@@ -438,8 +438,14 @@ describe("hands-free conversation and the show-how offer", () => {
       "utf8",
     );
     expect(mode).toContain(
-      "(this.state.handsFree && !this.wakeWordRequired && Date.now() < this.awakeUntil)",
+      "(this.state.handsFree && !this.wakeWordRequired && this.begunBefore(this.awakeUntil))",
     );
+    // The window is judged by the moment he began to speak, never by the later one at which the words were read.
+    expect(mode).toMatch(
+      /private begunBefore\(until: number\): boolean \{\s*return Date\.now\(\) - this\.begunAgo\(\) < until;/,
+    );
+    expect(mode).toMatch(/private begunAgo\(\): number \{[\s\S]*?at\("micSpeechStart"\)/);
+    expect(mode).toMatch(/private begunBefore\(until: number\): boolean/);
     const end = mode.slice(mode.indexOf("onEnd: () => {"));
     const block = end.slice(0, end.indexOf("this.endReplyPhase(gen);\n      },"));
     expect(block).toContain("this.openFollowUp();");

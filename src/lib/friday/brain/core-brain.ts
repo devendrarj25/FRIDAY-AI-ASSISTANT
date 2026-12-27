@@ -51,7 +51,7 @@ import { modelRegistry as brainModelRegistry } from "./model-registry";
 import { shouldWriteLessons } from "../settings-runtime";
 import { brainKnowledge } from "./knowledge-base";
 import { walkOpsChain, localNeighborhood, inferMultiHop } from "./knowledge-graph";
-import { isNonOwnerRow, quotedDataBlock } from "./quoted-data";
+import { isFailedTurnNote, isNonOwnerRow, quotedDataBlock } from "./quoted-data";
 import { whatIfFromPrompt } from "./ops-whatif";
 import { allowedModelIds } from "./cost-policy";
 import { consolidateEvent } from "../self/memory-consolidate";
@@ -86,7 +86,6 @@ import {
 } from "./capability-words";
 import { sectionNamed } from "./section-managers";
 import { HOW_ARE_YOU } from "./baseline-responder";
-import { pcModelPlan } from "../pc-model-plan";
 import { identity } from "./identity";
 import { ruleMoment } from "./rule-moment";
 import { turnDone, turnMark, withDeadline } from "./turn-timing";
@@ -536,8 +535,9 @@ export function capChatEvidence(evidence: string): string {
 }
 
 /** At most three short notes that shape the spoken answer; the rest stay on `Cognition.notes`. */
-/** The standing note about the goal: the voice rules say it already. */
-const SAID_BY_VOICE_RULES = /^Answer the actual goal/;
+/** Standing notes the head of the spoken prompt says already. */
+const SAID_BY_VOICE_RULES =
+  /^(?:Answer the actual goal|no known request type matched|Use the active thread)/;
 function spokenNotes(notes: string[]): string {
   return notes
     .filter((note) => ANSWER_SHAPING_NOTE.test(note) && !SAID_BY_VOICE_RULES.test(note))
@@ -577,6 +577,15 @@ const kindOf = (tree: CapabilityKindTree = "tools") =>
 
 /** Above this a match is one: the other kinds are not asked. */
 const SURE_CHOICE = 0.75;
+
+/**
+ * What the first spoken turn would build while he waits: the word indexes of every kind of capability and the kernel's
+ * search index. Nothing is run or answered, and no model of the router is called.
+ */
+export async function warmSpokenTurn(): Promise<void> {
+  const line = "aaj ka mausam kaisa rahega";
+  await Promise.allSettled([chooseKind(line), vectorIndex.queryHits(line, 1, "none")]);
+}
 
 /**
  * Which kind this request means (capability-choice.ts): one ranking over toolkits, plugin tools, skills, agents,
@@ -1144,20 +1153,24 @@ class CoreBrain {
 
     if (deep) runWorldPrelude();
 
+    // Spoken: what kind of capability is meant is worked out while the index answers, not after it.
+    const kindAsked =
+      spoken && (options.allowTools ?? true) && !options.managedTool ? chooseKind(prompt) : null;
     clockStage(markId, "vector-index", stage, "vector-index");
+    let vectorAsked: Promise<{ title: string; snippet: string; score: number }[]> | null = null;
     let recalled: ReturnType<typeof brainKnowledge.recall> = [];
     let vectorHits: { title: string; snippet: string; score: number }[] = [];
     try {
       if (stageOff("vector-index")) throw new Error("switched off for a measurement");
       // Spoken: the judge and rerank are skipped and the whole recall is raced against a short timer; a slow
       // kernel means the lexical hits answer this turn and the vector hits are simply absent.
-      vectorHits = spoken
-        ? await withDeadline(
-            vectorIndex.queryHits(prompt, 8, "none"),
-            VOICE_VECTOR_DEADLINE_MS,
-            [] as typeof vectorHits,
-            { runId: markId, stage: "vector-index" },
-          )
+      if (spoken)
+        vectorAsked = vectorIndex.queryHits(prompt, 8, "none").catch(() => [] as typeof vectorHits);
+      vectorHits = vectorAsked
+        ? await withDeadline(vectorAsked, VOICE_VECTOR_DEADLINE_MS, [] as typeof vectorHits, {
+            runId: markId,
+            stage: "vector-index",
+          })
         : await vectorIndex.queryHits(prompt, 8);
       if (vectorHits.length) notes.push(`vector index: ${vectorHits.length} hit(s)`);
       turnDone(markId, "vector-index", `${vectorHits.length} hit(s)`);
@@ -1208,6 +1221,8 @@ class CoreBrain {
         k: 8,
         mode: spoken ? "voice" : "chat",
         ...(vectorHits.length ? { vectorHits } : {}),
+        // The question that is still on its way to the index is not asked a second time.
+        ...(vectorAsked ? { vectorQuery: () => vectorAsked! } : {}),
         ...(useProjectMemory && projectIdForTurn ? { projectId: projectIdForTurn } : {}),
         format: (hit) =>
           isNonOwnerRow(hit.item)
@@ -1231,6 +1246,7 @@ class CoreBrain {
         );
       }
       const reflections = remembered.filter((hit) => hit.item.tags.includes("reflection"));
+      remembered = remembered.filter((hit) => !isFailedTurnNote(hit.item));
       const past = pastEvidence(prompt);
       if (past) {
         notes.push(`memory as of ${past.label}: ${past.lines.length} record(s)`);
@@ -1629,7 +1645,7 @@ class CoreBrain {
       const pick = managed
         ? null
         : spoken
-          ? await withDeadline(chooseKind(prompt), VOICE_CHOICE_DEADLINE_MS, null, {
+          ? await withDeadline(kindAsked ?? chooseKind(prompt), VOICE_CHOICE_DEADLINE_MS, null, {
               runId: markId,
               stage: "capability-choice",
             })
@@ -2236,15 +2252,11 @@ class CoreBrain {
     }
 
     const extraParts = spoken
-      ? // Spoken: the identity directive, the caller's lines (the fixed voice block first), then only the evidence and the
+      ? // Spoken: the caller's lines (the fixed voice block first; who she is, the prompt says itself), then only the evidence and the
         // few notes that change the answer. The full trace stays in `Cognition.notes` for the owner, not in the prompt.
-        ([
-          // a slow PC's brief prompt says it in five words of its own (brain/identity.ts)
-          pcModelPlan.slowVoice() ? "" : IDENTITY_DIRECTIVE,
-          options.extra,
-          capSpoken(evidence, SPOKEN_EVIDENCE_CHARS),
-          spokenNotes(notes),
-        ].filter(Boolean) as string[])
+        ([options.extra, capSpoken(evidence, SPOKEN_EVIDENCE_CHARS), spokenNotes(notes)].filter(
+          Boolean,
+        ) as string[])
       : ([options.extra, capChatEvidence(evidence)].filter(Boolean) as string[]);
     if (!spoken) {
       if (notes.length) extraParts.push(chatNotes(notes));

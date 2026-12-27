@@ -10,6 +10,7 @@ import {
   moreEngineRows,
   type MoreEngineRow,
 } from "@/lib/friday/model-sections";
+import { runnerUse, TILE_OF_ITS_OWN } from "@/lib/friday/runners-view";
 import { useInstaller } from "@/lib/friday/use-installer";
 import runnersFile from "../../../../../config/local-runners.json";
 import { useEngineList } from "./engine-list-status";
@@ -35,9 +36,9 @@ export function MoreEngines() {
   const state = useInstaller();
   const engines = useEngineList();
   const flow = useRunnerFlow();
-  // FRIDAY Core has a panel of its own under this one, with its switch.
+  // FRIDAY Core has a panel of its own under this one, with its switch, and the runners stand together above.
   const rows = moreEngineRows(installer.modelEntries(), TILE_IDS, engines.engines ?? []).filter(
-    (row) => row.pkg !== "friday-core",
+    (row) => row.pkg !== "friday-core" && row.engineId !== TILE_OF_ITS_OWN,
   );
   return (
     <HudPanel
@@ -85,14 +86,40 @@ export function MoreEngines() {
   );
 }
 
+/** The ONNX runner among the runners of the order: installed like a package, started by FRIDAY with its model. */
+export function OnnxRunnerTile({ flow }: { flow: ReturnType<typeof useRunnerFlow> }) {
+  const state = useInstaller();
+  const engines = useEngineList().engines;
+  const row = moreEngineRows(installer.modelEntries(), TILE_IDS).find(
+    (one) => one.engineId === TILE_OF_ITS_OWN,
+  );
+  if (!row) return null;
+  return (
+    <MoreEngineTile
+      as="div"
+      row={row}
+      use={runnerUse(TILE_OF_ITS_OWN)}
+      live={engines?.find((item) => item.id === TILE_OF_ITS_OWN) ?? null}
+      jobActive={state.jobs.some((job) => job.pkg === row.pkg && isJobActive(job.phase))}
+      scanning={state.scanning}
+      flow={flow}
+    />
+  );
+}
+
 function MoreEngineTile({
+  as: Tile = "li",
   row,
+  use = "",
   live,
   jobActive,
   scanning,
   flow,
 }: {
+  as?: "li" | "div";
   row: MoreEngineRow;
+  /** What it is for, when it is one of the runners FRIDAY uses. */
+  use?: string;
   live: EngineStatus | null;
   jobActive: boolean;
   scanning: boolean;
@@ -114,18 +141,23 @@ function MoreEngineTile({
     pkg: row.pkg,
   };
   const installed = entry ? installer.installedVersion(entry.pkg) : null;
-  const liveLine = live
-    ? live.running
-      ? `Running${live.hint && !live.canStop ? ` · ${live.hint}` : ""}`
-      : live.canStart
-        ? "Stopped, ready to start"
-        : live.needsModel
-          ? "Stopped. Choose the model to run, then start it."
-          : live.hint || "Not running"
-    : "";
+  const missing =
+    live?.running !== true &&
+    (live?.installed === false || (status === "Not installed" && !live?.canStart));
+  const liveLine = missing
+    ? "Not on this PC yet."
+    : live
+      ? live.running
+        ? `Running${live.hint && !live.canStop ? ` · ${live.hint}` : ""}`
+        : live.canStart
+          ? "Stopped, ready to start"
+          : live.needsModel
+            ? "Stopped. Choose the model to run, then start it."
+            : live.hint || "Not running"
+      : "";
   const note = flow.notes[id];
   return (
-    <li
+    <Tile
       className="hud-tile min-w-0 rounded-surface px-3 py-2.5"
       data-more-engine={row.key}
       data-engine-running={live ? String(live.running) : undefined}
@@ -139,6 +171,11 @@ function MoreEngineTile({
           {status ? <StatusPill label={status} tone={STATUS_TONE[status]} /> : null}
         </div>
       </div>
+      {use ? (
+        <p className="mt-1 text-note text-foreground/80" data-runner-use="">
+          {use}
+        </p>
+      ) : null}
       {entry ? (
         <p className="mt-1 truncate text-meta-sm text-muted-foreground" title={entry.source}>
           {entry.source}
@@ -230,6 +267,6 @@ function MoreEngineTile({
         ) : null}
       </div>
       {row.engineId ? <EngineFacts engineId={row.engineId} /> : null}
-    </li>
+    </Tile>
   );
 }

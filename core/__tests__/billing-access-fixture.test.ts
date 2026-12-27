@@ -91,7 +91,8 @@ describe("shared billing access fixture", () => {
 });
 
 describe("OpenRouter catalogue prices", () => {
-  const later = Date.parse("2026-12-01T00:00:00Z");
+  // Past the time every price page of the checkout is good for.
+  const later = access.KNOWLEDGE_CHECKED_AT + 60 * 24 * 60 * 60 * 1000;
 
   it("treats string and numeric zeroes as zero-cost, including request and image", () => {
     const priced = access.classifyModel(
@@ -227,19 +228,19 @@ describe("Free group and free route", () => {
       },
     };
     const gemini = {
-      id: "gemini:gemini-2.5-flash",
+      id: "gemini:gemini-3.5-flash-lite",
       type: "cloud",
       access: "free",
       contextK: 8,
       providerId: "gemini",
-      providerModelId: "gemini-2.5-flash",
+      providerModelId: "gemini-3.5-flash-lite",
       accessRecord: {
         billingMode: "FREE_QUOTA",
         eligibility: "ELIGIBLE",
         verification: "VERIFIED",
         evidence: { source: "provider_free_plan" },
       },
-      meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-2.5-flash", connected: true },
+      meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-3.5-flash-lite", connected: true },
     };
     const paid = {
       id: "openrouter:anthropic/claude",

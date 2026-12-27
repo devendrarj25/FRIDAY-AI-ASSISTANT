@@ -9,10 +9,10 @@ describe("the spoken prompt follows Settings", () => {
   it("states the profile's tone and humour and keeps the no-human-claim rule", () => {
     const spoken = identity.compile("", { lean: true });
     const { tone, humour } = identity.getSnapshot().profile;
-    expect(spoken).toContain("Be light and direct.");
+    expect(spoken).toMatch(/sweet, playful, friendly young woman/);
     expect(spoken).toContain("Tone:");
     expect(spoken).toContain("Humour:");
-    expect(spoken).toMatch(/Never claim human emotions or consciousness/);
+    expect(spoken).toMatch(/Never claim to be human or to truly feel/);
     expect(typeof tone + typeof humour).toBe("stringstring");
   });
 

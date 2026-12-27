@@ -7,15 +7,13 @@ import { styleContract } from "../../src/lib/friday/conversation-style";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  brainModeSummary,
-  GEMINI_VOICES,
-} from "../../src/components/friday/settings/VoiceModePicker";
+import { GEMINI_VOICES } from "../../src/components/friday/settings/VoiceModePicker";
 import {
   liveConversationRequest,
   LIVE_PERSONA,
 } from "../../src/lib/friday/voice-engine/live-conversation-glue";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+import { applyVoiceSetup } from "../../src/lib/friday/voice-engine/voice-setup";
 import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -25,17 +23,17 @@ describe("voice settings controls are wired to real handlers", () => {
   const picker = read("src/components/friday/settings/VoiceModePicker.tsx");
   const settings = voiceSettingsSource();
 
-  it("the brain-for-voice mode is stored in voice.stageModes and says what it does", () => {
-    expect(picker).toMatch(
-      /label="Brain for voice mode"[\s\S]{0,200}onChange=\{\(next\) => pickBrain\(next\)\}/,
-    );
-    expect(picker).toMatch(
-      /preferences\.setVoice\(\{\s*stageModes: \{ \.\.\.sanitizeVoiceStageModes\(prefs\.voice\.stageModes\), brain: next \},\s*\}\);/,
-    );
-    expect(brainModeSummary("local")).toMatch(
-      /this PC's models only\. The privacy and billing firewalls still run first/,
-    );
-    expect(brainModeSummary("auto")).toMatch(/follow the chat route/);
+  it("the brain-for-voice mode is one of the three parts, written with the other two and explained for each choice", () => {
+    const row = read("src/components/friday/models/voice/StageModeControl.tsx");
+    expect(row).toContain("Brain for voice mode");
+    expect(row).toMatch(/choose\(\{ mode: "custom", parts: \{ \[stage\]: next \} \}/);
+    expect(row).toContain("Spoken turns are answered by this PC's models only.");
+    expect(row).toContain("Spoken turns follow your model choice.");
+    const made = applyVoiceSetup(DEFAULT_PREFERENCES.voice, {
+      mode: "custom",
+      parts: { brain: "cloud" },
+    });
+    expect(made).toMatchObject({ ok: true, patch: { stageModes: { brain: "cloud" } } });
   });
 
   it("the Gemini cloud voice select stores voice.cloudVoiceByProvider and defaults to the voice nearest to FRIDAY's own", () => {

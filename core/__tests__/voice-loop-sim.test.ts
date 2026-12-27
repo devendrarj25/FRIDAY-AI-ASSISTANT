@@ -4,6 +4,7 @@
  * utterance is read exactly once, whole, and soon.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import { voiceGate } from "../../src/lib/friday/voice-audio";
 import { startLoop, type LoopSim, type VoiceName } from "./helpers/voice-loop-sim";
 
 let sim: LoopSim | null = null;
@@ -34,6 +35,29 @@ describe("the hearing loop, end to end", () => {
     // The first turn met a cold ear and was read the ordinary way; from then on the live ear answers.
     expect(s.reads[0]!.by).toBe("decode");
     expect(s.reads.slice(1).every((r) => r.by === "stream")).toBe(true);
+    expect(s.errors).toEqual([]);
+  });
+
+  it("over her voice the first word is in the clip, although he is noticed late there", async () => {
+    const s = await start();
+    voiceGate.setSpeakingGuard(true);
+    // His first word is no louder than what comes back from the loudspeaker: only the rest passes the bar.
+    await s.say("a", 700, 0.032);
+    await s.say("a", 700, 0.2);
+    voiceGate.setSpeakingGuard(false);
+    await s.quiet(1600);
+    expect(texts(s)).toEqual(["a"]);
+    expect(s.reads.at(-1)!.voicedMs).toBeGreaterThanOrEqual(1300);
+  });
+
+  it("English words from the stream that nobody chose are looked at once more before they count", async () => {
+    const s = await start({ streaming: true, dictation: { language: "auto" } });
+    for (const name of ["a", "b"] as const) {
+      await s.say(name, 900);
+      await s.quiet(1600);
+    }
+    expect(texts(s)).toEqual(["a", "b"]);
+    expect(s.reads.at(-1)!.by).toBe("decode");
     expect(s.errors).toEqual([]);
   });
 

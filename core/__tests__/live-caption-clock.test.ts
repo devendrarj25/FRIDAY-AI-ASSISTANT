@@ -3,7 +3,7 @@
  * the speaker is there, the last one with the last sound, and a cut freezes the words that were heard.
  */
 import { describe, expect, it } from "vitest";
-import { LEAD_MS, LiveCaptionClock } from "../../src/lib/friday/voice-engine/live-caption-clock";
+import { LiveCaptionClock } from "../../src/lib/friday/voice-engine/live-caption-clock";
 
 const TEN = "ek do teen char paanch chhe saat aath nau das";
 
@@ -89,14 +89,13 @@ describe("the caption clock of a streamed answer", () => {
     expect(shown.split(" ").length).toBeLessThan(10);
   });
 
-  it("a word may lead its sound by a blink, no more", () => {
-    expect(LEAD_MS).toBeLessThanOrEqual(100);
+  it("a word never leads its sound, not by a blink", () => {
     const clock = new LiveCaptionClock();
     clock.setText("aa aa aa aa");
     clock.addAudio(4_000);
     clock.end();
     // Four equal words over four seconds: the second one starts near the first second.
-    expect(clock.at(700).words).toBe(1);
-    expect(clock.at(1_100).words).toBe(2);
+    expect(clock.at(990).words).toBe(1);
+    expect(clock.at(1_010).words).toBe(2);
   });
 });

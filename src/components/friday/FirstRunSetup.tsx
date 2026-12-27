@@ -2,7 +2,7 @@
  * "Set FRIDAY up": the small offline chat model, the voice engines and any free-tier keys, in one go. A button that opens
  * a dialog, so any page can offer it. It is never a startup gate: FRIDAY opens as soon as a folder exists.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, CircleDashed, Loader2, Sparkles, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,11 +15,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
-  BOOTSTRAP_MODEL_ID,
+  bootstrapModels,
   BOOTSTRAP_VOICE_PACKAGES,
   FREE_TIER_PROVIDERS,
   runFirstRunBootstrap,
   skipFirstRun,
+  type BootstrapModel,
   type BootstrapStep,
 } from "@/lib/friday/first-run";
 
@@ -36,6 +37,16 @@ export function FirstRunSetup({ open, onDone }: { open: boolean; onDone: () => v
   const [steps, setSteps] = useState<BootstrapStep[]>([]);
   const [state, setState] = useState<"ask" | "busy" | "end">("ask");
   const [problem, setProblem] = useState("");
+  // What this PC gets is read from its plan before he presses, so the press is a yes to exactly that.
+  const [wanted, setWanted] = useState<BootstrapModel[] | null>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    let live = true;
+    void bootstrapModels().then((list) => live && setWanted(list));
+    return () => {
+      live = false;
+    };
+  }, [open]);
   const failed = steps.filter((step) => step.state === "failed").length;
 
   const start = async () => {
@@ -69,8 +80,9 @@ export function FirstRunSetup({ open, onDone }: { open: boolean; onDone: () => v
         <DialogHeader>
           <DialogTitle>Set FRIDAY up</DialogTitle>
           <DialogDescription>
-            Downloads a small offline chat model ({BOOTSTRAP_MODEL_ID}) and the voice engines (
-            {BOOTSTRAP_VOICE_PACKAGES.join(", ")}), so chat and Auto mode work straight away.
+            {wanted
+              ? `Downloads what fits this PC: ${wanted.map((one) => `her ${one.what} (${one.name})`).join(", ")}, and the voice engines (${BOOTSTRAP_VOICE_PACKAGES.join(", ")}), so chat and Auto mode work straight away.`
+              : "Reading what fits this PC…"}
           </DialogDescription>
         </DialogHeader>
         {steps.length ? (
@@ -138,7 +150,7 @@ export function FirstRunSetup({ open, onDone }: { open: boolean; onDone: () => v
               <Button variant="ghost" onClick={() => skip()} disabled={state === "busy"}>
                 Skip for now
               </Button>
-              <Button onClick={() => start()} disabled={state === "busy"}>
+              <Button onClick={() => start()} disabled={state === "busy" || !wanted}>
                 {state === "busy" ? "Setting up…" : "Set FRIDAY up"}
               </Button>
             </>

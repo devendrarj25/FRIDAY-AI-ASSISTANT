@@ -69,10 +69,8 @@ export function systemContextPrompt(
     // Spoken turns need the date, the minute and the connectivity, nothing the voice cannot say. No seconds and
     // no ISO line: the text stays the same for a whole minute and costs fewer tokens on a slow CPU.
     return [
-      `Live system context (trust it over anything you remember): ${ctx.weekday}, ${ctx.date}, ${ctx.timeMinute} (${ctx.timeZone}); network ${ctx.online ? "online" : "offline"}.`,
-      ctx.online
-        ? "Web results stand above when this turn needed them; do not claim you searched the web yourself. Without them, say what you know and that it was not live-verified. Any other action goes through FRIDAY's own tools and approvals, the same as typed chat."
-        : "Offline: answer from local memory and models, and say live verification was not possible.",
+      `Live system context: ${ctx.weekday}, ${ctx.date}, ${ctx.timeMinute} (${ctx.timeZone}); network ${ctx.online ? "online" : "offline"}.`,
+      ...(ctx.online ? [] : ["Offline: say so when he asks for something that needs the web."]),
     ].join("\n");
   }
   return [

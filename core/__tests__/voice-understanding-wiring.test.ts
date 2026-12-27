@@ -141,7 +141,8 @@ beforeEach(() => {
 
 describe("1. the turn record v2 into the intake, and the turn's language into the reply and the voice", () => {
   it("is wired: the intake prefers the ear's lock and hands the canonical line on", () => {
-    const accept = method("acceptFinalUtterance");
+    expect(method("acceptFinalUtterance")).toContain("this.takeUtterance(utterance, whole, meta)");
+    const accept = method("takeUtterance");
     expect(accept).toMatch(
       /preferStreamLang\(record\.lang, record\.streamLang, STREAM_LANG_MIN_CONF\)/,
     );

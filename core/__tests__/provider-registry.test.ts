@@ -42,7 +42,7 @@ const inventory = {
       online: true,
       latencyMs: 220,
       error: null,
-      models: [{ id: "gemini-2.0-flash" }, { id: "gemini-2.5-pro" }],
+      models: [{ id: "gemini-2.0-flash" }, { id: "gemini-3.8-flash" }],
     },
   ],
 };

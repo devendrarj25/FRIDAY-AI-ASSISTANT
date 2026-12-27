@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   enrichCheck,
   formatGuidance,
   guidanceFor,
+  needOf,
   stepsFor,
   type DoctorCheck,
 } from "../../src/lib/friday/doctor-engine";
@@ -37,6 +38,16 @@ const gpuCheck = (): DoctorCheck => ({
 });
 
 describe("doctor owner guidance", () => {
+  it("a PC without a graphics card has no failed check: the scan marks the row as optional", () => {
+    const row = readFileSync(resolve(__dirname, "../../electron/diagnostics.cjs"), "utf8")
+      .split('label: "GPU / VRAM"')[1]!
+      .split("detail:")[0]!;
+    expect(row).toContain("optional: !hw.gpus.length");
+    expect(needOf({ ...gpuCheck(), optional: true })).toBe("addon");
+    // A card that is there and cannot be used still asks for its driver.
+    expect(needOf({ ...gpuCheck(), status: "Warning", optional: false })).toBe("decision");
+  });
+
   it("does not treat a healthy check as needs-owner", () => {
     const check: DoctorCheck = {
       id: "kernel",

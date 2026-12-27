@@ -53,7 +53,7 @@ describe("the repair runs only the broken phases", () => {
 
   it("maps a broken row to its phase by its phase field or its id", () => {
     expect(probes.repairPhaseOf(row({ phase: "voice-packs" }))).toBe("voice-packs");
-    expect(probes.repairPhaseOf(row({ name: "Chat model in Ollama: qwen3.5:4b" }))).toBe(
+    expect(probes.repairPhaseOf(row({ name: "Chat model: qwen3.5:4b" }))).toBe(
       "ollama-models",
     );
     expect(probes.repairPhaseOf(row({ noticeId: "llamacpp-runtime" }))).toBe("engines");
@@ -91,7 +91,7 @@ describe("the repair runs only the broken phases", () => {
   it("passes the canonical phases in order, once each, and skips an intentional row", () => {
     const out = phases([
       row({ noticeId: "stt-small" }),
-      row({ name: "Chat model in Ollama: qwen3.5:4b" }),
+      row({ name: "Chat model: qwen3.5:4b" }),
       row({ noticeId: "stt-tiny" }),
       row({ noticeId: "friday-core-e4b", intentional: true }),
     ]);

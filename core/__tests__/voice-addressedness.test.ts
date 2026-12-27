@@ -48,6 +48,22 @@ describe("addressedness gate", () => {
     for (const out of [q, you, hi]) expect(out.reasons).not.toContain("narration");
   });
 
+  it("with no talk open one sign against a hands-free line is enough", () => {
+    const signs = [
+      { speaker: "other" as const },
+      { speechMs: 9_000 },
+      { text: NARRATION },
+      { asrLogProb: -1.4, sinceLastTurnMs: 600_000 },
+    ];
+    for (const sign of signs) {
+      expect(judgeAddressedness(input({ ...sign, windowClosed: true })).requireWake).toBe(true);
+      expect(judgeAddressedness(input(sign)).requireWake).toBe(false);
+    }
+    expect(
+      judgeAddressedness(input({ windowClosed: true, sinceLastTurnMs: 600_000 })).requireWake,
+    ).toBe(false);
+  });
+
   it("the unsure band adds the wake word only with hands-free on and no follow-up", () => {
     // tv 0.40 alone = unsure
     const base = { scene: { kind: "music" as const, score: 0.7 } };

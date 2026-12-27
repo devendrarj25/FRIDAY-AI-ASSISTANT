@@ -126,8 +126,7 @@ const OPTIONAL_PLAN_FALLBACKS = {
   "denoise-gtcrn": "FRIDAY Denoise when it is installed, else the browser's own noise filter",
   "denoise-dpdfnet":
     "FRIDAY Denoise Lite, else the browser's own noise filter, until it is installed",
-  "speaker-wespeaker":
-    "the basic owner check (weaker, no download) until it is installed",
+  "speaker-wespeaker": "the basic owner check (weaker, no download) until it is installed",
   "faster-whisper-large-v3-turbo": "the live speech model of this PC (small) for the final pass",
   "parakeet-ear": "the speech model of today for English",
   "hinglish-ear-pro": "the Hinglish ear (Swift) and the speech model of today",
@@ -2100,17 +2099,23 @@ async function folderChecks(root, deps = {}) {
  */
 const SPEECH_CAP_GB = 4;
 /**
- * The card's TOTAL video memory from which large-v3-turbo runs on the GPU at int8_float16 (small 1.2 GB, see below). Only
- * the model's own need and the card's total decide: the chat models of this PC are never subtracted (owner rule).
+ * The card's TOTAL video memory from which large-v3-turbo runs on the GPU beside the brain, at int8_float16. Only the card's
+ * total decides, never what is free or loaded right now. Up to here the brain, its window and the display fill the card, so
+ * the ears run on the processor (config/chat-tiers.json `rules.voiceBrain.earVramGb` has the same lines); turbo stays the
+ * owner's own pick there.
  */
-const GPU_SPEECH_MIN_VRAM_GB = 3;
+const GPU_SPEECH_MIN_VRAM_GB = 11;
+/** From this much video memory a card carries a brain (config/chat-tiers.json `gpuMinTotalGb`), so no ear is planned on it below the line above. */
+const GPU_BRAIN_MIN_VRAM_GB = 3.5;
+/** The video memory from which the small ear runs at float16. */
+const GPU_SMALL_FP16_MIN_VRAM_GB = 3;
 /**
  * The TOTAL video memory from which the SMALL ear runs on the GPU at int8_float16 (about 1 GB of weights and buffers).
  * Below it speech stays on the CPU.
  */
 const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
-/** The total video memory from which large-v3-turbo runs at float16; from 3 GB up to here it runs at int8_float16. */
-const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
+/** The total video memory from which large-v3-turbo runs at float16; below it int8_float16 leaves the room to the brain's window. */
+const GPU_TURBO_FP16_MIN_VRAM_GB = 30;
 /** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
 const SIXTEEN_GB_TIER = 15;
 /**
@@ -2216,17 +2221,15 @@ function optionalPlanFor(
 /* ---------------------------------------------------------------- the speech plan per language and tier
  * One table, decided by TOTAL RAM and TOTAL video memory only (never a free reading, never what the chat models hold):
  *   T8   CPU, 8 to 15 GB (the floor)      T16  CPU, 15 to 30 GB      T32  CPU, 30 GB and up
- *   G6   a verified NVIDIA card (CUDA 12 libraries found) with 6 GB or more of video memory
- *   AMD and Intel cards, a card below 6 GB and an NVIDIA card without the verified runtime follow the CPU tier of their RAM
+ *   G6   a verified NVIDIA card (CUDA 12 libraries found) with 11 GB or more of video memory (the ear beside the brain)
+ *   AMD and Intel cards, a card below 11 GB and an NVIDIA card without the verified runtime follow the CPU tier of their RAM
  *   (whisper.cpp with Vulkan has no runner yet), and a failed CUDA load still retries on the CPU (kernel/stt.py).
  * Every cell is `{ id, device, compute }`: `id` is the catalog id of the pinned model (`STT_CATALOG` for the Whisper sizes).
  * `hardware-profile.ts` `speechTierPlan` is the same table; core/__tests__/voice-tier-plan.test.ts keeps them equal.
  */
 const T16_MIN_RAM_GB = SIXTEEN_GB_TIER;
 const T32_MIN_RAM_GB = 30;
-const G6_MIN_VRAM_GB = 6;
-/** The float16 line of a CT2 large model (large-v3 shaped, 3.09 GB of weights): below it int8_float16 keeps it on the card. */
-const LARGE_FP16_MIN_VRAM_GB = 8;
+const G6_MIN_VRAM_GB = GPU_SPEECH_MIN_VRAM_GB;
 const NO_GPU_TEXT = "no GPU available";
 
 const cell = (id, device = "cpu", compute = "int8") => ({ id, device, compute });
@@ -2250,7 +2253,7 @@ function gpuSkipReason(vram, gpuInfo) {
 
 /** The tier code in the words of the PC it stands for (the code itself is plan data, never printed). */
 const SPEECH_TIER_WORDS = {
-  G6: "an NVIDIA card with 6 GB of video memory or more",
+  G6: `an NVIDIA card with ${G6_MIN_VRAM_GB} GB of video memory or more`,
   T32: "30 GB of memory or more",
   T16: "15 to 30 GB of memory",
   T8: "8 to 15 GB of memory",
@@ -2311,7 +2314,7 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
     mixedHinglish: {
       fast: swift,
       best: g6
-        ? gpuCell("hinglish-ear-trelis", vram, LARGE_FP16_MIN_VRAM_GB, cc)
+        ? gpuCell("hinglish-ear-trelis", vram, GPU_TURBO_FP16_MIN_VRAM_GB, cc)
         : big
           ? cell("hinglish-ear-trelis")
           : collabora,
@@ -2363,7 +2366,7 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
   return {
     tier: g6 ? "G6" : ramTier,
     ramTier,
-    gpuClass: g6 ? "nvidia-6gb-plus" : vram > 0 || gpuInfo?.name ? "other-gpu" : "none",
+    gpuClass: g6 ? "nvidia-ear-and-brain" : vram > 0 || gpuInfo?.name ? "other-gpu" : "none",
     stt,
     tts,
     onDemand,
@@ -2443,9 +2446,9 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     `memory policy: about ${round1(baselineGb)} GB for Windows, Electron and FRIDAY, up to ${capGb} GB for speech (${speechBudgetGb} GB here), ${round1(headroomGb)} GB kept free`,
   );
 
-  // The card's TOTAL video memory decides, never a free reading and never what the chat models hold (owner rule): from
-  // 3 GB turbo (int8_float16 up to 7 GB, float16 from 7 GB) on a PC with 8 GB of RAM or more, from 1.2 GB the small ear
-  // at int8_float16, below that the CPU table. The compute type follows the card's compute capability (CTranslate2:
+  // The card's TOTAL video memory decides, never a free reading: from 11 GB turbo beside the brain (int8_float16, float16
+  // from 30 GB) on a PC with 8 GB of RAM or more; from 3.5 to 11 GB the brain needs the card and the ears run on the
+  // processor; from 1.2 to 3.5 GB the small ear at int8_float16, below that the CPU table. The compute type follows the card's compute capability (CTranslate2:
   // float16 and int8_float16 need 7.0; 6.1 to 6.9 run int8_float32; below 6.1 the card is not used).
   const vram =
     Number(vramGb) > 0 ? Number(vramGb) : Number(gpuInfo?.vramGb) > 0 ? Number(gpuInfo.vramGb) : 0;
@@ -2455,14 +2458,17 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
   // NVIDIA driver can run CUDA 12 and the libraries are on their way (setup installs them from PyPI with SHA-256 checks),
   // the GPU row is planned and marked deferred: it applies as soon as they load. A proof that failed never defers.
   const verified = gpuInfo?.cudaRuntimeReady === true;
+  // A card that carries the brain and has no room for an ear beside it: the ears run on the processor.
+  const brainsCard = vram >= GPU_BRAIN_MIN_VRAM_GB && vram < GPU_SPEECH_MIN_VRAM_GB;
   const deferred =
     !verified &&
+    !brainsCard &&
     !gpuInfo?.proofFailed &&
     gpuInfo?.cudaDriverReady === true &&
     vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB &&
     (cc === null || cc >= CC_LIBS_MIN);
   const usable = verified || deferred;
-  const gpuFits = usable && ccOk && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB;
+  const gpuFits = usable && ccOk && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB && !brainsCard;
   const turboFits = usable && ccOk && vram >= GPU_SPEECH_MIN_VRAM_GB;
   const weakCpu = options.cpuClass === "low";
   let device = "cpu";
@@ -2477,7 +2483,7 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     size = "small";
     if (gpuFits) {
       device = "cuda";
-      compute = gpuComputeFor(vram, GPU_SPEECH_MIN_VRAM_GB, cc);
+      compute = gpuComputeFor(vram, GPU_SMALL_FP16_MIN_VRAM_GB, cc);
     }
     if (device === "cpu" && weakCpu && size === "small") {
       size = "base";
@@ -2526,6 +2532,10 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
   if (!verified && gpuInfo?.proofFailed) {
     notes.push(
       `${gpuInfo?.name || "a GPU"} was found but ${gpuInfo.proofFailed}, so speech stays on the CPU in int8`,
+    );
+  } else if (brainsCard && ccOk && (verified || gpuInfo?.cudaDriverReady === true)) {
+    notes.push(
+      `the card's ${vram} GB of video memory go to the brain, so the ears run on the processor`,
     );
   } else if (deferred) {
     notes.push(
@@ -2641,6 +2651,8 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     sttSize: size,
     sttDevice: device,
     sttCompute: compute,
+    // The brain has this card, but a large size the owner picks himself still opens on it when there is room.
+    ...(brainsCard && ccOk && verified ? { ownPickOnCard: true } : {}),
     ttsEngine: "supertonic",
     packs,
     install,
@@ -3162,6 +3174,10 @@ function bigSizeReason(size, probe, budget) {
     return `not loaded automatically on a CPU-only PC (no usable GPU); ${tail}`;
   if (gpu.cudaRuntimeReady !== true)
     return `not loaded automatically: the CUDA 12 libraries (cuBLAS 12, cuDNN 9) are not verified on ${gpu.name || "this GPU"}; ${tail}`;
+  if (size === "large-v3" && vram < LARGE_V3_MIN_VRAM_GB)
+    return `large-v3 needs ${LARGE_V3_MIN_VRAM_GB} GB of video memory, this GPU has ${vram} GB; ${tail}`;
+  if (vram >= GPU_BRAIN_MIN_VRAM_GB && vram < GPU_SPEECH_MIN_VRAM_GB)
+    return `not loaded automatically: the brain needs the ${vram} GB of this card (from ${GPU_SPEECH_MIN_VRAM_GB} GB both fit); ${tail}`;
   if (vram < GPU_SPEECH_MIN_VRAM_GB)
     return `not loaded automatically: it needs ${GPU_SPEECH_MIN_VRAM_GB} GB of video memory, this GPU has ${vram} GB; ${tail}`;
   if (total < SIXTEEN_GB_TIER)

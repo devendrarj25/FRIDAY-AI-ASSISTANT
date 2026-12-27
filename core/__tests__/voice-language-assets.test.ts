@@ -162,20 +162,20 @@ describe("the optional planned set follows the PC", () => {
     const strong = weights.budgetFor(16, 10, 0, {}, { cpuThreads: 16, cpuClass: "high" });
     expect(strong.optionalInstall).toContain("denoise-dpdfnet");
     expect(strong.optionalInstall).not.toContain("denoise-gtcrn");
-    const owner = weights.budgetFor(
+    const card = weights.budgetFor(
       15.8,
       8,
-      6,
+      12,
       {
-        name: "NVIDIA GeForce RTX 2060",
+        name: "NVIDIA GeForce RTX 3060",
         cudaRuntimeReady: true,
         cudaDriverReady: true,
-        computeCap: 7.5,
+        computeCap: 8.6,
       },
       { cpuThreads: 16, cpuClass: "high" },
     );
-    expect(owner.sttSize).toBe("large-v3-turbo");
-    expect(owner.optionalInstall).toEqual([
+    expect(card.sttSize).toBe("large-v3-turbo");
+    expect(card.optionalInstall).toEqual([
       "denoise-dpdfnet",
       "speaker-wespeaker",
       "hinglish-ear-pro",
@@ -589,7 +589,7 @@ describe("the plan reads English streaming speech from the file set", () => {
         ...pc(15.8, 8),
         cpuThreads: 16,
         cpuClass: "high",
-        gpu: { name: "RTX", vramGb: 6, source: "facts", cudaRuntimeReady: true, computeCap: 7.5 },
+        gpu: { name: "RTX", vramGb: 12, source: "facts", cudaRuntimeReady: true, computeCap: 7.5 },
       },
       plenty,
     );

@@ -21,6 +21,7 @@ type Driver = {
     pending: { command: string; reason: string; at: number } | null;
   };
   handleHeard: (text: string) => void;
+  lastOwnerLine: string;
   dispatch: (command: string) => void;
   speak: (text: string) => void;
   caption: (who: string, text: string) => void;
@@ -78,6 +79,7 @@ beforeEach(() => {
     handsFree: false,
     pending: { command: COMMAND, reason: "exec", at: Date.now() },
   });
+  d.lastOwnerLine = "please send the report to the team";
   d.turnVoice = null;
   d.turnUnverified = false;
   d.lastApprovalMismatchAt = 0;

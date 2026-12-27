@@ -102,7 +102,7 @@ describe("buildRecallPairs", () => {
 describe("finetune:startEmbed channel", () => {
   it("is handled in main, bridged in preload, typed in the renderer and has a budget class", () => {
     expect(read("electron/main.cjs")).toContain(
-      'ipcMain.handle("finetune:startEmbed", (_e, payload) => finetune.startEmbed(payload || {}));',
+      'ipcMain.handle("finetune:startEmbed", (_e, payload) => readyFinetune().startEmbed(payload || {}));',
     );
     expect(read("electron/preload.cjs")).toContain(
       'finetuneStartEmbed: (job) => ipcRenderer.invoke("finetune:startEmbed", job)',

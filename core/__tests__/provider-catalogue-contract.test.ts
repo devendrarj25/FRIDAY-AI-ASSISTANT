@@ -12,6 +12,7 @@ const require_ = createRequire(import.meta.url);
 const access = require_("../../electron/model-access.cjs");
 const firewall = require_("../../electron/billing-firewall.cjs");
 const policy = require_("../../electron/billing-policy.cjs");
+const pricingPages = JSON.parse(readFileSync("core/fixtures/pricing-pages.json", "utf8"));
 const fixture = JSON.parse(readFileSync("core/fixtures/provider-model-lists.json", "utf8"));
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -165,7 +166,10 @@ describe("daily refresh", () => {
     expect(outcome.kept.some((k: { id: string; reason: string }) => k.id === "gemini")).toBe(true);
     const status = access.knowledgeStatus(now).find((r: { id: string }) => r.id === "gemini");
     expect(status.state).toBe("cached");
-    const record = access.classifyModel({ providerId: "gemini", modelId: "gemini-2.5-flash" }, now);
+    const record = access.classifyModel(
+      { providerId: "gemini", modelId: "gemini-3.5-flash-lite" },
+      now,
+    );
     expect(access.coarseAccess(record)).toBe("free");
   });
 
@@ -176,15 +180,15 @@ describe("daily refresh", () => {
         now,
         online: true,
         privacy: false,
-        fetchPage: async () =>
-          "Gemini API pricing. Free tier and paid tier prices for every model listed here.",
+        fetchPage: async (url: string) =>
+          url.includes("gemini-api") ? pricingPages.gemini : "a page with no table on it",
       });
-      expect(outcome.applied).toContain("gemini");
+      expect(outcome.applied).toEqual(["gemini"]);
       const status = access.knowledgeStatus(now).find((r: { id: string }) => r.id === "gemini");
       expect(status.state).toBe("fresh");
       expect(status.checkedAt).toBe(now);
       const record = access.classifyModel(
-        { providerId: "gemini", modelId: "gemini-2.5-flash" },
+        { providerId: "gemini", modelId: "gemini-3.5-flash-lite" },
         now,
       );
       expect(record.billingMode).toBe("FREE_QUOTA");
@@ -212,9 +216,11 @@ describe("daily refresh", () => {
 
   it("is run at start, on the daily tick, after sleep, and by Refresh now", () => {
     const main = readFileSync("electron/main.cjs", "utf8");
-    const body = main.slice(main.indexOf("async function runCatalogueRefresh"));
+    const from = main.indexOf("async function runCatalogueRefresh");
+    const body = main.slice(from, main.indexOf("planCatalogueRefresh(", from));
+    expect(body).toContain("refreshPricingKnowledge()");
     for (const trigger of ["startup", "manual", "foreground", "interval", "sleep-resume"]) {
-      expect(body.slice(0, 900)).toContain(`"${trigger}"`);
+      expect(body).toContain(`"${trigger}"`);
     }
     expect(main).toContain('ipcMain.handle("models:knowledge-status"');
   });

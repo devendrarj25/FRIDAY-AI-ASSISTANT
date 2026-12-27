@@ -47,12 +47,9 @@ describe("Auto Mode HUD is a reserved row, not an overlay", () => {
 describe("Manual ChatDock toolbars wrap at the window minimum", () => {
   const dock = source("src/components/friday/ChatDock.tsx");
 
-  it("wraps the conversation header and composer actions like HudPanel", () => {
-    expect(dock).toContain(
-      "flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-primary/10 px-3 py-1.5",
-    );
+  it("wraps the composer actions like HudPanel; the header above them is one row (below)", () => {
+    expect(dock).toContain("flex min-w-0 items-center justify-between gap-2 border-b");
     expect(dock).toContain("flex min-w-0 flex-wrap items-center justify-between gap-2");
-    expect(dock).toContain("flex min-w-0 flex-wrap items-center justify-end gap-1");
     expect(dock).toContain("flex min-w-0 flex-wrap items-center gap-1");
   });
 });
@@ -81,7 +78,7 @@ describe("Manual + Auto status stays on live stores", () => {
     const live = source("src/lib/friday/use-friday-live.ts");
     expect(live).toMatch(/brain\.subscribe\(/);
     expect(live).toMatch(/ledger\.subscribe\(/);
-    expect(live).toMatch(/assistantMode\.subscribe\(/);
+    expect(live).toMatch(/assistantLive\.subscribe\(/);
   });
 
   it("does not offer hands-free or awake while a voice error is showing", () => {
@@ -185,12 +182,23 @@ describe("Manual chat controls: labels, cursor, glass", () => {
     expect(dock).toContain("<HistoryMenu");
   });
 
+  it("keeps the header on one row, so a longer status line never moves the graphic", () => {
+    const header = /className="(chat-header [^"]*)"/.exec(dock)?.[1] ?? "";
+    expect(header).toContain("items-center justify-between");
+    expect(header).not.toContain("flex-wrap");
+    // The status and the chips give way; the buttons keep their size.
+    expect(dock).toContain('<div className="flex min-w-0 flex-1 items-center gap-2">');
+    expect(dock).toContain('<div className="flex shrink-0 items-center justify-end gap-1">');
+  });
+
   it("names every icon-only control and keeps the chat mic off", () => {
     for (const label of [
       'label={searching ? "Close search" : "Search conversation"}',
       'label="New chat"',
       'label="Regenerate last answer"',
-      'label="Copy transcript"',
+      // At rest; for a moment after the press it says that it copied, or that Windows refused.
+      ': "Copy transcript"',
+      '? "Copied"',
       'label="Commands"',
       'label="More"',
       'aria-label="Attach files"',

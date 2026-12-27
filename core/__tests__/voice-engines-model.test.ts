@@ -12,6 +12,8 @@ import {
   manualEngineRows,
   manualPatch,
   MANUAL_ROW_IDS,
+  ENGINE_TAB_ROWS,
+  ROWS_ELSEWHERE,
   noisePatch,
   noisePickOf,
   speakingPickOf,
@@ -225,6 +227,29 @@ describe("what a pick writes", () => {
     expect((patch as { cloudVoice?: { cloudEnabled?: boolean } }).cloudVoice?.cloudEnabled).toBe(
       DEFAULT_PREFERENCES.voice.cloudVoice.cloudEnabled,
     );
+  });
+});
+
+describe("the Engines tab", () => {
+  it("leaves out what another tab owns, names that tab, and its Auto button touches only its own rows", () => {
+    expect(ENGINE_TAB_ROWS).toEqual([
+      "ear-en",
+      "ear-hi",
+      "ear-hinglish",
+      "ear-size",
+      "speaking",
+      "wake",
+    ]);
+    // Nothing is lost: every row is on this tab or on the one that is linked.
+    for (const id of MANUAL_ROW_IDS)
+      expect(ENGINE_TAB_ROWS.includes(id) !== Boolean(ROWS_ELSEWHERE[id]), id).toBe(true);
+    const patch = manualAutoPatch(
+      voice({ speakingEngine: "kokoro", echoReference: true } as Partial<ManualVoice>),
+      ENGINE_TAB_ROWS,
+    );
+    expect(patch.speakingEngine).toBe("auto");
+    for (const key of ["echoReference", "earMode", "speakerMode", "streamEngine"])
+      expect(Object.keys(patch), key).not.toContain(key);
   });
 });
 

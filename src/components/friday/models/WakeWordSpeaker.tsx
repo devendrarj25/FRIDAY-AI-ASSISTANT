@@ -21,7 +21,7 @@ export function WakeWordSpeaker() {
   const wake = useAssistantSlice((s) => s.wakeEngine);
   const profile = useVoiceProfile();
   const modelThere = profile?.speakerModel ?? null;
-  const openSettings = useOpenVoiceSettings();
+  const openSettings = useOpenVoiceSettings("hearing");
   const view = wakeSpeakerView({
     wakeWord: voice.wakeWord,
     wake,

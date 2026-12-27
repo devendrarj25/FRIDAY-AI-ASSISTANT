@@ -6,11 +6,6 @@
 
 const NOT_ADDED = [
   {
-    id: "cloudflare-workers-ai",
-    reason:
-      "Already rejected. The chat base has no OpenAI GET /v1/models and the account id is in the URL. This run did not reverse that.",
-  },
-  {
     id: "github-models",
     reason:
       "Already rejected. models.github.ai retired on 2026-07-30 with HTTP 410. This run did not reverse that.",

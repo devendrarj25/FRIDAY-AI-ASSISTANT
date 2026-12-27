@@ -296,6 +296,8 @@ describe("every GGUF registered from the app carries the family's official Ollam
     // Inside the download engine only the wrapper and the definition itself name registerGguf.
     const bare = down.match(/(?<![\w.])registerGguf\(/g) ?? [];
     expect(bare.length).toBe(2); // the definition and the wrapper's one call
-    expect(down.match(/registerGgufWithFamily\(/g)?.length).toBeGreaterThanOrEqual(3);
+    // One road to it for both ways a GGUF arrives (kept or fetched), after the main runner was asked (`deps.adopt`).
+    expect(down.match(/registerGgufWithFamily\(/g)?.length).toBe(2);
+    expect(down.match(/await register\(/g)?.length).toBe(2);
   });
 });

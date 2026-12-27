@@ -25,6 +25,7 @@ import {
   UNSUPPORTED_CLOUD,
   sttSizeOf,
   registryTag,
+  tagMatches,
   registryRowMatches,
   modelCatalog,
   isOwnModelId,
@@ -44,7 +45,9 @@ import {
   type SystemProfile,
 } from "./model-catalog";
 import { downloadSources } from "./model-sources";
-import { IMAGE_FILES } from "./model-runners";
+import { FILE_SETS, IMAGE_FILES } from "./model-runners";
+import { modelStateOf, runnerRowOf } from "./runners-view";
+import { refreshRunners, runnersSnapshot, subscribeRunners } from "./use-runners";
 import { livePoller } from "./live-poll";
 import { preferences, type VoicePreferences } from "./preferences";
 import { modelIdleMs, shouldKeepModelsWarm, shouldUnloadIdleModels } from "./settings-runtime";
@@ -217,6 +220,10 @@ export type ModelsState = {
 
 /** Image models whose download is one file ComfyUI loads (config/model-runners.json). */
 const IMAGE_FILE_IDS = Object.keys(IMAGE_FILES);
+
+/** Is the whole file set of a model in its folder? One missing part is not an installed model. */
+const setIsWhole = (id: string, files: ReadonlySet<string>): boolean =>
+  (FILE_SETS[id]?.files ?? []).every((url) => files.has(`${id}/${url.split("/").pop()}`));
 
 const STORAGE_KEY = "friday.models.v1";
 const TICK_MS = 400;
@@ -832,6 +839,7 @@ class ModelsStore {
     }
     if (!inventory) return false;
     this.inventoryLooked = true;
+    if (runnersSnapshot().phase !== "ready") await refreshRunners();
 
     const installedTags = new Set<string>();
     const localModels: LocalModel[] = [];
@@ -863,14 +871,36 @@ class ModelsStore {
         const folder = model.id.startsWith("file:")
           ? model.id.split(/[\\/]/).slice(-2, -1)[0]
           : undefined;
-        if (folder) imageFolders.add(folder);
+        if (folder) {
+          imageFolders.add(folder);
+          imageFolders.add(`${folder}/${model.id.split(/[\\/]/).pop()}`);
+        }
       }
+    }
+    // A file FRIDAY's own runners can serve is on this PC, also while the program it was fetched with is closed.
+    for (const row of runnersSnapshot().state?.llamacpp.models ?? []) {
+      const [, own, tag = row.tag] = /^(llamacpp|ollama):(.+)$/.exec(row.tag) ?? [];
+      if ([...installedTags].some((have) => tagMatches(have, tag))) continue;
+      installedTags.add(tag);
+      const specs = installedSpecsFor(tag);
+      localModels.push({
+        provider: own === "llamacpp" ? "llamacpp" : "ollama",
+        tag,
+        sizeGb: row.sizeGb ?? 0,
+        specId: specs[0]?.id ?? null,
+      });
+      for (const spec of specs) this.state.installed[spec.id] = spec.version;
     }
     this.state.localModels = localModels;
     this.state.localTags = localModels.map((model) => model.tag);
     this.readOwnModels();
     for (const id of IMAGE_FILE_IDS)
       this.state.installed[id] = imageFolders.has(id) ? (modelById.get(id)?.version ?? null) : null;
+
+    for (const id of Object.keys(FILE_SETS))
+      this.state.installed[id] = setIsWhole(id, imageFolders)
+        ? (modelById.get(id)?.version ?? null)
+        : null;
 
     // Catalog entries a scanned local provider no longer has are not installed.
     const scannedProviders = new Set(
@@ -880,6 +910,8 @@ class ModelsStore {
     );
     for (const spec of modelCatalog) {
       if (spec.kind !== "local" || !scannedProviders.has(spec.provider)) continue;
+      // A file set is proved by its files, not by an engine's list.
+      if (spec.id in FILE_SETS) continue;
       const present = [...installedTags].some((t) =>
         installedSpecsFor(t).some((hit) => hit.id === spec.id),
       );
@@ -902,7 +934,9 @@ class ModelsStore {
       const spec =
         modelByTag(running.id) ??
         this.state.ownSpecs.find(
-          (own) => own.provider === "ollama" && plainTag(own.engineTag!) === plainTag(running.id),
+          (own) =>
+            (own.provider === "ollama" || own.provider === "llamacpp") &&
+            plainTag(own.engineTag!) === plainTag(running.id),
         );
       if (!spec) continue;
       resident.add(spec.id);
@@ -929,7 +963,8 @@ class ModelsStore {
     }
     for (const id of Object.keys(this.state.runtimes)) {
       const spec = this.specOf(id);
-      if (spec?.provider === "ollama" && !resident.has(id)) delete this.state.runtimes[id];
+      if ((spec?.provider === "ollama" || spec?.provider === "llamacpp") && !resident.has(id))
+        delete this.state.runtimes[id];
     }
 
     this.state.lastScanAt = inventory.at;
@@ -947,6 +982,30 @@ class ModelsStore {
     this.syncIdlePolicy();
     return true;
   }
+
+  /**
+   * The tag Load, Test, Unload, Benchmark and Delete name a model by: its engine tag, also for an own GGUF only
+   * FRIDAY's main runner serves. Null when another program holds the model.
+   */
+  private commandTag(spec: ModelSpec): string | null {
+    const row = spec.engineTag ? runnerRowOf(runnersSnapshot().state, spec.engineTag) : null;
+    return registryTag(spec) ?? row?.tag ?? null;
+  }
+
+  private lastRunnerPrint = "";
+
+  /** A model came, went, or moved in or out of memory: what the engines report is read again, quietly. */
+  private readonly onRunners = () => {
+    const rows = runnersSnapshot().state?.llamacpp.models ?? [];
+    const print = JSON.stringify(rows.map((row) => [row.tag, row.runner, modelStateOf(row)]));
+    if (print === this.lastRunnerPrint) return;
+    const first = this.lastRunnerPrint === "";
+    this.lastRunnerPrint = print;
+    if (first || !this.inventoryLooked) return;
+    void this.refreshFromDesktop({ quiet: true }).then((changed) => {
+      if (changed) this.emit(false);
+    });
+  };
 
   /** The catalogue row of an id, or the row of a model on this PC that the catalogue does not list. */
   specOf(id: string): ModelSpec | undefined {
@@ -1105,6 +1164,7 @@ class ModelsStore {
         void this.installRunner(String(event.needsRunner), event.model);
       void this.refreshFromDesktop().then(() => this.emit());
     });
+    subscribeRunners(this.onRunners);
     // A key, endpoint or access-tier change rewrites what is routable, so the
     // provider/model view refreshes from the same event the chat selector uses
     // instead of waiting for the next manual scan.
@@ -1242,7 +1302,7 @@ class ModelsStore {
     this.state.scanProgress = 0;
     this.push(
       "info",
-      "scanning providers — Ollama, LM Studio, llama.cpp, GGUF folders, Hugging Face cache…",
+      "scanning providers — llama.cpp, Ollama, LM Studio, GGUF folders, Hugging Face cache…",
     );
     // On the desktop the scan is a real probe of every provider; the browser
     // preview keeps its local pipeline so the page stays reviewable.
@@ -1697,8 +1757,7 @@ class ModelsStore {
       `${update ? "update" : "download"} ${model.name} → ${model.version} from ${model.source}`,
     );
 
-    // Desktop: try every real source in order — Ollama registry first, then
-    // the vendor's Hugging Face mirrors — and keep the one that delivers.
+    // Desktop: try every real source in order (model-sources.ts) and keep the one that delivers.
     const api = desktopApi();
     const sources = downloadSources(model);
     if (this.state.bridge === "desktop" && api?.downloadModel && sources.length) {
@@ -1707,7 +1766,12 @@ class ModelsStore {
       job.phase = "Downloading";
       job.detail = `${sources.length} source(s) available · trying ${sources[0]?.label ?? "first source"}`;
       void api
-        .downloadModel({ modelId, sources, jobId: job.id })
+        .downloadModel({
+          modelId,
+          sources,
+          jobId: job.id,
+          ...(registryTag(model) ? { tag: registryTag(model)! } : {}),
+        })
         .then((res) => {
           if (res?.ok) return;
           const error = res?.error || "download failed";
@@ -1971,7 +2035,7 @@ class ModelsStore {
       return;
     }
     const api = desktopApi();
-    const tag = registryTag(model);
+    const tag = this.commandTag(model);
     if (model.origin && !tag) {
       this.log("warn", `${model.name} is served by another program: ${ownDeleteReason(model)}`);
       return;
@@ -2270,6 +2334,7 @@ class ModelsStore {
           modelId: discoveredFolderId(item),
           sources,
           jobId: job.id,
+          ...(item.pullRef ? { tag: item.pullRef } : {}),
         });
         if (!res?.ok) fail(job, res?.error ?? "download failed");
       } catch (err) {
@@ -2359,7 +2424,7 @@ class ModelsStore {
     // Desktop: really load the weights by running one short generation and
     // record the timings the daemon reports back.
     const api = desktopApi();
-    const tag = registryTag(model);
+    const tag = this.commandTag(model);
     if (this.state.bridge === "desktop" && api?.probeModel && tag) {
       this.emit();
       void api
@@ -2402,7 +2467,7 @@ class ModelsStore {
     }
     const model = this.specOf(modelId);
     const name = model?.name ?? modelId;
-    const tag = model ? registryTag(model) : null;
+    const tag = model ? this.commandTag(model) : null;
     const unloadApi = desktopApi()?.unloadModel;
     if (this.state.bridge === "desktop" && tag && unloadApi) {
       // The governor unloads it (any engine); "VRAM released" is said only when the engine let it go.
@@ -2449,7 +2514,7 @@ class ModelsStore {
     this.push("info", `benchmarking ${model.name}`);
 
     const api = desktopApi();
-    const tag = registryTag(model);
+    const tag = this.commandTag(model);
     if (this.state.bridge === "desktop" && api?.probeModel && tag) {
       job.remote = true;
       job.detail = `running a real generation on ${tag}`;
@@ -2777,6 +2842,12 @@ class ModelsStore {
       }
     }
     this.state.imported = this.state.imported.filter((m) => m.id !== id);
+    // It was her ear: her own ears hear him again, not a folder that is gone.
+    if (
+      row.engine === "speech" &&
+      row.registeredAs === `imported-${preferences.getSnapshot().voice.ownEar}`
+    )
+      preferences.setVoice({ ownEar: "" });
     this.push("warn", `${row.name} is off your models`);
     if (row.registeredAs) await this.refreshFromDesktop();
     this.emit();
@@ -3016,7 +3087,32 @@ class ModelsStore {
 export const models = new ModelsStore();
 
 // Memory search re-orders its candidates with the model assigned to Embedding, when that model is running.
-vectorIndex.embeddingModelProvider = () => models.getSnapshot().routing.embedding;
-vectorIndex.rerankModelProvider = () => models.getSnapshot().routing.rerank;
+// The engine is asked by its own tag (`qwen3-embedding:4b`), not by the catalogue's handle for it.
+const engineName = (id: string | null): string | null => {
+  const spec = id ? specById(id) : undefined;
+  return spec ? (registryTag(spec) ?? spec.id) : id;
+};
+vectorIndex.embeddingModelProvider = () => engineName(models.getSnapshot().routing.embedding);
+vectorIndex.otherEmbeddingModels = () => {
+  const { installed, routing } = models.getSnapshot();
+  return modelCatalog
+    .filter(
+      (spec) =>
+        spec.kind === "local" &&
+        spec.category === "Embedding" &&
+        installed[spec.id] &&
+        spec.id !== routing.embedding,
+    )
+    .map((spec) => registryTag(spec) ?? spec.id);
+};
+vectorIndex.rerankModelProvider = () => engineName(models.getSnapshot().routing.rerank);
+// A reranking model has a server of its own (electron/rerank-server.cjs); a chat model judges through the kernel.
+vectorIndex.crossEncoder = (model) =>
+  (model in FILE_SETS && specById(model)?.category === "Reranking") ||
+  // One the owner added: the import gives every reranking model a name that says so.
+  /^imported-.*rerank/i.test(model)
+    ? (query, texts) =>
+        desktopApi()?.rerankTexts?.({ model, query, texts }) ?? Promise.resolve(null)
+    : null;
 
 export { checkSupport, routingTasks };

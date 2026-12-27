@@ -16,6 +16,7 @@ import {
 import { useModelsJump } from "./use-models-jump";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
+import { OwnEarLine } from "./voice/OwnEar";
 import { VoiceRowGroups, VoiceRowItem } from "./voice/VoiceRows";
 
 /**
@@ -28,7 +29,8 @@ import { VoiceRowGroups, VoiceRowItem } from "./voice/VoiceRows";
 export function EarList({ show }: { show: "use" | "get" }) {
   const { facts, phase, error, refresh } = useVoiceFacts();
   const voice = usePreferences().voice;
-  const openSettings = useOpenVoiceSettings();
+  const openSettings = useOpenVoiceSettings("hearing");
+  const openCloud = useOpenVoiceSettings("cloud");
   const jump = useModelsJump();
   const [filter, setFilter] = useState<VoiceFilter>("any");
   const all = useMemo(() => earRows(facts, filter), [facts, filter]);
@@ -40,6 +42,7 @@ export function EarList({ show }: { show: "use" | "get" }) {
 
   return (
     <div className="space-y-3" data-voice-ears="" data-voice-phase={phase}>
+      {show === "use" ? <OwnEarLine /> : null}
       <FilterTabs
         tabs={EAR_LANG_TABS.map((t) => ({ key: t.key, label: t.label }))}
         value={filter}
@@ -97,7 +100,7 @@ export function EarList({ show }: { show: "use" | "get" }) {
                 preferences.setVoice(earPickPatch(voice, row.id, earUseLangs(row.id, filter)));
                 refresh();
               }}
-              onSettings={openSettings}
+              onSettings={openCloud}
             />
           )}
         />

@@ -681,7 +681,11 @@ describe("main.cjs joins the pieces", () => {
     );
     expect(main).toMatch(/\.then\(\(\) => learnScheduleTick\(\)\)/);
     expect(tick).not.toMatch(/setInterval|setTimeout/);
-    expect(tick).toContain("finetune.scheduleTick");
+    expect(tick).toContain("readyFinetune().scheduleTick");
+    // Off, as it ships, returns before the training engine is loaded.
+    expect(tick.indexOf('ownerPrefToggle("brainLearnAdapters", false) !== true')).toBeLessThan(
+      tick.indexOf("readyFinetune()"),
+    );
     expect(tick).toContain("halted");
     expect(tick).not.toMatch(/finetune\.start/);
   });

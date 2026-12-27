@@ -240,7 +240,9 @@ describe("the HUD summary is the full live graphic's own answer", () => {
       const active = brainStore.state["runs"] as { stages: { state: string; label: string }[] }[];
       const stage = active[0]?.stages.find((s) => s.state === "running");
       const expected = active.length ? (stage?.label ?? "Open file") : null;
-      expect(hud.runLabel).toBe(expected);
+      // A run that waits for his yes says the same on the row as under the mark.
+      expect(hud.runLabel).toBe(brainStore.state["approval"] ? live.action : expected);
+      if (brainStore.state["approval"]) expect(hud.runLabel).toBe("Waiting for your approval");
     });
   }
 

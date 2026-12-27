@@ -102,6 +102,10 @@ export function LlmEnginePanel() {
           {state.rows?.status ? (
             <p className="text-data text-foreground">{state.rows.status}</p>
           ) : null}
+          <p className="text-meta-sm text-muted-foreground">
+            This choice is for FRIDAY&apos;s own trained brain. Ordinary models always run on the
+            llama.cpp above.
+          </p>
           <ul className="grid gap-1" aria-label="Engines on this PC">
             {(state.doctor ?? []).map((row) => (
               <li key={row.id} className="flex items-center justify-between gap-2 text-data">

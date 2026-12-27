@@ -423,7 +423,8 @@ function createResidency({
           role: row.role || role,
           id,
           weightBytes:
-            row.weightBytes > 0 && row.estimated !== true
+            // a model with a part that always sits in RAM is booked by its row: the fit counts all of it alike
+            row.weightBytes > 0 && (row.estimated !== true || row.ramBytes > 0)
               ? row.weightBytes
               : fitBytes || row.weightBytes || 0,
           kvFixedBytes: row.kvFixedBytes ?? 0,
@@ -431,6 +432,7 @@ function createResidency({
           ctx: row.ctx ?? 0,
           placement: row.placement || placement || { kind: "cpu" },
           ...(row.activeWeightBytes ? { activeWeightBytes: row.activeWeightBytes } : {}),
+          ...(row.ramBytes ? { ramBytes: row.ramBytes } : {}),
         }
       : {
           role,
@@ -657,6 +659,8 @@ function measuredResidents({
       if (r.id === "friday-core" || r.running === false) continue;
       for (const m of Array.isArray(r.resident) ? r.resident : []) {
         if (!m?.id || (m.state && m.state !== "ready")) continue;
+        // The main runner's models are in the first list already, under the same tag: booked once.
+        if (rows.some((row) => normalizeTag(row.spec.id) === normalizeTag(m.id))) continue;
         build({ id: String(m.id), engine, sizeGb: Number(m.sizeMb) > 0 ? m.sizeMb / 1024 : 0 });
       }
     }
@@ -776,19 +780,21 @@ function createIdleSweep({ residency, releaseWake, releaseSpeech, engineSweep })
   };
 }
 
-/** The one engine that starts at boot on a T1 or bigger PC. */
-const BOOT_ENGINE = "ollama";
+/** The engines of which one starts at boot on a T1 or bigger PC: the main runner, else the one that stands in for it. */
+const BOOT_ENGINES = ["llamacpp", "ollama"];
+const BOOT_ENGINE = BOOT_ENGINES[0];
 
 /**
- * The engines that start at boot. On a PC of tier T1 or above only Ollama (one cheap server that holds nothing until a
- * model is asked for) starts; every other engine starts on the first turn that routes to it and stops again after its
+ * The engines that start at boot. On a PC of tier T1 or above only the main runner starts (llama.cpp: a server that holds
+ * nothing until a model is asked for), and Ollama only where llama.cpp cannot; every other engine starts on the first turn that routes to it and stops again after its
  * idle time. A T0 PC starts none. `engines` is `[{ id, canStart }]` from engineStatus; an engine that cannot start is
  * never listed. Returns `{ boot: [ids], lazy: [ids] }`.
  */
 function bootEngines(engines, { autoStartEngines = true } = {}) {
   const startable = (Array.isArray(engines) ? engines : []).filter((e) => e && e.canStart);
   if (autoStartEngines === false) return { boot: [], lazy: startable.map((e) => e.id) };
-  const boot = startable.filter((e) => e.id === BOOT_ENGINE).map((e) => e.id);
+  const first = BOOT_ENGINES.find((id) => startable.some((e) => e.id === id));
+  const boot = first ? [first] : [];
   return { boot, lazy: startable.filter((e) => !boot.includes(e.id)).map((e) => e.id) };
 }
 

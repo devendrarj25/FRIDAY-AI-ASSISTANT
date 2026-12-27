@@ -43,6 +43,7 @@ vi.mock("../../src/lib/friday/installer-engine", () => ({
 }));
 
 vi.mock("../../src/lib/friday/models-engine", () => ({
+  tagJobId: (tag: string) => `ollama:${tag}`,
   models: {
     getSnapshot: () => ({
       installed: installedModels,
@@ -53,6 +54,7 @@ vi.mock("../../src/lib/friday/models-engine", () => ({
       modelCalls.push(id);
       installedModels[id] = "1.0";
     },
+    installTag: (tag: string) => void modelCalls.push(`ollama:${tag}`),
     connectProvider: (id: string, key: string) => providerCalls.push({ id, key }),
   },
 }));
@@ -86,6 +88,7 @@ beforeEach(() => {
   };
 });
 
+const OWN_VOICE = "friday-live-voice";
 const load = () => import("../../src/lib/friday/first-run");
 
 describe("first-run bootstrap performs real installs", () => {
@@ -96,7 +99,7 @@ describe("first-run bootstrap performs real installs", () => {
     });
 
     expect(providerCalls).toEqual([{ id: "groq", key: "gsk_real_key" }]);
-    expect(modelCalls).toEqual([mod.BOOTSTRAP_MODEL_ID]);
+    expect(modelCalls).toEqual([mod.BOOTSTRAP_MODEL_ID, OWN_VOICE]);
     expect(installerCalls).toEqual(
       mod.BOOTSTRAP_VOICE_PACKAGES.map((pkg) => ({ pkg, action: "install" })),
     );
@@ -112,12 +115,31 @@ describe("first-run bootstrap performs real installs", () => {
     expect(verify?.detail).toContain("desktop app required");
   });
 
+  it("takes the brains from the plan of this PC, one that is here already is not fetched again", async () => {
+    const mod = await load();
+    const plan = {
+      ok: true,
+      chat: { planned: "big:9b", inUse: null, offer: { tag: "big:9b", sizeGb: 6.1 } },
+      voice: { planned: "small:2b", inUse: "small:2b", offer: null },
+    };
+    Object.assign((window as unknown as { friday: object }).friday, {
+      pcModelPlan: async () => plan,
+    });
+    expect((await mod.bootstrapModels()).map((one) => one.name)).toEqual([
+      "big:9b, 6.1 GB",
+      "FRIDAY Voice Live, 0.15 GB",
+    ]);
+    const { steps } = await mod.runFirstRunBootstrap({});
+    expect(modelCalls).toEqual(["ollama:big:9b", OWN_VOICE]);
+    expect(steps.find((s) => s.id === "model:ollama:big:9b")?.state).toBe("done");
+  });
+
   it("never invents a key: an empty box is simply not connected", async () => {
     const mod = await load();
     await mod.runFirstRunBootstrap({ keys: [{ id: "groq" as never, apiKey: "   " }] });
     expect(providerCalls).toEqual([]);
     // The offline fallback is still installed with zero cloud keys.
-    expect(modelCalls).toEqual([mod.BOOTSTRAP_MODEL_ID]);
+    expect(modelCalls).toEqual([mod.BOOTSTRAP_MODEL_ID, OWN_VOICE]);
   });
 
   it("marks itself complete and never re-runs on the next launch", async () => {
@@ -141,7 +163,7 @@ describe("first-run bootstrap performs real installs", () => {
   it("skips work that is already installed instead of re-downloading", async () => {
     const mod = await load();
     installedPackages = { "faster-whisper": "1.0.3", "edge-tts": "6.1.12" };
-    installedModels = { [mod.BOOTSTRAP_MODEL_ID]: "3.2" };
+    installedModels = { [mod.BOOTSTRAP_MODEL_ID]: "3.2", [OWN_VOICE]: "4" };
     await mod.runFirstRunBootstrap({});
     expect(installerCalls).toEqual([]);
     expect(modelCalls).toEqual([]);
@@ -154,6 +176,7 @@ describe("first-run bootstrap performs real installs", () => {
     for (const pkg of mod.BOOTSTRAP_VOICE_PACKAGES) expect(catalog).toContain(`"${pkg}"`);
     const modelCatalog = readFileSync("src/lib/friday/model-catalog.ts", "utf8");
     expect(modelCatalog).toContain(`"${mod.BOOTSTRAP_MODEL_ID}"`);
+    expect(modelCatalog).toContain(`"${OWN_VOICE}"`);
   });
 
   it("an owner-confirmed setup passes the OK with each voice install; an unconfirmed run never claims it", async () => {

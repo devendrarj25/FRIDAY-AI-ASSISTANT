@@ -49,10 +49,10 @@ describe("tiny and big PCs get the best model that fits their total memory", () 
       expect(p.fastModel.tag, `ram ${ram}`).toBe("qwen3.5:0.8b");
       expect(p.needs.memoryGb).toBeLessThanOrEqual(p.memory.usableGb);
     }
-    // 12 GB takes the 4b, 15.8 GB (a 16 GB PC) the 9b
+    // 12 GB takes the 4b, 15.8 GB (a 16 GB PC) Gemma 4 E4B
     expect(plan.chatModelFor(noGpu(11.8)).tier).toBe("cpu-ram-12");
     expect(plan.chatModelFor(noGpu(11.8)).tag).toBe("qwen3.5:4b");
-    expect(plan.chatModelFor(noGpu(15.8)).tag).toBe("qwen3.5:9b");
+    expect(plan.chatModelFor(noGpu(15.8)).tag).toBe("gemma4:e4b-it-qat");
     expect(plan.chatModelFor(noGpu(16)).tier).toBe("cpu-ram-16");
   });
 
@@ -83,15 +83,19 @@ describe("tiny and big PCs get the best model that fits their total memory", () 
     expect(plan.chatModelFor(noGpu(16)).estimated).toBe(false);
   });
 
-  it("gpu-4 is reachable by the real table: a 4 GB card in a PC with almost no RAM gets the 4-bit 2b whole on the GPU (weights, cache, buffer and the projector inside the card less its headroom)", () => {
+  it("gpu-4 is reachable by the real table: a 4 GB card in a PC with almost no RAM gets the 4-bit 2b whole on the GPU, because the per-layer table of E2B has no room in that RAM", () => {
     const p = plan.chatModelFor(nvidia(4, 3.9, { ramGb: 3, ramFreeGb: 1.5 }));
     expect(p.placement.kind).toBe("gpu");
     expect(p.needs.memoryGb).toBeLessThanOrEqual(4 - 1);
     expect(p.tier).toBe("gpu-4");
     expect(p.tag).toBe("qwen3.5:2b-q4_K_M");
-    expect(p.fastModel.tag).toBe("qwen3.5:0.8b");
+    expect(p.voiceBrain.tag).toBe("qwen3.5:2b-q4_K_M");
     expect(p.device).toBe("gpu");
     expect(p.voice).toBeNull();
+    // with the RAM of a normal PC the same card speaks with E2B and writes with E4B split over the card and RAM
+    const usual = plan.chatModelFor(nvidia(4, 3.9, { ramGb: 16, ramFreeGb: 12 }));
+    expect(usual.voiceBrain).toMatchObject({ tag: "gemma4:e2b-it-qat", device: "gpu" });
+    expect(usual).toMatchObject({ tag: "gemma4:e4b-it-qat", device: "hybrid", tier: "gpu-4" });
   });
 
   it("a 24 GB card takes the 27b whole on the GPU, and with more RAM it stays whole (qwen3.8 outranks the 35b mixture of experts); a 32 GB card takes the same 27b whole", () => {
@@ -120,7 +124,7 @@ describe("tiny and big PCs get the best model that fits their total memory", () 
       driver: "560.94",
     });
     const p = plan.chatModelFor(f);
-    expect(p.tag).toBe("gemma4:12b");
+    expect(p.tag).toBe("gemma4:12b-it-qat");
     expect(p.notes.join(" ")).toMatch(/only the largest one/);
   });
 });
@@ -226,7 +230,7 @@ describe("num_ctx comes from the memory left, the native window and the device",
     expect(plan.chatModelFor(nvidia(12, 11)).numCtx).toBe(32768);
     expect(plan.chatModelFor(nvidia(12, 11), { earVramGb: 0.01 }).numCtx).toBe(65536);
     expect(plan.chatModelFor(nvidia(6, 5)).numCtx).toBe(16384);
-    expect(plan.chatModelFor(noGpu(16)).numCtx).toBe(8192);
+    expect(plan.chatModelFor(noGpu(16)).numCtx).toBe(16384);
     expect(plan.chatModelFor(noGpu(32)).numCtx).toBe(32768);
     expect(plan.chatModelFor(noGpu(64)).numCtx).toBe(65536);
   });
@@ -253,7 +257,7 @@ describe("num_ctx comes from the memory left, the native window and the device",
     }
     // below the floor there is no chat plan and so no window (the default stays)
     expect(plan.buildSetupPlan(noGpu(4), deps()).chat.numCtx ?? null).toBeNull();
-    expect(plan.buildSetupPlan(noGpu(16), deps()).chat.numCtx).toBe(8192);
+    expect(plan.buildSetupPlan(noGpu(16), deps()).chat.numCtx).toBe(16384);
   });
 });
 
@@ -278,10 +282,10 @@ describe("only two chat models per PC: there is no voice twin", () => {
 
   it("voiceModelTags lists the fast models the quick spoken lane may use: voice.tags plus every tier's fast pick", () => {
     const tags: string[] = plan.voiceModelTags();
-    expect(tags).toEqual(tiersFile.voice.tags);
+    expect(tags.slice(0, tiersFile.voice.tags.length)).toEqual(tiersFile.voice.tags);
     const fastTags = tiersFile.tiers.map((t: any) => t.pair.fast);
     expect(fastTags.length).toBeGreaterThan(0);
-    for (const tag of fastTags) expect(tags).toContain(tag);
+    for (const tag of fastTags) expect(tags).toContain(tag.toLowerCase());
     expect(
       plan.voiceModelTags({
         tiers: { tiers: [{ pair: { fast: "X:1b" } }], voice: { tags: ["y:2b", "Y:2B"] } },
@@ -293,13 +297,13 @@ describe("only two chat models per PC: there is no voice twin", () => {
 
 describe("a tight disk never lets a card cost the PC its better chat model", () => {
   const GIB = 1024 ** 3;
-  const tight = (f: Facts) =>
+  const tight = (f: Facts, free = 8) =>
     plan.buildSetupPlan(
-      { ...f, diskFreeGb: 8 },
+      { ...f, diskFreeGb: free },
       deps({
         root: path.join(root, "testing", "setup-plan-tiers-tight-root"),
         exists: () => false,
-        statfs: () => ({ bsize: 4096, bavail: Math.floor((8 * GIB) / 4096) }),
+        statfs: () => ({ bsize: 4096, bavail: Math.floor((free * GIB) / 4096) }),
         installedModels: [],
       }),
     );
@@ -318,11 +322,19 @@ describe("a tight disk never lets a card cost the PC its better chat model", () 
   });
 
   it("the large GPU llama.cpp build gives way to the small Vulkan build when the disk would otherwise cost the chat model", () => {
-    const card = tight(nvidia(4, 3.5, { ramGb: 12, ramFreeGb: 8 }));
-    const none = tight(noGpu(12, { ramFreeGb: 8 }));
+    const card = tight(nvidia(4, 3.5, { ramGb: 12, ramFreeGb: 8 }), 7.25);
+    const none = tight(noGpu(12, { ramFreeGb: 8 }), 7.25);
     expect(card.chat.tag).toBe(none.chat.tag);
     expect(card.llama.install.backend).toBe("vulkan");
     expect(card.llama.skipped.map((s: { backend: string }) => s.backend)).toContain("cuda");
+    // also where not even the smallest model would be left beside the big build
+    for (const free of [4.5, 5, 5.5]) {
+      const small = tight(nvidia(4, 3.5, { ramGb: 12, ramFreeGb: 8 }), free);
+      expect(small.chat.tag, `${free} GB free`).toBe(
+        tight(noGpu(12, { ramFreeGb: 8 }), free).chat.tag,
+      );
+      expect(small.chat.tag, `${free} GB free`).toBeTruthy();
+    }
     // with room on the disk the card keeps its CUDA build
     const roomy = plan.buildSetupPlan(
       nvidia(4, 3.5, { ramGb: 12, ramFreeGb: 8, diskFreeGb: 200 }),
@@ -333,37 +345,39 @@ describe("a tight disk never lets a card cost the PC its better chat model", () 
 });
 
 describe("CPU caps: no AVX2 and ARM64 Windows", () => {
-  it("no AVX2 caps a 16 GB PC at 2b (0.8b on a weak processor) and names the llama.cpp CPU build", () => {
+  it("no AVX2 caps a 16 GB PC at the work of a 2b for each word: E2B (0.8b on a weak processor) and names the llama.cpp CPU build", () => {
     const f = noGpu(16, { cpu: { avx2: false } });
     const p = plan.chatModelFor(f);
-    expect(p.tag).toBe("qwen3.5:2b-q4_K_M");
-    // the 8 GB class carries the pair that fits the 2b cap: 0.8b fast beside the 4-bit 2b
+    expect(p.tag).toBe("gemma4:e2b-it-qat");
+    // the 8 GB class is the highest whose own pair fits the cap; E2B reads less for a word than the 2b does
     expect(p.tier).toBe("cpu-ram-8");
     expect(p.fastModel.tag).toBe("qwen3.5:0.8b");
-    expect(p.bestModel.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(p.bestModel.tag).toBe("gemma4:e2b-it-qat");
     expect(p.notes.join(" ")).toMatch(/no AVX2/);
     expect(p.notes.join(" ")).toMatch(/plain CPU build/);
     expect(plan.chatModelFor(noGpu(16, { cpu: { avx2: false }, cpuClass: "low" })).tag).toBe(
       "qwen3.5:0.8b",
     );
-    expect(plan.chatModelFor(noGpu(64, { cpu: { avx2: false } })).tag).toBe("qwen3.5:2b-q4_K_M");
-    expect(plan.chatModelFor(noGpu(16, { cpu: { avx2: true } })).tag).toBe("qwen3.5:9b");
+    expect(plan.chatModelFor(noGpu(64, { cpu: { avx2: false } })).tag).toBe("gemma4:e2b-it-qat");
+    expect(plan.chatModelFor(noGpu(16, { cpu: { avx2: true } })).tag).toBe("gemma4:e4b-it-qat");
   });
 
   it("ARM64 Windows is capped and the plan says x64 emulation, slow", () => {
     const f = noGpu(16, { arch: "arm64", cpu: { avx2: null } });
     const p = plan.buildSetupPlan(f, deps());
-    expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(p.chat.tag).toBe("gemma4:e2b-it-qat");
     expect(p.chat.notes.join(" ")).toMatch(/x64 emulation, slow/);
     expect(p.pc.arch).toBe("arm64");
     const viaOs = plan.chatModelFor(noGpu(16, { arch: undefined, os: { arch: "arm64" } }), {
       llamaPin: PIN,
     });
-    expect(viaOs.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(viaOs.tag).toBe("gemma4:e2b-it-qat");
   });
 
   it("a card is not capped by the processor: the GPU model stands on a no-AVX2 PC", () => {
-    expect(plan.chatModelFor(nvidia(12, 11, { cpu: { avx2: false } })).tag).toBe("gemma4:12b");
+    expect(plan.chatModelFor(nvidia(12, 11, { cpu: { avx2: false } })).tag).toBe(
+      "gemma4:12b-it-qat",
+    );
   });
 });
 
@@ -470,12 +484,15 @@ describe("planFingerprint detects a changed PC and ignores the minute-to-minute 
 });
 
 describe("the table", () => {
-  it("every tier row and every pin has a key-value figure, and every fast pick is in the voice tag list", () => {
+  it("every tier row and every pin has a key-value figure, and the small light picks of 8 to 16 GB of RAM are in the voice tag list", () => {
     for (const t of tiersFile.tiers) {
       expect(t.kvKbPerToken, t.id).toBeGreaterThan(0);
       expect(t.bestPin.kvKbPerToken ?? t.kvKbPerToken, `${t.id} best`).toBeGreaterThan(0);
       expect(t.fastPin.kvKbPerToken, `${t.id} fast`).toBeGreaterThan(0);
-      expect(tiersFile.voice.tags, t.id).toContain(t.pair.fast);
+      if (t.device === "cpu") expect(tiersFile.voice.tags, t.id).toContain(t.pair.fast);
+      // a table beside the weights is always smaller than them
+      for (const pin of [t.bestPin, t.fastPin])
+        if (pin.ramTableGb) expect(pin.ramTableGb).toBeLessThan(pin.gguf.sizeHint / 1e9);
       expect(plan.qualityOf(t.pair.fast, tiersFile), t.id).not.toBeNull();
     }
   });
@@ -503,7 +520,7 @@ const withDriver = (version: string, cuda: string) =>
   nvidia(12, 11, { driverVersion: version, cuda: { driverCuda: cuda } }, { driver: version });
 
 describe("hardware plan: the window follows the real attention layout", () => {
-  it("a 16 GB card gets at least 8k and a 12 GB card 32k beside the live ear (Gemma 4 12B keeps 8 global layers only; the 16 GB card spends its room on the 8-bit build)", () => {
+  it("a 16 GB card gets at least 8k and a 12 GB card 32k beside the live ear (Gemma 4 12B keeps 8 global layers only)", () => {
     const t = tiersFile.tiers.find((x: { id: string }) => x.id === "gpu-16");
     expect(t.kvKbPerToken).toBeLessThanOrEqual(32);
     expect(t.kvEstimated).toBeUndefined();
@@ -524,7 +541,9 @@ describe("hardware plan: the window follows the real attention layout", () => {
     const row = tiers.tiers.find((x: { id: string }) => x.id === "gpu-16");
     const small = { ramGb: 8, ramFreeGb: 5 };
     const lean = plan.chatModelFor(nvidia(16, 15, small), { tiers }).numCtx;
-    row.kvFixedGb = 0.6;
+    // every row of that model, so the class still picks it and only its window shrinks
+    for (const t of tiers.tiers)
+      if (t.bestPin.ollamaTag === row.bestPin.ollamaTag) t.kvFixedGb = t.bestPin.kvFixedGb = 5;
     expect(plan.chatModelFor(nvidia(16, 15, small), { tiers }).numCtx).toBeLessThan(lean);
   });
 });
@@ -538,7 +557,7 @@ describe("hardware plan: a big PC gets the big model, a small one never does", (
       expect(p.chat.needs.downloadGb).toBe(39);
       expect(p.chat.upgrade).toBeNull();
       expect(p.offered.map((o: { id: string }) => o.id)).not.toContain("qwen3.6:35b-a3b-q8_0");
-      expect(plan.toJSON(p).fastModel.tag).toBe("qwen3.5:2b");
+      expect(plan.toJSON(p).fastModel.tag).toBe("gemma4:e2b-it-qat");
       expect(plan.toJSON(p).bestModel.tag).toBe("qwen3.6:35b-a3b-q8_0");
     }
     const mid = plan.buildSetupPlan(noGpu(48), deps());
@@ -571,9 +590,9 @@ describe("hardware plan: ARM64 caps and the native build", () => {
     );
   });
 
-  it("without a native build the x64 build runs by emulation and the 2b cap stays", () => {
+  it("without a native build the x64 build runs by emulation and the cap stays at the work of a 2b", () => {
     const p = plan.buildSetupPlan(arm(), deps());
-    expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(p.chat.tag).toBe("gemma4:e2b-it-qat");
     expect(p.chat.notes.join(" ")).toMatch(/x64 emulation, slow/);
     expect(p.llama.install.assetId).toBe("cpu-x64");
     expect(p.llama.install.asset).toBe("llama-b1-bin-win-cpu-x64.zip");
@@ -633,36 +652,36 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
     return { fast: pick.fastModel, best: pick.bestModel, tag: pick.tag };
   };
 
-  it("CPU only: 8 GB is 0.8b and 2b (4-bit), 12 GB is 2b and 4b, 16 GB (15.8 reported) is 2b and 9b, 32 GB is 2b and gemma4 26b, 48 GB the 35b mixture of experts; below 8 GB there is no pair", () => {
+  it("CPU only: 8 GB is 0.8b and 2b (4-bit), 12 GB is E2B and 4b, 16 GB (15.8 reported) is E2B and E4B, 32 GB is E2B and gemma4 26b, 48 GB the 35b mixture of experts; below 8 GB there is no pair", () => {
     for (const ram of [3, 5, 7]) expect(plan.chatModelFor(noGpu(ram)).tag, `ram ${ram}`).toBeNull();
     expect(pairOf(noGpu(8))).toMatchObject({
       fast: { tag: "qwen3.5:0.8b", device: "cpu" },
       best: { tag: "qwen3.5:2b-q4_K_M", device: "cpu" },
     });
     expect(pairOf(noGpu(11.8))).toMatchObject({
-      fast: { tag: "qwen3.5:2b", device: "cpu" },
+      fast: { tag: "gemma4:e2b-it-qat", device: "cpu" },
       best: { tag: "qwen3.5:4b", device: "cpu" },
     });
     for (const ram of [15.8, 16]) {
       expect(pairOf(noGpu(ram))).toMatchObject({
-        fast: { tag: "qwen3.5:2b", device: "cpu" },
-        best: { tag: "qwen3.5:9b", device: "cpu" },
+        fast: { tag: "gemma4:e2b-it-qat", device: "cpu" },
+        best: { tag: "gemma4:e4b-it-qat", device: "cpu" },
       });
     }
     expect(pairOf(noGpu(32))).toMatchObject({
-      fast: { tag: "qwen3.5:2b", device: "cpu" },
+      fast: { tag: "gemma4:e2b-it-qat", device: "cpu" },
       best: { tag: "gemma4:26b-a4b-it-qat", device: "cpu" },
     });
     expect(pairOf(noGpu(48))).toMatchObject({
-      fast: { tag: "qwen3.5:2b", device: "cpu" },
+      fast: { tag: "gemma4:e2b-it-qat", device: "cpu" },
       best: { tag: "qwen3.6:35b-a3b", device: "cpu" },
     });
   });
 
-  it("the owner's PC (15.8 GB RAM, RTX 2060 6 GB): fast qwen3.5:4b beside the ear, which speaks, and best qwen3.5:9b split over the card and RAM (no offer)", () => {
+  it("the owner's PC (15.8 GB RAM, RTX 2060 6 GB): fast Gemma 4 E4B, which speaks and writes whole on the card, and best qwen3.5:9b split over the card and RAM (no offer)", () => {
     const f = nvidia(6, 5.2, { ramGb: 15.8, ramFreeGb: 5.8 });
     const p = pairOf(f);
-    expect(p.fast).toMatchObject({ tag: "qwen3.5:4b", device: "hybrid", numCtx: 8192 });
+    expect(p.fast).toMatchObject({ tag: "gemma4:e4b-it-qat", device: "gpu", numCtx: 16384 });
     expect(p.best).toMatchObject({
       tag: "qwen3.5:9b",
       device: "hybrid",
@@ -672,8 +691,12 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
     expect(p.fast.numCtx).toBeGreaterThanOrEqual(4096);
     const pick = plan.chatModelFor(f);
     expect(pick.voice).toBeNull();
-    // the ear, this brain and the display share 6 GB: most of the 4b sits on the card and it is fast enough to talk with
-    expect(pick.voiceBrain).toMatchObject({ tag: "qwen3.5:4b", device: "hybrid", estimated: true });
+    // the ears run on the processor, so E4B and the display have the 6 GB for themselves
+    expect(pick.voiceBrain).toMatchObject({
+      tag: "gemma4:e4b-it-qat",
+      device: "gpu",
+      estimated: true,
+    });
     expect(pick.voiceBrain.gpuShare).toBeGreaterThan(0.8);
     expect(pick.voiceBrain.tokPerS).toBeGreaterThanOrEqual(15);
     expect(pick.voiceBrain.firstWordMs).toBeLessThan(3000);
@@ -682,11 +705,11 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
     expect(pick.placement).toMatchObject({ kind: "hybrid", where: "GPU+CPU", floorTokPerS: 8 });
     expect(pick.placement.tokPerS).toBeGreaterThanOrEqual(8);
     expect(pick.chosen.map((c: { role: string; where: string }) => [c.role, c.where])).toEqual([
-      ["fast", "GPU+CPU"],
+      ["fast", "GPU"],
       ["best", "GPU+CPU"],
     ]);
     expect(pick.bestPin.gguf.file).toBe("Qwen3.5-9B-Q4_K_M.gguf");
-    expect(pick.fastPin.gguf.file).toBe("Qwen3.5-4B-Q4_K_M.gguf");
+    expect(pick.fastPin.gguf.file).toBe("gemma-4-E4B_q4_0-it.gguf");
   });
 
   it("free memory never changes the pair: a busy PC plans the same two models", () => {
@@ -734,10 +757,11 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
         collapsed += 1;
         expect(pick.fastModel.tag).toBe(pick.tag);
         expect(pick.pairWhy).toMatch(/does not fit this PC's total memory/);
-      } else {
-        expect(pick.bestModel.tag, `${f["ramGb"]} GB / ${f["vramGb"]} GB`).not.toBe(
-          pick.fastModel.tag,
-        );
+      } else if (pick.bestModel.tag === pick.fastModel.tag) {
+        // one model for everything (an 8 GB PC has no RAM for a light model beside it): named, pulled and printed once
+        expect(Number(f["ramGb"]), `${f["vramGb"]} GB`).toBeLessThan(11);
+        expect(pick.chosen).toHaveLength(1);
+        expect(pick.voiceBrain.tag).toBe(pick.tag);
       }
     }
     // only a weak processor (no best model reaches the speed floor) leaves one model
@@ -751,7 +775,7 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
       expect(plan.chatModelFor(noGpu(ram)).bestModel ?? null, `ram ${ram}`).toBeNull();
     expect(plan.chatModelFor(noGpu(8)).bestModel).toMatchObject({ tag: "qwen3.5:2b-q4_K_M" });
     expect(plan.chatModelFor(noGpu(12)).bestModel).toMatchObject({ tag: "qwen3.5:4b" });
-    expect(plan.chatModelFor(noGpu(16)).bestModel).toMatchObject({ tag: "qwen3.5:9b" });
+    expect(plan.chatModelFor(noGpu(16)).bestModel).toMatchObject({ tag: "gemma4:e4b-it-qat" });
   });
 
   it("a plan with one model prints one model and pulls it once", () => {

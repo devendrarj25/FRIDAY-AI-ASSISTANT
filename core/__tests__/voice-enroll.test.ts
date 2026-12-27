@@ -401,6 +401,32 @@ describe("the profile", () => {
     expect(calls.filter((c) => c["op"] === "enroll_self")).toHaveLength(1);
   });
 
+  it("a build that ends after he deleted his voice brings nothing back", async () => {
+    record();
+    const file = path.join(root, "preferences", "voice-enrollment", "profile.enc");
+    let finish = () => undefined as void;
+    const slow = {
+      workerCall: async (payload: Record<string, unknown>) => {
+        const answer = await fakeWake.workerCall(payload);
+        if (payload["op"] === "enroll_build")
+          await new Promise<void>((resolve) => (finish = resolve as () => void));
+        return answer;
+      },
+    };
+    enroll.useForTests({ wake: slow, safeStorage: fakeSafe });
+    const building = enroll.build();
+    while (!calls.some((c) => c["op"] === "enroll_build")) await new Promise((r) => setTimeout(r));
+    await new Promise((r) => setTimeout(r));
+    expect((await enroll.forget()).ok).toBe(true);
+    calls.length = 0;
+    finish();
+    expect(await building).toMatchObject({ ok: false, reason: "forgotten" });
+    expect(fs.existsSync(file)).toBe(false);
+    expect(enroll.status().profile.built).toBe(false);
+    // the worker made it, so the worker is told to let it go too
+    expect(calls.map((c) => c["op"])).toEqual(["enroll_clear"]);
+  });
+
   it("forget says when something stayed", async () => {
     record();
     await enroll.build();

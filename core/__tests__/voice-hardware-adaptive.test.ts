@@ -53,11 +53,19 @@ function makeAuto(start: Facts) {
   };
 }
 
-function makeEar(auto: unknown, benchMs: number | null, warmFirst = true) {
+function makeEar(
+  auto: unknown,
+  benchMs: number | null,
+  warmFirst = true,
+  /** How long the worker takes for an op, on the ear's own clock. */
+  takes: (op: string) => number = () => 0,
+) {
+  let clock = 0;
   const calls: Payload[] = [];
   const session = { alive: true };
   const request = vi.fn(async (_s: unknown, payload: Payload) => {
     calls.push(payload);
+    clock += takes(String(payload.op));
     if (payload.op === "stream-warm") {
       const reply: Payload = { ok: true, op: "stream-warm", engine: "stream-ear-nemotron" };
       if (payload.bench && benchMs !== null) {
@@ -90,6 +98,7 @@ function makeEar(auto: unknown, benchMs: number | null, warmFirst = true) {
     request,
     auto,
     warmFirst,
+    now: () => clock,
     setTimer: () => null,
     clearTimer: () => undefined,
   });
@@ -210,6 +219,44 @@ describe("auto on a 16 GB, 8-core PC", () => {
     pc.later(400 * DAY);
     expect(pc.auto.known()).toBe(true);
     expect(pc.auto.view().state).toBe("on");
+  });
+
+  it("an ear that passed and then keeps real sentences waiting is let go for a week, with its memory", async () => {
+    const pc = makeAuto(PC16);
+    let slow = 0;
+    const { ear, calls, settled } = makeEar(pc.auto, 159, true, (op) =>
+      op === "stream-feed" ? slow : 0,
+    );
+    const payload = { streamEngine: "auto", locale: "hi", streamId: "a" };
+    expect(await settled(payload)).toMatchObject({ ok: true });
+    slow = 300;
+    for (let i = 0; i < 5; i += 1)
+      expect(await ear.feed({ streamId: "a", pcm: "AAAA" })).toMatchObject({ ok: true });
+    // One hiccup of another program is no verdict.
+    slow = 2_000;
+    expect(await ear.feed({ streamId: "a", pcm: "AAAA" })).toMatchObject({ ok: true });
+    expect(pc.auto.view().state).toBe("on");
+    expect(await ear.feed({ streamId: "a", pcm: "AAAA" })).toMatchObject({ fallback: true });
+    await vi.waitFor(() => expect(calls.some((c) => c["unload"] === true)).toBe(true));
+    expect(ear.active()).toBe("");
+    expect(pc.auto.view()).toMatchObject({ state: "off", reason: "slow" });
+    expect(pc.auto.view().detail).toContain("beside a real talk");
+    pc.later(6 * DAY);
+    expect(await ear.open(payload)).toMatchObject({ ok: false, reason: "auto-slow" });
+    pc.later(2 * DAY);
+    expect(pc.auto.known()).toBe(false); // measured anew after a week
+    expect(await settled(payload)).toMatchObject({ ok: true });
+  });
+
+  it("the owner's own choice of the ear is never let go for its speed", async () => {
+    const pc = makeAuto(PC16);
+    const { ear, calls, settled } = makeEar(pc.auto, 100, true, (op) =>
+      op === "stream-feed" ? 5_000 : 0,
+    );
+    expect(await settled({ streamEngine: "nemotron", streamId: "a" })).toMatchObject({ ok: true });
+    for (let i = 0; i < 3; i += 1)
+      expect(await ear.feed({ streamId: "a", pcm: "AAAA" })).toMatchObject({ ok: true });
+    expect(calls.some((c) => c["unload"] === true)).toBe(false);
   });
 
   it("a slow verdict without a date (an older record) is measured again", () => {

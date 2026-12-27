@@ -4057,12 +4057,13 @@ function Get-FridayRootPath {
   return ''
 }
 
-# The chat models that waited for the end of the run (step 7 wrote runtime\deferred-pulls.json) come last, after every download
-# the app needs to run: each is optional, and a failure is a notice with the one command that finishes it.
+# What waited for the end of the run (steps 6 and 7 wrote runtime\deferred-pulls.json: the GPU build of llama.cpp on a slow
+# line, the larger chat model) comes last, after every download
+# the app needs to run: each part is optional, and a failure is a notice with the one command that finishes it.
 function Invoke-DeferredChatPulls {
   $record = Join-Path "$(Get-FridayRootPath)" 'runtime\deferred-pulls.json'
   if ($env:FRIDAY_DEFERRED_PULLS -and (Test-Path -LiteralPath $record)) {
-    Write-Step 'Pulling the chat models that waited for the end of the run (optional)'
+    Write-Step 'Fetching what waited for the end of the run (optional)'
     & node.exe scripts\prefetch-models.cjs --phase deferred-pulls
     Assert-NotInterrupted
     $global:LASTEXITCODE = 0
@@ -5031,19 +5032,19 @@ try {
   Write-Stage 6 'Model runners'
   Write-Step 'The plan of the runners: only changes since the start print'
   & node.exe scripts\prefetch-models.cjs --plan --delta --scope engines
-  Write-Step 'Installing Ollama, llama.cpp and the Hugging Face tools that fetch models'
+  Write-Step 'Installing llama.cpp (main runner), Ollama and the Hugging Face tools'
+  # What a slow line would hold up (the GPU build of llama.cpp, a larger second chat model) waits for the last step of setup.
+  $env:FRIDAY_DEFERRED_PULLS = 'last-step'
   & node.exe scripts\setup-python.cjs --phase engines
-  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'Ollama and llama.cpp could not be set up' 'runtime:engines' 'Ollama + llama.cpp' } else { Clear-Notice 'runtime:engines' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'llama.cpp and Ollama could not be set up' 'runtime:engines' 'llama.cpp + Ollama' } else { Clear-Notice 'runtime:engines' }
   # Every later stage starts setup-python.cjs again: the FRIDAY folder is named once, by this first model stage.
   $env:FRIDAY_FOLDER_ANNOUNCED = '1'
 
   Write-Stage 7 'Chat models (fast + best)'
   Write-Step 'The models plan: only changes since the start print'
   & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
-  Write-Step 'Fetching the two chat models (fast and best) and the memory model'
+  Write-Step 'Fetching the two chat models (fast and best) for llama.cpp'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
-  # A larger second chat model that a slow line would hold up is not pulled here: its tag is left for the last step of setup (below).
-  $env:FRIDAY_DEFERRED_PULLS = 'last-step'
   & node.exe scripts\setup-python.cjs --phase 'ollama-models,local-models'
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
   # The candidate models are not part of any PC's plan (R10) and are not a phase of setup-python.cjs. Only the owner's

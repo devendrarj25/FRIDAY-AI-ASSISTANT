@@ -544,8 +544,8 @@ describe("one run of the pure functions in PowerShell 7", () => {
 });
 
 describe("the wording of step 7 (the chat models) and step 4", () => {
-  it("names the memory model and the conditional fallback, and says what stops at step 4", () => {
-    expect(stage(7)).toContain("Fetching the two chat models (fast and best) and the memory model");
+  it("names the main runner and the conditional fallback, and says what stops at step 4", () => {
+    expect(stage(7)).toContain("Fetching the two chat models (fast and best) for llama.cpp");
     expect(stage(7)).toContain("A small fallback chat model comes only if one cannot be fetched");
     expect(ps1).not.toContain("the chat fallback and the memory models");
     expect(stage(4)).toContain("Steps 5 to 11 were not started on an incomplete environment");

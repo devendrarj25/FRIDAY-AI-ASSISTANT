@@ -247,7 +247,10 @@ describe("blur policy", () => {
   });
 
   it("GPU render off removes every blur and uses solid fills", () => {
-    expect(css).toMatch(/html\.no-gpu \* \{[^}]*backdrop-filter: none !important/);
+    // The one exception is the glow round the logo: without its blur it is a hard disc.
+    expect(css).toMatch(
+      /html\.no-gpu \*:not\(\.orb-glow\) \{[^}]*backdrop-filter: none !important/,
+    );
     expect(css).toContain('html.no-gpu[data-ui-style="glass"] :is(.hud-panel');
   });
 

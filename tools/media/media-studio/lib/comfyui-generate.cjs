@@ -29,7 +29,14 @@ async function run(input = {}) {
           : "ComfyUI has no checkpoint installed. Put a model in ComfyUI's models/checkpoints folder.",
       };
     }
-    const result = await comfy.run(comfy.textToImageWorkflow({ ...input, prompt, checkpoint }), {
+    const workflow = await comfy.workflowFor({ ...input, prompt, checkpoint });
+    if (!workflow)
+      return {
+        ok: false,
+        files: [],
+        reason: `ComfyUI does not list every file of ${checkpoint}.`,
+      };
+    const result = await comfy.run(workflow, {
       outDir,
     });
     return { ...result, checkpoint };

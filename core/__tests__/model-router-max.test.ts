@@ -46,7 +46,7 @@ const local = (id: string, extra: Record<string, unknown> = {}, status?: string)
 
 describe("provider errors stay on the model that failed", () => {
   const sibling = cloud("groq", "other-model");
-  const other = cloud("gemini", "gemini-2.5-flash");
+  const other = cloud("gemini", "gemini-3.5-flash-lite");
   const resident = local("ollama:llama3.2");
   const failed = cloud("groq", "openai/gpt-oss-20b");
 
@@ -144,7 +144,7 @@ describe("free proof and the firewall", () => {
   it("does not probe or route a priced or unknown model in free-only", () => {
     const priced = cloud("groq", "openai/gpt-oss-20b");
     const unknown = cloud("groq", "llama-3.3-70b-versatile");
-    const free = cloud("gemini", "gemini-2.5-flash");
+    const free = cloud("gemini", "gemini-3.5-flash-lite");
     const plan = router.planRoute([priced, unknown, free, local("ollama:llama3.2")], {
       mode: "auto",
       policy: "free-only",
@@ -163,13 +163,16 @@ describe("free proof and the firewall", () => {
   });
 
   it("keeps a private turn on local models", () => {
-    const plan = router.planRoute([cloud("gemini", "gemini-2.5-flash"), local("ollama:llama3.2")], {
-      requirements: { privacy: "private" },
-      policy: "free-preferred",
-    });
+    const plan = router.planRoute(
+      [cloud("gemini", "gemini-3.5-flash-lite"), local("ollama:llama3.2")],
+      {
+        requirements: { privacy: "private" },
+        policy: "free-preferred",
+      },
+    );
     expect(plan.candidates).toEqual(["ollama:llama3.2"]);
     expect(plan.rejected).toContainEqual({
-      id: "gemini:gemini-2.5-flash",
+      id: "gemini:gemini-3.5-flash-lite",
       reason: "privacy",
     });
     expect(plan.whyThisModel).toMatch(/local/);
@@ -180,7 +183,7 @@ describe("per-model breaker and score", () => {
   it("opens, half-opens, and closes from the cooldown clock", () => {
     const health = new router.ProviderHealthManager();
     const now = 1_700_000_000_000;
-    const id = "gemini:gemini-2.5-flash";
+    const id = "gemini:gemini-3.5-flash-lite";
     health.noteFailure(id, { status: 500, message: "provider error" }, now);
     health.noteFailure(id, { status: 500, message: "provider error" }, now + 1);
     health.noteFailure(id, { status: 500, message: "provider error" }, now + 2);
@@ -203,17 +206,17 @@ describe("per-model breaker and score", () => {
     // generic key rule (that rule matched a mixed token in 1fc8c60).
     const sample = "sk-aaaaaaaaaaaaaaaa";
     health.noteFailure(
-      "gemini:gemini-2.5-flash",
+      "gemini:gemini-3.5-flash-lite",
       { status: 401, message: `invalid api key ${sample} api_key=supersecretvalue` },
       1_700_000_000_000,
     );
     health.noteDecision({
-      modelId: "gemini:gemini-2.5-flash",
+      modelId: "gemini:gemini-3.5-flash-lite",
       why: `bearer ${sample}`,
       outcome: "invalid_key",
     });
     const dumped = JSON.stringify({
-      entry: health.get("gemini:gemini-2.5-flash"),
+      entry: health.get("gemini:gemini-3.5-flash-lite"),
       report: health.debugReport(1_700_000_000_000),
     });
     expect(dumped).not.toContain(sample);

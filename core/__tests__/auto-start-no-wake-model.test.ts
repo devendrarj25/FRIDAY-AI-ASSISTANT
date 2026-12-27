@@ -17,7 +17,8 @@ type Probe = {
   reason: string | null;
 };
 let probe: Probe;
-const installWakeEngine = vi.fn(async () => ({ ok: true }));
+// Hoisted: the controller asks the bridge what it can do while the module is still being read.
+const installWakeEngine = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 
 vi.mock("../../src/lib/friday/desktop", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../src/lib/friday/desktop")>();

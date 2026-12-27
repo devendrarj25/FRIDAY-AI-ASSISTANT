@@ -100,6 +100,32 @@ describe("parseGgufHeader and deriveKv", () => {
     expect(f.kvFixedBytes).toBe(40 * 512 * 8 * 2 * 1024);
   });
 
+  it("reads Gemma 4 E4B as llama.cpp loads it: 24 of 42 layers hold a cache, sliding heads have their own size", () => {
+    const pattern = Array.from({ length: 42 }, (_, i) => ((i + 1) % 6 === 0 ? 0 : 1));
+    const f = g.factsFromBuffer(
+      header([
+        ["general.architecture", str("gemma4")],
+        ["gemma4.block_count", u32(42)],
+        ["gemma4.context_length", u32(131072)],
+        ["gemma4.attention.head_count", u32(8)],
+        ["gemma4.attention.head_count_kv", u32(2)],
+        ["gemma4.attention.key_length", u32(512)],
+        ["gemma4.attention.value_length", u32(512)],
+        ["gemma4.attention.key_length_swa", u32(256)],
+        ["gemma4.attention.value_length_swa", u32(256)],
+        ["gemma4.attention.sliding_window", u32(512)],
+        ["gemma4.attention.shared_kv_layers", u32(18)],
+        ["gemma4.attention.sliding_window_pattern", arr(7, pattern)],
+      ]),
+    );
+    expect(f).toMatchObject({ layers: 42, fullAttentionLayers: 4, slidingLayers: 20 });
+    // the shared layers are no recurrent state, so no estimate is added for them
+    expect(f.recurrent).toBe(false);
+    // Ollama 0.40.26 reported 64 MiB for these 4 layers at 4096 tokens: 16 KB a token
+    expect(f.kvBytesPerToken * 4096).toBe(64 * 1024 * 1024);
+    expect(f.kvFixedBytes).toBe(20 * 2 * 2 * 256 * 2 * 512);
+  });
+
   it("counts a per-layer head list: a layer with 0 kv heads has no cache; full_attention_interval likewise", () => {
     const perLayer = g.factsFromBuffer(
       header([

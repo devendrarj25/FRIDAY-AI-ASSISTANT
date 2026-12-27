@@ -140,3 +140,18 @@ def test_the_live_turbo_on_the_card_outranks_the_english_only_ears(monkeypatch):
 def test_the_english_gate_reads_the_live_ear_rank():
     source = (Path(__file__).resolve().parents[1] / "stt.py").read_text(encoding="utf-8")
     assert "and (pick.action == ear_pick.ENGLISH_FIRST or not live_ear_outranks_english_ears())" in source
+
+
+def test_the_brains_card_opens_only_a_large_size_the_owner_picked_himself(monkeypatch):
+    monkeypatch.setenv("FRIDAY_STT_CUDA", "own")
+    asked = []
+    monkeypatch.setattr(stt, "cuda_runtime_ready", lambda own_pick=False: asked.append(own_pick) or own_pick)
+    assert stt.cuda_for_own_pick("large-v3-turbo", auto=False)
+    assert stt.cuda_for_own_pick("C:\\FRIDAY\\cache\\stt\\large-v3-turbo", auto=False)
+    assert not stt.cuda_for_own_pick("large-v3-turbo", auto=True)
+    assert not stt.cuda_for_own_pick("small", auto=False)
+    assert stt.model_load_kwargs("large-v3-turbo", "/m/large-v3-turbo", True)["device"] == "cuda"
+    assert stt.model_load_kwargs("small", "/m/small")["device"] == "cpu"
+    assert asked == [True, False]
+    monkeypatch.setenv("FRIDAY_STT_CUDA", "0")
+    assert not stt.cuda_for_own_pick("large-v3-turbo", auto=False)

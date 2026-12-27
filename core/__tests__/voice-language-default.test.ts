@@ -13,7 +13,7 @@ const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf
 
 describe("the fallback language is auto", () => {
   it("no renderer fallback pins hi-IN for the recognition language", () => {
-    for (const file of ["src/lib/friday/assistant-mode.ts", "src/lib/friday/doctor-engine.ts"]) {
+    for (const file of ["src/lib/friday/assistant-mode.ts", "src/lib/friday/doctor-voice.ts"]) {
       const text = source(file);
       expect(text).not.toMatch(/recognitionLang \|\| "hi-IN"/);
       expect(text).toMatch(/recognitionLang \|\| "auto"/);

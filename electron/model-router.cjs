@@ -13,6 +13,8 @@
 
 const modelCapabilities = require("./model-capabilities.cjs");
 const modelAccess = require("./model-access.cjs");
+const modelUsage = require("./model-usage.cjs");
+const cloudModels = require("./cloud-models.cjs");
 const localEngines = require("./local-engines.cjs");
 
 // ---------------------------------------------------------------- policy ---
@@ -1228,6 +1230,27 @@ function modelSizeGb(model) {
   return positiveGb(model?.meta?.sizeGb ?? model?.sizeGb ?? model?.ramGb);
 }
 
+/**
+ * The part of a model (GB) that sits in RAM wherever the rest runs: the per-layer table of Gemma 4 E2B and E4B, as the
+ * chat table knows it by tag (config/chat-tiers.json `ramTableGb`), else 0.
+ */
+function ramTableGbOf(model) {
+  const tags = localTagsOf(model);
+  if (!tags.some((tag) => /(?:^|[:/-])e\d+b\b/.test(tag))) return 0;
+  try {
+    const table = require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null)?.value;
+    for (const tier of table?.tiers || [])
+      for (const row of [tier.bestPin, tier.fastPin, ...(tier.alternatives || [])]) {
+        const tag = String(row?.ollamaTag || row?.tag || "").toLowerCase();
+        if (row?.ramTableGb > 0 && tag && tags.some((t) => t === tag || t.endsWith(`:${tag}`)))
+          return Number(row.ramTableGb);
+      }
+  } catch {
+    /* no table: the whole file counts */
+  }
+  return 0;
+}
+
 // The vendors the local engines can offload to. A list that holds none of them (empty, or only adapters with no
 // known vendor) is a measured "no usable GPU"; a facts object with no `gpus` list says nothing about GPUs.
 const OFFLOAD_VENDORS = new Set(["nvidia", "amd", "intel"]);
@@ -1270,7 +1293,10 @@ function hardwareFit(model, facts) {
   const cpuOnly = hasNoUsableGpu(facts) ? "cpu" : null;
   let fit;
   let offload;
-  if (needGb <= useVram && (cudaReady || needGb > useRam)) {
+  // Only what the card has to hold is asked of the card.
+  const table = useVram > 0 ? ramTableGbOf(model) : 0;
+  const onCard = table > 0 && table <= useRam ? needGb - table : needGb;
+  if (onCard <= useVram && (cudaReady || needGb > useRam)) {
     fit = "gpu";
     offload = gpuOffload;
   } else if (needGb <= useRam) {
@@ -1290,6 +1316,7 @@ function hardwareFit(model, facts) {
     fit,
     offload,
     needGb,
+    ...(table > 0 ? { ramTableGb: table } : {}),
     useVramGb: Math.round(useVram * 10) / 10,
     useRamGb: Math.round(useRam * 10) / 10,
   };
@@ -1389,12 +1416,14 @@ function isVoiceFastModel(model, tags) {
 }
 
 // ------------------------------------------------------------ roles of this PC ---
-/** Work a spoken turn may hand to the best model: only when that one is already loaded. */
+/** Work for the best model of the PC. A spoken turn hands it over only when that one is already loaded. */
 const HARD_TASKS = new Set(["reasoning", "coding", "research"]);
 /** What the planned model of a role is worth: more than any speed or size hint, less than a cooldown. */
 const VOICE_ROLE_BONUS = 10;
 const HARD_VOICE_BONUS = 12;
-const CHAT_ROLE_BONUS = 5;
+const CHAT_ROLE_BONUS = 8;
+/** The next best thing for hard typed work, when the model that writes ordinary answers is another one. */
+const HARD_CHAT_BONUS = 9;
 
 /** The engine tags a local model answers to, lower case, without a `:latest`. */
 function localTagsOf(model) {
@@ -1424,13 +1453,22 @@ function isTagged(model, tag) {
 const isTaggedAs = (tag, want) => isTagged({ type: "local", id: String(tag || "") }, want);
 
 /**
- * Who speaks and who writes on this PC among the models that may answer now: `{ voice, best, voiceRow }` (ids, and the
- * plan's row of the voice one), each null when the plan names none that is installed. `plan` is runtime/chat-ctx.json
- * (setup-plan.cjs): `voiceBrain.order` and `chatOrder`, best first, so an install that never fetched the planned model
- * uses the best one it has. A model that measured under the slowest useful speed on this PC leaves its role to the next.
+ * Who speaks, who writes and who takes the hard work on this PC among the models that may answer now: `{ voice, best,
+ * hard, voiceRow, windowK, hardOnCard }` (ids, the plan's row of the voice one, the thousands of tokens the everyday writer
+ * reads when it is not the best model, and whether the best one sits whole on the card), each null when the plan names none that is installed. `plan` is runtime/chat-ctx.json
+ * (setup-plan.cjs): `voiceBrain.order`, `chatOrder` (its first writes the ordinary answers) and `hardOrder`, so an install
+ * that never fetched the planned model uses the best one it has. A model that measured under the slowest useful speed on
+ * this PC leaves its role to the next.
  */
 function planRoles(models, plan) {
-  const out = { voice: null, best: null, voiceRow: null };
+  const out = {
+    voice: null,
+    best: null,
+    hard: null,
+    voiceRow: null,
+    windowK: null,
+    hardOnCard: plan?.placement?.kind === undefined || plan.placement.kind === "gpu",
+  };
   if (!plan || typeof plan !== "object") return out;
   const locals = (models || []).filter((m) => m?.type === "local");
   const slow = (m) => measuredTps(m) !== null && measuredTps(m) < 4;
@@ -1452,10 +1490,19 @@ function planRoles(models, plan) {
   }
   const best = take(Array.isArray(plan.chatOrder) ? plan.chatOrder : [plan.tag]);
   if (best) out.best = best.hit.id;
+  const hard = Array.isArray(plan.hardOrder) ? take(plan.hardOrder) : best;
+  out.hard = hard ? hard.hit.id : out.best;
+  if (out.hard !== out.best) {
+    const window = Number(rows.find((r) => r?.tag === best?.tag)?.numCtx);
+    out.windowK = window > 0 ? window / 1000 : null;
+  }
   return out;
 }
 
-/** The score a role of this PC adds. A spoken turn, short or long, belongs to the voice brain; a typed one to the best model. */
+/**
+ * The score a role of this PC adds. A spoken turn, short or long, belongs to the voice brain; an ordinary typed one to the
+ * everyday writer; hard work, a picture or a text longer than the everyday window to the best model.
+ */
 function roleBonus(
   model,
   roles,
@@ -1464,11 +1511,19 @@ function roleBonus(
   if (!roles || model.type !== "local") return 0;
   if (surface === "voice") {
     const hard = HARD_TASKS.has(normTask) || (Number(requirements?.contextK) || 0) > 32;
-    const ready = model.meta?.resident === true || !voiceEligible;
-    if (hard && model.id === roles.best && ready) return HARD_VOICE_BONUS;
+    // A model with a part in RAM takes its first word too late for a talk, also when it is loaded.
+    const ready = !voiceEligible || (model.meta?.resident === true && roles.hardOnCard !== false);
+    if (hard && model.id === (roles.hard ?? roles.best) && ready) return HARD_VOICE_BONUS;
     return model.id === roles.voice ? VOICE_ROLE_BONUS : 0;
   }
   if (surface !== "chat" || normTask === "fast" || qualityTarget === "fastest") return 0;
+  const hard =
+    HARD_TASKS.has(normTask) ||
+    normTask === "vision" ||
+    requirements?.vision === true ||
+    (Number(requirements?.contextK) || 0) > (roles.windowK ?? Infinity);
+  if (hard && roles.hard && roles.hard !== roles.best)
+    return model.id === roles.hard ? HARD_CHAT_BONUS : 0;
   return model.id === roles.best ? CHAT_ROLE_BONUS : 0;
 }
 
@@ -1648,6 +1703,7 @@ const PROVIDER_NAMES = Object.freeze({
   deepinfra: "DeepInfra",
   cerebras: "Cerebras",
   sambanova: "SambaNova",
+  cloudflare: "Cloudflare Workers AI",
   moonshot: "Moonshot",
   zhipu: "Z.ai",
   huggingface: "Hugging Face",
@@ -1661,6 +1717,8 @@ const PROVIDER_NAMES = Object.freeze({
 });
 
 function providerDisplayName(model) {
+  // A model of this PC is named by the program that serves it now (electron/models.cjs `meta.runner`); its id stays.
+  if (model?.meta?.runner === "llamacpp") return PROVIDER_NAMES.llamacpp;
   const fromMeta = model?.meta?.providerName || model?.providerName;
   if (fromMeta && fromMeta !== "online" && fromMeta !== "openai-compatible")
     return String(fromMeta);
@@ -2050,8 +2108,10 @@ function prepareRoute(models, options = {}) {
       : null;
   const mode = normaliseRouteMode(options.mode || contract?.routeMode || DEFAULT_ROUTE_MODE);
   const task = normaliseRoutingTask(options.task || contract?.task || "chat");
-  const preferred =
-    (options.preferred?.length ? options.preferred : contract?.selectedModelIds) || [];
+  // A pick whose model the vendor shut down means its successor, once the provider's live list no longer names it.
+  const preferred = (
+    (options.preferred?.length ? options.preferred : contract?.selectedModelIds) || []
+  ).map((id) => cloudModels.livePick(models, id));
   const selectedProviderIds =
     (options.selectedProviderIds?.length
       ? options.selectedProviderIds
@@ -2178,7 +2238,13 @@ function prepareRoute(models, options = {}) {
     .sort((a, b) => b.score - a.score || a.m.id.localeCompare(b.m.id))
     .map((row) => row.m);
 
-  const ordered = [...pinned, ...orderFreeLane(rest, usage)];
+  const evident = cloudModels.orderFreeCloud(rest, {
+    task,
+    surface: options.surface,
+    qualityTarget,
+    now,
+  });
+  const ordered = [...pinned, ...orderFreeLane(evident, usage)];
   const chosen =
     qualityTarget === "diverse"
       ? diversifyBy(ordered, Math.max(1, limit), familyOf)
@@ -3191,13 +3257,13 @@ function planRoute(models, options = {}) {
 function selectVerificationCandidates(models, options = {}) {
   const {
     task = "chat",
-    preferred = [],
     policy = DEFAULT_POLICY,
     health = null,
     now = Date.now(),
     mode = DEFAULT_ROUTE_MODE,
     offline = false,
   } = options;
+  const preferred = (options.preferred || []).map((id) => cloudModels.livePick(models, id));
   const usage = normalisePolicy(policy);
   if (usage === "paid-only" || offline) return [];
   const requirements = normalizeRoutingRequirements(options.requirements || {});
@@ -3215,6 +3281,7 @@ function selectVerificationCandidates(models, options = {}) {
   const eligible = pool.filter((model) => {
     if (model.type === "local" || model.coolingDown) return false;
     if (!modelAccess.isFreeCandidate(model.accessRecord)) return false;
+    if (!cloudModels.worthProbing(model)) return false;
     if (neededCap && !model.capabilities[neededCap]) return false;
     return true;
   });
@@ -3534,27 +3601,69 @@ function budgetNumber(value) {
   return Number.isFinite(number) ? number : null;
 }
 
-/** Caps only. Missing caps do not invent a spend. A spent cap refuses the paid lane. */
-function budgetDecision(raw, estimateUsd = 0) {
-  if (raw == null || typeof raw !== "object") {
-    return { allows: true, reason: "no budget cap is set", configured: false };
-  }
-  const perRequest = budgetNumber(raw.perRequestUsd);
-  const perDay = budgetNumber(raw.perDayUsd);
-  const perMonth = budgetNumber(raw.perMonthUsd);
-  const spentDay = Number(raw.spentDayUsd) || 0;
-  const spentMonth = Number(raw.spentMonthUsd) || 0;
+/** A dollar amount as the owner reads it: cents, and more digits only for an amount under one cent. */
+function usdText(value) {
+  const n = Number(value) || 0;
+  return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+}
+
+/** What was really spent today and this month: an amount of an earlier day or month is over. */
+function spentNow(raw, now = Date.now()) {
+  const day = modelUsage.dayOf(now);
+  const today = !raw?.spentDay || raw.spentDay === day;
+  const thisMonth = !raw?.spentMonth || raw.spentMonth === day.slice(0, 7);
+  return {
+    spentDayUsd: today ? Number(raw?.spentDayUsd) || 0 : 0,
+    spentMonthUsd: thisMonth ? Number(raw?.spentMonthUsd) || 0 : 0,
+    unpricedDay: today ? Number(raw?.unpricedDay) || 0 : 0,
+    unpricedMonth: thisMonth ? Number(raw?.unpricedMonth) || 0 : 0,
+  };
+}
+
+/**
+ * The owner's caps against what was spent. Missing caps do not invent a spend; a spent cap refuses the paid lane, and a
+ * call whose estimate would pass a cap is refused before it is sent. The day and the month are this PC's own.
+ */
+function budgetDecision(raw, estimateUsd = 0, now = Date.now()) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const perRequest = budgetNumber(source.perRequestUsd);
+  const perDay = budgetNumber(source.perDayUsd);
+  const perMonth = budgetNumber(source.perMonthUsd);
+  const spent = spentNow(source, now);
   const estimate = Number(estimateUsd) || 0;
+  const answer = (allows, reason, configured = true) => ({
+    allows,
+    reason,
+    configured,
+    perDayUsd: perDay,
+    perMonthUsd: perMonth,
+    ...spent,
+  });
+  if (perRequest == null && perDay == null && perMonth == null) {
+    return answer(true, "no budget cap is set", false);
+  }
   if (perRequest != null && estimate > perRequest) {
-    return { allows: false, reason: "this request is over the per-request cap", configured: true };
+    return answer(false, "this request is over the per-request cap");
   }
-  if (perDay != null && (spentDay >= perDay || spentDay + estimate > perDay)) {
-    return { allows: false, reason: "the daily budget is spent", configured: true };
+  for (const [cap, used, name] of [
+    [perDay, spent.spentDayUsd, "daily"],
+    [perMonth, spent.spentMonthUsd, "monthly"],
+  ]) {
+    if (cap == null) continue;
+    if (used >= cap) {
+      return answer(
+        false,
+        `the ${name} cap of ${usdText(cap)} is reached (${usdText(used)} spent)`,
+      );
+    }
+    if (used + estimate > cap) {
+      return answer(
+        false,
+        `this answer could pass the ${name} cap of ${usdText(cap)} (${usdText(used)} spent)`,
+      );
+    }
   }
-  if (perMonth != null && (spentMonth >= perMonth || spentMonth + estimate > perMonth)) {
-    return { allows: false, reason: "the monthly budget is spent", configured: true };
-  }
-  return { allows: true, reason: "budget remains", configured: true };
+  return answer(true, "budget remains");
 }
 
 function paidLaneOpen(options = {}) {
@@ -4020,9 +4129,13 @@ function spendStamp(value) {
   return date.toISOString();
 }
 
-/** Add one paid charge. The caller passes `at`. A secret in the model id is refused. */
+/**
+ * Add one paid charge. The caller passes `at`. A secret in the model id is refused. `usd: null` is a paid call whose
+ * price nobody publishes: it is counted as such and never as 0 dollars.
+ */
 function recordSpend(raw, event = {}) {
-  const amount = Number(event.usd);
+  const unpriced = event.usd === null;
+  const amount = unpriced ? 0 : Number(event.usd);
   const at = spendStamp(event.at);
   const modelId = String(event.modelId || "").slice(0, 120);
   const current = raw && typeof raw === "object" ? raw : {};
@@ -4035,26 +4148,18 @@ function recordSpend(raw, event = {}) {
   if (/\b(?:sk-[a-z0-9]{8,}|api[_-]?key|bearer)\b/i.test(modelId)) {
     return { ok: false, reason: "spend row refused a secret", budget: current, log: [] };
   }
-  const day = at.slice(0, 10);
-  const month = at.slice(0, 7);
-  const sameDay = current.spentDay === day;
-  const sameMonth = current.spentMonth === month;
-  const spentDayUsd = Number(
-    ((sameDay || !current.spentDay ? Number(current.spentDayUsd) || 0 : 0) + amount).toFixed(6),
-  );
-  const spentMonthUsd = Number(
-    ((sameMonth || !current.spentMonth ? Number(current.spentMonthUsd) || 0 : 0) + amount).toFixed(
-      6,
-    ),
-  );
+  const day = modelUsage.dayOf(at);
+  const spent = spentNow(current, Date.parse(at));
   const budget = {
     perRequestUsd: current.perRequestUsd ?? null,
     perDayUsd: current.perDayUsd ?? null,
     perMonthUsd: current.perMonthUsd ?? null,
-    spentDayUsd,
-    spentMonthUsd,
+    spentDayUsd: Number((spent.spentDayUsd + amount).toFixed(6)),
+    spentMonthUsd: Number((spent.spentMonthUsd + amount).toFixed(6)),
+    unpricedDay: spent.unpricedDay + (unpriced ? 1 : 0),
+    unpricedMonth: spent.unpricedMonth + (unpriced ? 1 : 0),
     spentDay: day,
-    spentMonth: month,
+    spentMonth: day.slice(0, 7),
   };
   const prior = Array.isArray(event.log) ? event.log : [];
   const log = prior
@@ -4068,7 +4173,7 @@ function recordSpend(raw, event = {}) {
     }))
     .filter((row) => row.at && !/\b(?:sk-[a-z0-9]{8,}|api[_-]?key|bearer)\b/i.test(row.modelId));
   log.push({ at, usd: amount, modelId, lane: "cloud-paid" });
-  const decision = budgetDecision(budget, 0);
+  const decision = budgetDecision(budget, 0, Date.parse(at));
   return { ok: true, budget, log, allows: decision.allows, reason: decision.reason };
 }
 

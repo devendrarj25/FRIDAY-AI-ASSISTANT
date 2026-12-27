@@ -1432,8 +1432,10 @@ def pcm_levels(samples, sample_rate: int = 16000) -> dict:
 # Automatic gain before denoise and VAD. A laptop array often delivers speech
 # near -45 dBFS; RNNoise and Silero VAD both treat that as background, so the
 # clip is lifted toward a normal speaking level. Silence is never amplified and
-# the peak never passes GAIN_PEAK_CEILING.
-GAIN_TARGET_DBFS = -22.0
+# the peak never passes GAIN_PEAK_CEILING. The target is where the Hindi ear reads best, measured over 67 recorded and
+# 26 synthetic lines: errors 23.4 and 17.9 % as they came, 21.4 and 20.0 at -20, 21.2 and 17.2 at -26, 22.1 and 16.6
+# at -32 (a louder lift also lifts the hiss of the room over the ear's own floor).
+GAIN_TARGET_DBFS = -26.0
 GAIN_MAX_DB = 30.0
 GAIN_MIN_INPUT_DBFS = -62.0
 GAIN_PEAK_CEILING = 0.89
@@ -1460,6 +1462,71 @@ def normalize_gain(samples, target_dbfs: float = GAIN_TARGET_DBFS, max_gain_db: 
         return audio, 0.0
     boosted = (audio * float(10.0 ** (gain_db / 20.0))).astype(np.float32)
     return np.clip(boosted, -1.0, 1.0), round(gain_db, 1)
+
+
+# A television or another room goes on before and after what he says, and the gate opened on it: the clip then begins
+# with somebody else's sentence and the ear wrote both as one ("... halki barish ho sakti hai aur bharat ki rajdhani kya
+# hai"). He is the near voice: what lies far below him at the start or the end, and is sound and not silence, is cut
+# off. Of 310 recorded sentences it touches 5, mostly a last word that the speaker himself let fall.
+NEAR_LEAD = {"ratio": 0.25, "seconds": 1.0, "loudest": 0.3}
+NEAR_TAIL = {"ratio": 0.2, "seconds": 0.4, "loudest": 0.22}
+NEAR_MARGIN_S = 0.3
+NEAR_SOUND_SHARE = 0.5
+NEAR_GAP_S = 0.8
+
+
+def near_voice(samples, sample_rate: int = 16000) -> tuple[int, int] | None:
+    """(start, end) samples of the near voice when somebody farther away speaks before or after it, else None."""
+    import numpy as np  # type: ignore
+
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    step = sample_rate // 50
+    frames = audio.size // step
+    if frames < 75:  # a second and a half: there is no room for two voices one after the other
+        return None
+    level = np.sqrt((audio[: frames * step].reshape(-1, step) ** 2).mean(axis=1))
+    smooth = np.sqrt(np.convolve(level**2, np.ones(15) / 15, mode="same"))
+    his = float(np.percentile(smooth, 95))
+    margin = int(NEAR_MARGIN_S * 50)
+    sound = level > max(0.002, 0.03 * his)
+
+    def far(first: int, last: int, rule: dict) -> bool:
+        """Sound all through, and never near his own level: a first phrase of his before a pause is not cut."""
+        if last - first < rule["seconds"] * 50 or float(sound[first:last].mean()) < NEAR_SOUND_SHARE:
+            return False
+        return float(smooth[first:last].max()) < rule["loudest"] * his
+
+    def reach(ratio: float, step_by: int) -> int:
+        """The last near frame on one side of his loudest one; a single loud word of the other voice does not count."""
+        at = edge = int(smooth.argmax())
+        while 0 <= at < frames and abs(at - edge) <= NEAR_GAP_S * 50:
+            if smooth[at] >= ratio * his:
+                edge = at
+            at += step_by
+        return edge
+
+    start, end = 0, frames
+    lead = max(0, reach(NEAR_LEAD["ratio"], -1) - margin)
+    if far(0, lead, NEAR_LEAD):
+        start = lead
+    tail = min(frames, reach(NEAR_TAIL["ratio"], 1) + margin)
+    if far(tail, frames, NEAR_TAIL):
+        end = tail
+    if (start, end) == (0, frames) or end - start < 20:
+        return None
+    return start * step, audio.size if end == frames else end * step
+
+
+def near_clip(samples, near: tuple[int, int]):
+    """The near voice alone. It fades in after a moment of quiet: a cut in the middle of somebody's word is a sound of
+    its own to the ear, and cost the first word after it."""
+    import numpy as np  # type: ignore
+
+    clip = np.asarray(samples, dtype=np.float32).reshape(-1)[near[0] : near[1]].copy()
+    if near[0] == 0 or clip.size < 1600:
+        return clip
+    clip[:1600] *= np.linspace(0.0, 1.0, 1600, dtype=np.float32)
+    return np.concatenate([np.zeros(4800, dtype=np.float32), clip])
 
 
 def guard_denoised(original, cleaned, ratio: float = DENOISE_KEEP_RATIO):
@@ -2493,6 +2560,7 @@ def voice_make_payload(req: dict) -> dict:
             str(req.get("voice") or ""),
             str(req.get("label") or ""),
             consent if isinstance(consent, dict) else {},
+            req["made"] if isinstance(req.get("made"), dict) else None,
         )
         return {"ok": True, "voice": record}
     except tts_pocket.PocketError as exc:

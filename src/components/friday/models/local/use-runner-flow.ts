@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { desktopApi } from "@/lib/friday/desktop";
 import { installer, type Job } from "@/lib/friday/installer-engine";
 import { runnerPackage } from "@/lib/friday/model-sections";
+import { refreshRunners } from "@/lib/friday/use-runners";
 import { refreshEngineList } from "./engine-list-status";
 import { refreshRunnerStatus } from "./runner-flow-status";
 import runnersFile from "../../../../../config/local-runners.json";
@@ -10,6 +11,7 @@ import runnersFile from "../../../../../config/local-runners.json";
 function refreshEngines(): void {
   void refreshRunnerStatus();
   void refreshEngineList();
+  void refreshRunners();
 }
 
 export type Runner = (typeof runnersFile.runners)[number];

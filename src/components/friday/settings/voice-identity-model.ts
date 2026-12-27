@@ -21,7 +21,12 @@ import { withEngineVoice } from "@/lib/friday/voice-engine/voice-identity-store"
 import type { VoiceOption } from "@/lib/friday/voice-engine/voice-preview";
 import type { SpeakingEngineId } from "@/lib/friday/tts-ladder";
 import type { VoicePreferences } from "@/lib/friday/preferences";
-import { AUTO_MOOD, VOICE_PRESETS } from "@/lib/friday/voice-presets";
+import {
+  AUTO_MOOD,
+  DEFAULT_ENGLISH_VOICE,
+  DEFAULT_HINDI_VOICE,
+  VOICE_PRESETS,
+} from "@/lib/friday/voice-presets";
 
 export const MOOD_OPTIONS: ReadonlyArray<{ id: VoiceMood | ""; label: string; hint: string }> = [
   AUTO_MOOD,
@@ -78,10 +83,15 @@ export function engineVoicePatch(
 ): Partial<VoicePreferences> {
   const map: EngineVoiceMap = withEngineVoice(voice.engineVoices ?? {}, engine, language, voiceId);
   const patch: Partial<VoicePreferences> = { engineVoices: map };
-  if (engine === "edge" && voiceId) {
-    if (language === "hi") patch.hindiVoice = voiceId;
-    else patch.englishVoice = voiceId;
+  // The online voices stand on the Cloud voice tab too, under a key of their own: both places keep one value, and "the
+  // engine's own default" is that default, not the voice picked before it.
+  if (engine === "edge") {
+    if (language === "hi") patch.hindiVoice = voiceId || DEFAULT_HINDI_VOICE;
+    else patch.englishVoice = voiceId || DEFAULT_ENGLISH_VOICE;
   }
+  // A pick for FRIDAY's own engine is the voice she speaks with on this PC: the other two places that name one step back.
+  if (engine === "supertonic" && voiceId)
+    Object.assign(patch, { activeId: "", localVoiceStyle: "" });
   return patch;
 }
 

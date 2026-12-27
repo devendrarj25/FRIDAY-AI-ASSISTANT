@@ -119,8 +119,8 @@ describe("billing firewall", () => {
 
   it("allows official Gemini free-tier evidence and still blocks an unlisted id", () => {
     const gemini = {
-      id: "gemini:gemini-2.5-flash",
-      meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-2.5-flash" },
+      id: "gemini:gemini-3.5-flash-lite",
+      meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-3.5-flash-lite" },
     };
     const oldGemini = {
       id: "gemini:gemini-1.5-pro",
@@ -143,9 +143,9 @@ describe("billing firewall", () => {
   it("allows a live-verified free-quota model without a paid-access unlock", () => {
     const access = require_("../../electron/model-access.cjs");
     const gemini = access.stampVerified({
-      id: "gemini:gemini-2.5-flash",
+      id: "gemini:gemini-3.5-flash-lite",
       type: "cloud",
-      meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-2.5-flash" },
+      meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-3.5-flash-lite" },
     });
     expect(firewall.billingClass(gemini)).toBe("free");
     expect(firewall.guardProviderRequest({ model: gemini, billing: billing() }).allowed).toBe(true);

@@ -10,7 +10,7 @@
  *      notice number, nothing else (no name, no address, no device id).
  *
  *   4. the audio caches the speech paths leave in the cache folder: the spoken replies (`cache/tts`), raw clips a
- *      crash left behind (`cache/stt-in`), wake-word temp clips (`cache/wake-in`, and the temp folder when no
+ *      crash left behind (`cache/stt-in`, `cache/voice-enroll-in`, `cache/voice-upload-…`), wake-word temp clips (`cache/wake-in`, and the temp folder when no
  *      folder was chosen) and the system-voice clips in the temp folder (`friday-sapi`). Only FRIDAY's own
  *      folders and, in the shared temp folder, only files FRIDAY names that way are touched.
  *
@@ -334,6 +334,10 @@ const BOOT_CLIP = /^(?:[0-9a-f]{16}\.(?:webm|ogg|wav)|[0-9a-f]{40}\.mp3)$/;
 /** What "delete voice data" removes from the spoken-reply cache: the names above plus a local reply (sha1 wav). */
 const REPLY_CLIP = /^(?:[0-9a-f]{16}\.(?:webm|ogg|wav)|[0-9a-f]{40}\.(?:mp3|wav))$/;
 
+/** A recording he handed over to make a voice, left behind when FRIDAY ended in that moment (own-voices.cjs). */
+const UPLOAD_FOLDER = /^voice-upload-[A-Za-z0-9]{6}$/;
+const UPLOAD_CLIP = /^recording\.[a-z0-9]{3,4}$/;
+
 /** Every audio cache location with the group it is counted under. A `names` filter limits a shared folder. */
 function cacheTargets() {
   const targets = [];
@@ -344,6 +348,14 @@ function cacheTargets() {
       { group: "replies", dir: path.join(cache, "tts"), base, own: true },
       { group: "rawClips", dir: path.join(cache, "stt-in"), base, own: true },
       { group: "wakeClips", dir: path.join(cache, "wake-in"), base, own: true },
+      { group: "rawClips", dir: path.join(cache, "voice-enroll-in"), base, own: true },
+      ...uploadFolders(cache).map((dir) => ({
+        group: "rawClips",
+        dir,
+        base,
+        own: false,
+        names: UPLOAD_CLIP,
+      })),
     );
   } else {
     // No folder chosen: the speech paths write into the bootstrap cache, so their clips live there.
@@ -359,6 +371,17 @@ function cacheTargets() {
     { group: "systemClips", dir: path.join(tmp, "friday-sapi"), base: tmp, own: true },
   );
   return targets;
+}
+
+function uploadFolders(cache) {
+  try {
+    return fs
+      .readdirSync(cache, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && UPLOAD_FOLDER.test(entry.name))
+      .map((entry) => path.join(cache, entry.name));
+  } catch {
+    return [];
+  }
 }
 
 function cacheFiles(target) {
@@ -664,7 +687,7 @@ function clearVoiceData() {
       continue;
     }
     // Local replies (40 hex and wav) are written only into the spoken-reply cache, so only that group matches them.
-    const named = target.group === "replies" ? REPLY_CLIP : BOOT_CLIP;
+    const named = target.names || (target.group === "replies" ? REPLY_CLIP : BOOT_CLIP);
     for (const entry of names) {
       if (!entry.isFile() || !named.test(entry.name)) continue;
       const size = removeClip(path.join(target.dir, entry.name));

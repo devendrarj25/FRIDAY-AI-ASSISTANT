@@ -47,7 +47,7 @@ import {
   noteVoiceFrame,
   resetVoiceRenderRate,
   voiceDebugOn,
-} from "@/lib/friday/voice-doctor";
+} from "@/lib/friday/voice-render-rate";
 import {
   CAPTION_TOP_CSS,
   HUD_LOGO_SCALE,
@@ -632,13 +632,17 @@ function useHudStage(parked: boolean) {
       const at = performance.now();
       const step = at - last > STAGE_SETTLE_MS + 20;
       last = at;
-      if (step) {
+      const same = next.w === size.w && next.h === size.h && next.rem === size.rem;
+      if (step && !same) {
+        // A size that still waits is an old one: a busy page runs its timer late, and it would undo this one.
+        settled.stop();
         flushSync(() => commit(next));
         return;
       }
       const view = shown.current;
-      if (view && frame.current && (next.w !== size.w || next.h !== size.h)) {
-        shown.current = fitView(view.layout, next.w, next.h);
+      if (view && frame.current) {
+        // An edge that comes back to the size on screen puts the graphic back as it was laid out: nothing is committed.
+        shown.current = same ? viewOf(view.layout) : fitView(view.layout, next.w, next.h);
         frame.current.style.transform = viewTransform(shown.current);
       }
       settled.push(next);

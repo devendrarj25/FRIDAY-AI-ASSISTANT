@@ -51,6 +51,22 @@ describe("voice.defaultsRev", () => {
     expect(voice.vocabulary).toBe("Devendra");
   });
 
+  it("an update never starts sending spoken turns out: the old Cloud brain only followed the chat route", async () => {
+    const old = { earMode: "cloud", speakerMode: "cloud", stageModes: { brain: "cloud" } };
+    expect((await load(old)).voice.stageModes).toEqual({ brain: "auto" });
+    expect((await load({ ...old, stageModes: { brain: "hybrid" } })).voice.stageModes).toEqual({
+      brain: "auto",
+    });
+    // Local stays Local, a Live talk he agreed to goes on, and what he picks from now on is his.
+    expect((await load({ ...old, stageModes: { brain: "local" } })).voice.stageModes).toEqual({
+      brain: "local",
+    });
+    expect((await load({ ...old, liveConversation: true })).voice.stageModes).toEqual({
+      brain: "cloud",
+    });
+    expect((await load({ ...old, defaultsRev: 2 })).voice.stageModes).toEqual({ brain: "cloud" });
+  });
+
   it("a later off is kept for good", async () => {
     const { voice } = await load({
       defaultsRev: 2,

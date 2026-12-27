@@ -481,7 +481,7 @@ describe("the evictor reaches the right engine", () => {
 });
 
 describe("engines start lazily and stop after their idle time", () => {
-  it("boots only Ollama, and nothing on a T0 PC; every other startable engine is lazy", () => {
+  it("boots only the main runner, Ollama where that one cannot start, and nothing on a T0 PC", () => {
     const engines = [
       { id: "ollama", canStart: true },
       { id: "llamacpp", canStart: true },
@@ -489,15 +489,19 @@ describe("engines start lazily and stop after their idle time", () => {
       { id: "jan", canStart: false },
     ];
     expect(res.bootEngines(engines, { autoStartEngines: true })).toEqual({
+      boot: ["llamacpp"],
+      lazy: ["ollama", "lmstudio"],
+    });
+    expect(res.bootEngines(engines.filter((e) => e.id !== "llamacpp"))).toEqual({
       boot: ["ollama"],
-      lazy: ["llamacpp", "lmstudio"],
+      lazy: ["lmstudio"],
     });
     expect(res.bootEngines(engines, { autoStartEngines: false })).toEqual({
       boot: [],
       lazy: ["ollama", "llamacpp", "lmstudio"],
     });
     expect(res.bootEngines(null)).toEqual({ boot: [], lazy: [] });
-    expect(res.BOOT_ENGINE).toBe("ollama");
+    expect(res.BOOT_ENGINE).toBe("llamacpp");
   });
 
   it("stops an engine FRIDAY started after its idle time, keeps one that is used or busy, never one it did not start", async () => {

@@ -1,0 +1,435 @@
+{
+  "version": 1,
+  "about": "What is said to FRIDAY in the voice loop proof (scripts/voice-loop-proof.cjs). No recording lies here: the script speaks each line once with a voice of kernel/voices and keeps the clips in its work folder. `say` is what is spoken (Hindi in Devanagari, English words in Latin; `|` is a pause of gapMs), `must` the words the ear has to find: one of each list. `room` puts the clip into a bad room: noise, tv (another voice behind it), far (across the room), low (very quiet).",
+  "lines": [
+    {
+      "id": "wake-hi",
+      "kind": "wake",
+      "say": "Friday, सुनो ना।",
+      "must": [["friday", "फ्राइडे", "फ्राइडे"]],
+      "voice": "sister-c"
+    },
+    {
+      "id": "wake-en",
+      "kind": "wake",
+      "say": "Hey Friday, are you there?",
+      "must": [["friday", "फ्राइडे"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "q-time",
+      "kind": "question",
+      "say": "Friday, अभी time क्या हुआ है?",
+      "must": [["time", "टाइम"]],
+      "voice": "sister-d"
+    },
+    {
+      "id": "q-day",
+      "kind": "question",
+      "say": "आज कौन सा दिन है?",
+      "must": [
+        ["दिन", "din"],
+        ["आज", "aaj"]
+      ],
+      "voice": "sister-c"
+    },
+    {
+      "id": "q-capital",
+      "kind": "question",
+      "say": "भारत की राजधानी क्या है?",
+      "must": [["राजधानी", "rajdhani"]],
+      "voice": "sister-a"
+    },
+    {
+      "id": "q-capital-en",
+      "kind": "question",
+      "say": "What is the capital of France?",
+      "must": [["france", "फ्रांस"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "q-sum",
+      "kind": "question",
+      "say": "बारह और पंद्रह कितना होता है?",
+      "must": [
+        ["12", "बारह"],
+        ["15", "पंद्रह", "पन्द्रह"]
+      ],
+      "voice": "sister-f"
+    },
+    {
+      "id": "q-sum-en",
+      "kind": "question",
+      "say": "How much is forty two plus eight?",
+      "must": [
+        ["42", "forty"],
+        ["8", "eight"]
+      ],
+      "voice": "sister-g"
+    },
+    {
+      "id": "q-you",
+      "kind": "question",
+      "say": "तुम्हारा नाम क्या है?",
+      "must": [["नाम", "naam"]],
+      "voice": "sister-d"
+    },
+    {
+      "id": "q-sky",
+      "kind": "question",
+      "say": "आसमान नीला क्यों होता है?",
+      "must": [
+        ["नीला", "neela"],
+        ["क्यों", "kyon"]
+      ],
+      "voice": "sister-c"
+    },
+    {
+      "id": "q-weather",
+      "kind": "question",
+      "say": "कल का weather कैसा रहेगा?",
+      "must": [
+        ["weather", "वेदर"],
+        ["कल", "kal"]
+      ],
+      "voice": "sister-e"
+    },
+    {
+      "id": "q-mango",
+      "kind": "question",
+      "say": "Tell me one fun fact about mangoes.",
+      "must": [["mango"], ["fact"]],
+      "voice": "sister-a"
+    },
+    {
+      "id": "q-chai",
+      "kind": "question",
+      "say": "अच्छी चाय बनाने का एक tip बताओ।",
+      "must": [["चाय", "chai"]],
+      "voice": "sister-f"
+    },
+    {
+      "id": "q-meaning",
+      "kind": "question",
+      "say": "What does the word serendipity mean?",
+      "must": [["serendipity"]],
+      "voice": "sister-d"
+    },
+    {
+      "id": "c-notepad",
+      "kind": "command",
+      "say": "Notepad खोल दो।",
+      "must": [
+        ["notepad", "नोटपैड"],
+        ["खोल", "khol"]
+      ],
+      "voice": "sister-c"
+    },
+    {
+      "id": "c-chrome",
+      "kind": "command",
+      "say": "Open Chrome please.",
+      "must": [["chrome", "क्रोम"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "c-volume",
+      "kind": "command",
+      "say": "Volume थोड़ा कम कर दो।",
+      "must": [
+        ["volume", "वॉल्यूम", "वॉल्यूम", "वोल्यूम"],
+        ["कम", "kam"]
+      ],
+      "voice": "sister-d"
+    },
+    {
+      "id": "c-alarm",
+      "kind": "command",
+      "say": "कल सुबह सात बजे का alarm लगा दो।",
+      "must": [
+        ["alarm", "अलार्म"],
+        ["सात", "7"]
+      ],
+      "voice": "sister-a"
+    },
+    {
+      "id": "c-timer",
+      "kind": "command",
+      "say": "Set a timer for ten minutes.",
+      "must": [["timer"], ["10", "ten"]],
+      "voice": "sister-g"
+    },
+    {
+      "id": "c-remind",
+      "kind": "command",
+      "say": "मुझे शाम को दूध लाने की याद दिलाना।",
+      "must": [
+        ["दूध", "doodh"],
+        ["याद", "yaad"]
+      ],
+      "voice": "sister-f"
+    },
+    {
+      "id": "c-youtube",
+      "kind": "command",
+      "say": "YouTube पर गाना चला दो।",
+      "must": [
+        ["youtube", "यूट्यूब"],
+        ["गाना", "gaana", "gana"]
+      ],
+      "voice": "sister-c"
+    },
+    {
+      "id": "n-phone",
+      "kind": "number",
+      "say": "मेरा number है नौ आठ सात छह पाँच।",
+      "must": [
+        ["number", "नंबर"],
+        ["98765", "9 8 7 6 5", "9,8,7,6,5", "नौ"]
+      ],
+      "voice": "sister-d"
+    },
+    {
+      "id": "n-year",
+      "kind": "number",
+      "say": "Remind me that the meeting is on the twenty first of March at three thirty.",
+      "must": [["21", "twenty"], ["march"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "n-rupees",
+      "kind": "number",
+      "say": "पाँच सौ रुपये में क्या आएगा?",
+      "must": [["500", "पाँच सौ", "पांच सौ"]],
+      "voice": "sister-a"
+    },
+    {
+      "id": "n-percent",
+      "kind": "number",
+      "say": "सत्रह percent of two thousand कितना है?",
+      "must": [
+        ["17", "सत्रह"],
+        ["2000", "2,000", "two thousand"]
+      ],
+      "voice": "sister-g"
+    },
+    {
+      "id": "nm-rahul",
+      "kind": "name",
+      "say": "राहुल और प्रिया को message भेजो।",
+      "must": [
+        ["राहुल", "rahul"],
+        ["प्रिया", "priya"]
+      ],
+      "voice": "sister-c"
+    },
+    {
+      "id": "nm-jaipur",
+      "kind": "name",
+      "say": "जयपुर से दिल्ली कितनी दूर है?",
+      "must": [
+        ["जयपुर", "jaipur"],
+        ["दिल्ली", "delhi", "dilli"]
+      ],
+      "voice": "sister-f"
+    },
+    {
+      "id": "nm-ananya",
+      "kind": "name",
+      "say": "Call Ananya Sharma about the project.",
+      "must": [
+        ["ananya", "अनन्या"],
+        ["project", "प्रोजेक्ट"]
+      ],
+      "voice": "sister-d"
+    },
+    {
+      "id": "s-haan",
+      "kind": "short",
+      "say": "हाँ।",
+      "must": [["हाँ", "हां", "haan", "han", "ha"]],
+      "voice": "sister-c",
+      "level": 0
+    },
+    {
+      "id": "s-nahi",
+      "kind": "short",
+      "say": "नहीं।",
+      "must": [["नहीं", "nahi", "nahin"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "s-ok",
+      "kind": "short",
+      "say": "Okay.",
+      "must": [["okay", "ok", "ओके"]],
+      "voice": "sister-d"
+    },
+    {
+      "id": "s-thanks",
+      "kind": "short",
+      "say": "Thank you, Friday!",
+      "must": [["thank"]],
+      "voice": "sister-a"
+    },
+    {
+      "id": "s-aur",
+      "kind": "short",
+      "say": "और बताओ।",
+      "must": [
+        ["और", "aur"],
+        ["बताओ", "batao"]
+      ],
+      "voice": "sister-f"
+    },
+    {
+      "id": "x-ruko",
+      "kind": "stop",
+      "say": "रुको!",
+      "must": [["रुको", "ruko"]],
+      "voice": "sister-c"
+    },
+    {
+      "id": "x-stop",
+      "kind": "stop",
+      "say": "Stop!",
+      "must": [["stop", "स्टॉप"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "x-chup",
+      "kind": "stop",
+      "say": "बस, चुप हो जाओ।",
+      "must": [["चुप", "chup", "बस", "bas"]],
+      "voice": "sister-d"
+    },
+    {
+      "id": "t-hello",
+      "kind": "talk",
+      "say": "कैसी हो तुम?",
+      "must": [["कैसी", "kaisi"]],
+      "voice": "sister-a"
+    },
+    {
+      "id": "t-tired",
+      "kind": "talk",
+      "say": "यार, आज बहुत थक गया हूँ।",
+      "must": [["थक", "thak"]],
+      "voice": "sister-g"
+    },
+    {
+      "id": "t-story",
+      "kind": "talk",
+      "say": "मुझे एक लंबी कहानी सुनाओ।",
+      "must": [["कहानी", "kahani"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "t-joke",
+      "kind": "talk",
+      "say": "एक joke सुनाओ ना।",
+      "must": [["joke", "जोक"]],
+      "voice": "sister-c"
+    },
+    {
+      "id": "t-good",
+      "kind": "talk",
+      "say": "Good morning, how are you today?",
+      "must": [["morning"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "p-pause",
+      "kind": "pause",
+      "say": "मुझे ना | एक बात पूछनी थी, आज छुट्टी है क्या?",
+      "must": [["छुट्टी", "chhutti", "chutti"]],
+      "voice": "sister-d",
+      "gapMs": 700
+    },
+    {
+      "id": "p-pause-en",
+      "kind": "pause",
+      "say": "I was thinking | maybe we can order a pizza tonight.",
+      "must": [["pizza"]],
+      "voice": "sister-a",
+      "gapMs": 700
+    },
+    {
+      "id": "r-noise",
+      "kind": "question",
+      "say": "भारत के पहले प्रधानमंत्री कौन थे?",
+      "must": [["प्रधानमंत्री", "pradhanmantri"]],
+      "voice": "sister-c",
+      "room": "noise"
+    },
+    {
+      "id": "r-noise-en",
+      "kind": "command",
+      "say": "Open the calculator.",
+      "must": [["calculator", "कैलकुलेटर"]],
+      "voice": "sister-e",
+      "room": "noise"
+    },
+    {
+      "id": "r-tv",
+      "kind": "question",
+      "say": "चाँद धरती से कितना दूर है?",
+      "must": [["चाँद", "चांद", "chaand", "chand"]],
+      "voice": "sister-d",
+      "room": "tv"
+    },
+    {
+      "id": "r-far",
+      "kind": "question",
+      "say": "सूरज कितना बड़ा है?",
+      "must": [["सूरज", "suraj", "sooraj"]],
+      "voice": "sister-a",
+      "room": "far"
+    },
+    {
+      "id": "r-far-en",
+      "kind": "question",
+      "say": "Who wrote Romeo and Juliet?",
+      "must": [["romeo"], ["juliet"]],
+      "voice": "sister-g",
+      "room": "far"
+    },
+    {
+      "id": "r-low",
+      "kind": "question",
+      "say": "पानी कितने degree पर उबलता है?",
+      "must": [["पानी", "pani", "paani"]],
+      "voice": "sister-f",
+      "room": "low"
+    },
+    {
+      "id": "r-low-en",
+      "kind": "question",
+      "say": "What is on my list today?",
+      "must": [["list"]],
+      "voice": "sister-c",
+      "room": "low"
+    },
+    {
+      "id": "a-mummy",
+      "kind": "aside",
+      "say": "मम्मी, खाना लगा दो।",
+      "must": [["मम्मी", "mummy", "mommy"]],
+      "voice": "sister-e"
+    },
+    {
+      "id": "a-call",
+      "kind": "aside",
+      "say": "हाँ, मैं पाँच मिनट में घर आ रहा हूँ।",
+      "must": [["घर", "ghar"]],
+      "voice": "sister-d"
+    },
+    {
+      "id": "tv-news",
+      "kind": "television",
+      "say": "मौसम विभाग के अनुसार आज दिल्ली और आसपास के इलाकों में हल्की बारिश हो सकती है, और तापमान बीस डिग्री तक गिर सकता है।",
+      "must": [],
+      "voice": "sister-f"
+    }
+  ]
+}

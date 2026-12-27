@@ -1114,8 +1114,10 @@ type DesktopApi = {
   governorRelieve?: (options?: { gpuOnly?: boolean }) => Promise<GovernorRelieveResult>;
   /** Warm (load) a local model ahead of use, through the governor's prewarm (electron/main.cjs models:prewarm). */
   prewarmModel?: (payload: {
-    trigger?: "chat-focus" | "model-switch";
+    trigger?: "chat-focus" | "model-switch" | "voice-mode";
     ids?: string[];
+    /** With "voice-mode": what every spoken prompt begins with, for the loaded voice brain to read ahead. */
+    head?: string;
   }) => Promise<{ status: string; reason?: string }>;
   /** Owner-pinned local models ("keep loaded") and the release-after-idle minutes (electron/main.cjs). */
   keepLoadedModels?: () => Promise<{ ids: string[] }>;
@@ -1325,6 +1327,8 @@ type DesktopApi = {
     modelId: string;
     sources: ModelDownloadSource[];
     jobId?: string;
+    /** The tag the model goes by here: a GGUF file is kept and served under it, whichever source delivered it. */
+    tag?: string;
   }) => Promise<{
     jobId?: string;
     ok: boolean;
@@ -1482,6 +1486,8 @@ type DesktopApi = {
     initialPrompt?: string;
     hotwords?: string;
     multilingual?: boolean;
+    /** The streaming ear's English final: the Hindi ear looks at the same audio before it stands. */
+    streamText?: string;
     /** The opt-in large Hinglish ear; nothing is sent when it is off. */
     hinglishEar?: "trelis";
     /** The owner's Hinglish script (Settings, Voice): "roman" keeps a mixed turn off the Devanagari Hindi ear. */
@@ -1783,6 +1789,13 @@ type DesktopApi = {
   voiceBudget?: () => Promise<VoiceBudget>;
   /** Settings > Voice: the engine mode as the main process reads it, the cloud lanes that are visible and usable, and the local ears and voices. */
   voiceModeStatus?: () => Promise<VoiceModeStatus>;
+  /** The own Whisper folder that is the ear: its state without a name, a real hearing test with one. */
+  ownEar?: (
+    name?: string,
+  ) => Promise<
+    | ({ ok: true; text?: string; ms?: number } & Partial<OwnEarStatus>)
+    | { ok: false; error: string }
+  >;
   /**
    * The tray menu's requests for the voice session (Mute, Stop speaking, Open voice settings). The renderer does them and
    * reports the resulting state through `reportVoiceState`. Returns the unsubscribe.
@@ -1819,14 +1832,17 @@ type DesktopApi = {
     ids?: string[];
     paidEnabled?: boolean;
   }) => Promise<{ ids: string[]; paidEnabled: boolean; cleared?: boolean }>;
-  modelBudget?: () => Promise<{ allows: boolean; reason: string; configured: boolean }>;
+  /** The owner's spending cap: what was counted so far, and whether a paid call may still go out. */
+  modelBudget?: () => Promise<ModelBudget>;
   setModelBudget?: (value: {
     perRequestUsd?: number | null;
     perDayUsd?: number | null;
     perMonthUsd?: number | null;
-  }) => Promise<{ allows: boolean; reason: string; configured: boolean }>;
+  }) => Promise<ModelBudget>;
+  onModelBudgetChanged?: (cb: (budget: ModelBudget) => void) => () => void;
+  /** `usd: null` is a paid call without a known price. */
   recordSpend?: (event: {
-    usd: number;
+    usd: number | null;
     at: string;
     modelId: string;
   }) => Promise<{ ok: boolean; allows?: boolean; reason?: string }>;
@@ -1988,6 +2004,13 @@ type DesktopApi = {
   startModelEngine?: (id: string, selectedModel?: string) => Promise<EngineResult>;
   stopModelEngine?: (id: string) => Promise<EngineResult>;
   localModelStatus?: () => Promise<LocalModelStatus>;
+  /** Which runner serves each model on this PC, llama.cpp first (`runners:state`), and the same after every change. */
+  runnersState?: () => Promise<RunnersState>;
+  onRunnersChanged?: (cb: (state: RunnersState) => void) => () => void;
+  /** Forget that the main runner could not run a model, and test it again. */
+  retryRunner?: (tag: string) => Promise<RunnerActionResult>;
+  /** The owner's runner for one model; "" goes back to FRIDAY's own order. */
+  chooseRunner?: (tag: string, runner: string) => Promise<RunnerActionResult>;
   /** FRIDAY Core status for the Brain settings. It never carries the launch key, the port or the endpoint. */
   brainCoreStatus?: () => Promise<CoreStatus>;
   /** Draw a picture with a connected cloud provider (privacy and billing gates apply). */
@@ -1999,6 +2022,12 @@ type DesktopApi = {
     | { ok: true; file: string; dataUrl: string; model: string; access?: string }
     | { ok: false; error: string }
   >;
+  /** Scores of the reranking model on this PC for a memory search; `ok: false` leaves the order as it is. */
+  rerankTexts?: (payload: {
+    model: string;
+    query: string;
+    texts: string[];
+  }) => Promise<{ ok: boolean; scores?: number[]; reason?: string }>;
   comfyuiStatus?: () => Promise<{
     online: boolean;
     endpoint: string;
@@ -2079,6 +2108,8 @@ export type EngineStatus = {
   id: string;
   name: string;
   running: boolean;
+  /** Is the program on this PC? Null when the desktop has no way to see it. */
+  installed?: boolean | null;
   canStart: boolean;
   canStop: boolean;
   hint: string | null;
@@ -2108,6 +2139,49 @@ export type CoreStatus = {
   running: boolean;
   ready: boolean;
 };
+
+/** One model as the runner that serves it reports it. The name (`tag`) stays the same whichever runner that is. */
+export type RunnerModel = {
+  tag: string;
+  /** The name the runner itself knows it by. */
+  name?: string;
+  /** "loaded", "loading", "failed", or "ready" (on this PC, not in memory). */
+  state: string;
+  /** "llamacpp", "ollama", "onnx" or "transformers". */
+  runner: string;
+  /** Where the weights sit while it is loaded: "gpu", "cpu", "hybrid" (split between the two). */
+  placement?: string | null;
+  sizeGb?: number | null;
+  /** Why it does not run on the main runner, when it does not. */
+  reason?: string | null;
+  /** Every runner that can take this file, and the one the owner chose himself. */
+  choices?: string[];
+  pick?: string | null;
+  /** Whose folder holds the file: FRIDAY's own, or Ollama's store. */
+  source?: "friday" | "ollama" | string | null;
+};
+
+/** `runners:state`: the main runner, the chain behind it, and the last time another runner had to step in. */
+export type RunnersState = {
+  main: string;
+  enabled: boolean;
+  llamacpp: {
+    installed: boolean;
+    tag?: string | null;
+    backend?: string | null;
+    running: boolean;
+    starting?: boolean;
+    /** The installed build is too old to serve several models. */
+    needsUpdate?: boolean;
+    /** Why it does not run, when it should. */
+    reason?: string | null;
+    models: RunnerModel[];
+  };
+  chain: Array<{ id: string; installed: boolean; running: boolean }>;
+  last?: { tag: string; from: string; to: string; reason: string; at: number } | null;
+};
+
+export type RunnerActionResult = { ok: boolean; error?: string; reason?: string };
 
 export type LocalModelStatus = {
   at: number;
@@ -2241,6 +2315,27 @@ export type ModelLiveRow = {
   nextStep: string;
   latencyMs: number | null;
   lastOkAt: number;
+};
+
+/** What became of the picked own ear at its last read (electron/stt.cjs ownEarStatus). */
+export type OwnEarStatus = {
+  name: string;
+  state: "none" | "ready" | "waiting" | "missing" | "failed";
+  note: string;
+};
+
+/** The owner's spending cap and what was counted against it (electron/model-router.cjs budgetDecision). */
+export type ModelBudget = {
+  allows: boolean;
+  reason: string;
+  configured: boolean;
+  /** The caps in dollars; null is none. */
+  perDayUsd?: number | null;
+  perMonthUsd?: number | null;
+  /** What was counted, and the paid calls whose price nobody publishes (never counted as 0 dollars). */
+  spentDayUsd?: number;
+  spentMonthUsd?: number;
+  unpricedMonth?: number;
 };
 
 export type ModelLiveStatus = {

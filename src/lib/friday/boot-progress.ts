@@ -86,6 +86,9 @@ export const DEFAULT_BOOT_PLAN: BootPlan = {
     planStage("voice", "Preparing speech recognition", 2, "Preparing speech recognition", {
       background: true,
     }),
+    planStage("speaker", "Preparing FRIDAY Voice", 2, "Preparing FRIDAY Voice", {
+      background: true,
+    }),
     planStage("warm-model", "Warming the chat model", 2, "Warming the chat model", {
       background: true,
     }),

@@ -925,9 +925,9 @@ function ortMismatch(probe, planRow) {
   return `planned ${planned}, installed ${probe.flavour}`;
 }
 
-/** The engine row's wording: honest while FRIDAY Core is off, and the repair that unpacks the pinned build (setup's own step). */
+/** The engine row's wording: what the main runner is for, and the repair that installs the newest build (setup's own step). */
 const ENGINE_WANT =
-  "the local engine FRIDAY Core runs on once Core is turned on (off by default); unpacked under the FRIDAY folder by npm run setup";
+  "FRIDAY's main runner: it serves the local chat models; the newest official release, unpacked under the FRIDAY folder by npm run setup";
 const ENGINE_REPAIR = "node scripts/prefetch-models.cjs";
 
 /**
@@ -940,8 +940,8 @@ function llamaBackendRow(planRow, installed) {
   const planned = String(planRow.backend || "cpu");
   const want =
     "the build this PC's plan chose; a slower build stays in use when the first failed its health check";
-  // Not installed is a missing item with a real repair (the setup step that unpacks the pinned build), never a pass.
-  // FRIDAY Core is the only thing that runs on it, and Core stays off until its A/B result says otherwise.
+  // Not installed is a missing item with a real repair (the setup step that installs the build), never a pass: it is the
+  // main runner of the local chat models.
   if (!installed)
     return {
       ok: false,
@@ -1527,10 +1527,11 @@ function markerApplies(marker, { platform = "", pythonVersion = "" } = {}) {
 /**
  * The chat-model lines of the environment check. `pulls` are the models the plan asks Ollama to pull (the fast model of the
  * voice lane first, then the tier model): the check judges each of them as before. `listed` are ready rows for the fast model
- * when the plan pulls nothing now (it keeps a model, defers, or offers an upgrade): a pass when Ollama holds it, a planned
- * skip when it does not, so the table names it either way. `holds(tag)` says whether Ollama lists the tag. Pure.
+ * when the plan pulls nothing now (it keeps a model, defers, or offers an upgrade): a pass when it is here, a planned
+ * skip when it does not, so the table names it either way. `holds(tag)` says whether this PC has the tag (a file llama.cpp
+ * opens, or a model Ollama lists), `placeOf(tag)` where. Pure.
  */
-function chatModelRows(planData, chat, holds) {
+function chatModelRows(planData, chat, holds, placeOf = () => "") {
   if (!planData || !chat) return { pulls: [], listed: [] };
   const fastTag = planData.fastModel && planData.fastModel.tag;
   const hasFast = typeof fastTag === "string" && fastTag !== "" && fastTag !== chat.id;
@@ -1542,13 +1543,13 @@ function chatModelRows(planData, chat, holds) {
     pulls,
     listed: [
       {
-        name: `Chat model in Ollama: ${fastTag}`,
+        name: `Chat model: ${fastTag}`,
         required: false,
         group: "local-models",
         ok: true,
         ...(held ? {} : { intentional: true }),
         found: held
-          ? "pulled (the fast model for quick replies)"
+          ? `${placeOf(fastTag) || "pulled"} (the fast model for quick replies)`
           : `not pulled: the plan keeps ${chat.use || chat.id} in use and pulls nothing now`,
         want: "the fast chat model this PC's plan pulls for quick replies",
         fix: "npm run doctor",
@@ -1656,9 +1657,13 @@ function repairPhaseOf(row) {
     /^(package:)?(cuda(13)?-libs|onnxruntime-(gpu|directml)|gpu-smoke)$/.test(id)
   )
     return "gpu-libs";
-  if (/^Chat model in Ollama/.test(name) || /^(ollama-models?|voice-twin)/.test(id))
+  if (
+    /^Chat model(?: in Ollama| opens in Ollama)?: /.test(name) ||
+    /^(ollama-models?|voice-twin)/.test(id)
+  )
     return "ollama-models";
-  if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
+  if (/^(llamacpp-runtime|llama-answers|ollama|ollama-setup|ollama-update)$/.test(id))
+    return "engines";
   if (/^(package:)?voice-runtime/.test(id)) return "voice-runtimes";
   if (/^(vad|smart-turn|turn|wake|denoise|punct|hindi-punct|voice-pack|pack-)/.test(id))
     return "voice-packs";
@@ -1822,6 +1827,7 @@ const ROW_IDS = Object.freeze({
   "Speech model: English streaming (Moonshine)": "voice:moonshine-en",
   "ONNX Runtime build (cpu, gpu, directml)": "onnx-runtime",
   "llama.cpp backend (cuda, vulkan, cpu)": "llama-backend",
+  "llama.cpp answers (main runner)": "llama-answers",
   FFmpeg: "ffmpeg",
   "Tesseract OCR": "tesseract",
   "Tesseract language: English (eng)": "tesseract-eng",
@@ -1853,7 +1859,8 @@ function rowIdOf(check) {
   if (check.id) return String(check.id);
   const name = String(check.name || "");
   if (ROW_IDS[name]) return ROW_IDS[name];
-  const chat = /^Chat model in Ollama: (.+)$/.exec(name);
+  // The id names Ollama because repairs and notices of every earlier run are stored under it; the file may lie in either place.
+  const chat = /^Chat model(?: in Ollama)?: (.+)$/.exec(name);
   if (chat) return `model:ollama:${idSlug(chat[1])}`;
   const pkg = /^Python package: ([^( ]+)/.exec(name);
   if (pkg) return `python:${idSlug(pkg[1])}`;
@@ -1882,7 +1889,11 @@ function envPhaseOf(check) {
   if (rid === "electron-package") return "deps";
   // These rows belong to no setup-windows tool (the group fallback sent them to the toolchain installer): each goes to the
   // entry that really changes it.
-  if (/^(install-destinations|install-places|python-repair-pending|llama-backend)$/.test(rid))
+  if (
+    /^(install-destinations|install-places|python-repair-pending|llama-backend|llama-answers)$/.test(
+      rid,
+    )
+  )
     return planRowPhase(rid);
   if (/^(setup-changed|gpu-cuda|vulkan)$/.test(rid)) return "owner";
   const placed = repairPhaseOf(withId);
@@ -2128,6 +2139,63 @@ function ollamaServiceRow({ installed = false, answers = false, required = true 
     want: "the Ollama service answering on 127.0.0.1:11434",
     fix: "ollama serve",
     url: "https://ollama.com/download",
+  };
+}
+
+/**
+ * What the llama.cpp row says is here: build, backend, and whether it can hold several models (`several`: true, false, or
+ * null when `--help` gave no answer). `ok` is false only for a build that is too old for that. Pure.
+ */
+function llamaFound(installed, several) {
+  const version = String(installed?.version || installed?.tag || "")
+    .replace(/^b/i, "")
+    .replace(/-.*$/, "");
+  const about = [version && `b${version}`, installed?.backend && `${installed.backend} build`]
+    .filter(Boolean)
+    .join(", ");
+  const said =
+    several === true
+      ? "can serve several models"
+      : several === false
+        ? "too old to serve several models"
+        : "";
+  return {
+    ok: several !== false,
+    found: [`on disk${about ? `: ${about}` : ""}`, said].filter(Boolean).join("; "),
+  };
+}
+
+/**
+ * How much an Ollama row counts: the second runner is needed only where setup installs the runners and llama.cpp, the main
+ * one, does not work; beside a working main runner it is a recommendation, never an open requirement. Pure.
+ */
+function secondRunnerWeight({ toolsRequired = false, mainRunner = false } = {}) {
+  return mainRunner ? { required: false, warn: true } : { required: Boolean(toolsRequired) };
+}
+
+/** The row of the thorough check: the main runner loaded a real chat model and answered (scripts/llama-proof.cjs). Pure. */
+function llamaProofRow(proof) {
+  const base = {
+    name: "llama.cpp answers (main runner)",
+    noticeId: "llama-answers",
+    required: false,
+    warn: true,
+    group: "local-models",
+    want: "one short answer of the smallest installed chat model through llama.cpp",
+    fix: ENGINE_REPAIR,
+    url: LLAMA_CPP_URL,
+  };
+  if (!proof) return { ...base, ok: false, found: "the check itself did not finish" };
+  if (proof.state === "no-runner") return null;
+  if (proof.state === "no-model")
+    return { ...base, ok: true, info: true, found: "not asked: no chat model is on this PC yet" };
+  const speed = Number(proof.tokPerS) > 0 ? ` at ${Number(proof.tokPerS).toFixed(1)} tokens/s` : "";
+  if (proof.state === "ok" || proof.state === "one-model")
+    return { ...base, ok: true, found: `${proof.tag} answered${speed}` };
+  return {
+    ...base,
+    ok: false,
+    found: `${proof.tag || "the model"} did not answer: ${String(proof.error || "no reason given").slice(0, 120)}`,
   };
 }
 
@@ -3187,6 +3255,7 @@ function planRowPhase(id, { pcGpu = "" } = {}) {
     case "llama.cpp":
     case "llamacpp-runtime":
     case "llama-backend":
+    case "llama-answers":
     case "ollama":
       return "engines";
     case "install-destinations":
@@ -3291,6 +3360,9 @@ module.exports = {
   envRow,
   envDocument,
   ollamaServiceRow,
+  llamaFound,
+  llamaProofRow,
+  secondRunnerWeight,
   graphicsRow,
   probeVideoController,
   GRAPHICS_RETRY_HINT,

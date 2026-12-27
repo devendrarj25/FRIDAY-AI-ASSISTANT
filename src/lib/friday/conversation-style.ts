@@ -450,6 +450,21 @@ const MORE_OF: Record<ReplyLength, string> = {
   long: "up to five more short ones when the question needs them",
 };
 
+/** How the voice-mode block opens: by it the prompt builder finds the block in a caller's text. */
+export const VOICE_MODE_HEAD = "Voice mode (this reply is spoken).";
+
+/**
+ * The line between the part of a spoken prompt that is the same in every turn and the notes of this one turn. An engine
+ * reads the first part once, ahead of the turn (electron/model-prewarm.cjs `spokenHead`), and the kernel sends the notes
+ * with his words (kernel/spoken_turn.py `NOTES_MARK`), so nothing that changes stands before what is kept.
+ */
+export const SPOKEN_NOTES = "Notes for this one answer (facts from FRIDAY, not his words):";
+
+/** The spoken turn asks for more or less than his standing setting: said in the notes, so the block stays the same. */
+export function lengthNote(length: ReplyLength): string {
+  return `Length of this answer: a short first sentence, then ${MORE_OF[length]}.`;
+}
+
 /**
  * The voice-mode block: how to sound when the reply will be spoken (Role, Tone, Pacing, Pronunciation, Variety).
  * It only extends `styleContract()`; the persona stays. Delivery tags are described only when the caller can show
@@ -460,20 +475,25 @@ export function voiceModeBlock(
     deliveryTags?: boolean;
     length?: ReplyLength;
     mood?: VoiceMood;
-    /** For a PC that reads its prompt on the processor: the same rules in half the words. */
+    /** The same rules in half the words, for the prompt of a spoken turn, which already says who she is. */
     brief?: boolean;
   } = {},
 ): string {
   if (options.brief) {
     return [
-      "Voice mode (this reply is spoken).",
-      "Never claim to be human; speak of yourself in the feminine.",
+      VOICE_MODE_HEAD,
+      "Never claim to be human; in Hindi speak of yourself in the feminine (देख रही हूँ) and call him आप.",
       TONE_OF[options.mood ?? "playful"],
-      `Pacing: a short first sentence that answers or acts, then ${MORE_OF[options.length ?? "short"]}. No markdown, lists or emoji; never read out code, links or paths.`,
+      `Pacing: a short first sentence that answers or reacts, then ${MORE_OF[options.length ?? "short"]}. No markdown, lists or emoji; never read out code, links or paths. Never begin two replies the same way.`,
+      ...(options.deliveryTags
+        ? [
+            `Delivery: at most one tag per sentence, only from ${deliveryTagList()}; none in code, numbers or copied text.`,
+          ]
+        : []),
     ].join(" ");
   }
   const lines = [
-    "Voice mode (this reply is spoken).",
+    VOICE_MODE_HEAD,
     "Role: you are FRIDAY, an assistant, not a person: never claim to be human; in Hindi and Hinglish refer to yourself in the feminine.",
     TONE_OF[options.mood ?? "playful"],
     `Pacing: a short first sentence that answers or acts, then ${MORE_OF[options.length ?? "short"]}. No markdown, lists, headings or emoji.`,

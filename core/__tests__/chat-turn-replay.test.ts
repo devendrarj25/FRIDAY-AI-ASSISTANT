@@ -103,7 +103,10 @@ describe("the sources keep the rest of the contract", () => {
   const source = readFileSync("src/lib/friday/brain-engine.ts", "utf8").replace(/\r\n/g, "\n");
 
   it("a failed turn reads through plainFailure and keeps the raw error in the log", () => {
-    expect(source).toMatch(/const plain = plainFailure\(error/);
+    // The one plain sentence, in the language he wrote in; what is shown and settled is that sentence, not the error.
+    expect(source).toMatch(
+      /const plain = ownAnswer\(\s*run\.prompt,\s*plainFailure\(error, \{ attempts: [^}]+\}\),?\s*\);\s*const settled = settleInterrupted\(run\.answer, plain\);/,
+    );
     expect(source).toMatch(/run \$\{run\.id\} failed — \$\{error\}/);
   });
 

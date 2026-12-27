@@ -10,6 +10,7 @@
  * on), a key saved in the credential store. Privacy mode and SENSITIVE text force local in every mode. Model choice
  * is not made here: it stays in kernel/router.py after both firewalls.
  */
+const { capReason } = require("./billing-firewall.cjs");
 const { classify } = require("./privacy-firewall.cjs");
 
 const MODES = Object.freeze(["auto", "local", "cloud", "hybrid"]);
@@ -262,6 +263,7 @@ function isHardClip(result) {
  * @param {{
  *   prefs: () => any,
  *   paidUnlocked?: () => boolean,
+ *   paidReason?: () => string,
  *   costsMoney?: (provider: string) => boolean,
  *   hasCloudKey?: (provider: string) => boolean,
  *   realGate?: (provider: string, stage: string) => { ok?: boolean, error?: string },
@@ -279,6 +281,7 @@ function isHardClip(result) {
 function createVoiceMode({
   prefs,
   paidUnlocked = () => false,
+  paidReason = () => "",
   costsMoney = () => true,
   hasCloudKey = () => false,
   realGate = null,
@@ -330,7 +333,11 @@ function createVoiceMode({
       paidOff = true;
     }
     if (paidOff)
-      return { ok: false, reason: "paid access is off (this lane costs money or is unproven)" };
+      return {
+        ok: false,
+        reason:
+          capReason(paidReason) || "paid access is off (this lane costs money or is unproven)",
+      };
     if (!hasCloudKey(provider)) return { ok: false, reason: "no key is saved for that provider" };
     return { ok: true, reason: gates.reason };
   }

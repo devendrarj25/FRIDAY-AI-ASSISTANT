@@ -11,12 +11,6 @@ const models = require("../../electron/models.cjs") as {
     k?: string | number,
     o?: { ramGb?: number; env?: Record<string, string>; tiers?: unknown },
   ) => { keep_alive: string | number };
-  ollamaPrimeBody: (
-    m: string,
-    head: string,
-    k?: string | number,
-    o?: { ramGb?: number; env?: Record<string, string>; tiers?: unknown },
-  ) => Record<string, unknown>;
 };
 
 const plan = (keep: unknown) => ({ ollamaSettings: { keep_alive: keep } });
@@ -85,24 +79,10 @@ describe("the hold of a live voice session reaches Ollama and leaves with it", (
     expect(step.indexOf("releaseOllamaHolds()")).toBeLessThan(step.indexOf("stopKernel("));
     // The refresh never loads a model that is not there.
     const refresh = main.slice(main.indexOf("async function refreshOllamaHold("));
-    expect(refresh.indexOf("if (!residentModelTag(tag)) continue;")).toBeLessThan(
-      refresh.indexOf("ollamaWarm("),
+    const guard = refresh.indexOf(
+      "if (!residentModelTag(tag) || modelsApi.mainRunnerServes(tag)) continue;",
     );
-  });
-
-  it("reading the fixed head ahead uses the turn's own window, no thinking and one word", () => {
-    const body = models.ollamaPrimeBody("m:2b", "You are FRIDAY.", -1, {
-      ramGb: 16,
-      env: { FRIDAY_OLLAMA_NUM_CTX: "4096" },
-      tiers: null,
-    });
-    expect(body).toEqual({
-      model: "m:2b",
-      messages: [{ role: "system", content: "You are FRIDAY." }],
-      stream: false,
-      think: false,
-      keep_alive: -1,
-      options: { num_ctx: 4096, num_predict: 1 },
-    });
+    expect(guard).toBeGreaterThan(0);
+    expect(guard).toBeLessThan(refresh.indexOf(".ollamaWarm("));
   });
 });

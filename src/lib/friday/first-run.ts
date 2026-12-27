@@ -22,15 +22,47 @@
  */
 
 import { installer, isJobActive } from "./installer-engine";
-import { models } from "./models-engine";
+import { models, tagJobId } from "./models-engine";
+import type { PcModelPlan } from "./model-routing-contract";
 import type { ProviderId } from "./model-catalog";
 
-/**
- * The one light local chat model: the same Qwen2.5 1.5B that `npm run setup`
- * pulls through Ollama, so a first run on a built PC finds it and downloads
- * nothing. Long, hard work goes to the larger models the router picks.
- */
+/** The light chat model that stands in while the plan of this PC cannot be read (`bootstrapModels`). */
 export const BOOTSTRAP_MODEL_ID = "qwen3-4b";
+
+/** Her own voice on this PC; without it Auto mode would speak with an online or a Windows voice. */
+const LIVE_VOICE_ID = "friday-live-voice";
+
+export type BootstrapModel = {
+  /** The id its download runs under. */
+  id: string;
+  /** The engine tag, for a model of the plan. */
+  tag?: string;
+  /** What the setup screen calls it, with its size when that is known. */
+  name: string;
+  what: string;
+};
+
+/**
+ * The models one press of "Set FRIDAY up" fetches: the chat and the voice brain of the one plan setup, the Doctor and the
+ * router read (`models:pc-plan`), those that are not here yet, and her own voice.
+ */
+export async function bootstrapModels(): Promise<BootstrapModel[]> {
+  const plan = await Promise.resolve(bridge()?.pcModelPlan?.()).catch(() => null);
+  const out: BootstrapModel[] = [];
+  if (plan?.ok) {
+    for (const row of [plan.chat, plan.voice]) {
+      if (!row || row.inUse || out.some((one) => one.tag === row.planned)) continue;
+      const size = row.offer?.tag === row.planned ? row.offer.sizeGb : null;
+      out.push({
+        id: tagJobId(row.planned),
+        tag: row.planned,
+        name: size ? `${row.planned}, ${Math.round(size * 10) / 10} GB` : row.planned,
+        what: row === plan.chat ? "chat model" : "voice brain",
+      });
+    }
+  } else out.push({ id: BOOTSTRAP_MODEL_ID, name: BOOTSTRAP_MODEL_ID, what: "chat model" });
+  return [...out, { id: LIVE_VOICE_ID, name: "FRIDAY Voice Live, 0.15 GB", what: "own voice" }];
+}
 
 /** The voice engines Auto Mode actually needs, as named in the catalog. */
 export const BOOTSTRAP_VOICE_PACKAGES = ["faster-whisper", "edge-tts"] as const;
@@ -101,6 +133,7 @@ type FirstRunBridge = {
     checks: VoiceCheck[];
   }>;
   firstRunState?: () => Promise<FirstRunRecord>;
+  pcModelPlan?: () => Promise<PcModelPlan>;
   completeFirstRun?: (payload: {
     steps: Array<{ id: string; state: string; detail: string }>;
   }) => Promise<{ ok: boolean; error?: string }>;
@@ -187,15 +220,17 @@ export async function installVoicePackage(
   }, timeoutMs);
 }
 
-/** Download the offline chat model through the real model downloader. */
+/** Download one model of the setup through the real model downloader. */
 export async function installBootstrapModel(
   modelId = BOOTSTRAP_MODEL_ID,
   timeoutMs = 45 * 60_000,
+  tag?: string,
 ): Promise<{ ok: boolean; detail: string }> {
   if (models.getSnapshot().installed[modelId]) {
     return { ok: true, detail: "already installed" };
   }
-  models.install(modelId);
+  if (tag) models.installTag(tag);
+  else models.install(modelId);
   return until(() => {
     const state = models.getSnapshot();
     if (state.installed[modelId]) return { done: true, ok: true, detail: "installed" };
@@ -238,6 +273,7 @@ export async function runFirstRunBootstrap(options: {
   consent?: boolean;
 }): Promise<BootstrapResult> {
   const keys = (options.keys ?? []).filter((k) => k.apiKey.trim());
+  const wanted = await bootstrapModels();
   const steps: BootstrapStep[] = [
     ...keys.map((k) => ({
       id: `provider:${k.id}`,
@@ -245,12 +281,12 @@ export async function runFirstRunBootstrap(options: {
       state: "pending" as const,
       detail: "waiting",
     })),
-    {
-      id: `model:${BOOTSTRAP_MODEL_ID}`,
-      label: "Download the offline chat model",
-      state: "pending",
+    ...wanted.map((one) => ({
+      id: `model:${one.id}`,
+      label: `Download her ${one.what} (${one.name})`,
+      state: "pending" as const,
       detail: "waiting",
-    },
+    })),
     ...BOOTSTRAP_VOICE_PACKAGES.map((pkg) => ({
       id: `voice:${pkg}`,
       label: `Install ${pkg}`,
@@ -281,9 +317,11 @@ export async function runFirstRunBootstrap(options: {
     mark(`provider:${entry.id}`, result.ok ? "done" : "failed", result.detail);
   }
 
-  mark(`model:${BOOTSTRAP_MODEL_ID}`, "running", "downloading");
-  const model = await installBootstrapModel();
-  mark(`model:${BOOTSTRAP_MODEL_ID}`, model.ok ? "done" : "failed", model.detail);
+  for (const one of wanted) {
+    mark(`model:${one.id}`, "running", "downloading");
+    const model = await installBootstrapModel(one.id, undefined, one.tag);
+    mark(`model:${one.id}`, model.ok ? "done" : "failed", model.detail);
+  }
 
   for (const pkg of BOOTSTRAP_VOICE_PACKAGES) {
     mark(`voice:${pkg}`, "running", "installing");

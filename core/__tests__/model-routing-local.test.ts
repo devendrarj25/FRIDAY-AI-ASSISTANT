@@ -25,12 +25,17 @@ const engineModel = (providerId: string, name: string, meta: Row = {}, top: Row 
 });
 
 const FREE_CLOUD: Row = {
-  id: "gemini:gemini-2.5-flash",
+  id: "gemini:gemini-3.5-flash-lite",
   type: "cloud",
   contextK: 32,
   providerId: "gemini",
-  providerModelId: "gemini-2.5-flash",
-  meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-2.5-flash", connected: true },
+  providerModelId: "gemini-3.5-flash-lite",
+  meta: {
+    providerId: "gemini",
+    kind: "cloud",
+    modelName: "gemini-3.5-flash-lite",
+    connected: true,
+  },
 };
 
 /** Every local engine the product lists, plus Ollama (listed apart from LOCAL_ENGINES). */

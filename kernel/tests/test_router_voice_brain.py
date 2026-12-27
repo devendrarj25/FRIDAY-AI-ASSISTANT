@@ -173,3 +173,51 @@ def test_a_lean_voice_prompt_is_not_led_by_the_same_identity_again(tmp_path, mon
     assert [m["role"] for m in seen[-1]] == ["system", "user"]
     asyncio.run(run("Some other text."))
     assert [m["role"] for m in seen[-1]] == ["system", "system", "user"]
+
+
+def test_ordinary_chat_goes_to_the_everyday_writer_and_falls_back_down_the_list(tmp_path, monkeypatch):
+    router = build(tmp_path, monkeypatch, ["mid:4b"], "big:12b", "mid:4b", "tiny:2b")
+    record = tmp_path / "root" / "runtime" / "chat-ctx.json"
+    rows = {m.wire_model: m for m in router._models.values()}
+
+    def best(*tags: str) -> str:
+        return max((rows[t] for t in tags), key=lambda m: router.rank_key(m, "brain", "chat")).wire_model
+
+    # A record without the list ranks its one planned model, as before.
+    assert best("big:12b", "mid:4b", "tiny:2b") == "big:12b"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["chatOrder"] = ["mid:4b", "big:12b", "tiny:2b"]
+    record.write_text(json.dumps(data), encoding="utf-8")
+    assert best("big:12b", "mid:4b", "tiny:2b") == "mid:4b"
+    assert best("big:12b", "tiny:2b") == "big:12b"
+
+
+def test_the_tool_rule_closes_the_system_text_and_leaves_the_head_alone():
+    msgs = [{"role": "system", "content": "You are FRIDAY."}, {"role": "user", "content": "volume 20 kar de"}]
+    with_tools = router_module.with_tool_rule(msgs, True, "voice")
+    assert with_tools[0]["content"] == f"You are FRIDAY.\n\n{router_module.TOOL_RULE}"
+    assert with_tools[1] is msgs[1]
+    assert msgs[0]["content"] == "You are FRIDAY."
+    without = router_module.with_tool_rule(msgs, False, "chat")[0]["content"]
+    assert without.endswith(router_module.NO_TOOL_RULE)
+    # The language of this one answer stays the last line, where a small model follows it.
+    line = "Reply language for this turn: English."
+    spoken = [{"role": "system", "content": f"You are FRIDAY.\n\n{line}\n\nVoice mode."}, msgs[1]]
+    said = router_module.with_tool_rule(spoken, True, "voice")[0]["content"]
+    assert said.startswith("You are FRIDAY.") and said.endswith(f"{router_module.TOOL_RULE}\n\n{line}")
+    assert said.count(line) == 1 and "Voice mode." in said
+    # A planner or a summary is no owner's turn: it gets nothing it did not ask for.
+    assert router_module.with_tool_rule(msgs, False, None) == msgs
+    assert router_module.with_tool_rule(msgs[1:], True, "voice") == msgs[1:]
+
+
+def test_the_measured_draft_depth_is_sent_and_an_unmeasured_one_is_not(tmp_path, monkeypatch):
+    build(tmp_path, monkeypatch, ["mid:4b"])
+    assert router_module.ollama_draft_depth("big:12b") is None
+    file = tmp_path / "root" / "runtime" / "draft-speed.json"
+    models = {"big:12b": {"depth": 3, "enabled": True}, "mid:4b": {"depth": 2, "enabled": False}, "odd:1b": 7}
+    file.write_text(json.dumps({"schema": 1, "models": models}), encoding="utf-8")
+    assert router_module.ollama_draft_depth("Big:12b") == 3
+    assert router_module.ollama_draft_depth("mid:4b") == 0
+    assert router_module.ollama_draft_depth("odd:1b") is None
+    assert router_module.ollama_draft_depth("other:1b") is None

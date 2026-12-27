@@ -9,7 +9,8 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { desktopApi, isDesktopApp, safeCall } from "./desktop";
 import { deferEffect } from "./defer-effect";
-import { withTriggerSwitches } from "./workflow-trigger-switches";
+import { capabilityFeed, type CapabilityCardIndex } from "./capability-feed";
+import { triggerSwitches, withTriggerSwitches } from "./workflow-trigger-switches";
 
 export type CapabilityTree =
   "agents" | "skills" | "tools" | "modules" | "plugins" | "workflows" | "models";
@@ -487,7 +488,6 @@ export interface CapabilityIndex {
 }
 
 type Api = {
-  listCapabilities?: () => Promise<CapabilityIndex>;
   setCapabilityEnabled?: (id: string, enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
   setCapabilitiesEnabled?: (
     changes: CapabilityEnableChange[],
@@ -572,16 +572,17 @@ export async function stopToolkitJob(id: string): Promise<boolean> {
   return Boolean(result?.ok);
 }
 
+let switched: { from: CapabilityIndex; key: string; index: CapabilityIndex } | null = null;
+
+/** Every item in full, as it is now. Unchanged since the last call it is the same object and costs one small message. */
 export async function listCapabilities(): Promise<CapabilityIndex | null> {
-  const index = await safeCall<CapabilityIndex | null>(
-    "capabilities:list",
-    () => api()?.listCapabilities?.() ?? null,
-    {
-      fallback: null,
-    },
-  );
-  const items = index?.items ? withTriggerSwitches(index.items) : undefined;
-  return items && index && items !== index.items ? { ...index, items } : index;
+  const index = await capabilityFeed.index();
+  if (!index?.items) return index;
+  const key = JSON.stringify(triggerSwitches());
+  if (switched?.from === index && switched.key === key) return switched.index;
+  const items = withTriggerSwitches(index.items);
+  switched = { from: index, key, index: items === index.items ? index : { ...index, items } };
+  return switched.index;
 }
 
 export async function setCapabilityEnabled(id: string, enabled: boolean): Promise<boolean> {
@@ -780,24 +781,24 @@ export type CapabilityRefreshResult = { ok: boolean; error?: string };
 export type CapabilityRefresh = (() => Promise<CapabilityRefreshResult>) & (() => Promise<void>);
 
 /** The next list state after a read: a failed read keeps what was shown and names the error. */
-export function settleCapabilityList(
-  previous: CapabilityIndex | null,
-  next: CapabilityIndex | null,
-): { index: CapabilityIndex | null; error: string | null } {
+export function settleCapabilityList<T = CapabilityIndex>(
+  previous: T | null,
+  next: T | null,
+): { index: T | null; error: string | null } {
   return next ? { index: next, error: null } : { index: previous, error: LIST_ERROR_TEXT };
 }
 
 /** The list as it was last read. `index` is null until a read worked. */
-export type CapabilityListState = { index: CapabilityIndex | null; error: string | null };
-const NO_LIST: CapabilityListState = { index: null, error: null };
+export type CapabilityListState<T = CapabilityIndex> = { index: T | null; error: string | null };
+const NO_LIST: CapabilityListState<never> = { index: null, error: null };
 
 /**
- * The one list of the page: every reader shares it, so a screen that opens (or comes back) starts with the list that
- * is known instead of "0 of 0", and ten readers that arrive together cost one read. Read again when a reader arrives
- * and when the main process says that something changed.
+ * One list of the page: every reader shares it, so a screen that opens (or comes back) starts with the list that is
+ * known instead of "0 of 0", and ten readers that arrive together cost one read. Read again when a reader arrives and
+ * when the main process says that something changed; a read that brings nothing new wakes nobody.
  */
-export const capabilityList = (() => {
-  let state = NO_LIST;
+function listStore<T>(read: () => Promise<T | null>) {
+  let state: CapabilityListState<T> = NO_LIST;
   const listeners = new Set<() => void>();
   let off: (() => void) | undefined;
   let asked = false;
@@ -806,15 +807,15 @@ export const capabilityList = (() => {
   const refresh = async (): Promise<CapabilityRefreshResult> => {
     if (!isDesktopApp()) return { ok: false, error: RESET_DESKTOP_TEXT };
     const mine = (turn += 1);
-    const settled = settleCapabilityList(state.index, await listCapabilities());
-    if (mine === turn) {
+    const settled = settleCapabilityList(state.index, await read());
+    if (mine === turn && (settled.index !== state.index || settled.error !== state.error)) {
       state = settled;
       for (const listener of [...listeners]) listener();
     }
     return settled.error ? { ok: false, error: settled.error } : { ok: true };
   };
   return {
-    getSnapshot: (): CapabilityListState => state,
+    getSnapshot: (): CapabilityListState<T> => state,
     /** Reads the list again and says whether it worked; a failed read keeps the list that was shown. */
     refresh: refresh as CapabilityRefresh,
     subscribe(listener: () => void): () => void {
@@ -841,10 +842,35 @@ export const capabilityList = (() => {
     /** Tests start from no list. */
     reset(): void {
       turn += 1;
+      asked = false;
       state = NO_LIST;
+      capabilityFeed.reset();
     },
   };
-})();
+}
+
+/** Every item in full: the pages of the kinds. */
+export const capabilityList = listStore(listCapabilities);
+/** Names, counts and states only: the graphic, the chat window and every screen that shows no more than that. */
+export const capabilityCards = listStore(() => capabilityFeed.cards());
+
+/** The cards of every kind, with the counts. `supported` is false in the browser preview. */
+export function useCapabilityCards() {
+  const { index, error } = useSyncExternalStore(
+    capabilityCards.subscribe,
+    capabilityCards.getSnapshot,
+    (): CapabilityListState<CapabilityCardIndex> => NO_LIST,
+  );
+  return {
+    supported: isDesktopApp(),
+    items: index?.items ?? NO_CARDS,
+    counts: index?.counts ?? {},
+    scannedAt: index?.scannedAt ?? 0,
+    error,
+    refresh: capabilityCards.refresh,
+  };
+}
+const NO_CARDS: CapabilityCardIndex["items"] = [];
 
 /**
  * Live capability list for one tree. `supported` is false in the browser
@@ -854,7 +880,7 @@ export function useCapabilities(tree?: CapabilityTree) {
   const { index, error } = useSyncExternalStore(
     capabilityList.subscribe,
     capabilityList.getSnapshot,
-    () => NO_LIST,
+    (): CapabilityListState => NO_LIST,
   );
   const loading = isDesktopApp() && index === null && error === null;
   const refresh = capabilityList.refresh;

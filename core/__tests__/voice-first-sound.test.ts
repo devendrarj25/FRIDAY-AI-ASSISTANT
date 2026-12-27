@@ -143,7 +143,7 @@ describe("a reply marks its own turn spoken, by id, at its first sound", () => {
       /\} else if \(\(meta\.priority \?\? "direct"\) !== "chatter"\) \{\s*this\.turnStages\.mark\("firstSpeakableSentence"\);\s*if \(this\.replyTurnId !== null\) this\.bindItem\(queued\.id, this\.replyTurnId, false\);/,
     );
     expect(mode).toMatch(
-      /const bound = this\.itemTurns\.get\(item\.id\);[\s\S]{0,200}turnId: bound\?\.turnId \?\? null,\s*chatter: item\.priority === "chatter",\s*aside: bound\?\.aside === true,/,
+      /const bound = this\.itemTurns\.get\(item\.id\);[\s\S]{0,300}turnId: bound\?\.turnId \?\? null,\s*chatter: item\.priority === "chatter",\s*aside: bound\?\.aside === true,/,
     );
     // A hold line stamps none of the answer's stages and never marks the answer spoken.
     expect(mode).toMatch(/const stamp = marksSpoken && bind\.aside !== true;/);

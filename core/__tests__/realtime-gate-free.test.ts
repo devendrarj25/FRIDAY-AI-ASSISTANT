@@ -71,6 +71,24 @@ describe("the main process gate for a cloud realtime session", () => {
     expect(body).toMatch(/"x-goog-api-key": key/);
   });
 
+  it("a stop while the live models are being read opens no session", () => {
+    const main = readFileSync(path.resolve(import.meta.dirname, "../../electron/main.cjs"), "utf8");
+    const at = main.indexOf('ipcMain.handle("realtime:open-cloud"');
+    const body = main.slice(at, main.indexOf("startCloud(", at));
+    expect(body).toMatch(
+      /const since = realtimeCloses;\s*const found = await geminiLiveModels\([^)]*\);\s*if \(since !== realtimeCloses\) return \{ ok: false/,
+    );
+    expect(main).toMatch(/function closeRealtimeVoice\(\) \{\s*realtimeCloses \+= 1;/);
+  });
+
+  it("privacy mode asks no cloud model for model suggestions either", () => {
+    const main = readFileSync(path.resolve(import.meta.dirname, "../../electron/main.cjs"), "utf8");
+    const at = main.indexOf("async function askableCloudModels()");
+    expect(main.slice(at, main.indexOf("refreshRoutable", at))).toMatch(
+      /if \(voicePrivacyOn\(\) \|\| modelRouteMode\(\) === "local-only"[\s\S]*return \[\];/,
+    );
+  });
+
   it("closeAll ends every session and drops the resumption handles", () => {
     const sessions = createRealtimeSessions();
     expect(sessions.closeAll({ forget: true })).toEqual({ ok: true });

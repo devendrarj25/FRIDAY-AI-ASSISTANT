@@ -166,6 +166,12 @@ export type PcModelPlan =
         inUse: string | null;
         offer: { tag: string; sizeGb: number | null } | null;
       };
+      /** Another model than the everyday writer takes reasoning, code, research, pictures and long texts. */
+      hard?: {
+        planned: string;
+        inUse: string | null;
+        offer: { tag: string; sizeGb: number | null } | null;
+      } | null;
     };
 
 export interface RoutingRequirements {
@@ -525,9 +531,17 @@ const NO_LIVE_LINES: Record<NoLiveModelReason, Record<OwnerLanguage, string>> = 
   },
 };
 
-/** One plain line, in the language the owner wrote, for a turn that has no live model. */
-export function noLiveModelLine(prompt: string, reason: NoLiveModelReason): string {
-  return NO_LIVE_LINES[reason][ownerLanguage(prompt)];
+/**
+ * One plain line, in the language the owner wrote, for a turn that has no live model. The voice reads Hindi from
+ * Devanagari; on the screen Hindi stands in Roman letters, like every other answer (brain/turn-hints.ts replyScript).
+ */
+export function noLiveModelLine(
+  prompt: string,
+  reason: NoLiveModelReason,
+  surface: "voice" | "chat" = "voice",
+): string {
+  const language = ownerLanguage(prompt);
+  return NO_LIVE_LINES[reason][language === "hi" && surface === "chat" ? "hinglish" : language];
 }
 
 export function validateRoutingContract(contract: unknown): { ok: boolean; errors: string[] } {

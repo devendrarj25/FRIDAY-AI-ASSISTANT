@@ -284,6 +284,8 @@ export async function startLoop(
   const began = performance.now();
   const now = () => Math.round(performance.now() - began);
   const dictation = new DesktopDictation({
+    // The words of this room are Latin letters: English is chosen, so a stream's final is not looked at a second time.
+    language: "en-IN",
     silenceMs: 500,
     onFinal: (text) => finals.push({ text, at: now() }),
     onSpeechStart: () => starts.push(now()),

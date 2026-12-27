@@ -16,6 +16,7 @@ import {
   Blocks,
   Boxes,
   Briefcase,
+  Check,
   ClipboardCopy,
   Copy,
   CornerDownRight,
@@ -46,6 +47,7 @@ import {
   RenameChatField,
   SavedChatRows,
 } from "@/components/friday/ChatHistoryMenus";
+import { ModelQuickPick } from "@/components/friday/ModelQuickPick";
 import { ChatTranscript } from "@/components/friday/ChatMessages";
 import { IconAction, LevelSwitch } from "@/components/friday/ChatToolbar";
 import {
@@ -83,7 +85,9 @@ import {
 import { brain, VOICE_SEND, type BrainState, type Message } from "@/lib/friday/brain-engine";
 import { flatten, suggestCapabilities } from "@/lib/friday/capabilities";
 import { isNotableRoute } from "@/lib/friday/capability-runtime";
-import { useCapabilities } from "@/lib/friday/capability-trees";
+import { stepInLine } from "@/lib/friday/runners-view";
+import { useRunners } from "@/lib/friday/use-runners";
+import { useCapabilityCards } from "@/lib/friday/capability-trees";
 import { transcriptText } from "@/lib/friday/chat-export";
 import type { ChatHistory } from "@/lib/friday/chat-history-controller";
 import type { Session } from "@/lib/friday/chat-history";
@@ -117,7 +121,7 @@ import {
 import { flowStudio } from "@/lib/friday/flow-studio-store";
 import { library, looksLikeLibraryTeach, shouldAutoTeach } from "@/lib/friday/library-engine";
 import { isSheetName } from "@/lib/friday/library-logic";
-import { conversationEngineLabel, modelRegistry } from "@/lib/friday/model-registry";
+import { modelRegistry } from "@/lib/friday/model-registry";
 import { routeTarget } from "@/lib/friday/notifications";
 import { readLocalState, writeState } from "@/lib/friday/persist";
 import { projectWorkspaces } from "@/lib/friday/project-workspace-engine";
@@ -287,6 +291,8 @@ const selectHeader = (state: BrainState) => {
     route: run?.answeredBy?.route ?? null,
     open: Boolean(busy && run && state.activeRunId === run.id && !run.answeredBy?.line),
     runId: state.activeRunId || run?.id || "",
+    startedAt: run?.startedAt ?? 0,
+    modelId: run?.answeredBy?.modelId ?? "",
   };
 };
 
@@ -303,7 +309,7 @@ const ChatHeader = memo(function ChatHeader({
   full: boolean;
   /** The owner's level, at once on the switch even while the window still glides there. */
   level: ChatLevel;
-  /** Words stand in the box: the line then says which model will answer them. */
+  /** Words stand in the box: the model chip then says which model will answer them. */
   typing: boolean;
   searching: boolean;
   onSearch: () => void;
@@ -312,25 +318,20 @@ const ChatHeader = memo(function ChatHeader({
   onSwitch: (id: string) => void;
 }) {
   const head = useBrainSlice(selectHeader, shallowEqual);
-  const registry = useModelRegistry();
   const drafting = typing && !head.busy;
   const showUsed = Boolean(head.answered && !head.open && !drafting);
-  const engineLabel = conversationEngineLabel({
-    routeMode: registry.routeMode,
-    selected: registry.selected,
-    models: registry.models,
-    liveLabel: head.answered || undefined,
-    phase: showUsed ? "used" : "will",
-  });
   const stripRunId = head.runId;
   const stripBadge = showUsed ? head.badge : "";
   // The route line rides in the answered-by slot: always as the hover text, and in the strip when two models ran or
   // one stood in for another.
   const stripRoute = showUsed ? head.route : null;
   const stripRouteLine = stripRoute && isNotableRoute(stripRoute) ? stripRoute.reason : "";
+  // Another runner answered because the first one could not load the model: said once, quietly, here.
+  const lastStep = useRunners().state?.last;
+  const stripRunner = showUsed ? stepInLine(lastStep, head) : "";
   return (
     <>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <span
           className={cn(
             "size-1.5 shrink-0 rounded-full",
@@ -354,10 +355,11 @@ const ChatHeader = memo(function ChatHeader({
           title={stripRoute?.reason || undefined}
         >
           {head.status}
-          {engineLabel ? ` · ${engineLabel}` : ""}
           {stripBadge ? ` · ${stripBadge}` : ""}
           {stripRouteLine ? ` · ${stripRouteLine}` : ""}
+          {stripRunner ? ` · ${stripRunner}` : ""}
         </span>
+        <ModelQuickPick surface="chat" typing={typing} />
         {stripRunId ? (
           <Suspense fallback={null}>
             <TurnTrace runId={stripRunId} />
@@ -365,7 +367,7 @@ const ChatHeader = memo(function ChatHeader({
         ) : null}
       </div>
 
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+      <div className="flex shrink-0 items-center justify-end gap-1">
         <IconAction
           icon={Search}
           label={searching ? "Close search" : "Search conversation"}
@@ -412,7 +414,7 @@ const useComposerTurn = () =>
 /** Related capabilities FRIDAY suggests for what is being typed, and the upkeep of the attached ones. */
 const Suggestions = memo(function Suggestions({ draft, busy }: { draft: string; busy: boolean }) {
   const groups = useCapabilityGroups();
-  const listing = useCapabilities();
+  const listing = useCapabilityCards();
   const listRead = !listing.supported || listing.items.length > 0;
   const attached = useAttached();
   const live = useMemo(() => flatten(groups), [groups]);
@@ -776,7 +778,11 @@ export const Composer = memo(
       if (brain.getSnapshot().activeRunId && !isStopEverything(typed)) {
         if (isPlainStop(typed)) (onStop ?? brain.stop.bind(brain, "all"))();
         else composer.queue(text, surface);
-        if (isPlainStop(typed)) composer.setDraft("");
+        if (isPlainStop(typed)) {
+          // The box is empty again: what he writes next is a new message, not the edit this one began as.
+          composer.setDraft("");
+          composer.setEditing(null);
+        }
         emptyBox();
         return;
       }
@@ -996,6 +1002,35 @@ export const Composer = memo(
 const readLibraryCount = () => library.list().length;
 const readProjectCount = () => projectWorkspaces.list().length;
 
+/** Copies the whole chat, and says so for a moment, like the copy button of one message. */
+function CopyTranscript({ disabled }: { disabled: boolean }) {
+  const [note, setNote] = useState<"copied" | "failed" | null>(null);
+  useEffect(() => {
+    if (!note) return;
+    const timer = setTimeout(() => setNote(null), note === "copied" ? 1200 : 4000);
+    return () => clearTimeout(timer);
+  }, [note]);
+  return (
+    <IconAction
+      icon={note === "copied" ? Check : ClipboardCopy}
+      label={
+        note === "copied"
+          ? "Copied"
+          : note === "failed"
+            ? "Windows did not let FRIDAY copy"
+            : "Copy transcript"
+      }
+      onClick={() =>
+        void copyText(transcriptText()).then(
+          (ok) => setNote(ok ? "copied" : "failed"),
+          () => setNote("failed"),
+        )
+      }
+      disabled={disabled}
+    />
+  );
+}
+
 /** Models, Capabilities, Library, Projects, Commands and the small actions. The menus are built while they are open. */
 const ChatToolbarRow = function ChatToolbarRow({
   rowRef,
@@ -1178,12 +1213,7 @@ const ChatToolbarRow = function ChatToolbarRow({
           disabled={busy || !hasMessages}
         />
 
-        <IconAction
-          icon={ClipboardCopy}
-          label="Copy transcript"
-          onClick={() => void copyText(transcriptText())}
-          disabled={!hasMessages}
-        />
+        <CopyTranscript disabled={!hasMessages} />
 
         <Button
           variant="outline"
@@ -1366,7 +1396,8 @@ export const ChatDock = memo(function ChatDock() {
           {/* Controls row — everything compact, inside the chat area */}
           <div
             ref={headerRef}
-            className="chat-header flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-primary/10 px-3 py-1.5"
+            // One row at every width: a second one would push the graphic away each time the status line grows.
+            className="chat-header flex min-w-0 items-center justify-between gap-2 border-b border-primary/10 px-3 py-1.5"
           >
             <ChatHeader
               full={full}

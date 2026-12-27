@@ -12,11 +12,9 @@ import {
   languageRows,
   lastReplyText,
   QUICK_LANGUAGES,
-  QUICK_MODE_OPTIONS,
-  quickVoiceMode,
-  quickVoiceModePatch,
-  quickVoiceModeTitle,
   replayBlockedReason,
+  VOICE_MODE_LABEL,
+  voiceModeTitle,
 } from "../../src/lib/friday/voice-quick";
 import {
   copyStripFace,
@@ -27,7 +25,8 @@ import {
 } from "../../src/components/friday/auto-bar-model";
 import { HudButton } from "../../src/components/friday/VoiceControlBar";
 import { DevicePickers, SpeakQuickControls } from "../../src/components/friday/VoiceQuickControls";
-import { sanitizeEngineMode } from "../../src/lib/friday/voice-engine/voice-mode";
+import { preferences } from "../../src/lib/friday/preferences";
+import { voiceModeOf } from "../../src/lib/friday/voice-engine/voice-setup";
 import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const read = (file: string) => readFileSync(resolve(process.cwd(), file), "utf8");
@@ -67,6 +66,7 @@ describe("Replay last reply", () => {
     expect(body).toContain('auto: this.state.mode === "auto"');
     expect(body).toContain("muted: this.state.muted");
     expect(body).toContain("stopped: this.stopped()");
+    expect(body).toContain("lastReplyText(this.state.captions)");
     expect(body).toContain(
       "this.playSpoken(text, this.speechGen, looksSensitive(text) || asksForSecret(text))",
     );
@@ -75,38 +75,41 @@ describe("Replay last reply", () => {
 });
 
 describe("voice mode chip", () => {
-  it("shows one word when listening and speaking agree, Mixed when they differ", () => {
-    expect(quickVoiceMode({})).toEqual({ value: "auto", label: "Auto" });
-    expect(quickVoiceMode({ earMode: "local", speakerMode: "local" })).toEqual({
-      value: "local",
-      label: "Local",
-    });
-    expect(quickVoiceMode({ engineMode: "hybrid" })).toEqual({ value: "hybrid", label: "Hybrid" });
-    expect(quickVoiceMode({ earMode: "cloud", speakerMode: "local" })).toEqual({
-      value: "mixed",
-      label: "Mixed",
-    });
-  });
-
-  it("writes both stages, and an unknown word reads Auto (it can only narrow what the gates allow)", () => {
-    expect(quickVoiceModePatch("cloud")).toEqual({ earMode: "cloud", speakerMode: "cloud" });
-    expect(quickVoiceModePatch("local")).toEqual({ earMode: "local", speakerMode: "local" });
-    expect(quickVoiceModePatch("everything")).toEqual({ earMode: "auto", speakerMode: "auto" });
-    expect(sanitizeEngineMode("mixed")).toBe("auto");
-    expect(QUICK_MODE_OPTIONS.map((row) => row.value)).toEqual([
-      "auto",
-      "local",
-      "cloud",
-      "hybrid",
-    ]);
+  it("has one word for hearing, thinking and speaking together, and Custom when they differ", () => {
+    const voice = preferences.getSnapshot().voice;
+    const with3 = (ear: string, brain: string, speaker: string) =>
+      voiceModeOf({
+        ...voice,
+        earMode: ear,
+        speakerMode: speaker,
+        stageModes: { brain },
+      } as never);
+    expect(with3("local", "local", "local")).toBe("local");
+    // Listening and speaking agree, but the brain goes elsewhere: the chip must not say Local.
+    expect(with3("local", "auto", "local")).toBe("custom");
+    expect(with3("cloud", "cloud", "cloud")).toBe("cloud");
+    expect(Object.keys(VOICE_MODE_LABEL)).toEqual(["auto", "local", "cloud", "hybrid", "custom"]);
   });
 
   it("every hint names what stays on the PC, and Cloud and Hybrid say privacy mode still wins", () => {
-    expect(quickVoiceModeTitle("local")).toContain("stays on this PC");
-    expect(quickVoiceModeTitle("cloud")).toContain("Privacy mode");
-    expect(quickVoiceModeTitle("hybrid")).toContain("sensitive lines always stay local");
-    expect(quickVoiceModeTitle("mixed")).toContain("Settings, Voice");
-    expect(quickVoiceModeTitle("auto")).toContain("local by default");
+    expect(voiceModeTitle("local")).toContain("thinking and speaking stay on this PC");
+    expect(voiceModeTitle("cloud")).toContain("Privacy mode");
+    expect(voiceModeTitle("hybrid")).toContain("sensitive lines always stay local");
+    expect(voiceModeTitle("custom")).toContain("one by one");
+    expect(voiceModeTitle("auto")).toContain("on this PC");
+  });
+
+  it("opens the one control of Settings, Voice, which sets all three and asks before his voice leaves", () => {
+    const chip = read("src/components/friday/VoiceModeChip.tsx");
+    expect(chip).toContain('import("@/components/friday/settings/VoiceModePicker")');
+    // No write of its own: a second road could forget the brain or the question again.
+    expect(chip).not.toMatch(/setVoice\(|earMode|speakerMode/);
+    const bar = read("src/components/friday/VoiceQuickControls.tsx");
+    expect(bar).not.toMatch(/earMode|speakerMode/);
+    // Both chips are seen at every width: the voice mode never leaves the row, the model is the last to go.
+    expect(bar).toContain('<BarItem id="voice-mode" rank={0}>');
+    expect(bar).toContain('<BarItem id="model" rank={1}>');
+    expect(bar).toContain('<ModelQuickPick surface="voice"');
   });
 });
 
@@ -222,7 +225,7 @@ describe("Auto bar wiring", () => {
     expect(ui.indexOf("<ListenQuickControls />")).toBeLessThan(
       ui.indexOf('<HudGroup label="Speak">'),
     );
-    expect(ui.indexOf("<SpeakQuickControls voice={voice} />")).toBeGreaterThan(
+    expect(ui.indexOf("<SpeakQuickControls voice={voice} model={!full} />")).toBeGreaterThan(
       ui.indexOf('<HudGroup label="Speak">'),
     );
   });
@@ -232,7 +235,6 @@ describe("Auto bar wiring", () => {
     for (const [icon, name] of [
       ["Languages", "Recognition language"],
       ["Hand", "Push-to-talk key"],
-      ["Cpu", "Voice mode"],
       ["Gauge", "Speaking speed"],
     ])
       expect(controls, name).toMatch(
@@ -282,7 +284,8 @@ describe("the Speak quick controls draw with names for every control", () => {
     const html = renderToStaticMarkup(createElement(SpeakQuickControls, { voice: voice() }));
     expect(html).toContain('aria-label="Replay last reply"');
     expect(html).toContain('aria-label="Speak replies"');
-    expect(html).toContain('aria-label="Voice mode"');
+    expect(html).toMatch(/aria-label="Voice mode: \w+"/);
+    expect(html).toMatch(/aria-label="Model: Auto/);
     expect(html).toContain('aria-label="Speaking speed"');
     // Devices are read when their panel opens; a first paint says it is reading and never shows an empty select.
     const devices = renderToStaticMarkup(createElement(DevicePickers));

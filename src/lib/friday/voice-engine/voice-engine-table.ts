@@ -739,7 +739,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     lane: { id: "cloudflare", stage: "ear", connected: false },
     lat: "cloud",
     blockedBy:
-      "listed only: no connection is built for Cloudflare here (a call needs an account id as well as a token) and it has no free-allowance proof, so it stays hidden until paid access is on and a connection exists",
+      "listed only: Cloudflare is connected for chat and pictures, and its Whisper is not built as an ear here, so it stays hidden",
     evidence: [
       "electron/voice-mode.cjs CLOUD_LANES",
       "src/lib/friday/voice-engine/voice-provider-router.ts PROVIDERS",

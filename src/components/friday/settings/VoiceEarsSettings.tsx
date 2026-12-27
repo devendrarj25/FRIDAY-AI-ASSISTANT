@@ -164,20 +164,6 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
         </p>
       </div>
 
-      <p className="label-xs text-muted-foreground">Mixed Hindi-English</p>
-      <div>
-        <ToggleRow
-          label="Use the large Hinglish ear"
-          hint="Large model for mixed Hindi-English. GPU only, not tried yet."
-          on={prefs.voice.hinglishEar === "trelis"}
-          onToggle={() =>
-            preferences.setVoice({
-              hinglishEar: prefs.voice.hinglishEar === "trelis" ? "off" : "trelis",
-            })
-          }
-        />
-      </div>
-
       <div className="grid gap-3 sm:grid-cols-2">
         <PickRow
           label="Volume levelling"
@@ -217,7 +203,7 @@ export function VoiceEarsSettings({ readStats }: { readStats?: () => Promise<Ear
         />
         <PickRow
           label="Other voices"
-          hint="Compares a voice with your saved voice (Settings, voice enrolment). A match never approves anything; it only adds care."
+          hint="Compares a voice with your saved voice (Privacy, Your voice). A match never approves anything; it only adds care."
           value={ears.otherVoice}
           picks={EARS_OTHER_VOICE_PICKS}
           words={OTHER_VOICE_LABELS}

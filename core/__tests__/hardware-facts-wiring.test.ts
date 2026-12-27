@@ -212,7 +212,7 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
       });
       expect(plan.budget).toMatchObject({
         sttSize: "large-v3-turbo",
-        sttCompute: "float16",
+        sttCompute: "int8_float16",
         sttDevice: "cuda",
       });
     }

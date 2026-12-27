@@ -468,6 +468,8 @@ describe("D: a late transcript of the acknowledgement's own words is dropped on 
     await vi.advanceTimersByTimeAsync(3000);
     d.lastFinalText = "";
     d.acceptFinalUtterance({ text: line, source: "local" });
+    // Words that sound like a beginning wait half a second for their rest.
+    await vi.advanceTimersByTimeAsync(600);
     expect(heard).toHaveBeenCalledTimes(1);
   });
 

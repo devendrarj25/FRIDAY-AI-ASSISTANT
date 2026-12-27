@@ -131,20 +131,23 @@ describe("Auto mode wiring", () => {
 
   it("every streamed reply sentence passes the cap, and the cap starts afresh for each reply", () => {
     expect(am).toMatch(
-      /const step = spokenCapStep\(this\.spokenCap, sentence, spokenLength\(\)\);\s*this\.spokenCap = step\.cap;\s*if \(step\.tail\) \{\s*this\.speak\(spokenTailLine\(socialRegister\(this\.lastOwnerLine\)\), \{ uncapped: true \}\);\s*continue;\s*\}\s*if \(!step\.say\) continue;/,
+      /const step = spokenCapStep\(this\.spokenCap, sentence, spokenLength\(\)\);\s*this\.spokenCap = step\.cap;\s*if \(step\.tail\) \{\s*const row = this\.speechRows\.forRun\(runId\);\s*this\.speak\(spokenTailLine\(socialRegister\(this\.lastOwnerLine\)\), \{\s*uncapped: true,\s*\.\.\.\(row \? \{ row \} : \{\}\),\s*\}\);\s*continue;\s*\}\s*if \(!step\.say\) continue;/,
     );
     expect(am.match(/this\.spokenCap = freshSpokenCap\(\);/g)?.length).toBe(2);
   });
 
-  it("the caption keeps the whole reply", () => {
-    expect(am).toContain('this.caption("friday", say);');
+  it("the caption shows the whole reply once she has said her part of it", () => {
+    // The order is run for real in voice-caption-sound.test.ts.
+    expect(am).toContain('this.showWhole(runId || "reply", say, this.answerNeedsRoom(say));');
   });
 
   it("a quick answer is capped too", () => {
     expect(am).toMatch(
       /const lines = cappedSpokenLines\(\s*answer\.text,\s*socialRegister\(this\.lastOwnerLine\),\s*spokenLength\(\),\s*\);/,
     );
-    expect(am).toContain("else for (const line of lines) this.speak(line, this.asideMeta());");
+    expect(am).toContain(
+      "for (const line of lines) this.speak(line, { ...this.asideMeta(), row });",
+    );
   });
 
   it("spoken messages are tracked by id, not by index", () => {

@@ -10,6 +10,7 @@ import { currentVoiceHealth } from "@/lib/friday/voice-health";
 import { voicePartsOf } from "@/lib/friday/voice-engine/voice-setup";
 import {
   MIC_RULE_LINE,
+  STAGE_CAPTION,
   earCard,
   voiceCard,
   wakeSpeakerView,
@@ -24,6 +25,7 @@ import { useChatSelection } from "./chat/use-chat-selection";
 import { StageModeControl } from "./voice/StageModeControl";
 import { VoiceBrainChoice } from "./voice/VoiceBrainChoice";
 import { VoiceRunsOn } from "./voice/VoiceRunsOn";
+import { TurnTestCard } from "@/components/friday/settings/voice/TurnTestCard";
 import { useVoiceFacts } from "./voice/use-voice-facts";
 import { useVoicePreview } from "./voice/use-voice-preview";
 
@@ -139,6 +141,7 @@ export function VoicePipeline() {
         ) : null}
 
         <VoiceRunsOn keys={facts.keys} onChanged={refresh} />
+        <p className="text-meta-sm text-muted-foreground">{STAGE_CAPTION}</p>
 
         <div className="@container">
           <div className="grid gap-3 @3xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
@@ -148,7 +151,12 @@ export function VoicePipeline() {
               card={ear}
               actions={<ChangeEarPopover facts={facts} onChanged={refresh} />}
             >
-              <StageModeControl stage="ear" status={facts.status} onChanged={refresh} />
+              <StageModeControl
+                stage="ear"
+                status={facts.status}
+                keys={facts.keys}
+                onChanged={refresh}
+              />
             </Card>
             <Arrow />
             <Card
@@ -181,7 +189,7 @@ export function VoicePipeline() {
                 </Button>
               }
             >
-              <VoiceBrainChoice selection={selection} onChanged={refresh} />
+              <VoiceBrainChoice selection={selection} keys={facts.keys} onChanged={refresh} />
             </Card>
             <Arrow />
             <Card
@@ -201,7 +209,12 @@ export function VoicePipeline() {
                 </>
               }
             >
-              <StageModeControl stage="speaker" status={facts.status} onChanged={refresh} />
+              <StageModeControl
+                stage="speaker"
+                status={facts.status}
+                keys={facts.keys}
+                onChanged={refresh}
+              />
             </Card>
           </div>
         </div>
@@ -224,6 +237,7 @@ export function VoicePipeline() {
             {heard}
           </li>
         </ul>
+        <TurnTestCard />
         <p data-voice-mic-rule="" className="text-meta-sm text-muted-foreground">
           {MIC_RULE_LINE}
         </p>

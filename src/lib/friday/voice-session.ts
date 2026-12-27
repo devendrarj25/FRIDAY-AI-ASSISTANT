@@ -37,6 +37,57 @@ export function spokenReplyAllowed(mode: VoiceSurface, muted: boolean): boolean 
 }
 
 /**
+ * "Sunao": why an answer cannot be read aloud now, or "" when it can. The one way she speaks outside Auto, and only
+ * because the owner pressed the button on that answer: `pressed` is true nowhere else. Mute belongs to the Auto session
+ * (it closes the microphone too), so it holds there; in Chat no microphone is open and the press itself is the wish.
+ */
+export function readAloudBlocked(input: {
+  pressed: boolean;
+  mode: VoiceSurface;
+  muted: boolean;
+  stopped: boolean;
+  text: string;
+}): string {
+  if (!input.pressed) return "She reads an answer only when you press Sunao.";
+  if (input.stopped) return "Stop everything is on. Turn it off to hear her.";
+  if (input.mode === "auto" && input.muted) return "Voice is muted. Unmute to hear this answer.";
+  if (!input.text.trim()) return "Nothing here can be read aloud.";
+  return "";
+}
+
+/** A list item, a heading or a table row: it is a sentence of its own when it is read. */
+const OWN_LINE = /^\s*(?:[-*•]\s|\d+[.)]\s|#{1,6}\s|\|)/;
+/** `---` between two parts, and the line of dashes under a table's head: nothing to say. */
+const RULE_LINE = /^\s*(?:\|?[\s:|]*-{2,}[\s:|-]*|(?:[*_]\s*){3,})$/;
+
+/**
+ * A written answer as it is read aloud: every list item, heading and table row ends like a sentence, so a list is not
+ * read as one long breath, and the cells of a row come one after another. Code is left out.
+ */
+export function readingLines(answer: string): string {
+  const lines = answer
+    .replace(/```[\s\S]*?(?:```|$)/g, "\n\n")
+    .split("\n")
+    .filter((line) => !RULE_LINE.test(line));
+  return lines
+    .map((line, at) => {
+      const row = /^\s*\|/.test(line);
+      const said = row
+        ? line
+            .split("|")
+            .map((cell) => cell.trim())
+            .filter(Boolean)
+            .join(", ")
+        : line.trimEnd();
+      if (!said || /[.!?।…:;,][*_)"'”’]*$/u.test(said)) return said;
+      const next = lines[at + 1];
+      const ends = OWN_LINE.test(line) || next === undefined || !next.trim() || OWN_LINE.test(next);
+      return ends ? `${said}.` : said;
+    })
+    .join("\n");
+}
+
+/**
  * Whether a transcript is a turn.
  * A stop word is always taken in an open Auto session so "stop" cuts playback.
  * Otherwise a wake match, an open attention window, or a real sentence counts.
@@ -1298,28 +1349,34 @@ function takeSentences(pending: string, final: boolean): { spoken: string; consu
  * Voice hears one sentence. Chat keeps the full error.
  * A bracketed failure is the sentence. A missing model names the next step.
  */
-export function spokenRouteError(text: string): string {
+export function spokenRouteError(text: string, hinglish = false): string {
   const raw = String(text || "").trim();
   if (!raw) return "";
   const bracket = /\[([^\]\n]+)\]\s*$/.exec(raw);
   const inner = bracket?.[1];
   const source = inner ? inner.trim() : raw;
   const flat = source.replace(/\s+/g, " ").trim();
-  if (/connect a model|start a local/i.test(flat)) {
+  if (/connect a model|start a local|model connect karne/i.test(flat)) {
     // The failure message leads with the true reason. Say that, not a generic line.
     const lead =
       source
         .split("\n")
         .find((line) => line.trim())
         ?.trim() ?? "";
-    const generic = /^I can't answer that one on my own/i.test(lead);
+    const generic = /^(?:I can't answer that one on my own|Iska jawab dene ke liye AI model)/i.test(
+      lead,
+    );
     if (lead && !generic && lead.length <= 220 && !/https?:\/\/|status \d{3}/i.test(lead)) {
       return lead.length <= 180 ? lead : `${lead.slice(0, 177).trim()}…`;
     }
-    return "No model is reachable. Connect one in Models, or start a local engine.";
+    return hinglish
+      ? "Abhi koi model mil nahi raha. Models mein ek connect ya start kar dijiye."
+      : "No model is reachable. Connect one in Models, or start a local engine.";
   }
   if (/https?:\/\/|traceback|sha256|econn|fetch failed|status \d{3}/i.test(flat)) {
-    return "Something went wrong. The details are on screen.";
+    return hinglish
+      ? "Kuch gadbad ho gayi. Details screen par hain."
+      : "Something went wrong. The details are on screen.";
   }
   if (flat.length <= 180) return flat;
   const sentence = flat.split(/(?<=[.!?])\s/)[0] || flat;
@@ -1393,7 +1450,7 @@ export function applySttTier(input: {
   battery: boolean;
   /**
    * The card's TOTAL video memory in GB (the chat models are never subtracted, and no free reading is used). Unset means
-   * the caller did not say and the card counts as big enough; under 3 GB the CPU table stands.
+   * the caller did not say and the card counts as big enough; under 11 GB the CPU table stands (the brain needs the card).
    */
   cardVramGb?: number;
   /** Physical cores and the measured real-time factor of large-v3-turbo int8 on this CPU (kernel/gpu_proof.py `run_cpu_bench`). */
@@ -1403,7 +1460,7 @@ export function applySttTier(input: {
   const requested = input.requested?.trim() || "small";
   if (!input.auto || !(input.ramGb > 0)) return requested;
   // TOTAL RAM decides. A CPU-only PC listens with small from 8 GB up (medium and large-v3-turbo are never auto-loaded
-  // on the CPU); a GPU PC with 3 GB of video memory or more on the card and 8 GB of RAM or more (15 GB when the
+  // on the CPU); a GPU PC with 11 GB of video memory or more on the card and 8 GB of RAM or more (15 GB when the
   // card is unknown) listens with large-v3-turbo (the same table as kernel/stt.py select_model); large-v3 is the owner's pick.
   let tier = "small";
   if (
@@ -1412,7 +1469,7 @@ export function applySttTier(input: {
     // slack of config/setup-thresholds.json); an unknown card keeps the 15 GB rule.
     (input.cardVramGb === undefined
       ? input.ramGb >= 15
-      : input.cardVramGb >= 3 && input.ramGb >= 8 * RAM_SLACK)
+      : input.cardVramGb >= 11 && input.ramGb >= 8 * RAM_SLACK)
   )
     tier = "large-v3-turbo";
   else if (
@@ -1918,7 +1975,7 @@ export function holdInterrupted(parts: string[]): string {
     .map((part) => part.trim())
     .filter(Boolean)
     .join(" ")
-    .slice(0, 500);
+    .replace(/^([\s\S]{1,2000})(?:\s[\s\S]*)?$/u, "$1");
 }
 
 /** Faults that are handled without a word: she does not announce her own echo or an interruption. */

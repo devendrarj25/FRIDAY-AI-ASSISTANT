@@ -22,6 +22,8 @@ type Own = {
   list: () => Array<Record<string, unknown>>;
   check: (payload: unknown) => Promise<Reply>;
   make: (payload: unknown) => Promise<Reply>;
+  makeDesigned: (payload: unknown) => Promise<Reply>;
+  exportable: (id: string) => Reply;
   rename: (id: string, label: string) => Reply;
   remove: (id: unknown) => Reply;
   sample: (id: string) => Reply;
@@ -106,6 +108,27 @@ describe("own voices in the main process", () => {
     expect(own.sample("meri-awaaz-abc123")).toMatchObject({ ok: true, mime: "audio/wav" });
     expect(own.remove("meri-awaaz-abc123")).toEqual({ ok: true, id: "meri-awaaz-abc123" });
     expect(own.list()).toEqual([]);
+  });
+
+  it("a voice made from words comes only from FRIDAY's own designer, never from what the page says", async () => {
+    const file = join(root, "clip.wav");
+    writeFileSync(file, Buffer.from(sound));
+    const claimed = await own.make({ name: "a.wav", data: sound, label: "x", consent: "made" });
+    expect(claimed).toMatchObject({ ok: false, code: "consent-required" });
+    const made = await own.makeDesigned({
+      file,
+      label: "Nayi",
+      made: { description: "a soft voice", seed: 41 },
+    });
+    expect(made).toMatchObject({ ok: true, voice: { style: "own:nayi-abc123" } });
+    expect(asked.at(-1)).toMatchObject({
+      consent: { kind: "made", given: true },
+      made: { description: "a soft voice", seed: 41 },
+    });
+    expect((await own.makeDesigned({ file, label: " " })).code).toBe("label");
+    // To keep or to carry to another PC: the clip, under the name he gave it.
+    expect(own.exportable("nayi-abc123")).toMatchObject({ ok: true, name: "Nayi.wav" });
+    expect(own.exportable("../../x")).toMatchObject({ ok: false, code: "gone" });
   });
 
   it("a label with no Latin letter still gets a folder name", async () => {

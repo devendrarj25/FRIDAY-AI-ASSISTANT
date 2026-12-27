@@ -9,6 +9,8 @@ import { desktopApi, type CoreStatus } from "@/lib/friday/desktop";
 import { useLivePoll } from "@/lib/friday/use-live-poll";
 import { engineLabel } from "@/lib/friday/llm-engine";
 import { coreLine } from "@/lib/friday/models-local";
+import { mainRunnerView, runnerName } from "@/lib/friday/runners-view";
+import { useRunners } from "@/lib/friday/use-runners";
 import { enginePreferOf } from "@/lib/friday/preferences";
 import { brain as brainStore } from "@/lib/friday/brain-engine";
 import { useBrain } from "@/lib/friday/use-brain";
@@ -26,6 +28,13 @@ export function BrainSettings() {
   const brainState = useBrain();
   const on = prefs.toggles["brainCoreEnabled"] === true;
   const desktop = desktopApi() !== null;
+  const runners = useRunners().state;
+  const first =
+    prefs.toggles["llamaRunnerEnabled"] === false ? runnerName("ollama") : runnerName("llamacpp");
+  const mainRunner =
+    runners?.enabled && first === "llama.cpp"
+      ? `${first}, ${mainRunnerView(runners).label.toLowerCase()}`
+      : first;
   const [status, setStatus] = useState<CoreStatus | null>(null);
 
   const { error, refresh } = useLivePoll(
@@ -54,6 +63,7 @@ export function BrainSettings() {
             label="Chat engine"
             value={engineLabel(enginePreferOf(prefs.fields["brainEnginePrefer"]))}
           />
+          <Field label="Main model runner" value={mainRunner} />
         </div>
         <p className="mt-2 text-note text-muted-foreground">
           {coreLine({ desktop, error, status, on })}

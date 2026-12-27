@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CAPABILITY_TREES } from "@/lib/friday/brain/capability-words";
 import { toolRuns } from "@/lib/friday/brain/tool-forge";
+import { capabilityFeed } from "@/lib/friday/capability-feed";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import { desktopApi, isDesktopApp, pluginFacts, type PluginFacts } from "@/lib/friday/desktop";
 import { actionWords, type RunLine } from "@/lib/friday/tasks-activity";
@@ -13,7 +14,6 @@ const PER_KIND = 100;
 const LOGGED = [...CAPABILITY_TREES, "connectors"] as const;
 
 type Bridge = {
-  listCapabilities?: () => Promise<{ items?: { id: string; name: string }[] }>;
   onToolRunsChanged?: (listener: () => void) => () => void;
 };
 const bridge = () => desktopApi() as unknown as Bridge | null;
@@ -53,7 +53,7 @@ export function useRunLog(active: boolean): RunLog {
     if (named.current) return;
     try {
       setFacts(await pluginFacts());
-      const listed = await bridge()?.listCapabilities?.();
+      const listed = await capabilityFeed.cards();
       if (!listed?.items) return;
       named.current = true;
       setNames(new Map(listed.items.map((item) => [item.id, item.name])));

@@ -35,7 +35,10 @@ const EXTENSIONS = new Set([
   ".webm",
   ".mp4",
 ]);
+/** What the page may say yes to. */
 const CONSENTS = new Set(["own-voice", "permission"]);
+/** Where a voice came from, for the list: his own voice, a recording he uploaded, made from words by FRIDAY. */
+const ORIGINS = new Set(["own", "uploaded", "made"]);
 const REASONS = {
   consent: "Confirm that this is your own voice or that you have permission to use it.",
   type: "Use a sound file: WAV, MP3, M4A, OGG, FLAC or WEBM.",
@@ -89,6 +92,7 @@ function createOwnVoices({
     seconds: Number(record.seconds) || 0,
     createdAt: typeof record.createdAt === "string" ? record.createdAt.slice(0, 40) : "",
     consent: CONSENTS.has(record.consent?.kind) ? record.consent.kind : "",
+    origin: ORIGINS.has(record.origin) ? record.origin : "uploaded",
   });
 
   /** Every voice that is whole, the newest first. */
@@ -162,6 +166,22 @@ function createOwnVoices({
     if (list().length >= MAX_VOICES) return refuse("too-many", REASONS.many);
     const held = hold(payload);
     if (!held.file) return held;
+    try {
+      return await makeFrom(held.file, label, payload.consent);
+    } finally {
+      held.drop();
+    }
+  }
+
+  /** A voice FRIDAY made from words (electron/voice-designer.cjs): the clip is hers, so no person has to be asked. */
+  async function makeDesigned({ file, label, made } = {}) {
+    const name = cleanLabel(label);
+    if (!name) return refuse("label", REASONS.label);
+    if (list().length >= MAX_VOICES) return refuse("too-many", REASONS.many);
+    return makeFrom(file, name, "made", made);
+  }
+
+  async function makeFrom(file, label, consent, made = null) {
     const slug =
       label
         .toLowerCase()
@@ -170,32 +190,45 @@ function createOwnVoices({
         .slice(0, 36)
         .replace(/-+$/, "") || "voice";
     const id = `${slug}-${tail()}`;
-    try {
-      const reply = answer(
-        await ask(
-          {
-            op: "voice-make",
-            in: held.file,
-            voice: id,
-            label,
-            consent: { kind: payload.consent, given: true, givenAt: now() },
-          },
-          180000,
-        ),
-        "The voice was not made.",
+    const reply = answer(
+      await ask(
+        {
+          op: "voice-make",
+          in: file,
+          voice: id,
+          label,
+          consent: { kind: consent, given: true, givenAt: now() },
+          ...(made ? { made } : {}),
+        },
+        180000,
+      ),
+      "The voice was not made.",
+    );
+    if (!reply.ok)
+      return refuse(
+        String(reply.code || "failed"),
+        String(reply.reason || "The voice was not made."),
       );
-      if (!reply.ok)
-        return refuse(
-          String(reply.code || "failed"),
-          String(reply.reason || "The voice was not made."),
-        );
-      const record = readRecord(id);
-      return record
-        ? { ok: true, voice: view(id, record) }
-        : refuse("failed", "The voice was not saved.");
-    } finally {
-      held.drop();
-    }
+    const record = readRecord(id);
+    return record
+      ? { ok: true, voice: view(id, record) }
+      : refuse("failed", "The voice was not saved.");
+  }
+
+  /** The files of one voice, to carry to another PC or keep: the clip it speaks from. `{ ok, file, name }`. */
+  function exportable(id) {
+    const record = readRecord(id);
+    const file = record && path.join(folderOf(id), "voice.wav");
+    if (!file || !fs.existsSync(file)) return refuse("gone", REASONS.gone);
+    return {
+      ok: true,
+      file,
+      name: `${
+        cleanLabel(record.label)
+          .replace(/[\\/:*?"|]/g, " ")
+          .trim() || id
+      }.wav`,
+    };
   }
 
   function rename(id, label) {
@@ -227,7 +260,7 @@ function createOwnVoices({
     }
   }
 
-  return { list, check, make, rename, remove, sample };
+  return { list, check, make, makeDesigned, rename, remove, sample, exportable };
 }
 
 module.exports = { createOwnVoices, MAX_BYTES, EXTENSIONS };

@@ -63,6 +63,7 @@ describe("FRIDAY's plan for this PC", () => {
         estimated: true,
         offer: { tag: "someone/new:2b", sizeGb: null },
       },
+      hard: { planned: "someone/big:9b", inUse: "someone/big:9b", offer: null },
     });
     const install = vi.spyOn(engine, "install").mockImplementation(() => undefined);
     const found = vi.spyOn(engine, "installDiscovered").mockResolvedValue(undefined);
@@ -72,6 +73,8 @@ describe("FRIDAY's plan for this PC", () => {
       const role = (name: string) => view!.container.querySelector(`[data-plan-role="${name}"]`)!;
       expect(role("Chat").textContent).toContain("In use");
       expect(role("Voice").textContent).toContain("Not on this PC yet");
+      // The model that takes code, reasoning and pictures has a row only where it is another one.
+      expect(role("Hard tasks").textContent).toMatch(/someone\/big:9b.*In use/);
       expect(install).not.toHaveBeenCalled();
       await click(role("Chat").querySelector("button"));
       expect(install).toHaveBeenCalledWith("qwen3-8b");

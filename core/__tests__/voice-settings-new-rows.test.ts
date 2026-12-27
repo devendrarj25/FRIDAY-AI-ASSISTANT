@@ -19,7 +19,9 @@ describe("the page", () => {
     const panels = (name: string) =>
       [...tab(name).matchAll(/^ {6}<(\w+)/gm)].map((hit) => hit[1] ?? "");
     expect(panels("Overview")[0]).toBe("VoiceHealthRow");
-    expect(panels("Speaking")).toEqual(["FridayVoice", "HudPanel", "VoiceIdentityCard"]);
+    // The simple first page: is it working, where it runs, how she sounds, whose voice.
+    expect(panels("Overview").slice(1, 4)).toEqual(["HudPanel", "FridayVoice", "MyVoiceLine"]);
+    expect(panels("Speaking")).toEqual(["VoiceIdentityCard", "HudPanel"]);
     expect(panels("Turns")[0]).toBe("VoiceTimingCard");
     expect(panels("Engines")[0]).toBe("VoiceEnginesManual");
     for (const card of [
@@ -42,7 +44,7 @@ describe("the page", () => {
 
   it("Test voice reports the engine that really spoke and is disabled outside Auto with a hint", () => {
     expect(page).toContain("assistantMode\n                .speakTest()");
-    expect(page).toContain('disabled={testing || voice.mode !== "auto"}');
+    expect(page).toContain('disabled={testing || voice.mode !== "auto" || voice.muted}');
     expect(page).toContain("Test voice runs in Auto mode only");
   });
 

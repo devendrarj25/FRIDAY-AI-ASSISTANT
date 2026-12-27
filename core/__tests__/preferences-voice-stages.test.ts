@@ -72,6 +72,8 @@ describe("voice stage, script, cloud voice and Live preferences", () => {
       voice: {
         earMode: "local",
         speakerMode: "local",
+        // picked under today's meaning; an older pick only followed chat (voice-defaults-rev.test.ts)
+        defaultsRev: 2,
         stageModes: { brain: "hybrid" },
         liveConversation: "yes",
       },

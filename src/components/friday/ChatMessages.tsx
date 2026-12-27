@@ -29,6 +29,8 @@ import {
 import { copyText } from "@/lib/friday/clipboard";
 import { formatOwnerDate } from "@/lib/friday/settings-runtime";
 import { cn } from "@/lib/utils";
+import { SunaoButton, SunaoNote } from "@/components/friday/SunaoButton";
+import { useCaptionText } from "@/lib/friday/use-caption-text";
 import type { OfferedAction } from "@/lib/friday/brain/tool-proposals";
 
 /**
@@ -127,7 +129,8 @@ function inlineNodes(pieces: Inline[]): ReactNode {
     }
   });
 }
-const Line = memo(function Line({ text }: { text: string }) {
+/** One line of a written answer: bold, code and links as elements, never their marks. */
+export const Line = memo(function Line({ text }: { text: string }) {
   return <>{inlineNodes(inlineOf(text))}</>;
 });
 
@@ -263,6 +266,21 @@ function subscribeWords(wake: () => void): () => void {
   };
 }
 const nothingToHear = () => () => undefined;
+
+/** A finished text with its headings, lists and links, for a window that has no message row (the voice captions). */
+export const AnswerText = memo(function AnswerText({
+  text,
+  className,
+}: {
+  text: string;
+  className: string;
+}) {
+  return (
+    <div className="chat-answer space-y-1.5">
+      <AnswerPiece text={text} className={className} />
+    </div>
+  );
+});
 
 /**
  * FRIDAY's answer text: prose with its headings, lists and tables; fenced code gets its own box. The reply that is being
@@ -402,7 +420,12 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   /** Runs a change a model asked for. */
   onOffer?: ((runId: string, key: string) => void) | undefined;
 }) {
+  // What he said stands in the letters of the captions; what he typed stays as he typed it.
+  const said = useCaptionText(
+    message.role === "user" && message.source === "voice" ? message.text : "",
+  );
   if (message.role === "user") {
+    const text = said || message.text;
     return (
       <div className="bubble-enter group flex items-start justify-end gap-1">
         {onEdit ? (
@@ -416,11 +439,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             <Pencil className="size-3" />
           </button>
         ) : null}
-        <CopyButton text={message.text} label="Copy message" className="mt-0.5" />
+        <CopyButton text={text} label="Copy message" className="mt-0.5" />
         {/* The width cap lives on this column only, so a short line never wraps early. */}
         <div className="bubble-col flex min-w-0 max-w-[85%] flex-col items-end">
           <p className={cn("w-fit max-w-full whitespace-pre-wrap text-left", userBubbleClass)}>
-            {message.text}
+            {text}
           </p>
           {showTimestamps ? (
             <p className="mt-0.5 text-meta-sm text-muted-foreground">
@@ -431,6 +454,59 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       </div>
     );
   }
+  return (
+    <AnswerRow
+      message={message}
+      showTimestamps={showTimestamps}
+      full={full}
+      answerSize={answerSize}
+      canRegenerate={canRegenerate}
+      extras={extras}
+      onChip={onChip}
+      onOpen={onOpen}
+      onOffer={onOffer}
+      quiet={quiet}
+      live={live}
+    />
+  );
+});
+
+/** What he heard of a spoken answer he cut off, in the letters of the captions; null for every other answer. */
+function useHeardPart(message: Message): string | null {
+  const text = useCaptionText(message.playedText ?? "");
+  return message.interrupted === true && message.playedText !== undefined ? text : null;
+}
+
+function AnswerRow({
+  message,
+  showTimestamps,
+  full,
+  answerSize,
+  canRegenerate,
+  extras,
+  onChip,
+  onOpen,
+  onOffer,
+  quiet,
+  live,
+}: {
+  message: Message;
+  showTimestamps: boolean;
+  full: boolean;
+  answerSize: "text-xs" | "text-sm";
+  canRegenerate: boolean;
+  extras: TurnExtras | undefined;
+  onChip: ((prompt: string) => void) | undefined;
+  onOpen: ((route: string) => void) | undefined;
+  onOffer: ((runId: string, key: string) => void) | undefined;
+  quiet: boolean;
+  live: boolean;
+}) {
+  // Sound, caption, transcript and memory end at the same word; what she wrote beyond it is one press away.
+  const played = useHeardPart(message);
+  const heard = live ? null : played;
+  const [rest, setRest] = useState(false);
+  const shown = heard === null || rest ? message : { ...message, text: heard };
   const answerClass = cn(
     "whitespace-pre-wrap break-words font-sans leading-relaxed",
     answerSize,
@@ -454,7 +530,15 @@ export const ChatMessageRow = memo(function ChatMessageRow({
         </p>
         {message.text ? (
           <span className="ml-auto flex items-center gap-0.5">
-            <CopyButton text={message.text} label="Copy answer" />
+            {live ? null : (
+              <SunaoButton
+                id={message.id}
+                // What he heard, as she wrote it: the letters of the captions are for the eye.
+                text={(heard !== null && !rest && message.playedText) || message.text}
+                privateAnswer={message.private === true}
+              />
+            )}
+            <CopyButton text={shown.text || message.text} label="Copy answer" />
             {canRegenerate ? (
               <button
                 type="button"
@@ -469,7 +553,16 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           </span>
         ) : null}
       </div>
-      {message.text ? <AnswerBody message={message} live={live} className={answerClass} /> : null}
+      {shown.text ? <AnswerBody message={shown} live={live} className={answerClass} /> : null}
+      {heard !== null && message.text ? (
+        <p className="mt-1 flex flex-wrap items-center gap-1.5 text-meta-sm text-muted-foreground">
+          {rest ? "She was stopped before the end." : "You stopped her here."}
+          <button type="button" className={CHIP} onClick={() => setRest((on) => !on)}>
+            {rest ? "Show what was said" : "Show the rest"}
+          </button>
+        </p>
+      ) : null}
+      <SunaoNote id={message.id} />
       {extras?.ownerOnly?.map((row, index) => (
         <div
           key={`own-${index}`}
@@ -523,7 +616,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       ) : null}
     </div>
   );
-});
+}
 
 /**
  * Scroll container that follows a streaming reply while the owner is at the

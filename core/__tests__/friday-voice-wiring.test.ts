@@ -314,8 +314,10 @@ describe("the Doctor rows for FRIDAY Voice", () => {
     // The layer rows stay as they were: the FRIDAY Voice rows are their own, added next to them.
     expect(voiceLayerChecks({}).some((r) => r.id.startsWith("voice:friday-voice"))).toBe(false);
     const engine = read("src/lib/friday/doctor-engine.ts");
-    expect(engine.match(/\.\.\.fridayVoiceDoctorRows\(\)/g)).toHaveLength(2);
-    expect(engine).toContain("checks.push(...fridayVoiceDoctorRows());");
+    const rows = read("src/lib/friday/doctor-voice.ts");
+    expect(rows.match(/\.\.\.fridayVoiceDoctorRows\(\)/g)).toHaveLength(1);
+    // The scan and the panel's own rows each take that one list.
+    expect(engine.match(/\.voiceChecks\(\)/g)).toHaveLength(2);
     expect(readFridayVoiceStatus("nope")).toBeNull();
     expect(readFridayVoiceStatus({ engine: "evil", own: true, sampleRate: "x" })).toMatchObject({
       engine: "none",
@@ -327,9 +329,9 @@ describe("the Doctor rows for FRIDAY Voice", () => {
 
   it("the Doctor scan asks the worker for the status before it builds the rows", () => {
     const engine = read("src/lib/friday/doctor-engine.ts");
-    expect(engine).toContain("noteFridayVoiceStatus(");
-    expect(engine.indexOf("noteFridayVoiceStatus(")).toBeLessThan(
-      engine.indexOf("...voiceLayerChecks(voiceDoctorMarks(), earsDoctorInput()),"),
+    expect(engine).toContain("await voice?.askVoiceStatus()");
+    expect(engine.indexOf("askVoiceStatus()")).toBeLessThan(
+      engine.indexOf("...(voice?.voiceChecks() ?? [])"),
     );
   });
 });
@@ -398,8 +400,10 @@ describe("the Settings voice picker", () => {
   it("is mounted in Settings, uses shared parts, previews through the sample path and has Retry", () => {
     const page = voiceSettingsSource();
     expect(page).toContain("<LocalVoicePicker />");
-    expect(page).toContain("previewStyle: style");
-    expect(page).toContain("speakSample(");
+    // Every Preview, Hear and Test button goes through the one function that plays the voice it stands beside.
+    expect(page).toContain("hearHerVoice(");
+    expect(page).not.toContain('speakSample("');
+    expect(read("src/lib/friday/her-voice.ts")).toContain("previewStyle: row.value");
     expect(page).toContain("onRetry={retry}");
     expect(page).toContain("SYNTHETIC_VOICE_NOTE");
     expect(page).not.toContain('<option value="F1">F1</option>');

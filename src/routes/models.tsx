@@ -10,7 +10,7 @@ export const Route = createFileRoute("/models")({
       {
         name: "description",
         content:
-          "Detect, download, import, connect, benchmark and route every local and cloud AI model FRIDAY uses — Ollama, LM Studio, llama.cpp, vLLM, OpenAI, Claude, Gemini and more.",
+          "Detect, download, import, connect, benchmark and route every local and cloud AI model FRIDAY uses — llama.cpp, Ollama, LM Studio, vLLM, OpenAI, Claude, Gemini and more.",
       },
       { property: "og:title", content: "Models Manager — FRIDAY" },
       {

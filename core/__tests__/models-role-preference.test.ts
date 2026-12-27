@@ -7,7 +7,10 @@ import { modelCatalog } from "../../src/lib/friday/model-catalog";
 import { handleModelsCommand, parseRolePreference } from "../../src/lib/friday/models-command";
 import { models } from "../../src/lib/friday/models-engine";
 import { ROLE_TASK, applyRolePreference } from "../../src/lib/friday/brain/orchestrator";
-import type { ModelCapabilityRecord } from "../../src/lib/friday/brain/model-registry";
+import {
+  modelRegistry,
+  type ModelCapabilityRecord,
+} from "../../src/lib/friday/brain/model-registry";
 
 const local = modelCatalog.find((m) => m.kind === "local" && m.name.length >= 6)!;
 const cloud = modelCatalog.find((m) => m.kind === "cloud");
@@ -52,6 +55,20 @@ describe("storing it from chat", () => {
 
 const rec = (id: string, kind: "local" | "cloud", provider: string, available = true) =>
   ({ id, name: id, kind, provider, available }) as unknown as ModelCapabilityRecord;
+
+describe("who may answer", () => {
+  it("no ear, voice, embedding or picture model carries a role that writes the answer", () => {
+    const writes = ["fast", "planner", "coder", "reasoner", "reviewer", "tester"];
+    const silent = /^(?:Speech to Text|Text to Speech|Embedding|Reranking|Image)$/;
+    const kinds = new Map(modelCatalog.map((m) => [m.id, m.category]));
+    const wrong = modelRegistry
+      .list()
+      .filter((row) => silent.test(kinds.get(row.id) ?? ""))
+      .filter((row) => row.roles.some((role) => writes.includes(role)));
+    expect(wrong.map((row) => row.id)).toEqual([]);
+    expect(modelRegistry.list().some((row) => row.roles.includes("fast"))).toBe(true);
+  });
+});
 
 describe("the pipeline reads it downstream of the firewalls", () => {
   it("maps every role to a Models page job", () => {

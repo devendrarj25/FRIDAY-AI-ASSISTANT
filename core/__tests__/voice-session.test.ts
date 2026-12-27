@@ -248,11 +248,16 @@ describe("FRIDAY stays responsive while a turn is running", () => {
     expect(assistant).toContain("brain.stop()");
     const dispatch = assistant.slice(assistant.indexOf("private dispatch(command: string"));
     expect(dispatch.indexOf("whileBusy(")).toBeGreaterThan(-1);
-    expect(dispatch.indexOf("whileBusy(")).toBeLessThan(dispatch.indexOf("this.dropPlayback()"));
+    expect(dispatch.indexOf("whileBusy(")).toBeLessThan(
+      dispatch.indexOf('this.dropPlayback(true, "hold")'),
+    );
     // The early draft is the Brain's own text-only run (startDraft), not a second dispatch: dispatch has no draft
     // branch. A real command interrupts only the foreground turn, never a background task's run.
     expect(dispatch.slice(0, dispatch.indexOf("\n  }\n"))).not.toContain("draft");
-    expect(dispatch).toMatch(/const heard = this\.heardOfReply\(\);\s*this\.dropPlayback\(\)/);
+    // What was heard is read, her voice ends, and the captions and the memory are cut at that same word.
+    expect(dispatch).toMatch(
+      /const heard = this\.heardOfReply\(\);\s*this\.dropPlayback\(true, "hold"\);\s*this\.trimReplyToHeard\(heard\);\s*this\.speechRows\.cut\(\)/,
+    );
     expect(dispatch).toMatch(
       /!result\.accepted && result\.reason === "busy"\) \{\s*brain\.stop\("foreground"\)/,
     );

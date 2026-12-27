@@ -13,6 +13,7 @@ import {
   type ChatLevel,
   type MainMode,
 } from "../../src/lib/friday/chat-level";
+import { partsAt } from "../../src/components/friday/main-frame";
 import { HUD_MIN_H, hudLayout, MIN_SCALE } from "../../src/lib/friday/hud-layout";
 
 const MODES: MainMode[] = ["manual", "auto"];
@@ -144,5 +145,42 @@ describe("the voice bar is one row at every width", () => {
       const first = ranked.findIndex((id) => out.includes(id));
       if (first >= 0) expect(out).toEqual(ranked.slice(first));
     }
+  });
+});
+
+describe("the way from one voice size to the next", () => {
+  // Measured in the app: the strip is 41 px, the composer 67; the transcript has no strip over the captions but one
+  // under the composer, so its rows need as much.
+  const top = 52;
+  const chromes = [43, 110] as const;
+  const measured = {
+    1: { top, chrome: 43, need: 71, measuredAt: 1, chromes },
+    2: { top, chrome: 110, need: 138, measuredAt: 2, chromes },
+    3: { top, chrome: 69, need: 138, measuredAt: 3, chromes },
+  } as const;
+  const place = (level: ChatLevel, from: ChatLevel) =>
+    mainLayout({
+      mode: "auto",
+      level,
+      w: 1090,
+      h: 690,
+      rem: 16,
+      ...partsAt(measured[from], level),
+    });
+
+  it("aims at the place the box will have there, so it moves once and not twice", () => {
+    for (const from of [1, 2, 3] as const)
+      for (const to of [1, 2] as const)
+        expect(place(to, from), `${from}->${to}`).toEqual(place(to, to));
+  });
+  it("leaves the graphic where it is behind the transcript", () => {
+    expect(place(3, 2).hud).toEqual(place(2, 2).hud);
+    expect(place(3, 3).hud).toEqual(place(2, 2).hud);
+  });
+  it("keeps the room of a row that is open, and changes nothing in the chat, whose rows are the same at every size", () => {
+    const tall = { ...measured[3], need: measured[3].need + 300 };
+    expect(partsAt(tall, 2).need).toBe(138 + 300 + 41);
+    const chat = { top: 0, chrome: 157, need: 420 };
+    expect(partsAt(chat, 1)).toBe(chat);
   });
 });

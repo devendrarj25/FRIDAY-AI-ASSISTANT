@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { SPOKEN_NOTES } from "../../src/lib/friday/conversation-style";
 
 const require_ = createRequire(import.meta.url);
 const pre = require_("../../electron/model-prewarm.cjs");
@@ -426,18 +427,27 @@ describe("a loaded model stands in for a cold one twice, never for ever", () => 
 });
 
 describe("the fixed head of a spoken prompt", () => {
-  const fixed = `You are FRIDAY.\n${"Rule: be kind.\n".repeat(40)}`;
-
-  it("is what two spoken turns began with, cut at a line end", () => {
-    const head = pre.sharedHead(`${fixed}Clock 10:41\nA`, `${fixed}Clock 10:52\nB`);
-    expect(fixed.startsWith(head)).toBe(true);
-    expect(head.length).toBeGreaterThan(fixed.length - 20);
-    expect(head).not.toContain("Clock");
+  it("is known from the first turn on: all that stands before the notes of the turn", () => {
+    const fixed = "You are FRIDAY.\nRule: be kind.";
+    for (const clock of ["10:41", "10:52"])
+      expect(pre.spokenHead(`${fixed}\n\n${SPOKEN_NOTES}\nClock ${clock}`)).toBe(fixed);
+    // The page and the main process mean the same line.
+    expect(pre.SPOKEN_NOTES).toBe(SPOKEN_NOTES);
   });
 
-  it("is empty when there was no turn before, or the two share too little to be worth it", () => {
-    expect(pre.sharedHead("", fixed)).toBe("");
-    expect(pre.sharedHead("You are A.\nx", "You are A.\ny")).toBe("");
-    expect(pre.sharedHead(null, undefined)).toBe("");
+  it("is read through the kernel for a talk only, so a typed line never waits behind it", () => {
+    const main = readFileSync(path.join(__dirname, "..", "..", "electron", "main.cjs"), "utf8");
+    expect(main).toMatch(/kernelRequest\("chat\.prime", \{ modelId: row\.id, system: head \}/);
+    expect(main).toMatch(
+      /trigger === "voice-mode" && modelRouter\.isTaggedAs\(tag, voiceBrainTag\(\)/,
+    );
+    expect(main).toMatch(/if \(!head \|\| !kernelReady \|\| chatsInFlight\.size\) return;/);
+  });
+
+  it("is empty when the prompt does not say where it ends, and when it is no prompt of hers", () => {
+    expect(pre.spokenHead("You are A.\nClock 10:41")).toBe("");
+    expect(pre.spokenHead(null)).toBe("");
+    expect(pre.spokenHead(SPOKEN_NOTES)).toBe("");
+    expect(pre.spokenHead(`${"x".repeat(20_000)}${SPOKEN_NOTES}`)).toBe("");
   });
 });

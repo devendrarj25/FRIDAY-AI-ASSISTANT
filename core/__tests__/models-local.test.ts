@@ -24,6 +24,7 @@ import {
   planInstalledMenu,
   planInstalledPrimary,
   runnerActionsFor,
+  withInstallScan,
   systemFacts,
   testResultLine,
   unloadsInLine,
@@ -299,12 +300,34 @@ describe("engines", () => {
     );
   });
 
+  it("shows an engine the Install Manager did not find as not found with Install, never as stopped with Start", () => {
+    const runners = [{ id: "ollama", name: "Ollama" }];
+    const jan = { ...live("runner-stopped", false), installed: null };
+    expect(engineChips(runners, { runners: [jan] })[0]).toMatchObject({
+      label: "not running",
+      tone: "muted",
+      canStart: false,
+    });
+    const gone = withInstallScan(jan, "Not installed");
+    expect(engineChips(runners, { runners: [gone] })[0]!.label).toBe("not found");
+    expect(runnerActionsFor(gone, true)).toEqual(["install", "open", "check"]);
+    // What the desktop saw itself stands, whatever the scan says.
+    for (const seen of [live("serving"), { ...jan, installed: true }, live("runner-stopped")])
+      expect(
+        withInstallScan({ ...seen, running: seen.state === "serving" }, "Not installed").state,
+      ).toBe(seen.state);
+    expect(withInstallScan(jan, "Unknown")).toBe(jan);
+  });
+
   it("shows the launcher buttons that make sense for the state", () => {
     // Nothing is known yet: only what is always true is offered, never Start and Stop side by side.
     expect(runnerActionsFor(null, true)).toEqual(["open", "check", "install"]);
     expect(runnerActionsFor(live("serving"), true)).toEqual(["open", "check", "stop", "uninstall"]);
     expect(runnerActionsFor(live("runner-stopped"), true)).toContain("start");
     expect(runnerActionsFor(live("runner-not-installed"), true)).toContain("install");
+    // Start stands only where the desktop can really start it.
+    for (const state of ["runner-stopped", "failed"] as const)
+      expect(runnerActionsFor(live(state, false), true)).not.toContain("start");
     expect(runnerActionsFor(live("runner-not-installed"), false)).not.toContain("install");
   });
 });

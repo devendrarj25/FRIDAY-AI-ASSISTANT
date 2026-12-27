@@ -37,9 +37,9 @@
       "formats": ["gguf"],
       "tasks": ["chat", "code", "vision", "embedding"],
       "pcClasses": ["cpu-only", "cuda", "vulkan", "metal", "hybrid"],
-      "idle": "heavy",
+      "idle": "resident",
       "startable": true,
-      "coldMs": 8000,
+      "coldMs": 3000,
       "resource": "gpu",
       "doctor": "llama.cpp"
     },
@@ -165,6 +165,18 @@
       "resource": "gpu",
       "doctor": "CTranslate2"
     },
+    "onnx": {
+      "name": "ONNX runner",
+      "family": "server",
+      "formats": ["onnx"],
+      "tasks": ["chat", "code", "embedding"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "directml", "hybrid"],
+      "idle": "heavy",
+      "startable": false,
+      "coldMs": 6000,
+      "resource": "ram",
+      "doctor": "ONNX runner"
+    },
     "onnxruntime": {
       "name": "ONNX Runtime",
       "family": "kernel",
@@ -183,78 +195,78 @@
       "format": "gguf",
       "task": "*",
       "pc": "*",
-      "prefer": ["ollama", "llamacpp", "lmstudio", "koboldcpp", "jan", "gpt4all", "localai"],
-      "reason": "Ollama is one cheap server that holds nothing until a model is asked for, so it is the default for a GGUF model; the others follow when it is down or failed"
+      "prefer": ["llamacpp", "ollama", "lmstudio", "koboldcpp", "jan", "gpt4all", "localai"],
+      "reason": "llama.cpp is FRIDAY's main runner: one server that holds nothing until a model is asked for, on the processor, the card or both; Ollama takes what it cannot run, the others follow when both are down"
     },
     {
       "format": "gguf",
       "task": "chat",
       "pc": "cuda",
-      "prefer": ["friday-core", "llamacpp", "ollama", "lmstudio"],
-      "reason": "A CUDA card that holds the whole model gets the fastest build of llama.cpp first (FRIDAY Core, then the official one)"
+      "prefer": ["llamacpp", "ollama", "friday-core", "lmstudio"],
+      "reason": "The main runner first on every PC; Ollama reads the same file when it cannot; FRIDAY Core serves her own trained brain only when it is switched on"
     },
     {
       "format": "gguf",
       "task": "code",
       "pc": "cuda",
-      "prefer": ["friday-core", "llamacpp", "ollama", "lmstudio"],
-      "reason": "Same as chat: a model fully on the card runs fastest on llama.cpp directly"
+      "prefer": ["llamacpp", "ollama", "friday-core", "lmstudio"],
+      "reason": "Same as chat"
     },
     {
       "format": "gguf",
       "task": "chat",
       "pc": "vulkan",
-      "prefer": ["llamacpp", "friday-core", "ollama", "lmstudio"],
-      "reason": "Vulkan is llama.cpp's own backend for AMD and Intel cards; Ollama's Vulkan support is newer"
+      "prefer": ["llamacpp", "ollama", "friday-core", "lmstudio"],
+      "reason": "Vulkan is llama.cpp's own backend for AMD and Intel cards"
     },
     {
       "format": "gguf",
       "task": "chat",
       "pc": "hybrid",
-      "prefer": ["llamacpp", "friday-core", "ollama", "lmstudio"],
-      "reason": "A model bigger than the card needs the layer split and the MoE expert offload that llama.cpp exposes directly; Ollama chooses the split itself"
+      "prefer": ["llamacpp", "ollama", "friday-core", "lmstudio"],
+      "reason": "A model bigger than the card needs the layer split and the expert offload that llama.cpp takes directly"
     },
     {
       "format": "gguf",
       "task": "code",
       "pc": "hybrid",
-      "prefer": ["llamacpp", "friday-core", "ollama", "lmstudio"],
+      "prefer": ["llamacpp", "ollama", "friday-core", "lmstudio"],
       "reason": "Same split as chat"
     },
     {
       "format": "gguf",
       "task": "chat",
       "pc": "cpu-only",
-      "prefer": ["ollama", "llamacpp", "friday-core"],
-      "reason": "With no GPU the cheapest resident server wins: nothing else is worth starting on an 8 GB PC"
+      "prefer": ["llamacpp", "ollama", "friday-core"],
+      "reason": "With no card the one light server runs the model on the processor; the next one starts only when it cannot"
     },
     {
       "format": "gguf",
       "task": "chat",
       "pc": "metal",
-      "prefer": ["ollama", "lmstudio", "llamacpp"],
-      "reason": "Apple silicon runs Metal in all three; Ollama is the cheapest to keep up"
+      "prefer": ["llamacpp", "ollama", "lmstudio"],
+      "reason": "Apple silicon runs Metal in all three"
     },
     {
       "format": "gguf",
       "task": "vision",
       "pc": "*",
-      "prefer": ["ollama", "friday-core", "llamacpp", "lmstudio"],
-      "reason": "A vision model needs its projector loaded with it; Ollama and the llama.cpp servers do that from one tag"
+      "prefer": ["llamacpp", "ollama", "friday-core", "lmstudio"],
+      "reason": "A vision model needs its projector loaded with it: llama.cpp gets both files of a tag, Ollama reads them from one tag"
     },
     {
       "format": "gguf",
       "task": "ocr",
       "pc": "*",
-      "prefer": ["ollama", "llamacpp", "lmstudio"],
-      "reason": "An OCR model is a small vision model: the resident server answers it"
+      "prefer": ["llamacpp", "ollama", "lmstudio"],
+      "reason": "An OCR model is a small vision model: the main runner answers it"
     },
     {
       "format": "gguf",
       "task": "embedding",
       "pc": "*",
-      "prefer": ["ollama", "llamacpp", "lmstudio", "localai"],
-      "reason": "An embedding model is small and short-lived: the server that is already up serves it with a short keep-alive"
+      "prefer": ["llamacpp", "ollama", "lmstudio", "localai"],
+      "reason": "The memory model has a small server of its own beside the chat models and ends after two quiet minutes"
     },
     {
       "format": "safetensors",
@@ -295,14 +307,14 @@
       "format": "onnx",
       "task": "*",
       "pc": "*",
-      "prefer": ["onnxruntime", "localai"],
+      "prefer": ["onnxruntime", "onnx", "localai"],
       "reason": "ONNX Runtime lives in the kernel with no process of its own: the cheapest runner there is"
     },
     {
       "format": "onnx",
       "task": "*",
       "pc": "directml",
-      "prefer": ["onnxruntime"],
+      "prefer": ["onnxruntime", "onnx"],
       "reason": "DirectML is an ONNX Runtime provider: only it uses a Windows GPU that has no CUDA"
     },
     {

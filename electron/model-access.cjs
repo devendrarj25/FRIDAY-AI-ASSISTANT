@@ -12,6 +12,7 @@
  */
 
 const localEngines = require("./local-engines.cjs");
+const pricingPages = require("./pricing-pages.cjs");
 
 const BILLING_MODES = Object.freeze(["ZERO_COST", "FREE_QUOTA", "FREE_CREDIT", "PAID", "UNKNOWN"]);
 
@@ -56,7 +57,7 @@ const PROBE_TTL_MS = 30 * 60 * 1000;
 
 /** Isolated official knowledge. Fail closed when the record is past `ttlMs`. */
 const DOC_TTL_MS = 14 * 24 * 60 * 60 * 1000;
-const KNOWLEDGE_CHECKED_AT = Date.parse("2026-09-30T00:00:00Z");
+const KNOWLEDGE_CHECKED_AT = Date.parse("2026-12-26T00:00:00Z");
 /** Ask for a refresh this long before a source expires. */
 const REFRESH_LEAD_MS = 2 * 24 * 60 * 60 * 1000;
 /**
@@ -67,23 +68,11 @@ const REFRESH_LEAD_MS = 2 * 24 * 60 * 60 * 1000;
 const REFRESH_EVERY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Pages re-read in this checkout. A date moves only after that page was read.
- * Sources absent here keep `KNOWLEDGE_CHECKED_AT`.
+ * Pages re-read in this checkout. A date moves only after that page was read and its table compared with the one here.
+ * Sources absent here keep `KNOWLEDGE_CHECKED_AT`: on that day every page of this file was read, and its table is the
+ * one `electron/pricing-pages.cjs` takes from it.
  */
-const RECHECKED_AT = Object.freeze({
-  // 2026-10-21: each date below is a real read of that source page on this day.
-  // DeepSeek's pricing URL returned the quick-start article, not a price table,
-  // so that date stays on the last table.
-  groq: Date.parse("2026-10-21T00:00:00Z"),
-  gemini: Date.parse("2026-10-21T00:00:00Z"),
-  openai: Date.parse("2026-10-21T00:00:00Z"),
-  anthropic: Date.parse("2026-10-21T00:00:00Z"),
-  deepseek: Date.parse("2026-10-07T00:00:00Z"),
-  perplexity: Date.parse("2026-10-21T00:00:00Z"),
-  mistral: Date.parse("2026-10-21T00:00:00Z"),
-  nvidia: Date.parse("2026-10-21T00:00:00Z"),
-  zhipu: Date.parse("2026-10-21T00:00:00Z"),
-});
+const RECHECKED_AT = Object.freeze({});
 
 function checkedAtFor(id) {
   return RECHECKED_AT[id] || KNOWLEDGE_CHECKED_AT;
@@ -92,7 +81,7 @@ function checkedAtFor(id) {
 /**
  * Groq supported-models page. Published non-zero prices are the Developer
  * plan. Contact Sales ids are omitted and stay UNKNOWN.
- * Source: https://console.groq.com/docs/models (re-read 2026-10-07).
+ * Source: https://console.groq.com/docs/models.
  */
 const GROQ_MODEL_PRICING = Object.freeze({
   source: "https://console.groq.com/docs/models",
@@ -100,11 +89,11 @@ const GROQ_MODEL_PRICING = Object.freeze({
   checkedAt: checkedAtFor("groq"),
   ttlMs: DOC_TTL_MS,
   priced: Object.freeze({
-    "openai/gpt-oss-120b": Object.freeze({ input: 0.15, output: 0.6, unit: "per_1m_tokens" }),
-    "openai/gpt-oss-20b": Object.freeze({ input: 0.075, output: 0.3, unit: "per_1m_tokens" }),
+    "openai/gpt-oss-120b": Object.freeze({ input: 0.33, output: 0.71, unit: "per_1m_tokens" }),
+    "openai/gpt-oss-20b": Object.freeze({ input: 0.17, output: 0.36, unit: "per_1m_tokens" }),
     "openai/gpt-oss-safeguard-20b": Object.freeze({
-      input: 0.075,
-      output: 0.3,
+      input: 0.17,
+      output: 0.36,
       unit: "per_1m_tokens",
     }),
     "qwen/qwen3.8-27b": Object.freeze({ input: 0.8, output: 4, unit: "per_1m_tokens" }),
@@ -134,29 +123,44 @@ const GROQ_MODEL_PRICING = Object.freeze({
 });
 
 /**
- * Groq rate-limits page, re-read 2026-10-13. The only table on that page is
- * labeled the Developer plan base limits, not a free plan. Those ids have
- * published Developer prices, so they are PAID until the owner declares the
- * account free or a limits read proves a free quota. An id that is not in
- * the price table, including llama-3.3-70b-versatile, stays UNKNOWN.
+ * Groq's free plan: the "Free Plan Limits" table of its rate-limits page. The table proves which models the plan covers
+ * and how much, not that a key is on it: the same key format is used by billed accounts. So a listed model is free only
+ * when the account is known to be on the plan (the owner's word, or a limits header that says so), and PAID otherwise.
  * Source: https://console.groq.com/docs/rate-limits
  */
+const groqFree = (requestsPerDay, tokensPerMinute) =>
+  Object.freeze({ requestsPerDay, tokensPerMinute });
+const GROQ_FREE_LIMITS = Object.freeze({
+  "openai/gpt-oss-120b": groqFree(100, 8000),
+  "openai/gpt-oss-20b": groqFree(100, 8000),
+  "openai/gpt-oss-safeguard-20b": groqFree(100, 2000),
+  "qwen/qwen3.8-27b": groqFree(100, 8000),
+  "meta-llama/llama-prompt-guard-2-22m": groqFree(100, 15000),
+  "meta-llama/llama-prompt-guard-2-86m": groqFree(100, 15000),
+  "whisper-large-v3": groqFree(100, null),
+  "whisper-large-v3-turbo": groqFree(100, null),
+  "canopylabs/orpheus-arabic-saudi": groqFree(100, 1200),
+  "canopylabs/orpheus-v1-english": groqFree(100, 1200),
+});
 const GROQ_FREE_PLAN = Object.freeze({
   source: "https://console.groq.com/docs/rate-limits",
   sourceName: "Groq rate limits",
-  checkedAt: checkedAtFor("groq"),
+  checkedAt: checkedAtFor("groq-limits"),
   ttlMs: DOC_TTL_MS,
-  ids: Object.freeze([]),
+  ids: Object.freeze(Object.keys(GROQ_FREE_LIMITS)),
+  limits: GROQ_FREE_LIMITS,
 });
 
 /**
  * Z.ai pricing page marks three chat models Free on every token column.
- * Source: https://docs.z.ai/guides/overview/pricing (re-read 2026-10-13).
- * On 2026-10-21 GLM-4.7-Flash, GLM-4.5-Flash, and GLM-4.6V-Flash were Free
- * on every token column. GLM-4.6V-FlashX stayed priced.
+ * Source: https://docs.z.ai/guides/overview/pricing. GLM-4.6V-FlashX has a price.
  */
 const ZHIPU_FREE_IDS = Object.freeze({
   source: "https://docs.z.ai/guides/overview/pricing",
+  pages: Object.freeze([
+    "https://docs.z.ai/guides/overview/pricing.md",
+    "https://docs.z.ai/guides/overview/pricing",
+  ]),
   sourceName: "Z.ai pricing",
   checkedAt: checkedAtFor("zhipu"),
   ttlMs: DOC_TTL_MS,
@@ -168,7 +172,7 @@ const ZHIPU_FREE_IDS = Object.freeze({
  * no credit card is required. That applies to a row returned by the catalogue,
  * not to an id that was never listed. A positive price on a model row still
  * means PAID. Localhost NIM stays local.
- * Source: https://build.nvidia.com/llms.txt (re-read 2026-10-07).
+ * Source: https://build.nvidia.com/llms.txt.
  */
 const NVIDIA_FREE_TRIAL = Object.freeze({
   source: "https://build.nvidia.com/llms.txt",
@@ -178,48 +182,73 @@ const NVIDIA_FREE_TRIAL = Object.freeze({
 });
 
 /**
- * Gemini API Free Tier availability by model family. Studio/web free usage is
- * not proof. A paid project overrides the page. A missing project tier does
- * not. Source: https://ai.google.dev/gemini-api/docs/pricing
+ * Gemini API Free Tier availability by model family. Studio/web free usage is not proof. A paid project overrides the
+ * page. A missing project tier does not. Source: https://ai.google.dev/gemini-api/docs/pricing
  */
 const GEMINI_FREE_TIER = Object.freeze({
   source: "https://ai.google.dev/gemini-api/docs/pricing",
+  // Google serves the page as Markdown too; the page itself holds the same text, escaped.
+  pages: Object.freeze([
+    "https://ai.google.dev/gemini-api/docs/pricing.md.txt",
+    "https://ai.google.dev/gemini-api/docs/pricing",
+  ]),
   sourceName: "Gemini API pricing",
   checkedAt: checkedAtFor("gemini"),
   ttlMs: DOC_TTL_MS,
-  // Prefix match covers dated preview ids. Only families whose Standard input
-  // price was "Free of charge" on the 2026-10-13 page. Image, Omni, Veo, and
-  // Lyria rows were "Not available" and are not listed. 3.7, 3.5 Flash (not
-  // Lite), live-translate, and 3.1 Flash TTS were not on that page.
-  // 2026-12-20 (the page now redirects to aistudio.google.com/docs/pricing): the Live rows gemini-live-1,
-  // gemini-4-live, gemini-transcribe-live-1, gemini-3.1-flash-live-preview and
-  // gemini-2.5-flash-native-audio-preview-12-2025, and the speech-generation rows gemini-3.8-flash-tts,
-  // gemini-3.8-flash-lite-tts and gemini-3.1-flash-tts-preview, were "Free of charge" on the Free tier. The daily
-  // re-read keeps this list honest; the checked date above moves only with a full re-read of the table.
+  // Every id whose Standard input and output are "Free of charge" on the Free Tier. A dated or preview form of a listed
+  // id counts with it, unless the page names that longer id as not free (`notFreeIds`): the longest match decides.
   freeTierPrefixes: Object.freeze([
+    "gemini-helium",
+    "gemini-4-hydrogen",
     "gemini-live-1",
     "gemini-4-live",
-    "gemini-transcribe-live-1",
-    // Read on the same page on 2026-12-26: "Free of charge" on the Free tier, input and output.
+    "gemini-4-live-translate",
     "gemini-transcribe-1",
-    "gemini-2.5-flash-native-audio",
-    "gemini-3.1-flash-live-preview",
-    "gemini-3.1-flash-tts",
-    "gemini-3.8-flash-lite-tts",
+    "gemini-transcribe-live-1",
     "gemini-3.8-flash",
-    "gemini-3.8-live",
-    "gemini-3.8-flash-tts",
     "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
     "gemini-3.5-transcribe",
+    "gemini-3.5-transcribe-live",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-live",
+    "gemini-3.8-live-extended-thinking",
+    "gemini-3.1-flash-live-preview",
+    "gemini-3.5-live-translate-preview",
     "gemini-3.1-flash-lite",
-    "gemini-3.1-flash-live",
+    "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-3-flash-preview",
     "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
+    "gemini-2.5-flash-preview-tts",
+    "gemini-decision-2",
+    "gemini-decision-1",
     "gemini-embedding-2",
+    "gemini-embedding-001",
     "gemini-robotics-er-2-preview",
     "gemini-robotics-er-2-streaming-preview",
+    "gemma-4",
+  ]),
+  notFreeIds: Object.freeze([
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-live-duplex-1",
+    "genie-4",
+    "gemini-omni-1.2-flash",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-pro-preview-customtools",
+    "gemini-nano-banana-3",
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image",
+    "gemini-3.1-flash-lite-image",
+    "gemini-3-pro-image",
+    "gemini-2.5-flash-image",
+    "gemini-2.5-pro-preview-tts",
+    "lyria-4",
+    "lyria-3.5",
+    "lyria-3-clip-preview",
+    "lyria-3-pro-preview",
   ]),
 });
 
@@ -227,15 +256,19 @@ const GEMINI_FREE_TIER = Object.freeze({
  * Official Mistral API pricing is consumption-based. /v1/models often omits
  * prices; missing catalogue pricing is not UNKNOWN when this knowledge is
  * fresh. Studio / Le Chat / web free is not API-free.
- * Re-read 2026-10-07: flagship, specialized, and code rows that name a price
+ * Flagship, specialized, and code rows that name a price
  * are non-zero, so defaultBilling stays PAID. The page shows "Mistral
  * Moderation 2" as Free and does not give an API model id, so zeroCostIds
  * stays empty. Voxtral TTS input is $0 per million characters and output is
  * $16, so that row is not a free model.
- * Source: https://mistral.ai/pricing/api
+ * Source: https://docs.mistral.ai/inference/pricing (where https://mistral.ai/pricing/api now leads)
  */
 const MISTRAL_API_PRICING = Object.freeze({
-  source: "https://mistral.ai/pricing/api",
+  source: "https://docs.mistral.ai/inference/pricing",
+  pages: Object.freeze([
+    "https://docs.mistral.ai/inference/pricing.md",
+    "https://docs.mistral.ai/inference/pricing",
+  ]),
   sourceName: "Mistral API pricing",
   checkedAt: checkedAtFor("mistral"),
   ttlMs: DOC_TTL_MS,
@@ -243,32 +276,164 @@ const MISTRAL_API_PRICING = Object.freeze({
   zeroCostIds: Object.freeze([]),
 });
 
-/** Commercial APIs whose current published API price is metered, not $0. */
+const perMillion = (input, output) => Object.freeze({ input, output, unit: "per_1m_tokens" });
+
+/**
+ * Commercial APIs whose current published API price is metered, not $0. `priced` holds the standard rate per million
+ * tokens by API id (DeepSeek: the peak rate, so a cost is never understated). A model without a row is still PAID.
+ */
 const METERED_API_DEFAULT = Object.freeze({
   openai: {
-    source: "https://platform.openai.com/docs/pricing",
+    source: "https://developers.openai.com/api/docs/pricing",
     sourceName: "OpenAI API pricing",
     checkedAt: checkedAtFor("openai"),
     ttlMs: DOC_TTL_MS,
+    priced: Object.freeze({
+      "gpt-6.3-astra": perMillion(8, 40),
+      "gpt-6.2-sol": perMillion(2, 10),
+      "gpt-6.1-terra": perMillion(1, 5),
+      "gpt-6-luna": perMillion(0.1, 0.5),
+    }),
   },
   anthropic: {
-    source: "https://www.anthropic.com/pricing",
+    source: "https://platform.claude.com/docs/en/about-claude/pricing",
+    pages: Object.freeze(["https://platform.claude.com/docs/en/about-claude/pricing.md"]),
     sourceName: "Anthropic API pricing",
     checkedAt: checkedAtFor("anthropic"),
     ttlMs: DOC_TTL_MS,
+    priced: Object.freeze({
+      "claude-fable-5-2": perMillion(8, 40),
+      "claude-mythos-5-2": perMillion(8, 40),
+      "claude-fable-5-1": perMillion(10, 50),
+      "claude-mythos-5-1": perMillion(10, 50),
+      "claude-fable-5": perMillion(10, 50),
+      "claude-mythos-5": perMillion(10, 50),
+      "claude-opus-5-6": perMillion(4, 20),
+      "claude-opus-5-5": perMillion(4, 20),
+      "claude-opus-5": perMillion(5, 25),
+      "claude-opus-4-8": perMillion(5, 25),
+      "claude-opus-4-7": perMillion(5, 25),
+      "claude-opus-4-6": perMillion(5, 25),
+      "claude-opus-4-5": perMillion(5, 25),
+      "claude-sonnet-5-6": perMillion(2, 10),
+      "claude-sonnet-5-5": perMillion(2, 10),
+      "claude-sonnet-5": perMillion(2, 10),
+      "claude-sonnet-4-6": perMillion(3, 15),
+      "claude-haiku-5-5": perMillion(0.1, 0.5),
+      "claude-haiku-4-5": perMillion(1, 5),
+    }),
   },
   deepseek: {
     source: "https://api-docs.deepseek.com/quick_start/pricing",
     sourceName: "DeepSeek API pricing",
     checkedAt: checkedAtFor("deepseek"),
     ttlMs: DOC_TTL_MS,
+    priced: Object.freeze({
+      "deepseek-flash": perMillion(0.3, 1.2),
+      "deepseek-v4-pro": perMillion(1.32, 3.96),
+    }),
   },
   perplexity: {
-    source: "https://docs.perplexity.ai/guides/pricing",
+    source: "https://docs.perplexity.ai/docs/getting-started/pricing",
     sourceName: "Perplexity API pricing",
     checkedAt: checkedAtFor("perplexity"),
     ttlMs: DOC_TTL_MS,
   },
+});
+
+/**
+ * Cloudflare Workers AI: 10,000 Neurons a day at no charge. On the Workers Free plan a call past that fails instead of
+ * being billed; an account on Workers Paid is charged above it, so an owner who marks the provider paid gets PAID.
+ * Some models need a payment method whatever the plan.
+ */
+const CLOUDFLARE_FREE = Object.freeze({
+  source: "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+  pages: Object.freeze([
+    "https://developers.cloudflare.com/workers-ai/platform/pricing/index.md",
+    "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+  ]),
+  sourceName: "Cloudflare Workers AI pricing",
+  checkedAt: checkedAtFor("cloudflare"),
+  ttlMs: DOC_TTL_MS,
+  neuronsPerDay: 10000,
+  paidIds: Object.freeze([
+    "@cf/moonshotai/kimi-k2.6",
+    "@cf/moonshotai/kimi-k2.7-code",
+    "@cf/zai-org/glm-5.2",
+    "@cf/zai-org/glm-5.3",
+    "@cf/zai-org/glm-5.3-flash",
+    "@cf/deepseek-ai/deepseek-v4-flash-0731",
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
+    "@cf/deepseek-ai/deepseek-v4-pro-0813",
+    "@cf/thinkingmachines/inkling-2-small",
+  ]),
+  ids: Object.freeze([
+    "@cf/meta/llama-3.2-1b-instruct",
+    "@cf/meta/llama-3.2-3b-instruct",
+    "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    "@cf/meta/llama-3.2-11b-vision-instruct",
+    "@cf/meta/llama-3.1-70b-instruct-fp8-fast",
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+    "@cf/mistral/mistral-7b-instruct-v0.1",
+    "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    "@cf/meta/llama-3.1-8b-instruct",
+    "@cf/meta/llama-3.1-8b-instruct-fp8",
+    "@cf/meta/llama-3.1-8b-instruct-awq",
+    "@cf/meta/llama-3-8b-instruct",
+    "@cf/meta/llama-3-8b-instruct-awq",
+    "@cf/meta/llama-2-7b-chat-fp16",
+    "@cf/meta/llama-guard-3-8b",
+    "@cf/meta/llama-4-scout-17b-16e-instruct",
+    "@cf/google/gemma-3-12b-it",
+    "@cf/qwen/qwq-32b",
+    "@cf/qwen/qwen2.5-coder-32b-instruct",
+    "@cf/qwen/qwen3-30b-a3b-fp8",
+    "@cf/qwen/qwen3.8-27b",
+    "@cf/openai/gpt-oss-120b",
+    "@cf/openai/gpt-oss-20b",
+    "@cf/aisingapore/gemma-sea-lion-v4-27b-it",
+    "@cf/ibm-granite/granite-4.0-h-micro",
+    "@cf/zai-org/glm-4.7-flash",
+    "@cf/nvidia/nemotron-3-120b-a12b",
+    "@cf/moonshotai/kimi-k2.5",
+    "@cf/google/gemma-4-26b-a4b-it",
+    "@cf/daily-co/phonellm-mini-alpha-2",
+    "@cf/baai/bge-small-en-v1.5",
+    "@cf/baai/bge-base-en-v1.5",
+    "@cf/baai/bge-large-en-v1.5",
+    "@cf/baai/bge-m3",
+    "@cf/pfnet/plamo-embedding-1b",
+    "@cf/qwen/qwen3-embedding-0.6b",
+    "@cf/google/embeddinggemma-2",
+    "@cf/black-forest-labs/flux-1-schnell",
+    "@cf/leonardo/lucid-origin",
+    "@cf/leonardo/phoenix-1.0",
+    "@cf/black-forest-labs/flux-2-dev",
+    "@cf/black-forest-labs/flux-2-klein-4b",
+    "@cf/black-forest-labs/flux-2-klein-9b",
+    "@cf/openai/whisper",
+    "@cf/openai/whisper-large-v3-turbo",
+    "@cf/myshell-ai/melotts",
+    "@cf/deepgram/aura-1",
+    "@cf/deepgram/nova-3",
+    "@cf/pipecat-ai/smart-turn-v2",
+    "@cf/deepgram/aura-2-en",
+    "@cf/deepgram/aura-2-es",
+    "@cf/huggingface/distilbert-sst-2-int8",
+    "@cf/baai/bge-reranker-base",
+    "@cf/meta/m2m100-1.2b",
+    "@cf/microsoft/resnet-50",
+    "@cf/ai4bharat/indictrans2-en-indic-1B",
+    "@cf/moondream/moondream3.1-9B-A2B",
+    "@cf/cloudflare/clef-2",
+    "@cf/cloudflare/clef",
+    "@cf/cloudflare/clef-omni",
+    "@cf/cloudflare/clef-flash",
+    "@cf/cloudflare/clairic",
+    "@cf/cloudflare/clairic-flash",
+  ]),
 });
 
 const DEFAULT_RECORD = () => ({
@@ -689,6 +854,8 @@ function overlayTable(base, over, now) {
   if (over.freeTierPrefixes == null && base.freeTierPrefixes)
     merged.freeTierPrefixes = base.freeTierPrefixes;
   if (over.ids == null && base.ids) merged.ids = base.ids;
+  // The two halves of one page travel together: a new free list never meets an old "not free" list.
+  if (over.freeTierPrefixes && !over.notFreeIds) merged.notFreeIds = [];
   if (!knowledgeFresh(merged, now)) return base;
   return merged;
 }
@@ -719,10 +886,18 @@ function geminiFreeTierMatch(modelId, now) {
   if (/-image(-|@|$)/.test(id) || id.startsWith("gemini-omni") || id.startsWith("veo-"))
     return false;
   if (id.startsWith("lyria-") || id.includes("nano-banana")) return false;
-  const prefixes = geminiTable(now).freeTierPrefixes || [];
-  return prefixes.some(
-    (prefix) => id === prefix || id.startsWith(`${prefix}-`) || id.startsWith(`${prefix}@`),
-  );
+  // A dated, preview or "latest" form is the same model. Another word behind the id is another model with its own row.
+  // Gemma has one row for the whole family, so any size of it counts.
+  const sameModel = (item, whole) =>
+    (item.startsWith("gemma-") ? /^-/ : /^(@|-(preview|latest|exp|\d))/).test(
+      whole.slice(item.length),
+    );
+  const best = (list) =>
+    (list || [])
+      .filter((item) => id === item || (id.startsWith(item) && sameModel(item, id)))
+      .reduce((longest, item) => Math.max(longest, item.length), 0);
+  const free = best(table.freeTierPrefixes);
+  return free > 0 && free > best(table.notFreeIds);
 }
 
 function geminiTable(now) {
@@ -934,13 +1109,32 @@ function classifyOpenRouter(input, now) {
   );
 }
 
-function groqOnFreePlan(modelId) {
-  if (!knowledgeProof(GROQ_FREE_PLAN)) return false;
-  return GROQ_FREE_PLAN.ids.some((item) => groqIdMatch(modelId, item));
+const groqFreePlan = (now) => overlayTable(GROQ_FREE_PLAN, knowledgeOverlay["groq-limits"], now);
+
+function groqFreeLimits(modelId, now) {
+  const table = groqFreePlan(now);
+  if (!knowledgeProof(table)) return null;
+  const hit = (table.ids || []).find((item) => groqIdMatch(modelId, item));
+  return hit ? table.limits?.[hit] || {} : null;
 }
 
+/**
+ * The plan a Groq key is on, read from the limits header of one of its own answers: `x-ratelimit-limit-requests` is the
+ * daily request limit of that model. The published free limit (or less) is the Free plan, more is a billed one, and
+ * no header or an unlisted model says nothing.
+ */
+function groqPlanFromHeaders(modelId, headers, now = Date.now()) {
+  const perDay = Number(parseRateLimitHeaders(headers)?.limitRequests);
+  const free = Number(groqFreeLimits(modelId, now)?.requestsPerDay);
+  if (!(perDay > 0) || !(free > 0)) return null;
+  return perDay <= free ? "free" : "developer";
+}
+
+const groqAccountPlan = (input) =>
+  String(input.account?.plan || input.account?.tier || "").toLowerCase();
+
 function groqDeveloperAccount(input) {
-  const plan = String(input.account?.plan || input.account?.tier || "").toLowerCase();
+  const plan = groqAccountPlan(input);
   return input.declaredAccess === "paid" || plan === "developer" || plan === "paid";
 }
 
@@ -957,7 +1151,9 @@ function classifyGroqTable(input, now) {
         native: { unit: listed.price.unit, developerPlan: true },
       }
     : null;
-  if (groqOnFreePlan(id) && !groqDeveloperAccount(input)) {
+  const freeLimits = groqFreeLimits(id, now);
+  const plan = groqFreePlan(now);
+  if (freeLimits && groqAccountPlan(input) === "free" && !groqDeveloperAccount(input)) {
     return makeRecord(
       {
         billingMode: "FREE_QUOTA",
@@ -965,15 +1161,15 @@ function classifyGroqTable(input, now) {
         verification: "UNVERIFIED",
         evidence: {
           source: "provider_free_plan",
-          checkedAt: GROQ_FREE_PLAN.checkedAt,
-          expiresAt: GROQ_FREE_PLAN.checkedAt + GROQ_FREE_PLAN.ttlMs,
+          checkedAt: plan.checkedAt,
+          expiresAt: plan.checkedAt + plan.ttlMs,
           confidence: 0.85,
         },
         pricing: developerPrice || {
           input: 0,
           output: 0,
           currency: "USD",
-          source: GROQ_FREE_PLAN.source,
+          source: plan.source,
         },
       },
       now,
@@ -986,7 +1182,8 @@ function classifyGroqTable(input, now) {
         eligibility: "ELIGIBLE",
         verification: "UNVERIFIED",
         evidence: {
-          source: "provider_pricing",
+          // A header of this key's own answer said it is billed: the owner's "free plan" word no longer fits it.
+          source: groqDeveloperAccount(input) ? "provider_account" : "provider_pricing",
           checkedAt: table.checkedAt,
           expiresAt: table.checkedAt + table.ttlMs,
           confidence: 0.8,
@@ -1185,6 +1382,59 @@ function classifyCohere(input, now) {
   );
 }
 
+/** The price row of an API id, dated forms included (`claude-haiku-4-5-20251001`): the longest listed id wins. */
+function pricedEntry(priced, modelId) {
+  const id = String(modelId || "")
+    .toLowerCase()
+    .replace(/^models\//, "");
+  const hit = Object.keys(priced || {})
+    .filter(
+      (item) => id === item || (id.startsWith(`${item}-`) && /^-\d/.test(id.slice(item.length))),
+    )
+    .sort((a, b) => b.length - a.length)[0];
+  return hit ? priced[hit] : null;
+}
+
+/** Catalogues that send dollars per single token; every other catalogue price has a unit FRIDAY does not assume. */
+const PER_TOKEN_CATALOGUES = new Set(["openrouter", "vercel", "aigateway"]);
+
+/**
+ * What one million tokens of a cloud model cost, `{ input, output }` in dollars, or null when no official table or
+ * catalogue with a known unit says it. For the owner's spending cap: null is "unknown", and unknown is never 0. The
+ * standard rate counts, so a cached or batched call is over-counted, never under-counted.
+ */
+function usdPerMillion(model = {}, now = Date.now()) {
+  if (!model || typeof model !== "object" || isLocalModel(model)) return null;
+  // A key at an address of the owner's own is billed by whoever runs it, whatever the provider's page says.
+  if (model.meta?.customEndpoint) return null;
+  const rawId = String(model.id || "");
+  const providerId = String(
+    model.meta?.providerId || model.providerId || (rawId.includes(":") ? rawId.split(":")[0] : ""),
+  ).toLowerCase();
+  const modelId = String(
+    model.meta?.modelName ||
+      model.providerModelId ||
+      (rawId.includes(":") ? rawId.slice(rawId.indexOf(":") + 1) : rawId),
+  );
+  let row = null;
+  if (providerId === "groq") {
+    const priced = groqTable(now).priced || {};
+    row = priced[Object.keys(priced).find((item) => groqIdMatch(modelId, item))];
+  } else if (providerId === "gemini") row = pricedEntry(geminiTable(now).priced, modelId);
+  else if (METERED_API_DEFAULT[providerId])
+    row = pricedEntry(liveMeta(providerId, METERED_API_DEFAULT[providerId], now).priced, modelId);
+  else if (PER_TOKEN_CATALOGUES.has(providerId)) {
+    const price = readExistingRecord(model)?.pricing || cataloguePricing(model.catalogue || model);
+    // A fee per call or per picture stands beside the token price there: the tokens alone would understate it.
+    const perCall = ["request", "request_price"].some((key) => parseMoney(price.native?.[key]) > 0);
+    if (!perCall && price.input != null && price.output != null) {
+      row = { input: price.input * 1e6, output: price.output * 1e6, unit: "per_1m_tokens" };
+    }
+  }
+  if (!row || row.unit !== "per_1m_tokens" || row.input == null || row.output == null) return null;
+  return { input: Number(row.input), output: Number(row.output) };
+}
+
 function classifyMeteredDefault(providerId, input, now) {
   const meta = liveMeta(providerId, METERED_API_DEFAULT[providerId], now);
   const pricing = cataloguePricing(input.catalogue);
@@ -1213,6 +1463,7 @@ function classifyMeteredDefault(providerId, input, now) {
     );
   }
   if (!knowledgeFresh(meta, now)) return staleUnknown(meta, now);
+  const listed = pricedEntry(meta.priced, input.modelId);
   return makeRecord(
     {
       billingMode: "PAID",
@@ -1224,7 +1475,15 @@ function classifyMeteredDefault(providerId, input, now) {
         expiresAt: meta.checkedAt + meta.ttlMs,
         confidence: 0.7,
       },
-      pricing: { ...pricing, source: meta.source },
+      pricing: listed
+        ? {
+            input: listed.input,
+            output: listed.output,
+            currency: "USD",
+            source: meta.source,
+            native: { unit: listed.unit },
+          }
+        : { ...pricing, source: meta.source },
     },
     now,
   );
@@ -1398,7 +1657,32 @@ function classifyZhipu(input, now) {
   if (!knowledgeFresh(table, now) && !cataloguePricing(input.catalogue)) {
     return staleUnknown(table, now, "provider_free_plan");
   }
-  return classifyCreditProvider(input, now);
+  // A model the page prices is paid, not unknown. Only a page read inside its time may say so.
+  const priced = knowledgeFresh(table, now) ? pricedEntry(table.priced, input.modelId) : null;
+  const record = classifyCreditProvider(input, now);
+  if (record.billingMode !== "UNKNOWN" || !priced || !(priced.input > 0 || priced.output > 0))
+    return record;
+  return makeRecord(
+    {
+      billingMode: "PAID",
+      eligibility: "ELIGIBLE",
+      verification: "UNVERIFIED",
+      evidence: {
+        source: "provider_pricing",
+        checkedAt: table.checkedAt,
+        expiresAt: table.checkedAt + table.ttlMs,
+        confidence: 0.8,
+      },
+      pricing: {
+        input: priced.input,
+        output: priced.output,
+        currency: "USD",
+        source: table.source,
+        native: { unit: priced.unit },
+      },
+    },
+    now,
+  );
 }
 
 function classifyMistral(input, now) {
@@ -1563,17 +1847,6 @@ const PROVIDER_EVIDENCE = {
     freeIds: [],
     dataUse: "Retired on 2026-07-30. Do not send prompts.",
   },
-  cloudflare: {
-    sourceUrl: "https://developers.cloudflare.com/workers-ai/platform/pricing/",
-    checkedAt: EVIDENCE_AT,
-    freeIds: [
-      "@cf/zai-org/glm-4.7-flash",
-      "@cf/google/gemma-4-26b-a4b-it",
-      "@cf/nvidia/nemotron-3-120b-a12b",
-    ],
-    paidIds: ["@cf/moonshotai/kimi-k2.6", "@cf/moonshotai/kimi-k2.7-code", "@cf/zai-org/glm-5.2"],
-    dataUse: "Free allocation is 10,000 Neurons a day. Some models require a paid Workers plan.",
-  },
 };
 
 function classifyDocumented(providerId, input, now) {
@@ -1637,6 +1910,34 @@ function classifyDocumented(providerId, input, now) {
   return record;
 }
 
+function classifyCloudflare(input, now) {
+  const table = overlayTable(CLOUDFLARE_FREE, knowledgeOverlay.cloudflare, now);
+  const id = String(input.modelId || "").toLowerCase();
+  const has = (list) => (list || []).some((item) => item.toLowerCase() === id);
+  const evidence = {
+    source: "provider_free_plan",
+    sourceUrl: table.source,
+    checkedAt: table.checkedAt,
+    expiresAt: table.checkedAt + table.ttlMs,
+    confidence: 0.8,
+    dataUse:
+      "Free allocation is 10,000 Neurons a day. On the Workers Free plan a call past it fails; Workers Paid bills it.",
+  };
+  const make = (billingMode, eligibility = "ELIGIBLE", patch = {}) =>
+    makeRecord({ billingMode, eligibility, verification: "UNVERIFIED", evidence, ...patch }, now);
+  if (
+    has(table.paidIds) ||
+    input.declaredAccess === "paid" ||
+    input.account?.projectTier === "paid"
+  )
+    return make("PAID");
+  if (!knowledgeProof(table) || !has(table.ids)) return make("UNKNOWN", "UNKNOWN");
+  const free = make("FREE_QUOTA");
+  return knowledgeFresh(table, now)
+    ? free
+    : cachedFreeOrStale(table, now, free, "provider_free_plan");
+}
+
 const ADAPTERS = {
   openrouter: classifyOpenRouter,
   groq: classifyGroq,
@@ -1657,7 +1958,7 @@ const ADAPTERS = {
   siliconflow: (input, now) => classifyDocumented("siliconflow", input, now),
   hyperbolic: (input, now) => classifyDocumented("hyperbolic", input, now),
   github: (input, now) => classifyDocumented("github", input, now),
-  cloudflare: (input, now) => classifyDocumented("cloudflare", input, now),
+  cloudflare: classifyCloudflare,
   openai: (input, now) => classifyMeteredDefault("openai", input, now),
   anthropic: (input, now) => classifyMeteredDefault("anthropic", input, now),
   deepseek: (input, now) => classifyMeteredDefault("deepseek", input, now),
@@ -1935,6 +2236,7 @@ function applyOwnerDeclaration(record, declaration, now, providerId = "") {
   if (
     declaration.providerFreeTier === true &&
     record.billingMode === "PAID" &&
+    record.evidence?.source !== "provider_account" &&
     FREE_PLAN_HAS_NO_BILLING.has(String(providerId))
   ) {
     return makeRecord(
@@ -2161,59 +2463,32 @@ const PAGE_MARKERS = Object.freeze({
   mistral: /pricing/i,
   nvidia: /free trial|no credit card/i,
   zhipu: /glm-4[\w.-]*flash/i,
+  "groq-limits": /free plan limits/i,
+  cloudflare: /neurons per day/i,
+});
+
+const KNOWLEDGE_TABLES = Object.freeze({
+  groq: GROQ_MODEL_PRICING,
+  "groq-limits": GROQ_FREE_PLAN,
+  gemini: GEMINI_FREE_TIER,
+  mistral: MISTRAL_API_PRICING,
+  nvidia: NVIDIA_FREE_TRIAL,
+  zhipu: ZHIPU_FREE_IDS,
+  cloudflare: CLOUDFLARE_FREE,
+  ...METERED_API_DEFAULT,
 });
 
 function knowledgeCatalogue(now = Date.now()) {
-  const groq = groqTable(now);
-  const gemini = geminiTable(now);
-  const rows = [
-    {
-      id: "groq",
-      source: groq.source,
-      sourceName: groq.sourceName,
-      checkedAt: groq.checkedAt,
-      ttlMs: groq.ttlMs,
-    },
-    {
-      id: "gemini",
-      source: gemini.source,
-      sourceName: gemini.sourceName,
-      checkedAt: gemini.checkedAt,
-      ttlMs: gemini.ttlMs,
-    },
-    {
-      id: "mistral",
-      source: MISTRAL_API_PRICING.source,
-      sourceName: MISTRAL_API_PRICING.sourceName,
-      checkedAt: liveMeta("mistral", MISTRAL_API_PRICING, now).checkedAt,
-      ttlMs: MISTRAL_API_PRICING.ttlMs,
-    },
-    {
-      id: "nvidia",
-      source: NVIDIA_FREE_TRIAL.source,
-      sourceName: NVIDIA_FREE_TRIAL.sourceName,
-      checkedAt: liveMeta("nvidia", NVIDIA_FREE_TRIAL, now).checkedAt,
-      ttlMs: NVIDIA_FREE_TRIAL.ttlMs,
-    },
-    {
-      id: "zhipu",
-      source: ZHIPU_FREE_IDS.source,
-      sourceName: ZHIPU_FREE_IDS.sourceName,
-      checkedAt: liveMeta("zhipu", ZHIPU_FREE_IDS, now).checkedAt,
-      ttlMs: ZHIPU_FREE_IDS.ttlMs,
-    },
-  ];
-  for (const [id, meta] of Object.entries(METERED_API_DEFAULT)) {
-    const live = liveMeta(id, meta, now);
-    rows.push({
+  return Object.entries(KNOWLEDGE_TABLES).map(([id, base]) => {
+    const live = liveMeta(id, base, now);
+    return {
       id,
-      source: live.source || meta.source,
-      sourceName: meta.sourceName,
+      source: base.source,
+      sourceName: base.sourceName,
       checkedAt: live.checkedAt,
-      ttlMs: live.ttlMs || meta.ttlMs,
-    });
-  }
-  return rows;
+      ttlMs: live.ttlMs || base.ttlMs,
+    };
+  });
 }
 
 function planKnowledgeRefresh(now = Date.now()) {
@@ -2242,7 +2517,9 @@ function planKnowledgeRefresh(now = Date.now()) {
  * last good copy, and the plain basis for calling a model free.
  */
 const KNOWLEDGE_BASIS = Object.freeze({
-  groq: "Groq's documented free plan",
+  groq: "Groq's published Developer plan prices",
+  "groq-limits": "Groq's documented free plan",
+  cloudflare: "Cloudflare's documented daily free allocation",
   gemini: "Google's documented Gemini API free tier",
   nvidia: "NVIDIA's documented free trial catalogue",
   zhipu: "Zhipu's documented free model list",
@@ -2270,21 +2547,21 @@ function knowledgeStatus(now = Date.now()) {
   });
 }
 
-function parsedPriceUsable(parsed) {
-  if (!parsed || typeof parsed !== "object") return false;
-  if (parsed.priced && typeof parsed.priced === "object" && Object.keys(parsed.priced).length)
-    return true;
-  if (Array.isArray(parsed.freeTierPrefixes) && parsed.freeTierPrefixes.length) return true;
-  return false;
-}
+/** What a parsed page may put into the live table. Anything else it holds is ignored. */
+const TABLE_KEYS = Object.freeze([
+  "priced",
+  "freeTierPrefixes",
+  "notFreeIds",
+  "ids",
+  "limits",
+  "paidIds",
+  "neuronsPerDay",
+]);
 
 /**
- * Apply a pricing page only after it parses. A miss leaves the last table,
- * which still fails closed when that table is older than its TTL.
- */
-/**
- * Re-read one official page. A recognized page bumps checkedAt and keeps the
- * last price table. An empty or unrecognized page leaves that table alone.
+ * Re-read the official pages that are due. Each one is parsed (electron/pricing-pages.cjs), and only a page that holds
+ * its table moves the date and replaces the table: a model the page no longer calls free stops being free with it. A page
+ * that cannot be read or parsed leaves the last table and its date alone.
  */
 async function refreshDueKnowledge({
   now = Date.now(),
@@ -2295,56 +2572,47 @@ async function refreshDueKnowledge({
   if (privacy) return { skipped: "privacy", applied: [], kept: [] };
   if (!online) return { skipped: "offline", applied: [], kept: [] };
   if (typeof fetchPage !== "function") return { skipped: "no-fetch", applied: [], kept: [] };
-  const due = planKnowledgeRefresh(now);
-  const applied = [];
-  const kept = [];
-  for (const row of due) {
-    let text = "";
-    try {
-      const result = await fetchPage(row.source);
-      text = typeof result === "string" ? result : String(result?.text || "");
-    } catch {
-      kept.push({ id: row.id, reason: "fetch-failed" });
-      continue;
+  const read = async (row) => {
+    let reason = "fetch-failed";
+    for (const url of KNOWLEDGE_TABLES[row.id].pages || [row.source]) {
+      let text = "";
+      try {
+        const result = await fetchPage(url);
+        text = typeof result === "string" ? result : String(result?.text || "");
+      } catch {
+        continue;
+      }
+      const done = commitParsedKnowledge({
+        id: row.id,
+        pageText: text,
+        parsed: pricingPages.parsePricingPage(row.id, text),
+        now,
+        sourceUrl: row.source,
+      });
+      if (done.applied) return { id: row.id, applied: true };
+      reason = done.reason;
     }
-    const decision = acceptPageEvidence({
-      id: row.id,
-      pageText: text,
-      parsed: { acknowledged: true },
-      now,
-      sourceUrl: row.source,
-    });
-    if (!decision.ok) {
-      kept.push({ id: row.id, reason: decision.reason });
-      continue;
-    }
-    applyKnowledgeOverlay({
-      [row.id]: { checkedAt: now, source: row.source, ttlMs: DOC_TTL_MS },
-    });
-    applied.push(row.id);
-  }
-  return { skipped: null, applied, kept };
+    return { id: row.id, reason };
+  };
+  const rows = await Promise.all(planKnowledgeRefresh(now).map(read));
+  return {
+    skipped: null,
+    applied: rows.filter((row) => row.applied).map((row) => row.id),
+    kept: rows.filter((row) => !row.applied),
+  };
 }
 
+/** Put one parsed page into the live table. The page's table replaces the old one whole. */
 function commitParsedKnowledge({ id, pageText, parsed, now, sourceUrl } = {}) {
   const decision = acceptPageEvidence({ id, pageText, parsed, now, sourceUrl });
   if (!decision.ok) return { applied: false, reason: decision.reason };
-  if (!parsedPriceUsable(parsed)) return { applied: false, reason: "no-price" };
-  const current = id === "groq" ? groqTable(now) : id === "gemini" ? geminiTable(now) : null;
-  if (!current) return { applied: false, reason: "no-price-table" };
+  if (!KNOWLEDGE_TABLES[id]) return { applied: false, reason: "no-price-table" };
   const row = {
     checkedAt: decision.staged.checkedAt,
     source: decision.staged.source,
     ttlMs: decision.staged.ttlMs,
   };
-  if (parsed.priced && typeof parsed.priced === "object") {
-    row.priced = { ...(current.priced || {}), ...parsed.priced };
-  }
-  if (Array.isArray(parsed.freeTierPrefixes)) {
-    row.freeTierPrefixes = Array.from(
-      new Set([...(current.freeTierPrefixes || []), ...parsed.freeTierPrefixes]),
-    );
-  }
+  for (const key of TABLE_KEYS) if (parsed[key] != null) row[key] = parsed[key];
   applyKnowledgeOverlay({ [id]: row });
   return { applied: true, reason: "parsed", checkedAt: row.checkedAt };
 }
@@ -2385,6 +2653,8 @@ module.exports = {
   LOCAL_PROVIDERS,
   GROQ_MODEL_PRICING,
   GROQ_FREE_PLAN,
+  CLOUDFLARE_FREE,
+  groqPlanFromHeaders,
   ZHIPU_FREE_IDS,
   NVIDIA_FREE_TRIAL,
   GEMINI_FREE_TIER,
@@ -2409,6 +2679,7 @@ module.exports = {
   coarseAccess,
   officialFreeUsable,
   modelFreeOnEvidence,
+  usdPerMillion,
   isFreeCandidate,
   isVerifiedFree,
   isFreeOnlyEligible,

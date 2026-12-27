@@ -103,14 +103,20 @@ function placementOf(fit) {
   const need = Number(fit?.needGb);
   const onGpu = fit?.offload === "gpu" || fit?.offload === "gpu-if-supported";
   const vram = Math.max(0, Number(fit?.useVramGb) || 0);
+  // A table that always sits in RAM (Gemma 4 E2B, E4B) is never asked of the card.
+  const table = Math.min(need, Math.max(0, Number(fit?.ramTableGb) || 0));
+  const onCard = need - table;
   if (!onGpu) return { placement: { kind: "cpu" }, option: { ramGb: need, hint: null } };
-  if (fit.fit === "split" && vram > 0 && vram < need) {
+  if (fit.fit === "split" && vram > 0 && vram < onCard) {
     return {
-      placement: { kind: "hybrid", gpuShare: vram / need },
+      placement: { kind: "hybrid", gpuShare: vram / onCard },
       option: { vramGb: vram, ramGb: need - vram, hint: null },
     };
   }
-  return { placement: { kind: "gpu" }, option: { vramGb: need, hint: null } };
+  return {
+    placement: { kind: "gpu" },
+    option: { vramGb: onCard, ...(table > 0 ? { ramGb: table } : {}), hint: null },
+  };
 }
 
 /** One plain line for a refusal: what could not load and why, with no jargon. */

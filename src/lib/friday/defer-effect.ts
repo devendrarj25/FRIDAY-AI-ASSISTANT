@@ -1,3 +1,5 @@
+import { onVisibleFrame } from "./frame-clock";
+
 /**
  * Run work after the effect's synchronous turn.
  * A state update from an external read then happens on a later turn, which is
@@ -20,6 +22,25 @@ function quietly(result: unknown): void {
   if (result && typeof (result as PromiseLike<unknown>).then === "function") {
     Promise.resolve(result).catch(() => undefined);
   }
+}
+
+/** A hidden or covered window draws no frame; its work must not wait for one. */
+const NO_FRAME_MS = 120;
+
+/** Runs `work` once the frame that is being made now is on the screen (or soon, when no frame comes). */
+export function afterFirstPaint(work: () => void): void {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(late);
+    work();
+  };
+  const late = setTimeout(run, NO_FRAME_MS);
+  const stop = onVisibleFrame(() => {
+    stop();
+    setTimeout(run, 0);
+  });
 }
 
 /**

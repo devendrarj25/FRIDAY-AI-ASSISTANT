@@ -220,6 +220,15 @@ describe("the box in the chat", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("a stop typed over an edit ends the edit: the next line is a new message", async () => {
+    vi.spyOn(brain, "stop").mockImplementation(() => undefined);
+    await running("running");
+    await type("ruko");
+    composer.setEditing("u1");
+    await enter();
+    expect(read().editing).toBeNull();
+  });
+
   it("shows Stop, and Send beside it as soon as there are words", async () => {
     const names = () =>
       [...mounted.container.querySelectorAll(".friday-send")].map((b) => b.textContent!.trim());

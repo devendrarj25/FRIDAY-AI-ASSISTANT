@@ -3,7 +3,7 @@
  * above the model's native context, the owner's override first, the RAM ladder only when no plan can be built; the fast
  * voice twin gets its own small window; the kernel reads the same record (kernel/router.py, kernel/tests/fixtures).
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -134,6 +134,34 @@ describe("the window comes from the plan of the current hardware facts", () => {
     const quality = (tag: string) => plan.qualityOf(tag, plan.loadTiers({}));
     expect(quality(again!.voiceBrain.tag)).toBeGreaterThanOrEqual(quality(chat!.voiceBrain.tag));
     expect(again!.voiceBrain.tokPerS).toBeGreaterThan(0);
+  });
+
+  it("counts with the speed setup measured on this PC, never with another PC's", async () => {
+    const facts = nvidia(6);
+    const { fingerprint } = plan.buildSetupPlan({ ...facts, diskFreeGb: null }, {});
+    const planned = plan.chatModelFor(facts);
+    expect(planned.tag).not.toBe(planned.voiceBrain.tag);
+    const write = (mark: string) => {
+      mkdirSync(path.join(dir, "runtime"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "runtime", "chat-speed.json"),
+        JSON.stringify({
+          schema: 1,
+          fingerprint: mark,
+          measured: { [planned.tag]: { tokPerS: 3 } },
+        }),
+      );
+    };
+    write("another PC");
+    expect((await models.refreshChatPlan({ facts, root: dir, force: true }))?.tag).toBe(
+      planned.tag,
+    );
+    write(fingerprint);
+    const chat = await models.refreshChatPlan({ facts, root: dir, force: true });
+    expect(chat?.tag).toBe(planned.voiceBrain.tag);
+    const record = JSON.parse(readFileSync(path.join(dir, "runtime", "chat-ctx.json"), "utf8"));
+    expect(record.hardOrder[0]).toBe(planned.voiceBrain.tag);
+    expect(record.chatOrder[0]).toBe(planned.voiceBrain.tag);
   });
 
   it("each of the two chat models gets its own window, and the plan has no voice twin", async () => {

@@ -27,6 +27,8 @@ export type SpokenWord = {
 
 export type CaptionClause = {
   id: number;
+  /** The line of the speech queue this clause belongs to ("" for a clause nobody named, a test line for example). */
+  line: string;
   words: readonly SpokenWord[];
   /** Words whose sound has begun. */
   lit: number;
@@ -68,6 +70,7 @@ export type ClauseCaption = {
 
 type OpenClause = {
   id: number;
+  line: string;
   words: SpokenWord[];
   clock: CaptionClock;
   /** The length of a clause whose voice gives no word times: the words are spread over it once it is known. */
@@ -98,6 +101,7 @@ export const captionWords = (text: string): string[] => text.match(/\S+/g) ?? []
 
 export class SpokenCaptions {
   private replyId = "";
+  private line = "";
   private clauses: OpenClause[] = [];
   private cut = false;
   private nextId = 1;
@@ -116,6 +120,11 @@ export class SpokenCaptions {
     this.changed();
   }
 
+  /** The clauses opened from now on belong to this line of the speech queue. */
+  setLine(line: string): void {
+    this.line = line;
+  }
+
   /**
    * A clause starts to play. `words` are the shown words, `clock` the milliseconds of it that were really played (the
    * audio clock less the speaker's own delay). Times come at once in `times` or one by one through `begins`.
@@ -128,6 +137,7 @@ export class SpokenCaptions {
   }): ClauseCaption {
     const clause: OpenClause = {
       id: this.nextId,
+      line: this.line,
       words: input.words.map((shown) => ({
         shown,
         said: shown,
@@ -224,7 +234,14 @@ export class SpokenCaptions {
         text.push(word.shown);
         said.push(word.said);
       }
-      return { id: clause.id, words: clause.words, lit, heard, done: clause.done };
+      return {
+        id: clause.id,
+        line: clause.line,
+        words: clause.words,
+        lit,
+        heard,
+        done: clause.done,
+      };
     });
     return {
       replyId: this.replyId,

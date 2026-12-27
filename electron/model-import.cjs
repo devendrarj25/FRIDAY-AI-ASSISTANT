@@ -68,8 +68,11 @@ function slugOf(name) {
     .toLowerCase()
     .replace(/\.[a-z0-9]{1,12}$/i, "")
     .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return (text || "model").slice(0, 60);
+    .slice(0, 60)
+    // "." and ".." are no name for a folder, and Windows drops a dot at the end.
+    .replace(/^[-.]+|[-.]+$/g, "");
+  // Names Windows keeps for devices ("aux", "con", "nul") cannot be a folder either.
+  return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/.test(text) ? `model-${text}` : text || "model";
 }
 
 function formatOf(file) {
@@ -244,13 +247,31 @@ function weightsKind(names) {
   return "unknown";
 }
 
+/** CTranslate2 also holds translators and chat models: its file begins with a version and the name of what it holds. */
+async function isWhisperCt2(file) {
+  try {
+    const head = await readHead(file, 64);
+    return head
+      .subarray(6, 6 + head.readUInt16LE(4))
+      .toString("latin1")
+      .startsWith("Whisper");
+  } catch {
+    return false;
+  }
+}
+
 /** The kind of a model folder from its own configuration files. */
 async function folderKind(source, files, format) {
   const at = (name) => files.find((row) => row.file === path.join(source, name));
   if (at("model_index.json")) return { kind: "image", arch: "diffusers" };
+  // ONNX Runtime GenAI's own description of a chat model.
+  if (at("genai_config.json")) return { kind: "chat", arch: "onnx-genai" };
   if (at("adapter_config.json")) return { kind: "lora", arch: "adapter" };
   const config = at("config.json") ? await readJson(path.join(source, "config.json")) : null;
-  if (format === "CTranslate2") return { kind: "ear", arch: "whisper" };
+  if (format === "CTranslate2")
+    return (await isWhisperCt2(path.join(source, "model.bin")))
+      ? { kind: "ear", arch: "whisper" }
+      : { kind: "unknown", arch: "ctranslate2" };
   if (!config) {
     if (format === "ONNX" && files.some((row) => /\.onnx\.json$/i.test(row.file)))
       return { kind: "voice", arch: "piper" };
@@ -383,6 +404,9 @@ async function inspectFolder(source, options) {
   const used = ct2
     ? weights.filter((row) => path.basename(row.file).toLowerCase() === "model.bin")
     : weights.filter((row) => formatOf(row.file) === format);
+  // The weights of a larger ONNX model lie beside the graph (model.onnx.data, model.onnx_data).
+  if (format === "ONNX")
+    used.push(...all.filter((row) => /\.onnx[._]data(_\d+)?$/i.test(row.file)));
   const skipped = [];
   const companions = all.filter((row) => {
     if (formatOf(row.file) || !COMPANION_EXT.has(path.extname(row.file).toLowerCase()))
@@ -760,7 +784,8 @@ async function slugFor(importedDir, wanted, inspected) {
  * Import one picked path.
  * request: { path, name?, choice?, projector?, runner?, acceptCode? }
  * deps: { root, register(name, file, {mmproj, shards}) -> {ok,error}, ensureEngine() -> bool,
- *         verify(name, kind) -> {ok,error}, emit({status,progress}), serve?, llama?, signal?, pump? }
+ *         verify(name, kind) -> {ok,error}, emit({status,progress}), serve?, llama?, onnx?, signal?, pump? }
+ * A model goes to the first runner of the table; when that one is here and cannot run it, the next one gets it.
  */
 async function importModel(request, deps = {}) {
   const emit = deps.emit || (() => {});
@@ -859,18 +884,36 @@ async function importModel(request, deps = {}) {
     return { ok: false, state: "cancelled", error: "the import was cancelled" };
   if (runner === "transformers" && deps.serve)
     return importForRunner({ base, slug, name, kind, deps, emit });
-  if (runner === "llamacpp" && deps.llama)
-    return importForLlama({ base, file: mainFile, kind, deps, emit });
-  if (runner !== "ollama" || !deps.register) {
+  if (runner === "onnx" && deps.onnx) return importForOnnx({ base, slug, kind, deps, emit });
+  if (runner === "speech" && deps.speech)
+    return importForSpeech({ base, slug, dir: placed.dir, deps, emit });
+  const mmproj = inspected.projector ? at(inspected.projector) : "";
+  const shards = inspected.shards.map(at);
+  let refused = "";
+  const byOllama =
+    [runner, ...(rule.alternatives || [])].includes("ollama") && Boolean(deps.register);
+  if (runner === "llamacpp" && deps.llama) {
+    const first = await importForLlama({
+      base,
+      slug,
+      kind,
+      dir: placed.dir,
+      parts: { file: mainFile, mmproj, shards },
+      deps,
+      emit,
+    });
+    if (first.state === "ready" || first.needsRunner || !byOllama) return first;
+    refused = first.note;
+  } else if (!byOllama) {
     return {
       ...base,
       state: "stored",
-      note:
-        inspected.format === "GGUF" && runner === "ollama"
-          ? "stored; no local engine to register it with"
-          : rule.reason || `${inspected.format} is stored; nothing here runs it yet`,
+      note: runner
+        ? "stored; no local engine to register it with"
+        : rule.reason || `${inspected.format} is stored; nothing here runs it yet`,
     };
   }
+  const because = refused ? `; llama.cpp first: ${refused}` : "";
   emit({ status: "starting the local engine", progress: 99 });
   const engine = deps.ensureEngine ? await deps.ensureEngine().catch(() => false) : true;
   if (!engine) {
@@ -878,13 +921,11 @@ async function importModel(request, deps = {}) {
       ...base,
       state: "stored",
       needsStart: "ollama",
-      note: "stored; the local engine is not running, so it will be registered when you retry",
+      note: `stored; the local engine is not running, so it will be registered when you retry${because}`,
     };
   }
   const tag = `imported-${slug}`;
   emit({ status: "registering with the local engine", progress: 99 });
-  const mmproj = inspected.projector ? at(inspected.projector) : "";
-  const shards = inspected.shards.map(at);
   const registered = await deps.register(tag, mainFile, {
     ...(mmproj ? { mmproj } : {}),
     ...(shards.length ? { shards } : {}),
@@ -894,7 +935,7 @@ async function importModel(request, deps = {}) {
       ...base,
       state: "stored",
       registered: false,
-      note: `stored; the engine did not accept it (${registered?.error || "unknown reason"})`,
+      note: `stored; the engine did not accept it (${registered?.error || "unknown reason"})${because}`,
     };
   }
   emit({ status: "sending a test prompt", progress: 99 });
@@ -908,46 +949,117 @@ async function importModel(request, deps = {}) {
       registered: true,
       registeredAs: tag,
       engine: "ollama",
-      note: `registered but it did not answer the test prompt (${verified.error || "empty answer"})`,
+      note: `registered but it did not answer the test prompt (${verified.error || "empty answer"})${because}`,
     };
   }
-  return { ...base, state: "ready", registered: true, registeredAs: tag, engine: "ollama" };
+  return {
+    ...base,
+    runner: "ollama",
+    state: "ready",
+    registered: true,
+    registeredAs: tag,
+    engine: "ollama",
+    ...(refused ? { note: `Runs on Ollama${because}` } : {}),
+  };
 }
 
 /**
- * Run a placed GGUF with llama.cpp. It needs no registration: the server is started with this file.
- * deps.llama: { installed() -> bool, start(file) -> {ok, error}, verify() -> {ok, error} }
+ * Give a placed GGUF to llama.cpp, the main runner: a record beside the file makes it a model with a tag
+ * (electron/chat-files.cjs), and the test loads it for real. Its rows and picks stand under `engine: "ollama"`, the name
+ * space every local tag has, whichever runner serves it.
+ * deps.llama: { installed() -> bool, record(tag, dir, record) -> bool, test(tag, kind) -> {ok, error} }
  */
-async function importForLlama({ base, file, deps, emit }) {
-  const llama = deps.llama;
+async function importForLlama({ base, slug, kind, dir, parts, deps, emit }) {
+  const { llama } = deps;
+  const entry = async (file) => ({
+    file: path.relative(dir, file),
+    size: (await fsp.stat(file)).size,
+  });
+  // The page offers a model for the reranking job by its name, so the name says it.
+  const tag = `imported-${kind === "rerank" && !/rerank/i.test(slug) ? "reranker-" : ""}${slug}`;
+  const main = await entry(parts.file);
+  const recorded = await llama.record(tag, dir, {
+    ...main,
+    kind,
+    ...(parts.mmproj ? { mmproj: await entry(parts.mmproj) } : {}),
+    ...(parts.shards.length
+      ? { shards: await Promise.all(parts.shards.filter((f) => f !== parts.file).map(entry)) }
+      : {}),
+  });
+  const stored = { ...base, state: "stored", engine: "ollama", runner: "llamacpp" };
+  if (!recorded) return { ...stored, note: "stored; its record could not be written" };
+  const mine = { registered: true, registeredAs: tag };
   if (!llama.installed()) {
     return {
-      ...base,
-      state: "stored",
-      engine: "llamacpp",
+      ...stored,
+      ...mine,
       needsRunner: "llama.cpp",
       note: "stored; llama.cpp is being installed so it can run",
     };
   }
-  emit({ status: "starting llama.cpp with this model", progress: 99 });
-  const started = await llama.start(file).catch((e) => ({ ok: false, error: String(e) }));
-  if (!started?.ok) {
+  emit({ status: "loading it in llama.cpp and sending a test prompt", progress: 99 });
+  const seen = await llama.test(tag, kind).catch((e) => ({ ok: false, error: String(e) }));
+  return seen?.ok
+    ? { ...stored, ...mine, state: "ready" }
+    : {
+        ...stored,
+        ...mine,
+        state: "not-responding",
+        note: `it did not answer the test prompt (${seen?.error || "empty answer"})`,
+      };
+}
+
+/**
+ * Give a placed Whisper folder (CTranslate2) to FRIDAY's speech engine: it must open and hear a test line.
+ * deps.speech: { test(slug) -> {ok, text, error} }
+ */
+async function importForSpeech({ base, slug, dir, deps, emit }) {
+  const lacks = [];
+  for (const name of ["config.json", "tokenizer.json"])
+    if (!(await fsp.stat(path.join(dir, name)).catch(() => null))) lacks.push(name);
+  if (lacks.length)
     return {
       ...base,
       state: "stored",
-      engine: "llamacpp",
-      note: `stored; llama.cpp did not start with it (${started?.error || "unknown reason"})`,
+      note: `kept, but it cannot hear yet: the folder has no ${lacks.join(" and no ")}. Get the whole folder from its maker and add it again`,
+    };
+  const mine = { ...base, registered: true, registeredAs: `imported-${slug}`, engine: "speech" };
+  emit({
+    status: "loading it in FRIDAY's speech engine and letting it hear a test line",
+    progress: 99,
+  });
+  const seen = await deps.speech.test(slug).catch((e) => ({ ok: false, error: String(e) }));
+  return seen?.ok
+    ? { ...mine, state: "ready", note: `In the test it heard: "${seen.text}"` }
+    : {
+        ...mine,
+        state: "not-responding",
+        note: `it did not pass the hearing test (${seen?.error || "no answer"})`,
+      };
+}
+
+/**
+ * Give a placed ONNX folder to the ONNX runner (electron/onnx-runner.cjs).
+ * deps.onnx: { ready(kind) -> bool (chat needs a package of its own), test(slug, kind) -> {ok, error} }
+ */
+async function importForOnnx({ base, slug, kind, deps, emit }) {
+  const mine = { ...base, registered: true, registeredAs: `imported-${slug}`, engine: "onnx" };
+  if (!deps.onnx.ready(kind)) {
+    return {
+      ...mine,
+      state: "stored",
+      needsRunner: "ONNX runner",
+      note: "stored; the ONNX runner package is being installed so it can chat",
     };
   }
-  emit({ status: "sending a test prompt", progress: 99 });
-  const verified = await llama.verify().catch((e) => ({ ok: false, error: String(e) }));
-  return verified?.ok
-    ? { ...base, state: "ready", registered: true, engine: "llamacpp" }
+  emit({ status: "loading it in the ONNX runner and testing it", progress: 99 });
+  const seen = await deps.onnx.test(slug, kind).catch((e) => ({ ok: false, error: String(e) }));
+  return seen?.ok
+    ? { ...mine, state: "ready" }
     : {
-        ...base,
+        ...mine,
         state: "not-responding",
-        engine: "llamacpp",
-        note: `llama.cpp runs, but the model did not answer the test prompt (${verified?.error || "empty answer"})`,
+        note: `the ONNX runner could not use it (${seen?.error || "no answer"})`,
       };
 }
 
@@ -1060,6 +1172,7 @@ async function removeImport(request, deps = {}) {
 
 module.exports = {
   importForRunner,
+  importForSpeech,
   FORMATS,
   PICK_FILTERS,
   slugOf,

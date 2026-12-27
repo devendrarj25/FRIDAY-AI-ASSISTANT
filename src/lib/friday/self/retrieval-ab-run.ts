@@ -61,6 +61,15 @@ export function realWays(judgeModel = ""): RetrievalWay[] {
         return hits.length ? ids(hits) : null;
       },
     },
+    // The same search ordered by each other embedding model he installed: his own notes say which one is better.
+    ...vectorIndex.otherEmbeddingModels().map((model) => ({
+      id: `embedding:${model}`,
+      label: `hashed vectors + ${model}`,
+      rank: async (query: string) => {
+        const hits = await vectorIndex.queryHits(query, 5, "embedding", model);
+        return hits.length ? ids(hits) : null;
+      },
+    })),
     {
       id: "judge",
       label: judgeModel ? `hashed vectors + judge ${judgeModel}` : "hashed vectors + rerank judge",

@@ -56,8 +56,8 @@ SAMPLES = [
     ("wait one moment", "hi-en", "hi-en", False),
 ]
 
-PINNED_LINES = 1154
-PINNED_HASH = "0ce37ee1df1689264e3dfc0b417cdafdcac1f1921bb414436523a1baef42ad21"
+PINNED_LINES = 1400
+PINNED_HASH = "febc59b364a13cce7e1fb13b95230eaf836a304ae9fb0c5ba65f56e29e7105c3"
 
 
 def test_forty_sample_lines_read_the_same_as_the_renderer():
@@ -117,3 +117,28 @@ def test_table_hash_is_pinned_and_matches_the_renderer():
     assert lines == sorted(lines)
     assert len(lines) == PINNED_LINES
     assert lex.table_hash() == hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest() == PINNED_HASH
+
+
+def test_her_own_everyday_lines_are_read_as_hindi_not_as_english_letters():
+    """What is left in Latin letters is spoken with English sounds, so only real English words may stay."""
+    import re
+
+    import voice_text_frontend
+
+    lines = [
+        "Iska time khatam ho gaya. Ab bhi chahiye to phir se kahiye.",
+        "Note kar liya. Ye khatam hote hi wahi karti hoon.",
+        "Ek note pehle se chal raha hai. Khatam karne ke liye stop note boliye.",
+        "Zara screen dekhiye, iska jawab wahin chahiye.",
+        "Bas haan ya na bata dijiye.",
+        "Theek hai, volume badha deti hoon, gaana bhi chalaun ya rok doon?",
+        "Aapki awaaz pakki nahi hui, dobara boliye.",
+        "Abhi koi aisa model nahi mila jise main use kar sakun.",
+        "Main sunungi aur baad mein yaad rakhungi, aap bina ruke boliye.",
+        "Mujhe lag raha hai isme lagbhag ek ghanta lagega.",
+    ]
+    english = {"time", "note", "stop", "screen", "volume", "model", "use"}
+    for line in lines:
+        said = voice_text_frontend.prepare(line, "hi-en").text
+        left = {word.lower() for word in re.findall(r"[A-Za-z]+", said)}
+        assert left <= english, (line, said)

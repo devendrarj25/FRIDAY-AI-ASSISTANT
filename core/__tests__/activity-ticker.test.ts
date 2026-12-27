@@ -217,7 +217,8 @@ describe("where it is used", () => {
   it("leaves the Ollama and Qwen download code alone", () => {
     const models = read("scripts/prefetch-models.cjs");
     expect(models).not.toContain('label: "qwen');
-    expect(models).toContain("pulling ${model.tag}");
+    // One line names the model: a file is fetched, a tag of Ollama is pulled.
+    expect(models).toContain('${asFile ? "fetching" : "pulling"} ${model.tag}');
   });
 
   it("never reports a total that goes down or a speed from one noisy reading (pip's cache and site-packages alternate)", () => {

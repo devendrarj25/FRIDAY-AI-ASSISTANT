@@ -136,49 +136,58 @@ function serveCommand(root, options = {}) {
 }
 
 /**
- * The Python run by the Install Manager: create the virtual environment, put
- * PyTorch in it (from the CUDA wheel index of this PC when one is named and
- * holds a build, else the default wheel), then Transformers with its serving
- * extra, and write the marker. An environment that starts is brought up to date
+ * The Python run by the Install Manager for an environment of its own with PyTorch (this runner, and the voice designer
+ * of electron/voice-designer.cjs): create the virtual environment, put PyTorch in it (from the CUDA wheel index of this
+ * PC when one is named and holds a build, else the default wheel), then `packages`, run the lines of `after`, and write
+ * the marker, which is therefore the proof that everything is there. An environment that starts is brought up to date
  * in place; any other one is built beside it and takes its place only when it
  * is complete. `cuda` in the marker is what a real tensor on the card said.
  * argv: <runner folder> <CUDA wheel index, or "">
  */
-const INSTALL_SCRIPT = [
-  "import json, os, shutil, subprocess, sys, venv",
-  "d, index = sys.argv[1], sys.argv[2]",
-  "live, fresh, old = (os.path.join(d, n) for n in ('.venv', '.venv.new', '.venv.old'))",
-  "python_in = lambda env: os.path.join(env, *(('Scripts', 'python.exe') if os.name == 'nt' else ('bin', 'python')))",
-  "starts = lambda env: os.path.exists(python_in(env)) and subprocess.call([python_in(env), '-c', 'import pip']) == 0",
-  "os.makedirs(d, exist_ok=True)",
-  "beside = not starts(live)",
-  "env = fresh if beside else live",
-  "if beside:",
-  "    shutil.rmtree(fresh, ignore_errors=True)",
-  "    venv.EnvBuilder(with_pip=True).create(fresh)",
-  "py = python_in(env)",
-  "pip = lambda *a: subprocess.check_call([py, '-m', 'pip', *a])",
-  "pip('install', '--upgrade', 'pip')",
-  "got_cuda = False",
-  "if index:",
-  "    try:\n        pip('install', '--upgrade', 'torch', '--index-url', index)\n        got_cuda = True\n    except subprocess.CalledProcessError:\n        print('CUDA build of PyTorch was not available; using the default build', flush=True)",
-  "if not got_cuda:",
-  "    pip('install', '--upgrade', 'torch')",
-  "pip('install', '--upgrade', 'transformers[serving]', 'huggingface_hub')",
-  "if got_cuda and subprocess.call([py, '-c', 'import torch; torch.ones(2).cuda().sum().item()']) != 0:",
-  "    got_cuda = False",
-  "    print('PyTorch is installed, but it could not use the graphics card; models run on the processor', flush=True)",
-  "ver = lambda n: subprocess.check_output([py, '-c', f'import importlib.metadata as m; print(m.version(\"{n}\"))'], text=True).strip()",
-  "facts = {'id': 'Hugging Face runner', 'transformers': ver('transformers'), 'torch': ver('torch'), 'cuda': got_cuda}",
-  "if beside:",
-  "    shutil.rmtree(old, ignore_errors=True)",
-  "    if os.path.exists(live):",
-  "        os.rename(live, old)",
-  "    os.rename(fresh, live)",
-  "    shutil.rmtree(old, ignore_errors=True)",
-  "json.dump(facts, open(os.path.join(d, '.friday-install.json'), 'w'))",
-  "print('Hugging Face runner ready', flush=True)",
-].join("\n");
+const quoted = (names) => names.map((name) => `'${name}'`).join(", ");
+function envScript({ id, version, packages, torch = ["torch"], after = [] }) {
+  return [
+    "import json, os, shutil, subprocess, sys, venv",
+    "d, index = sys.argv[1], sys.argv[2]",
+    "live, fresh, old = (os.path.join(d, n) for n in ('.venv', '.venv.new', '.venv.old'))",
+    "python_in = lambda env: os.path.join(env, *(('Scripts', 'python.exe') if os.name == 'nt' else ('bin', 'python')))",
+    "starts = lambda env: os.path.exists(python_in(env)) and subprocess.call([python_in(env), '-c', 'import pip']) == 0",
+    "os.makedirs(d, exist_ok=True)",
+    "beside = not starts(live)",
+    "env = fresh if beside else live",
+    "if beside:",
+    "    shutil.rmtree(fresh, ignore_errors=True)",
+    "    venv.EnvBuilder(with_pip=True).create(fresh)",
+    "py = python_in(env)",
+    "pip = lambda *a: subprocess.check_call([py, '-m', 'pip', *a])",
+    "pip('install', '--upgrade', 'pip')",
+    "got_cuda = False",
+    "if index:",
+    `    try:\n        pip('install', '--upgrade', ${quoted(torch)}, '--index-url', index)\n        got_cuda = True\n    except subprocess.CalledProcessError:\n        print('CUDA build of PyTorch was not available; using the default build', flush=True)`,
+    "if not got_cuda:",
+    `    pip('install', '--upgrade', ${quoted(torch)})`,
+    `pip('install', '--upgrade', ${quoted(packages)})`,
+    "if got_cuda and subprocess.call([py, '-c', 'import torch; torch.ones(2).cuda().sum().item()']) != 0:",
+    "    got_cuda = False",
+    "    print('PyTorch is installed, but it could not use the graphics card; models run on the processor', flush=True)",
+    "ver = lambda n: subprocess.check_output([py, '-c', f'import importlib.metadata as m; print(m.version(\"{n}\"))'], text=True).strip()",
+    `facts = {'id': '${id}', '${version}': ver('${version}'), 'torch': ver('torch'), 'cuda': got_cuda}`,
+    "if beside:",
+    "    shutil.rmtree(old, ignore_errors=True)",
+    "    if os.path.exists(live):",
+    "        os.rename(live, old)",
+    "    os.rename(fresh, live)",
+    "    shutil.rmtree(old, ignore_errors=True)",
+    ...after,
+    "json.dump(facts, open(os.path.join(d, '.friday-install.json'), 'w'))",
+    `print('${id} ready', flush=True)`,
+  ].join("\n");
+}
+const INSTALL_SCRIPT = envScript({
+  id: TOOL_ID,
+  version: "transformers",
+  packages: ["transformers[serving]", "huggingface_hub"],
+});
 
 /** `cudaIndex`: the PyTorch wheel index this PC's driver and card can use (electron/cuda-tags.cjs), "" without a card. */
 function installArgs(root, cudaIndex = "") {
@@ -283,6 +292,7 @@ module.exports = {
   serveCommand,
   installArgs,
   INSTALL_SCRIPT,
+  envScript,
   cacheFolderFor,
   registerSnapshot,
   listRegistered,

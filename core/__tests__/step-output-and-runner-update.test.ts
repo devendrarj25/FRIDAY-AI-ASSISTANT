@@ -477,6 +477,8 @@ describe("Doctor's llama.cpp update: an awaited check, a demoting rollback and a
     const s = runners.defaultSteps({
       platform: "win32",
       detect: () => ({ installed: true, path: process.execPath, tag: "b13468" }),
+      // Node is no llama-server: only the start check is asked here.
+      serveSeveral: () => null,
     });
     await expect(s.health("llamacpp")).resolves.toEqual({ ok: true });
   });

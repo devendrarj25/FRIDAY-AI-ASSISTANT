@@ -78,6 +78,7 @@ const isBillable = (model) => billingClass(model) !== "free";
  *  - billing:      the stored billing record (any shape; normalised here)
  *  - explicitPaid: the OWNER picked this paid model for this request
  *  - policy:       the effective usage policy the router ran with
+ *  - budget:       the verdict on the owner's spending cap (model-router budgetDecision), or null
  *  - now:          clock injection for tests
  * @returns {{allowed: boolean, billingClass: string, reason: string, requiresApproval: boolean}}
  */
@@ -87,6 +88,7 @@ function guardProviderRequest(options = {}) {
     billing = null,
     explicitPaid = false,
     policy = null,
+    budget = null,
     now = Date.now(),
   } = options;
 
@@ -148,12 +150,46 @@ function guardProviderRequest(options = {}) {
     };
   }
 
+  const capped = budgetBlock(budget, modelAccess.usdPerMillion(model, now));
+  if (capped) {
+    return {
+      allowed: false,
+      billingClass: klass,
+      requiresApproval: true,
+      blockKind: "budget",
+      reason: capped,
+    };
+  }
+
   return {
     allowed: true,
     billingClass: klass,
     requiresApproval: false,
     reason: explicitPaid ? "owner selected this paid model" : unlocked.reason,
   };
+}
+
+const NO_PRICE_UNDER_CAP =
+  "a spending cap is set and FRIDAY cannot read what this costs, so it could not be counted. " +
+  "Pick a model with a published price, or take the cap off in Models > Limits";
+
+/** Why the owner's spending cap stops a paid call, or null. A cost nobody can read is refused, never taken as 0. */
+function budgetBlock(budget, price) {
+  if (budget?.configured !== true) return null;
+  if (budget.allows === false) {
+    return `${budget.reason}. Free and local models still answer; the cap is in Models > Limits`;
+  }
+  return price ? null : NO_PRICE_UNDER_CAP;
+}
+
+/** The words of a voice lane the cap closed, or "" when something else keeps paid speech off. Never throws. */
+function capReason(read) {
+  try {
+    const reason = String(read?.() || "");
+    return /\bcap\b/.test(reason) ? reason : "";
+  } catch {
+    return "";
+  }
 }
 
 function accessRecordOf(model) {
@@ -218,6 +254,8 @@ module.exports = {
   billingClass,
   isBillable,
   blockCopy,
+  budgetBlock,
+  capReason,
   guardProviderRequest,
   describeBlock,
 };

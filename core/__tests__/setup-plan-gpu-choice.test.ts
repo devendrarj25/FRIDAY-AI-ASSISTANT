@@ -214,7 +214,7 @@ describe("A5-5: a WMI driver text and a silent nvidia-smi", () => {
     expect(tierOf(f).gpuSkipReason).toBe(plan.skipReasons["belowFloor"]);
   });
 
-  it("the owner PC (15.8 GB, RTX 2060 6 GB, driver 610.88) speaks with the 4b and writes with the 9b", () => {
+  it("the owner PC (15.8 GB, RTX 2060 6 GB, driver 610.88) speaks with E4B and keeps the 9b for the hard work", () => {
     const f = facts({
       ram: 15.8,
       cudaVer: "13.0",
@@ -222,9 +222,10 @@ describe("A5-5: a WMI driver text and a silent nvidia-smi", () => {
     });
     const c = tierOf(f);
     expect(c.tier).toBe("gpu-6");
-    expect(c.fastModel.tag).toBe("qwen3.5:4b");
-    expect(c.voiceBrain.tag).toBe("qwen3.5:4b");
-    // the 9b split over the card and RAM (the 6 GB card alone carries the 4b)
+    expect(c.fastModel.tag).toBe("gemma4:e4b-it-qat");
+    expect(c.voiceBrain.tag).toBe("gemma4:e4b-it-qat");
+    expect(c.chatOrder[0]).toBe("gemma4:e4b-it-qat");
+    // the 9b split over the card and RAM
     expect(c.bestModel.tag).toBe("qwen3.5:9b");
     expect(c.device).toBe("hybrid");
   });
@@ -346,12 +347,14 @@ describe("A5-10: FRIDAY Core is not part of the default plan", () => {
 });
 
 describe("A9-13: the surprising GPU pins say why they are what they are", () => {
-  it("gpu-4, gpu-6 and gpu-8 carry a notes field naming the model builds", () => {
+  it("gpu-4, gpu-6 and gpu-8 carry a notes field naming the builds and where their memory sits", () => {
     const table = JSON.parse(
       readFileSync(path.resolve(import.meta.dirname, "../../config/chat-tiers.json"), "utf8"),
     );
     const byId = Object.fromEntries(table.tiers.map((t: { id: string }) => [t.id, t]));
-    for (const id of ["gpu-4", "gpu-6", "gpu-8"]) expect(byId[id].notes, id).toMatch(/qwen3\.5/);
+    for (const id of ["gpu-4", "gpu-6"])
+      expect(byId[id].notes, id).toMatch(/per-layer table .* in RAM/);
+    expect(byId["gpu-6"].notes).toMatch(/qwen3\.5:4b/);
     expect(byId["gpu-8"].notes).toMatch(/9b/);
   });
 });

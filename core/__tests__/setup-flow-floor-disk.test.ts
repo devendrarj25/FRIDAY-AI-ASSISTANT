@@ -131,12 +131,12 @@ describe("S2: the low-disk wording does not invent a total", () => {
 });
 
 describe("S3: pairWhy names the true blocker", () => {
-  it("disk, not memory, when the 9b model is dropped for free space", () => {
+  it("disk, not memory, when the best model is dropped for free space", () => {
     // 7.5 GB free: the light pair's best model (2b) no longer fits beside the voice plan, its fast model (0.8b) does.
     const tight = plan.buildSetupPlan(pc({ diskFreeGb: 7.5 }), deps());
     const roomy = plan.buildSetupPlan(pc({ diskFreeGb: 200 }), deps());
-    expect(roomy.chat.tag).toBe("qwen3.5:9b");
-    expect(tight.chat.tag).not.toBe("qwen3.5:9b");
+    expect(roomy.chat.tag).toBe("gemma4:e4b-it-qat");
+    expect(tight.chat.tag).not.toBe("gemma4:e4b-it-qat");
     expect(tight.chat.pairWhy).toMatch(/free disk space/);
     expect(tight.chat.pairWhy).not.toMatch(/total memory/);
   });

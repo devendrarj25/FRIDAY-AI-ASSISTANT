@@ -16,7 +16,8 @@ type OwnVoiceBridge = {
     consent: OwnVoiceConsent;
   }) => Promise<OwnVoiceResult>;
   ownVoiceRename?: (payload: { id: string; label: string }) => Promise<OwnVoiceResult>;
-  ownVoiceRemove?: (id: string) => Promise<{ ok: boolean; reason?: string }>;
+  ownVoiceRemove?: (id: string) => Promise<{ ok: boolean; code?: string; reason?: string }>;
+  ownVoiceExport?: (id: string) => Promise<{ ok: boolean; reason?: string; name?: string }>;
   ownVoiceSample?: (id: string) => Promise<{ ok: boolean; mime?: string; audioBase64?: string }>;
 };
 
@@ -36,6 +37,8 @@ export type OwnVoice = {
   seconds: number;
   createdAt: string;
   consent: OwnVoiceConsent | "";
+  /** His own voice, a recording he uploaded, or made here from a description. */
+  origin?: "own" | "uploaded" | "made";
 };
 
 export type RecordingCheck = {
@@ -124,14 +127,59 @@ export async function renameOwnVoice(id: string, label: string): Promise<OwnVoic
   return api.ownVoiceRename({ id, label });
 }
 
-export async function removeOwnVoice(id: string): Promise<{ ok: boolean; reason?: string }> {
+export async function removeOwnVoice(
+  id: string,
+): Promise<{ ok: boolean; code?: string; reason?: string }> {
   const api = desktopBridge();
-  if (!api?.ownVoiceRemove) return { ok: false, reason: NEEDS_APP };
+  if (!api?.ownVoiceRemove) return { ok: false, code: "no-desktop", reason: NEEDS_APP };
   return api.ownVoiceRemove(id);
+}
+
+/** Save the clip a voice speaks from as a sound file he picks a place for; from it the voice can be made again anywhere. */
+export async function exportOwnVoice(
+  id: string,
+): Promise<{ ok: boolean; reason?: string; name?: string }> {
+  const api = desktopBridge();
+  if (!api?.ownVoiceExport) return { ok: false, reason: NEEDS_APP };
+  return api.ownVoiceExport(id);
 }
 
 /** The recording a voice was made from, as a playable data address; "" when it is gone. */
 export async function ownVoiceSampleUrl(id: string): Promise<string> {
   const found = await desktopBridge()?.ownVoiceSample?.(id);
   return found?.ok && found.audioBase64 ? `data:${found.mime};base64,${found.audioBase64}` : "";
+}
+
+/** The rows of the check, each with what was measured. A row after the one that failed was not reached. */
+export function checkRows(check: RecordingCheck): { label: string; ok: boolean; detail: string }[] {
+  const failed = check.ok ? "" : check.code;
+  const order = ["unreadable", "too-long", "short", "silent", "clipped", "noisy", "two-voices"];
+  const at = failed ? order.indexOf(failed) : order.length;
+  const row = (label: string, codes: string[], detail: string) => {
+    const mine = codes.map((code) => order.indexOf(code));
+    if (failed && Math.min(...mine) > at) return null;
+    // A recording that is noisy all through is refused before its speech was measured.
+    if (failed === "noisy" && check.from === undefined && mine.every((n) => n > 0 && n < at))
+      return null;
+    return { label, ok: !codes.includes(failed), detail };
+  };
+  const seconds = (value: number | undefined) =>
+    value === undefined ? "" : `${Math.round(value * 10) / 10} s`;
+  return [
+    row("Can be read", ["unreadable"], seconds(check.seconds)),
+    row(
+      "Enough speech",
+      ["too-long", "short", "silent"],
+      check.from !== undefined && check.to !== undefined
+        ? `uses ${seconds(check.to - check.from)} of it`
+        : seconds(check.speechSeconds),
+    ),
+    row("Not too loud", ["clipped"], ""),
+    row(
+      "Little noise",
+      ["noisy"],
+      check.noiseDb == null ? "" : `speech is ${Math.round(check.noiseDb)} dB over the noise`,
+    ),
+    row("One person only", ["two-voices"], ""),
+  ].filter((line) => line !== null);
 }

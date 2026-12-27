@@ -233,6 +233,7 @@ export function ConnectPanel({ state }: { state: ReturnType<typeof useModels> })
               autoComplete="off"
               spellCheck={false}
               placeholder="sk-..."
+              {...(selected.id === "cloudflare" ? { placeholder: "account id:token" } : {})}
               className="h-9 font-mono text-xs"
             />
             <p className="mt-1 text-meta-sm text-muted-foreground" data-key-status="">

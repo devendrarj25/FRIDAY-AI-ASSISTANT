@@ -171,7 +171,7 @@ function rowsFor(plan: any, gpu: "nvidia" | "") {
         : probes.gpuBundleRow(id, planned, false),
     );
   }
-  rows.push(env({ name: "Chat model in Ollama: tier", group: "local-models" }));
+  rows.push(env({ name: "Chat model: tier", group: "local-models" }));
   rows.push(
     env({
       name: "Ollama (local models)",

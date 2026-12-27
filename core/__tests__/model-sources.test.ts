@@ -19,7 +19,7 @@ describe("multi-source downloads", () => {
     expect(orphans).toEqual([]);
   });
 
-  it("puts the Ollama registry first and keeps a Hugging Face fallback", () => {
+  it("puts the Ollama registry before a third party's file and keeps a Hugging Face fallback", () => {
     const sources = downloadSources(modelById.get("llama3.1-8b")!);
     expect(sources[0]).toMatchObject({ kind: "ollama", ref: "llama3.1:8b" });
     expect(sources.some((s) => s.kind === "hf-gguf")).toBe(true);
@@ -50,6 +50,32 @@ describe("downloader behaviour", () => {
     expect(download.pickGguf(files, ["Q4_K_M", "Q8_0"])).toBe("model-Q4_K_M.gguf");
     expect(download.pickGguf(files, ["Q5_K_M"])).toBe("model-Q8_0.gguf");
     expect(download.pickGguf(["notes.txt"], ["Q4_K_M"])).toBeNull();
+    // The part that sees and a draft head lie beside the model; neither is ever taken for it.
+    const beside = ["eagle3-gpt-oss-20b-Q8_0.gguf", "gpt-oss-20b-MXFP4.gguf", "mmproj-m-Q8_0.gguf"];
+    expect(download.pickGguf(beside, ["Q8_0"])).toBe("gpt-oss-20b-MXFP4.gguf");
+    expect(download.pickGguf(["mmproj-m-Q8_0.gguf"], ["Q8_0"])).toBeNull();
+  });
+
+  it("asks the chat table's own GGUF first, with the part that sees, and once only", () => {
+    const registry = { kind: "ollama", ref: "a:1b" };
+    const pin = {
+      gguf: { repo: "o/a-GGUF", file: "a-Q8_0.gguf" },
+      mmproj: { repo: "o/a-GGUF", file: "mmproj-F16.gguf" },
+    };
+    const again = { kind: "hf-gguf", repo: "o/a-GGUF", match: ["Q4_K_M"] };
+    const got = download.withOfficialGguf([registry, again], pin);
+    expect(got).toEqual([
+      expect.objectContaining({
+        kind: "hf-gguf",
+        match: ["a-Q8_0.gguf"],
+        projector: "mmproj-F16.gguf",
+      }),
+      registry,
+    ]);
+    // Without its eyes, or with eyes from another repository, the registry keeps its place.
+    for (const mmproj of [null, { repo: "x/y", file: "mmproj.gguf" }])
+      expect(download.withOfficialGguf([registry], { ...pin, mmproj })[0]).toEqual(registry);
+    expect(download.withOfficialGguf([registry], null)).toEqual([registry]);
   });
 
   it("reports an honest failure when no source can deliver", async () => {

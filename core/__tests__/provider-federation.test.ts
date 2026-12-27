@@ -39,6 +39,8 @@ describe("provider federation", () => {
       let body: unknown = openaiBody;
       if (id === "cohere") body = cohereBody;
       else if (id === "huggingface") body = hfBody;
+      else if (id === "cloudflare")
+        body = { result: [{ id: "u1", name: "@cf/openai/gpt-oss-20b" }] };
       const listed = federation.readListedIds(spec, body);
       expect(listed.ok, id).toBe(true);
       expect(listed.ids.length, id).toBeGreaterThan(0);

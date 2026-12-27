@@ -224,8 +224,10 @@ function rolesFor(spec: ModelSpec): ModelRole[] {
   if (spec.caps.includes("vision") && !roles.includes("vision")) roles.push("vision");
   if (spec.caps.includes("audio") && !roles.includes("audio") && !isSpeechCatalogUnwired(spec.id))
     roles.push("audio");
-  // Small models answer quickly; that is a capability of its own.
-  if (spec.sizeGb > 0 && spec.sizeGb <= 6 && !roles.includes("fast")) roles.push("fast");
+  // Small models answer quickly; that is a capability of its own. Only a model that writes can answer: the ear, the voice
+  // and the embedding model are small too, and one of them was planned as the brain of a turn.
+  const writes = /^(?:Chat|Reasoning|Coding|Vision|Multimodal)$/.test(spec.category);
+  if (writes && spec.sizeGb > 0 && spec.sizeGb <= 6 && !roles.includes("fast")) roles.push("fast");
   return roles;
 }
 

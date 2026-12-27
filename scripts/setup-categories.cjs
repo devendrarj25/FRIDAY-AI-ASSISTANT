@@ -72,7 +72,7 @@ const ID_RULES = [
   ],
   [/^runtime:ollama-answers$/, 7],
   [
-    /^(?:ollama|ollama-running|llama-backend|llamacpp-runtime|llamacpp-gpu|runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines))$/,
+    /^(?:ollama|ollama-running|llama-backend|llama-answers|llamacpp-runtime|llamacpp-gpu|runtime:(?:ollama|ollama-setup|ollama-update|llama-answers|llamacpp-runtime|llamacpp-gpu|engines))$/,
     6,
   ],
   [/^(?:runtime:voice-runtimes|package:voice-.*|python:.*|python-.*|pip|sqlite)$/, 4],

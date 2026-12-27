@@ -258,7 +258,7 @@ export type ListeningInput = {
 };
 
 export type ListeningChip = {
-  key: "paused" | "preparing" | "stopped";
+  key: "paused" | "muted" | "preparing" | "stopped";
   label: string;
   tone: "idle" | "stopped";
 };
@@ -384,6 +384,7 @@ export function listeningStatus(input: ListeningInput): ListeningStatus {
       action: line,
       intent: "microphone muted",
       bar: line,
+      chip: { key: "muted", label: "Muted", tone: "stopped" },
       tray: "FRIDAY — voice muted",
       empty: earLine("muted-unmute", lang),
     };

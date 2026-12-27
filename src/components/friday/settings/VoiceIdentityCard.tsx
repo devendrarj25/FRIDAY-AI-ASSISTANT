@@ -11,7 +11,6 @@ import {
   loudnessLine,
   LOUDNESS_TRIM_RANGE,
   mapEngines,
-  MOOD_OPTIONS,
   offlineFallback,
   voicesForLanguage,
 } from "@/components/friday/settings/voice-identity-model";
@@ -23,11 +22,9 @@ import {
 } from "@/components/friday/settings/voice-timing-model";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
-import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
+import { useAssistantSlice, useHearBlocked } from "@/lib/friday/use-assistant-mode";
 import { useManualEngineFacts } from "@/lib/friday/use-manual-engine-facts";
 import { speakingNowWith } from "@/lib/friday/voice-library";
-import { cleanMood } from "@/lib/friday/voice-engine/identity-for";
-import { cleanReplyLength, REPLY_LENGTH_OPTIONS } from "@/lib/friday/voice-engine/spoken-manner";
 import { speakingEngineRows } from "@/lib/friday/voice-engine/speaking-engines";
 import {
   engineVoiceOptions,
@@ -48,14 +45,13 @@ function EngineVoicePicker({
   label,
   available,
   reason,
-  autoMode,
 }: {
   engine: SpeakingEngineId;
   label: string;
   available: boolean;
   reason: string;
-  autoMode: boolean;
 }) {
+  const hearBlocked = useHearBlocked();
   const id = useId();
   const prefs = usePreferences();
   const [listing, setListing] = useState<Listing>({ phase: "idle" });
@@ -163,11 +159,9 @@ function EngineVoicePicker({
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={!autoMode || hearing !== ""}
+                    disabled={hearBlocked !== "" || hearing !== ""}
                     aria-label={`Hear ${language === "hi" ? "Hindi" : "English"} ${label}`}
-                    title={
-                      autoMode ? "Hear a short sample" : "Hearing a voice works in Auto mode only"
-                    }
+                    title={hearBlocked || "Hear a short sample"}
                     onClick={() => hear(language)}
                   >
                     <Volume2 className="size-4" />
@@ -191,10 +185,45 @@ function EngineVoicePicker({
   );
 }
 
+/** Voices & words: one voice per engine and language, for the engines that stand in or were picked by hand. Closed at first. */
+export function EngineVoices() {
+  const { facts } = useManualEngineFacts();
+  const rows = mapEngines(speakingEngineRows(facts.speaking));
+  return (
+    <details>
+      <summary className="label-xs cursor-pointer text-muted-foreground">
+        Voice of each engine
+      </summary>
+      <div className="mt-2 space-y-1.5">
+        {rows.length === 0 ? (
+          <p role="status" className="text-meta-sm text-muted-foreground">
+            No speaking engine is listed on this window.
+          </p>
+        ) : (
+          <ul className="space-y-1.5">
+            {rows.map((row) => (
+              <EngineVoicePicker
+                key={row.id}
+                engine={row.id}
+                label={row.label}
+                available={row.available}
+                reason={row.reason}
+              />
+            ))}
+          </ul>
+        )}
+        <p className="text-meta-sm text-muted-foreground">
+          The list of each engine comes from the engine itself; nothing is typed here. The voices
+          are synthetic: FRIDAY is an assistant, not a person.
+        </p>
+      </div>
+    </details>
+  );
+}
+
 /**
- * Settings > Voice > FRIDAY voice card. One identity on every engine: the live "Speaking now with" line (the engine
- * that really spoke last, and why another did when a better one could not), the engine that would speak offline, the
- * reply language, how she sounds (mood and loudness trim) and one voice per engine and language. A paid or
+ * Settings > Voice > Speaking: the live "Speaking now with" line (the engine that really spoke last, and why another did
+ * when a better one could not), the engine that would speak offline, the reply language and the loudness trim. A paid or
  * unknown-cost voice stays hidden until paid access is on, and an online voice is never offered under Privacy mode.
  */
 export function VoiceIdentityCard() {
@@ -205,14 +234,12 @@ export function VoiceIdentityCard() {
   useAssistantSlice(
     (state) => `${state.tts.engine ?? ""}|${state.tts.voice}|${state.tts.lastSpokenAt ?? 0}`,
   );
-  const autoMode = useAssistantSlice((state) => state.mode === "auto");
   const now = speakingNowWith();
   const offline = offlineFallback(facts.speaking);
-  const rows = mapEngines(speakingEngineRows(facts.speaking));
   const language = replyLanguageOf(voice);
 
   return (
-    <HudPanel title="FRIDAY voice" hint="one identity on every engine">
+    <HudPanel title="FRIDAY voice" hint="who speaks now, language and loudness">
       <div className="space-y-3" data-testid="voice-identity-card">
         <div className="space-y-1" role="status" aria-live="polite">
           <p className="text-sm text-foreground">{now.line}</p>
@@ -240,49 +267,6 @@ export function VoiceIdentityCard() {
               Auto follows the language of each turn; Hinglish mixes Hindi and English in one reply.
             </span>
           </label>
-          <label className="block">
-            <span className="label-xs text-muted-foreground">How she sounds (mood)</span>
-            <select
-              value={cleanMood(voice.voiceMood)}
-              onChange={(event) =>
-                preferences.setVoice({ voiceMood: cleanMood(event.target.value) })
-              }
-              className={SELECT_CLASS}
-            >
-              {MOOD_OPTIONS.map((row) => (
-                <option key={row.id || "auto"} value={row.id} className="bg-background">
-                  {row.label}
-                </option>
-              ))}
-            </select>
-            <span className="mt-1 block text-meta-sm text-muted-foreground">
-              {MOOD_OPTIONS.find((row) => row.id === voice.voiceMood)?.hint} The same mood is asked
-              of every engine that can follow it, and she words her answers to match.
-            </span>
-          </label>
-          <label className="block">
-            <span className="label-xs text-muted-foreground">Spoken answers</span>
-            <select
-              value={cleanReplyLength(voice.replyLength)}
-              onChange={(event) =>
-                preferences.setVoice({ replyLength: cleanReplyLength(event.target.value) })
-              }
-              className={SELECT_CLASS}
-            >
-              {REPLY_LENGTH_OPTIONS.map((row) => (
-                <option key={row.id} value={row.id} className="bg-background">
-                  {row.label}
-                </option>
-              ))}
-            </select>
-            <span className="mt-1 block text-meta-sm text-muted-foreground">
-              {
-                REPLY_LENGTH_OPTIONS.find((row) => row.id === cleanReplyLength(voice.replyLength))
-                  ?.hint
-              }{" "}
-              The whole answer is always on the screen.
-            </span>
-          </label>
           <TuneRow
             label="Loudness trim"
             value={voice.loudnessTrimDb}
@@ -292,32 +276,6 @@ export function VoiceIdentityCard() {
             detail={loudnessLine(voice.loudnessTrimDb)}
             onChange={(loudnessTrimDb) => preferences.setVoice({ loudnessTrimDb })}
           />
-        </div>
-
-        <div className="space-y-1.5">
-          <p className="label-xs text-muted-foreground">Voice of each engine</p>
-          {rows.length === 0 ? (
-            <p role="status" className="text-meta-sm text-muted-foreground">
-              No speaking engine is listed on this window.
-            </p>
-          ) : (
-            <ul className="space-y-1.5">
-              {rows.map((row) => (
-                <EngineVoicePicker
-                  key={row.id}
-                  engine={row.id}
-                  label={row.label}
-                  available={row.available}
-                  reason={row.reason}
-                  autoMode={autoMode}
-                />
-              ))}
-            </ul>
-          )}
-          <p className="text-meta-sm text-muted-foreground">
-            The list of each engine comes from the engine itself; nothing is typed here. The voices
-            are synthetic: FRIDAY is an assistant, not a person.
-          </p>
         </div>
       </div>
     </HudPanel>

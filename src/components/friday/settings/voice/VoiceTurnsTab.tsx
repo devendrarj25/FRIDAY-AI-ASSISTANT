@@ -56,7 +56,7 @@ export function VoiceTurnsTab() {
           />
           <ToggleRow
             label="Start thinking before I finish speaking (experimental)"
-            hint="Auto mode. She begins a draft answer while you are still finishing the sentence, and throws it away if you say more. It never acts on a draft and uses more CPU. Off by default and unverified on your PC until you try it."
+            hint="Auto mode. She begins a draft answer while you are still finishing the sentence, and throws it away if you say more. It never acts on a draft and uses more CPU. On by default."
             on={prefs.voice.eagerTurn === true}
             onToggle={() => {
               const patch = eagerTurnPatch(prefs.voice.eagerTurn !== true, prefs.voice.ears);
@@ -68,7 +68,7 @@ export function VoiceTurnsTab() {
           />
           <ToggleRow
             label="Say a short acknowledgement while I work"
-            hint="Auto mode. When a task takes a while, she says one short line (like 'On it') so you know she heard you. It only adds a spoken line; nothing leaves this PC. Off by default and unverified on your PC until you try it."
+            hint="Auto mode. When a task takes a while, she says one short line (like 'On it') so you know she heard you. It only adds a spoken line; nothing leaves this PC. On by default."
             on={prefs.voice.instantAck === true}
             onToggle={() => preferences.setVoice({ instantAck: prefs.voice.instantAck !== true })}
           />
@@ -88,14 +88,6 @@ export function VoiceTurnsTab() {
             on={prefs.voice.fastFirstClause === true}
             onToggle={() =>
               preferences.setVoice({ fastFirstClause: prefs.voice.fastFirstClause !== true })
-            }
-          />
-          <ToggleRow
-            label="Realtime voice (experimental)"
-            hint="Auto mode only. Closes a pause sooner and starts speaking at the first clause. Nothing leaves this PC; it only moves timing."
-            on={prefs.voice.realtimeExperiment === true}
-            onToggle={() =>
-              preferences.setVoice({ realtimeExperiment: prefs.voice.realtimeExperiment !== true })
             }
           />
           <ToggleRow

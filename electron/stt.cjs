@@ -89,6 +89,79 @@ function setCloudGate(gate) {
   cloudGate = typeof gate === "function" ? gate : null;
 }
 /**
+ * The owner's own Whisper folder as the ear (Models > Add your own > Use as ear): main wires how to read the stored pick,
+ * the name of a folder under models/imported. Asked for every read, so the live words, the test and a turn have one ear.
+ */
+let ownEarPick = () => "";
+function setOwnEar(read) {
+  ownEarPick = typeof read === "function" ? read : () => "";
+}
+/** What the last read said of it: `{ name, heard, note }`, or null before one. */
+let lastOwnEar = null;
+
+/** The folder of an own ear, or "" when the name is no plain folder name or its model file is not there. */
+function ownEarFolder(name) {
+  const slug = typeof name === "string" ? name.trim() : "";
+  if (!/^[a-z0-9_][\w.-]{0,79}$/.test(slug)) return "";
+  const dir = path.join(paths.root() || "", "models", "imported", slug);
+  try {
+    return fs.lstatSync(dir).isDirectory() && fs.existsSync(path.join(dir, "model.bin")) ? dir : "";
+  } catch {
+    return "";
+  }
+}
+
+/** What a request carries for it: the folder, or nothing. A pick whose folder is gone is remembered with the reason. */
+function ownEarFields(req) {
+  const name = req.ownEarTest || ownEarPick() || "";
+  if (!name) return {};
+  const dir = ownEarFolder(name);
+  if (!dir) lastOwnEar = { name, heard: false, note: "its folder is not on this PC any more" };
+  return dir ? { own_ear: dir, ...(req.ownEarTest ? { own_ear_test: true } : {}) } : {};
+}
+
+function noteOwnEar(req, parsed) {
+  const name = req.ownEarTest || ownEarPick() || "";
+  if (!name || typeof parsed?.ownEar?.heard !== "boolean") return {};
+  const note = scrubPaths(String(parsed.ownEar.note || "")).slice(0, 240);
+  lastOwnEar = { name, heard: parsed.ownEar.heard, note };
+  return { ownEar: { ...lastOwnEar }, ...(lastOwnEar.heard ? { model: name } : {}) };
+}
+
+/** The stored pick and what became of it: `{ name, state: "none" | "ready" | "waiting" | "missing" | "failed", note }`. */
+function ownEarStatus() {
+  const name = ownEarPick() || "";
+  if (!name) return { name: "", state: "none", note: "" };
+  if (!ownEarFolder(name))
+    return { name, state: "missing", note: "its folder is not on this PC any more" };
+  if (lastOwnEar?.name !== name) return { name, state: "waiting", note: "" };
+  return { name, state: lastOwnEar.heard ? "ready" : "failed", note: lastOwnEar.note };
+}
+
+/**
+ * Load an own Whisper folder and let it hear one clip. Only its own words count: when another ear had to step in, the
+ * test failed, and the reason is said.
+ */
+async function testOwnEar(name, audioBytes) {
+  if (!ownEarFolder(name)) return { ok: false, error: "its folder is not on this PC any more" };
+  const started = Date.now();
+  const out = await transcribe({
+    audioBytes,
+    mime: "audio/wav",
+    localOnly: true,
+    utteranceId: "own-ear-test",
+    ownEarTest: name,
+  });
+  const text = String(out?.text || "").trim();
+  if (!out?.ok)
+    return { ok: false, error: String(out?.error || out?.reason || "it gave no answer") };
+  if (out.ownEar?.heard !== true)
+    return { ok: false, error: out.ownEar?.note || "another ear had to hear the test" };
+  if (!text) return { ok: false, error: "it opened, but it heard no words in the test line" };
+  return { ok: true, text: text.slice(0, 200), ms: Date.now() - started };
+}
+
+/**
  * What main wires beside the gate: `offline()` (this PC has no route to the internet, so a cloud ear is skipped at
  * once) and `record(lane, audioMinutes)` (the main-process count of uploads that the owner's quotas are read from).
  */
@@ -676,6 +749,7 @@ function persistPlan() {
       ...(speechPlan.size ? { sttSize: speechPlan.size } : {}),
       ...(speechPlan.cardVramGb !== undefined ? { cardVramGb: speechPlan.cardVramGb } : {}),
       ...(speechPlan.computeCap !== undefined ? { computeCap: speechPlan.computeCap } : {}),
+      ...(speechPlan.ownPick ? { ownPickOnCard: true } : {}),
       ...(cudaBlock && !cudaBlock.memoryOnly
         ? {
             cudaBlock: {
@@ -700,6 +774,8 @@ function planFrom(profile, card) {
     planned: device,
     // A CUDA load that ended the worker keeps this run (and the next, for a week) on the CPU until a repair clears it.
     cuda: device === "cuda" && !cudaBlocked(),
+    // A card that belongs to the brain: only a large size the owner picks himself opens on it.
+    ...(profile?.ownPickOnCard === true && !cudaBlocked() ? { ownPick: true } : {}),
     ...(typeof profile?.sttSize === "string" && MODELS.includes(profile.sttSize)
       ? { size: profile.sttSize }
       : {}),
@@ -800,7 +876,7 @@ let spawnedCores = "";
 /** Two plans are the same when they say the same device, size, card and CPU size. */
 function samePlan(a, b) {
   if (!a || !b) return false;
-  return ["planned", "cuda", "size", "cardVramGb", "computeCap", "cpuSize"].every(
+  return ["planned", "cuda", "ownPick", "size", "cardVramGb", "computeCap", "cpuSize"].every(
     (key) => a[key] === b[key],
   );
 }
@@ -1046,7 +1122,8 @@ async function awaitSpeechPlan() {
 /**
  * The speech worker's GPU env from the plan (kernel/stt.py gpu_compute_type, hindi_ear, resolve_model_name): nothing
  * without a plan, FRIDAY_STT_CUDA=0 when the plan keeps speech on the CPU, and FRIDAY_GPU=1 with the card's total video
- * memory (and its compute capability, FRIDAY_STT_GPU_CC) only when the plan runs speech on CUDA. FRIDAY_STT_PLAN_SIZE
+ * memory (and its compute capability, FRIDAY_STT_GPU_CC) only when the plan runs speech on CUDA; FRIDAY_STT_CUDA=own when
+ * the card belongs to the brain and only a large size the owner picked himself may open on it. FRIDAY_STT_PLAN_SIZE
  * is the planned size, so the kernel's own Auto pick is the plan's and never a second answer.
  */
 function speechGpuEnv() {
@@ -1055,9 +1132,12 @@ function speechGpuEnv() {
   // On the processor a card plan sends its CPU size: the kernel never opens a card-only size on the CPU by plan.
   const planSize = planSizeNow();
   const size = planSize ? { FRIDAY_STT_PLAN_SIZE: planSize } : {};
-  if (plannedDevice() !== "cuda") return { FRIDAY_STT_CUDA: "0", ...size };
+  const onCard = plannedDevice() === "cuda";
+  const ownPick = !onCard && speechPlan.ownPick === true && !cudaBlocked();
+  if (!onCard && !ownPick) return { FRIDAY_STT_CUDA: "0", ...size };
   return {
-    FRIDAY_GPU: "1",
+    // "own" (kernel/stt.py cuda_for_own_pick): the processor, except for a large size the owner picked himself
+    ...(onCard ? { FRIDAY_GPU: "1" } : { FRIDAY_STT_CUDA: "own" }),
     // CUDA numbers the cards in nvidia-smi's (PCI bus) order, so kernel/stt.py opens the card it measured: on a PC with two
     // NVIDIA cards, the one with the most video memory, the card this plan sized the ear for (speech_gpu_index).
     CUDA_DEVICE_ORDER: "PCI_BUS_ID",
@@ -1132,9 +1212,16 @@ async function setVoiceHold(on) {
  */
 function warmEarsSoon(session) {
   if (!session?.alive) return;
-  workerRequest(session, { op: "warm-ears", speech_pref: listeningPref }, INIT_MS).catch(() => {
-    /* the first turn opens it */
-  });
+  const own = ownEarFields({});
+  workerRequest(
+    session,
+    { op: "warm-ears", speech_pref: listeningPref, ...own },
+    own.own_ear ? loadLimits().hardMs : INIT_MS,
+  )
+    .then((reply) => noteOwnEar({}, reply))
+    .catch(() => {
+      /* the first turn opens it */
+    });
 }
 
 /**
@@ -2456,6 +2543,11 @@ const STREAM_AUTO_VERSION = 1;
 const STREAM_SLOW_FIRST_RETRY_MS = 30 * 60_000;
 /** A PC that measured slow twice is asked again once a day. A pass is kept. */
 const STREAM_SLOW_RETRY_MS = 24 * 3_600_000;
+/** An ear that passed its check and was too slow beside a real talk: the check alone cannot see that, so for a week. */
+const STREAM_SLOW_IN_USE_MS = 7 * STREAM_SLOW_RETRY_MS;
+/** A feed or a final that takes longer than this keeps him waiting (stream-session.ts STREAM_DEAF_MS); twice is enough. */
+const STREAM_LAGS_MS = 1_200;
+const STREAM_LAGS = 2;
 /** The speed check runs up to this many times and keeps the best: another program's burst is not this PC's speed. */
 const STREAM_BENCH_RUNS = 3;
 
@@ -2549,6 +2641,7 @@ function createStreamAuto({
   const slowUntil = (record) => {
     const at = Number(record?.at) || 0;
     if (!(at > 0) || at > now()) return 0;
+    if (record.inUse === true) return at + STREAM_SLOW_IN_USE_MS;
     return at + (Number(record.slow) > 1 ? STREAM_SLOW_RETRY_MS : STREAM_SLOW_FIRST_RETRY_MS);
   };
 
@@ -2567,8 +2660,36 @@ function createStreamAuto({
       return null;
     const p95 = record.p95Ms;
     if (typeof p95 !== "number" || !Number.isFinite(p95) || p95 < 0) return null;
-    if (!weights.streamAutoBenchPassed(p95) && slowUntil(record) <= now()) return null;
+    if (!passes(record) && slowUntil(record) <= now()) return null;
     return record;
+  }
+
+  /** The check was passed and no real talk has shown otherwise. */
+  const passes = (record) => record.inUse !== true && weights.streamAutoBenchPassed(record.p95Ms);
+
+  /** The ear kept him waiting in real use: it stays off for a week, whatever its check says. */
+  function foundSlow() {
+    let current;
+    try {
+      current = facts();
+    } catch {
+      return;
+    }
+    const before = readRecord();
+    const record = {
+      ...(before && typeof before === "object" ? before : {}),
+      v: STREAM_AUTO_VERSION,
+      fingerprint: streamAutoFingerprint(current),
+      p95Ms: Number(before?.p95Ms) || 0,
+      at: now(),
+      inUse: true,
+    };
+    note({ on: false, reason: "slow", p95Ms: record.p95Ms, until: slowUntil(record), inUse: true });
+    try {
+      writeStore(record);
+    } catch {
+      /* not stored: this run remembers it, the next start measures again */
+    }
   }
 
   /** The stored p95 for this PC, or null when the bench must (re)run. */
@@ -2597,12 +2718,13 @@ function createStreamAuto({
     const fingerprint = streamAutoFingerprint(current);
     const kept = stored(fingerprint);
     if (kept !== null) {
-      const on = weights.streamAutoBenchPassed(kept.p95Ms);
+      const on = passes(kept);
       return note({
         on,
         reason: on ? "ok" : "slow",
         p95Ms: kept.p95Ms,
         until: on ? 0 : slowUntil(kept),
+        ...(kept.inUse === true ? { inUse: true } : {}),
       });
     }
     let reply = null;
@@ -2666,6 +2788,9 @@ function createStreamAuto({
     let detail = "the live streaming ear decides on its first use (a quick speed check)";
     if (last.on === true) {
       detail = `the live streaming ear is on: a 320 ms chunk took ${last.p95Ms} ms (limit ${rule.p95LimitMs} ms)`;
+    } else if (last.inUse === true) {
+      detail =
+        "the live streaming ear stays off: it could not keep up beside a real talk on this PC (it is measured again in a week); choose an engine in Settings to use it anyway";
     } else if (last.reason === "slow") {
       detail = `the live streaming ear stays off: a 320 ms chunk took ${last.p95Ms} ms, over the ${rule.p95LimitMs} ms limit (it is measured again later); choose an engine in Settings to use it anyway`;
     } else if (last.on === false && last.reason !== "few-cores") {
@@ -2682,7 +2807,7 @@ function createStreamAuto({
     return { state, reason: last.reason, p95Ms: last.p95Ms, limitMs: rule.p95LimitMs, detail };
   }
 
-  return { decide, known, view };
+  return { decide, known, foundSlow, view };
 }
 
 /**
@@ -2697,7 +2822,9 @@ function createStreamAuto({
  * `guard` wraps the model load (the governor's one-at-a-time load slot, as loadWorker does); an open on a model that is
  * known to be loaded loads nothing and never waits for that slot.
  * With `warmFirst` an open never waits for a load either: a model that is not known to be warm answers "warming" at once
- * and loads in the background, and this utterance is read the ordinary way.
+ * and loads in the background, and this utterance is read the ordinary way. `settle` is waited for before such a load:
+ * the model and its speed check use every core, and beside the first sentence of a session they made its reading five
+ * seconds slow.
  */
 function createStreamEar({
   gate,
@@ -2707,6 +2834,7 @@ function createStreamEar({
   ownerEmbedding = async () => null,
   warmFirst = false,
   auto = null,
+  settle = async () => undefined,
   warmMs = STREAM_WARM_MS,
   idleMs = STREAM_IDLE_MS,
   setTimer = setTimeout,
@@ -2719,6 +2847,8 @@ function createStreamEar({
   let coldUntil = 0;
   let seq = 0;
   let warming = null; // the one warm-up in flight: a second asker joins it
+  let lags = 0; // how often the "auto" ear kept a real sentence waiting
+  let settling = false; // a background load waits for the sentence in hand to be read
 
   const engineOf = (payload) =>
     typeof payload.streamEngine === "string" ? payload.streamEngine.trim().toLowerCase() : "";
@@ -2802,13 +2932,44 @@ function createStreamEar({
     return warming;
   }
 
+  /**
+   * The "auto" ear passed its check on a quiet PC and is too slow beside a talk (the reader, the voice and the brain want
+   * the same cores): every turn of the first minute came late, each day anew. It is let go, with its memory.
+   */
+  function letGo(session) {
+    auto?.foundSlow?.();
+    lags = 0;
+    ready = null;
+    Promise.resolve()
+      .then(() =>
+        request(session, { op: "stream-close", unload: true }, { hardMs: STREAM_CLOSE_MS }),
+      )
+      .catch(() => {});
+  }
+
+  /** A feed or a final of this stream took `ms`: the second one that keeps him waiting is the last. */
+  function took(stream, ms) {
+    if (!stream.gated || ms <= STREAM_LAGS_MS) return;
+    lags += 1;
+    if (lags < STREAM_LAGS) return;
+    if (end(stream)) discard(stream);
+    letGo(stream.session);
+  }
+
   /** Load the model beside the turn: nobody waits for it. A load that failed is not tried again for each utterance. */
   function warmSoon(payload) {
-    if (warming || now() < coldUntil) return refused(coldReason || "warming");
-    void warm(payload).then((reply) => {
-      coldReason = reply.ok || reply.reason === "warming" ? "" : String(reply.reason);
-      coldUntil = coldReason ? now() + STREAM_WARM_RETRY_MS : 0;
-    });
+    if (warming || settling || now() < coldUntil) return refused(coldReason || "warming");
+    settling = true;
+    void settle()
+      .catch(() => undefined)
+      .then(() => {
+        settling = false;
+        return warm(payload);
+      })
+      .then((reply) => {
+        coldReason = reply.ok || reply.reason === "warming" ? "" : String(reply.reason);
+        coldUntil = coldReason ? now() + STREAM_WARM_RETRY_MS : 0;
+      });
     return refused("warming");
   }
 
@@ -2899,7 +3060,7 @@ function createStreamEar({
     if (current?.id === id) abort();
     const release = gate.tryEnter();
     if (!release) return refused("busy");
-    const stream = { id, session, release, timer: null };
+    const stream = { id, session, release, timer: null, gated };
     current = stream;
     const hotwords = cleanStreamHotwords(payload.hotwords);
     const ears = cleanStreamEars(payload.ears);
@@ -2949,6 +3110,8 @@ function createStreamEar({
         ready = null;
         return warmSoon({ ...payload, streamEngine: engine });
       }
+      // The kernel's own ledger of real sentences says so.
+      if (gated && reply?.reason === "too-slow") letGo(session);
       return refused(String(reply?.reason || "engine-failed").slice(0, 64));
     }
     arm(stream);
@@ -2971,6 +3134,7 @@ function createStreamEar({
       return refused("too-large");
     }
     let reply;
+    const askedAt = now();
     try {
       // A slow feed is a soft miss: the first one closes the stream politely (finalize:false, the renderer falls back to
       // the ordinary transcribe call) and keeps the worker; a second miss in a row, with no stream line between, is a
@@ -2992,6 +3156,7 @@ function createStreamEar({
       end(stream);
       return refused("worker");
     }
+    took(stream, now() - askedAt);
     if (current !== stream) return refused("no-stream");
     if (!reply?.ok) {
       end(stream);
@@ -3020,6 +3185,7 @@ function createStreamEar({
     stream.timer = null;
     // Audio nobody wants the words of: the turn gate is free at once, so the ordinary decode never waits for this.
     if (!finalize) end(stream);
+    const askedAt = now();
     let reply;
     try {
       reply = await request(
@@ -3032,6 +3198,7 @@ function createStreamEar({
       return refused("worker");
     }
     end(stream);
+    if (finalize) took(stream, now() - askedAt);
     if (!reply?.ok) return refused(String(reply?.reason || "engine-failed").slice(0, 64));
     const { op: _op, ...rest } = reply;
     return {
@@ -3051,9 +3218,32 @@ function createStreamEar({
 
 /** The "auto" verdict of this PC (status and Doctor read `streamAuto.view()`). */
 const streamAuto = createStreamAuto();
-/** The live worker, or nothing: the stream ear never starts one (the ordinary transcribe path does that). */
+/** A background load begins this long after it was wanted, once the reader has had nothing to do for a moment. */
+const STREAM_SETTLE_MS = 8_000;
+const STREAM_CALM_MS = 2_000;
+const STREAM_SETTLE_MOST_MS = 60_000;
+
+/** The sentence that asked for the streaming ear is spoken, read and out of the way (a minute at the most). */
+async function readerCalm(gate = turnGate) {
+  const step = 500;
+  const pause = (ms) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    });
+  await pause(STREAM_SETTLE_MS);
+  let calm = 0;
+  for (let waited = STREAM_SETTLE_MS; calm < STREAM_CALM_MS; waited += step) {
+    if (waited >= STREAM_SETTLE_MOST_MS) return;
+    calm = gate.busy() ? 0 : calm + step;
+    await pause(step);
+  }
+}
+
 const streamEar = createStreamEar({
   gate: turnGate,
+  settle: () => readerCalm(),
+  // The live worker, or nothing: the stream ear never starts one (the ordinary transcribe path does that).
   getWorker: () => (worker?.alive ? worker : null),
   request: (session, payload, limits) =>
     workerRequest(session, payload, limits.hardMs, limits.onStream, limits),
@@ -3781,9 +3971,14 @@ function decodeExtras(req) {
     // The owner's manual ear for this turn's language (Settings, Voice, Engines (manual)): an id the kernel knows, or
     // nothing (Auto). The kernel orders its own local ears with it and says whether it could; an unknown id changes nothing.
     ...(earPick ? { ear_pick: earPick } : {}),
+    ...ownEarFields(req),
     // The worker's own Windows-speech fallback may be served online: it stays off while Local or privacy mode is on.
     ...(onlineSpeechForbidden() ? { no_online_speech: true } : {}),
     ...(req.multilingual === true ? { multilingual: true } : {}),
+    // The streaming ear's own final, in English letters: the Hindi ear looks at the same audio before it stands.
+    ...(typeof req.streamText === "string" && req.streamText.trim()
+      ? { stream_text: req.streamText.trim().slice(0, 2000) }
+      : {}),
     // The owner's Hinglish script (Settings, Voice): "roman" keeps a mixed turn off the Devanagari Hindi ear. Only
     // the two known values are passed on.
     ...(req.script === "roman" || req.script === "devanagari" ? { script: req.script } : {}),
@@ -4396,6 +4591,7 @@ async function transcribeNow(req = {}, onPartial) {
         ? { hinglishEarSkipped: String(parsed.hinglishEarSkipped).slice(0, 160) }
         : {}),
       ...(cleanEarPickReply(parsed.earPick) ? { earPick: cleanEarPickReply(parsed.earPick) } : {}),
+      ...noteOwnEar(req, parsed),
       turnProbability: typeof parsed.turnProbability === "number" ? parsed.turnProbability : null,
       loadCount: parsed.loadCount,
       emptyReason: String(parsed.emptyReason || (parsed.audio && parsed.audio.emptyReason) || ""),
@@ -4683,6 +4879,7 @@ module.exports = {
   createTurnGate,
   noteVoiceCores,
   createStreamEar,
+  readerCalm,
   createStreamAuto,
   streamAutoFingerprint,
   streamOpen,
@@ -4697,6 +4894,9 @@ module.exports = {
   STREAM_ENGINES,
   workerRequest,
   setCloudGate,
+  setOwnEar,
+  ownEarStatus,
+  testOwnEar,
   setCloudSupport,
   cloudEarLanes,
   setRoute,

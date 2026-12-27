@@ -890,13 +890,16 @@ startupTasks.setGate("after-first-paint", () => afterFirstPaint(3000));
 // budget (IDLE_PHASE_BUDGET_MS, see runPhase) after which the rest runs without the gate.
 const IDLE_READY_WAIT_MS = 30_000;
 const IDLE_PHASE_BUDGET_MS = 90_000;
-startupTasks.setGate("idle", async () => {
+/** FRIDAY has started, nobody talks and the PC is calm: the moment for work that has no hurry. Each wait has an end. */
+async function whenIdleAfterStart() {
   await Promise.race([
     fridayReady,
     new Promise((resolve) => setTimeout(resolve, IDLE_READY_WAIT_MS).unref?.()),
   ]);
+  await voiceTurn.whenQuiet({ maxMs: 20_000 });
   return scheduler.whenCalm({ maxMs: 20_000 });
-});
+}
+startupTasks.setGate("idle", whenIdleAfterStart);
 const startupTrace = loadNamed("startup-trace", () => require("./startup-trace.cjs"));
 if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace("load:voice");
 const neuralVoice = loadNamed("neural-voice", () => require("./neural-voice.cjs"));
@@ -965,6 +968,8 @@ if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace("after-requires")
 const ipcTimeout = require("./ipc-timeout.cjs");
 const ipcBudgetTable = require("./ipc-budget-table.cjs");
 const rawHandle = ipcMain.handle.bind(ipcMain);
+// Scans and refreshes wait while he and FRIDAY are talking (electron/voice-turn.cjs).
+const voiceTurn = require("./voice-turn.cjs").createVoiceTurn();
 // While FRIDAY starts, a quick call that runs out is logged (channel and method only, never arguments) and waited on
 // again instead of reaching the page as an error toast; after "FRIDAY ready" (or after BOOT_GATE_MAX_MS of uptime, when
 // the start never gets there) the 30 s limit is unchanged.
@@ -978,6 +983,7 @@ ipcTimeout.setBootGate(
 ipcMain.handle = (channel, handler) =>
   rawHandle(channel, async (event, ...args) => {
     const started = Date.now();
+    voiceTurn.noteCall(channel);
     try {
       const result = await ipcTimeout.withIpcTimeout(channel, () => handler(event, ...args), {
         args,
@@ -2191,7 +2197,14 @@ const chatDeltas = require("./chat-delta-merge.cjs").createDeltaMerger((delta) =
   sendNow("chat:delta", delta),
 );
 
+/** Chat turns the main process asked for itself (the voice test): their events go to it and never to the window. */
+const chatWatchers = new Map();
+
 function send(channel, payload) {
+  if (chatWatchers.size && chatWatchers.has(payload?.requestId)) {
+    chatWatchers.get(payload.requestId)(channel, payload);
+    return;
+  }
   if (channel === "chat:delta" && payload && !payload.replace && typeof payload.text === "string") {
     chatDeltas.push(payload);
     return;
@@ -2403,10 +2416,14 @@ function scheduleConnectivityRefresh(delay = 2000) {
   connectivityTimer = setTimeout(() => {
     connectivityTimer = null;
     // The scan reads the whole source tree: it runs in a worker thread, never on the message loop.
-    connectivityGraph
-      .connectivityAsync(projectPaths.resolveProjectRoot({ appPath: app.getAppPath() }), {
-        refresh: true,
-      })
+    voiceTurn
+      .whenQuiet()
+      .then(() =>
+        connectivityGraph.connectivityAsync(
+          projectPaths.resolveProjectRoot({ appPath: app.getAppPath() }),
+          { refresh: true },
+        ),
+      )
       .then((graph) => {
         send("connectivity:changed", { at: graph.at, ok: graph.ok, summary: graph.summary });
       })
@@ -2420,16 +2437,21 @@ function scheduleRescan(root, delay = 1200) {
   if (ownerPrefToggle("autoIndex", true) === false) return;
   rescanTimer = setTimeout(() => {
     rescanTimer = null;
-    void rescan(root || getWorkspaceRoot()).catch((error) =>
-      log(`workspace rescan failed: ${error.message}`),
-    );
+    void voiceTurn
+      .whenQuiet()
+      .then(() => rescan(root || getWorkspaceRoot()))
+      .catch((error) => log(`workspace rescan failed: ${error.message}`));
   }, delay);
 }
 
 const fileChangeBatcher = require("./change-batcher.cjs").createChangeBatcher({
   dispatch: (payload) => {
-    void plugins
-      .dispatch(capabilityRoots(), "on-file-change", payload, { services: pluginServices })
+    void readCapabilitiesFirst()
+      .then(() =>
+        plugins.dispatch(capabilityRoots(), "on-file-change", payload, {
+          services: pluginServices,
+        }),
+      )
       .catch((error) => log(`plugin on-file-change failed: ${error?.message || error}`));
   },
 });
@@ -3146,8 +3168,11 @@ function connectSessionStream() {
       send("session:delta", message.data);
     else if (message.type === "privacy.ask") void handleCompanionPrivacyAsk(message.data || {});
     else if (message.type === "governor.lease.ask") void handleKernelLeaseAsk(message.data || {});
+    // llama.cpp gave no answer inside a turn, or a search needs the memory model (electron/main-runner.cjs).
+    else if (message.type === "runner.ask") void mainRunner.answerAsk(message.data || {});
     else if (message.type === "desktop.tool_call") void answerDesktopToolCall(message.data || {});
     else if (message.type === "governor.lease.release") kernelLeaseRelease(message.data?.id);
+    else if (message.type === "billing.used") void collectKernelUses();
     else if (message.type === "billing.spent") {
       // The kernel spent a one-shot unlock at its own provider boundary. The
       // desktop owns the persisted record, so mirror the spend here too.
@@ -3333,8 +3358,10 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
             if (kernel && kernel.pid) priority.lowerKernel(kernel.pid);
             if (process.env.FRIDAY_READINESS !== "1") connectSessionStream();
             coreWiring.onKernelReady();
+            // Before the models: the first turn then finds llama.cpp where the desktop started it.
+            void mainRunner.onKernelReady();
             // The kernel starts locked down; hand it the owner's real policy.
-            void pushBillingToKernel();
+            publishBudget();
             // The router of this instance starts with no models; the first turn after a restart finds them there.
             void syncKernelModels(true);
             // The desktop's enabled-module set becomes the kernel's: nothing is imported there until a module is called.
@@ -3366,9 +3393,17 @@ async function waitForKernel(timeoutMs = 20000, { fetchMs = 800 } = {}) {
  * turned off any action that maps to it, on when an action that maps to it is on, and left to the kernel's own default
  * (null) when it is only off by default, so a fresh install keeps today's kernel behaviour.
  */
+/**
+ * Reads the capability trees again in short slices when they changed, so the synchronous readers that follow find a
+ * ready list. Without it the first of them reads every tree in one go, and a start or a copied folder does that often.
+ */
+const readCapabilitiesFirst = () =>
+  capabilityIndex.listAsync(capabilityRoots()).catch(() => undefined);
+
 async function syncKernelToolState() {
   if (!kernelReady || typeof fridayTools.kernelToolStates !== "function") return null;
   try {
+    await readCapabilitiesFirst();
     const states = fridayTools.kernelToolStates(capabilityRoots());
     const synced = await kernelRequest("tool.sync_state", { states }, 8000);
     toolSync.states = false;
@@ -3925,16 +3960,20 @@ async function refreshPricingKnowledge() {
         signal: AbortSignal.timeout(20000),
       });
       const text = typeof response?.text === "function" ? await response.text() : "";
-      return String(text || "").slice(0, 400000);
+      // The longest page (OpenAI) is about 650 KB; the cap only stops something that is not a price page.
+      return String(text || "").slice(0, 3_000_000);
     },
   });
 }
 
 async function runCatalogueRefresh(trigger) {
   // The Install Manager's version feeds ride this same daily pass (no timer of their own; jittered, privacy aware).
+  // Reading the vendor tables takes the thread for a while, so it waits until FRIDAY has started and nobody talks.
   if (trigger !== "foreground") {
-    void getInstallerCatalog()
-      .refresh({ trigger, jitterMs: Math.floor(Math.random() * 60_000) })
+    void whenIdleAfterStart()
+      .then(() =>
+        getInstallerCatalog().refresh({ trigger, jitterMs: Math.floor(Math.random() * 60_000) }),
+      )
       .catch(() => {});
   }
   const store = require("./model-catalogue-store.cjs");
@@ -3998,7 +4037,7 @@ function armCatalogueSchedule() {
   if (catalogueTimer) return;
   const store = require("./model-catalogue-store.cjs");
   catalogueTimer = setInterval(() => {
-    void runCatalogueRefresh("interval");
+    void voiceTurn.whenQuiet().then(() => runCatalogueRefresh("interval"));
   }, store.FRESH_MS);
   if (catalogueTimer.unref) catalogueTimer.unref();
 }
@@ -4026,7 +4065,11 @@ function startModelRegistryRefresh() {
 
 /** Zero-spend GET probes. The plan carries no key. Headers are not logged. */
 async function probeRoutableModels(models) {
-  const list = Array.isArray(models) ? models : [];
+  // A model FRIDAY's own servers hold is not asked for at Ollama's address: a closed Ollama says nothing about it.
+  const list = (Array.isArray(models) ? models : []).filter(
+    (model) =>
+      model.meta?.providerId !== "onnx" && !modelsApi.mainRunnerServes(ollamaTagOfRow(model) || ""),
+  );
   let keys = {};
   try {
     keys = modelsApi.readKeys(keyStoreRoot()) || {};
@@ -4114,6 +4157,7 @@ async function syncKernelModels(force = false) {
       type: meta?.kind || spec.type || null,
       access: modelRouter.classifyAccess({ ...spec, meta }),
       accessRecord: modelAccess.accessOf({ ...spec, meta }),
+      usdPerMillion: modelAccess.usdPerMillion({ ...spec, meta }),
       capabilities: modelRouter.capabilitiesOf({ ...spec, meta }),
     }));
 
@@ -4124,7 +4168,7 @@ async function syncKernelModels(force = false) {
       if (Object.keys(signals).length) spec.options = { ...(spec.options || {}), ...signals };
     }
     const step = (ms) => (Number(ms) > 0 ? Math.round(Math.log2(Number(ms))) : 0);
-    const currentHash = `${specs.length}:${specs.map((s) => `${s.id}:${s.accessRecord?.verification}:${s.status}:${step(s.options?.ttft_ms)}:${step(s.options?.chat_ttft_ms)}`).join(",")}`;
+    const currentHash = `${specs.length}:${specs.map((s) => `${s.id}:${s.accessRecord?.verification}:${s.status}:${s.usdPerMillion ? `${s.usdPerMillion.input}/${s.usdPerMillion.output}` : ""}:${step(s.options?.ttft_ms)}:${step(s.options?.chat_ttft_ms)}`).join(",")}`;
     if (!force && lastKernelSyncHash === currentHash) {
       return { ok: true, registered: specs.length, cached: true };
     }
@@ -4158,7 +4202,11 @@ function withLiveResidents(models) {
   return models.map((m) => {
     const tag = ollamaTagOfRow(m);
     if (!tag) return m;
-    const resident = loaded.has(modelResidency.normalizeTag(tag));
+    // One that llama.cpp serves counts as loaded only when it is loaded there: another runner may still hold a copy.
+    const resident =
+      loaded.has(modelResidency.normalizeTag(tag)) &&
+      (!modelsApi.mainRunnerServes(tag) ||
+        mainRunner.service.residents().some((held) => modelRouter.isTaggedAs(tag, held.id)));
     return m.meta.resident === resident ? m : { ...m, meta: { ...m.meta, resident } };
   });
 }
@@ -4380,7 +4428,7 @@ function modelVoiceRoute() {
 }
 
 /**
- * Who speaks and who writes on this PC, for the Models page: the planned model of each role, the installed one that does
+ * Who speaks, who writes and who takes the hard work on this PC, for the Models page: the planned model of each role, the installed one that does
  * the work now, and (`offer`) the better voice brain an install could still fetch. Nothing here downloads anything.
  */
 async function pcModelPlan() {
@@ -4394,6 +4442,10 @@ async function pcModelPlan() {
   const has = (tag) => local.some((m) => modelRouter.isTaggedAs(m.meta?.modelName, tag));
   const inUse = (id) => ollamaTagOfRow(local.find((m) => m.id === id)) || id || null;
   const speaking = roles.voiceRow || null;
+  const writes = plan.chatOrder?.[0] || plan.tag;
+  const sizeOf = (tag) =>
+    [brain, brain?.offer].find((row) => row?.tag === tag && row.sizeGb > 0)?.sizeGb ?? null;
+  const offerOf = (tag) => (has(tag) ? null : { tag, sizeGb: sizeOf(tag) });
   return {
     ok: true,
     voice: brain
@@ -4412,10 +4464,15 @@ async function pcModelPlan() {
         }
       : null,
     chat: {
-      planned: plan.tag,
+      planned: writes,
       inUse: inUse(roles.best),
-      offer: has(plan.tag) ? null : { tag: plan.tag, sizeGb: null },
+      offer: offerOf(writes),
     },
+    // Only where another model than the everyday writer takes reasoning, code, research, pictures and long texts.
+    hard:
+      plan.tag !== writes
+        ? { planned: plan.tag, inUse: inUse(roles.hard), offer: offerOf(plan.tag) }
+        : null,
   };
 }
 
@@ -4481,14 +4538,14 @@ function ollamaTagOfModel(id) {
 /**
  * Ask the prewarm to load the first selected local model for a trigger. Never throws, never blocks. In Auto nothing is
  * selected: the chat box then warms the model this PC writes with (setup-plan.cjs chatOrder). While a voice session is
- * live on a card that holds one model at a time, the chat box never pushes the voice brain out.
+ * live on a PC that holds one model at a time, the chat box never pushes the voice brain out.
  */
 function prewarmModelFor(trigger, ids, idleForMs = Infinity) {
   try {
     if (!modelPrewarm) return { status: "skipped", reason: "no-local-model" };
     const picked = (Array.isArray(ids) ? ids : []).map(ollamaTagOfModel).find(Boolean);
     const crowded = (tag) =>
-      trigger === "chat-focus" && voiceHoldsSmallCard() && tag !== voiceBrainTag();
+      trigger === "chat-focus" && voiceHoldsTheMemory() && tag !== voiceBrainTag();
     if (picked) {
       if (crowded(picked)) return { status: "skipped", reason: "voice" };
       return modelPrewarm.request({ trigger, tag: picked, role: "best", idleForMs });
@@ -4511,6 +4568,14 @@ function ollamaTagOfRow(model) {
   return model?.meta?.providerId === "ollama" && model.meta.modelName ? model.meta.modelName : null;
 }
 
+/** The row with the runner that serves it this moment: Ollama may have taken over inside the turn. */
+function servedNow(model) {
+  const tag = ollamaTagOfRow(model);
+  if (!tag) return model;
+  const runner = modelsApi.mainRunnerServes(tag) ? "llamacpp" : "ollama";
+  return { ...model, meta: { ...model.meta, runner } };
+}
+
 /** The Ollama model a spoken turn is answered with: the owner's own pick for voice, else this PC's planned voice brain. */
 function voiceBrainTag() {
   try {
@@ -4526,11 +4591,15 @@ function voiceBrainTag() {
   }
 }
 
-/** A live voice session on a card that keeps one chat model at a time (config/chat-tiers.json `smallGpuGb`). */
-function voiceHoldsSmallCard() {
+/**
+ * A live voice session on a PC that holds one chat model at a time: no card, a card of up to 8 GB (config/chat-tiers.json
+ * `smallGpuGb`), or a best model that is split between a card and RAM.
+ */
+function voiceHoldsTheMemory() {
   if (!residency.voiceSessionLive()) return false;
   const vramGb = Number(routingHardwareFacts()?.vramGb) || 0;
-  return vramGb > 0 && vramGb <= 8;
+  const kind = modelsApi.chatPlanNow?.()?.placement?.kind;
+  return vramGb <= 8 || kind === "hybrid" || kind === "cpu";
 }
 
 /** The governor's spec of an Ollama chat model by its tag, for one question: is it held, and how long may it stay? */
@@ -4539,29 +4608,38 @@ function residencySpecOf(tag) {
   return { id: tag, role: modelRouter.isTaggedAs(tag, voiceBrainTag()) ? "fast" : "best" };
 }
 
-/** The last spoken prompt, to find what the next one will begin with (model-prewarm.cjs sharedHead). */
-let lastSpokenSystem = "";
+/** What every spoken prompt begins with (model-prewarm.cjs spokenHead), kept for the next warm-up. True when it is new. */
 function noteSpokenPrompt(system) {
-  if (typeof system !== "string" || !system) return;
-  const head = require("./model-prewarm.cjs").sharedHead(lastSpokenSystem, system);
-  lastSpokenSystem = system;
-  if (head && head !== readSettings().spokenPromptHead)
-    writeSettingsAsync({ ...readSettings(), spokenPromptHead: head });
+  const head = require("./model-prewarm.cjs").spokenHead(system);
+  if (!head || head === readSettings().spokenPromptHead) return false;
+  writeSettingsAsync({ ...readSettings(), spokenPromptHead: head });
+  return true;
 }
 
 /**
- * Load a model ahead of its turn. The voice brain of a PC that reads slowly (on the processor) also reads the fixed head
- * of the spoken prompt now, so the owner's first sentence waits only for its own words.
+ * The loaded voice brain reads the head of the spoken prompt now. It goes through the kernel, which lays a real spoken
+ * turn out the same way (kernel/spoken_turn.py), so what was read is what the first sentence begins with.
  */
-async function warmAndPrime(tag) {
+async function primeSpokenHead(tag) {
+  const head = readSettings().spokenPromptHead;
+  if (!head || !kernelReady || chatsInFlight.size) return;
+  const row = (routableCache.models || []).find((m) =>
+    modelRouter.isTaggedAs(ollamaTagOfRow(m) || "", tag),
+  );
+  if (!row) return;
+  await syncKernelModels();
+  await kernelRequest("chat.prime", { modelId: row.id, system: head }, 60000);
+}
+
+/**
+ * Load a model ahead of its turn. For a talk the voice brain also reads the fixed head of the spoken prompt now, so the
+ * owner's first sentence waits only for its own words; a typed line never waits behind that reading.
+ */
+async function warmAndPrime(tag, trigger = "voice-mode") {
   const keepAlive = residency.keepAliveFor(residencySpecOf(tag));
   const loaded = await modelsApi.ollamaWarm(tag, keepAlive);
-  if (!loaded.ok || !modelRouter.isTaggedAs(tag, voiceBrainTag() || "")) return loaded;
-  const rows = modelsApi.chatPlanNow?.()?.voiceBrain?.order || [];
-  const row = rows.find((r) => modelRouter.isTaggedAs(tag, r?.tag));
-  const head = readSettings().spokenPromptHead;
-  if (typeof head === "string" && (row?.device === "cpu" || Number(row?.firstWordMs) > 1500))
-    await modelsApi.ollamaPrime(tag, head, keepAlive).catch(() => undefined);
+  if (loaded.ok && trigger === "voice-mode" && modelRouter.isTaggedAs(tag, voiceBrainTag() || ""))
+    void primeSpokenHead(tag).catch(() => undefined);
   return loaded;
 }
 
@@ -4571,7 +4649,8 @@ async function warmAndPrime(tag) {
  */
 async function refreshOllamaHold(tags) {
   for (const tag of new Set((tags || []).filter(Boolean))) {
-    if (!residentModelTag(tag)) continue;
+    // llama.cpp ends with FRIDAY and holds a model by her own sweep: nothing to give back, and nothing to start again.
+    if (!residentModelTag(tag) || modelsApi.mainRunnerServes(tag)) continue;
     await modelsApi
       .ollamaWarm(tag, residency.keepAliveFor(residencySpecOf(tag)))
       .catch(() => undefined);
@@ -4642,24 +4721,144 @@ function setModelAllowlist(value) {
   return { ids: next.ids, paidEnabled: next.paidEnabled };
 }
 
+// ---- The owner's spending cap: one count, fed by every call that may bill, judged before the next one ----
+/** What calls on their way may still cost, by call: two of them side by side can not pass a cap together. */
+const spendHolds = new Map();
+let spendHoldSeq = 0;
+let budgetResetTimer = null;
+
 function modelBudget() {
   return modelRouter.budgetDecision(readSettings().modelBudget);
 }
 
+/** The verdict for one more call that may cost `estimateUsd`, with the calls still on their way counted in. */
+function budgetVerdict(estimateUsd = 0) {
+  const held = [...spendHolds.values()].reduce((sum, usd) => sum + usd, 0);
+  return modelRouter.budgetDecision(readSettings().modelBudget, estimateUsd + held);
+}
+
+/** What the kernel is told of the cap: the verdict, and how many dollars are left under the tighter one. */
+function kernelBudget() {
+  const budget = modelBudget();
+  const left = [
+    [budget.perDayUsd, budget.spentDayUsd],
+    [budget.perMonthUsd, budget.spentMonthUsd],
+  ]
+    .filter(([cap]) => cap != null)
+    .map(([cap, spent]) => cap - spent);
+  return {
+    configured: budget.configured,
+    allows: budget.allows,
+    reason: budget.reason,
+    leftUsd: left.length ? Math.min(...left) : null,
+  };
+}
+
+function publishBudget() {
+  const budget = modelBudget();
+  send("models:budget-changed", budget);
+  void pushBillingToKernel();
+  // A reached cap ends with its day: the kernel holds this verdict, so it hears of the new day once, at its start.
+  clearTimeout(budgetResetTimer);
+  budgetResetTimer = null;
+  if (!budget.allows) {
+    const next = new Date();
+    next.setHours(24, 0, 5, 0);
+    budgetResetTimer = setTimeout(publishBudget, next.getTime() - Date.now());
+    budgetResetTimer.unref?.();
+  }
+  return budget;
+}
+
+/** Count one call that may have billed. `usd: null` means its price is not known: counted as such, never as 0. */
+function recordModelSpend({ modelId, usd, at = Date.now() }) {
+  const settings = readSettings();
+  const result = modelRouter.recordSpend(settings.modelBudget, {
+    usd,
+    at,
+    modelId,
+    log: settings.modelSpendLog,
+  });
+  if (!result.ok) return { ok: false, reason: result.reason };
+  writeSettingsAsync({
+    ...readSettings(),
+    modelBudget: result.budget,
+    modelSpendLog: result.log,
+  });
+  return { ok: true, allows: result.allows, reason: result.reason, budget: publishBudget() };
+}
+
+const usdPriceOf = (modelId) =>
+  modelAccess.usdPerMillion(
+    (routableCache.models || []).find((row) => row.id === modelId) || { id: modelId },
+  );
+
+/**
+ * Fetch the billable calls the kernel made and count them. It is the one place every paid answer passes (chat, phone,
+ * planner, agents), with the tokens the provider reported; a row stays there until it is acknowledged here.
+ */
+const kernelUseAck = { run: "", ack: 0 };
+let kernelUseRead = null;
+function collectKernelUses() {
+  if (!kernelReady) return Promise.resolve();
+  kernelUseRead ||= (async () => {
+    try {
+      const got = await kernelRequest("billing.uses", { ...kernelUseAck }, 8000);
+      if (got?.run !== kernelUseAck.run)
+        Object.assign(kernelUseAck, { run: got?.run || "", ack: 0 });
+      for (const row of Array.isArray(got?.uses) ? got.uses : []) {
+        if (!(row?.seq > kernelUseAck.ack)) continue;
+        kernelUseAck.ack = row.seq;
+        const usd = modelUsage.costUsd(usdPriceOf(row.modelId), row);
+        const kept = recordModelSpend({ modelId: row.modelId, usd, at: row.at });
+        if (!kept.ok) log(`spend was not counted: ${kept.reason}`);
+      }
+    } catch (error) {
+      log(`spend could not be read from the AI service: ${error?.message || error}`);
+    } finally {
+      kernelUseRead = null;
+    }
+  })();
+  return kernelUseRead;
+}
+
+/** A small provider call made here, not in the kernel (a health check, a picture): counted when it may have billed. */
+function countDirectCall(auth, modelId, usage = null) {
+  auth.release?.();
+  if (auth.verdict?.billingClass === "free") return;
+  recordModelSpend({ modelId, usd: usage ? modelUsage.costUsd(usdPriceOf(modelId), usage) : null });
+}
+/** A health check asks for one word and takes at most eight tokens back. */
+const PROBE_USAGE = { promptTokens: 16, completionTokens: 8 };
+
+/** Paid access for a voice or a live talk. No official table prices those by the token, so a cap closes them. */
+function paidSpeechUnlocked() {
+  const unlocked = billingPolicy.paidUnlocked(billingState());
+  const capped = unlocked.allowed && billingFirewall.budgetBlock(modelBudget(), null);
+  return capped ? { ...unlocked, allowed: false, reason: capped } : unlocked;
+}
+
 function setModelBudget(value) {
   const source = value && typeof value === "object" ? value : {};
-  const current = readSettings().modelBudget;
+  const current = readSettings().modelBudget || {};
+  const cap = (raw) => {
+    if (raw == null || raw === "") return null;
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new Error("a cap is an amount in dollars, 0 or more");
+    }
+    return amount;
+  };
+  // Only the caps change here: what was spent stays spent, or a new cap would start the day again.
   const stored = {
-    perRequestUsd: source.perRequestUsd ?? null,
-    perDayUsd: source.perDayUsd ?? null,
-    perMonthUsd: source.perMonthUsd ?? null,
-    spentDayUsd: Number(current?.spentDayUsd) || 0,
-    spentMonthUsd: Number(current?.spentMonthUsd) || 0,
-    spentDay: current?.spentDay || null,
-    spentMonth: current?.spentMonth || null,
+    ...current,
+    perRequestUsd: cap(source.perRequestUsd),
+    perDayUsd: cap(source.perDayUsd),
+    perMonthUsd: cap(source.perMonthUsd),
   };
   writeSettingsAsync({ ...readSettings(), modelBudget: stored });
-  return modelRouter.budgetDecision(stored);
+  routableCache = { ...routableCache, at: 0 };
+  return publishBudget();
 }
 
 /**
@@ -4696,7 +4895,7 @@ async function pushBillingToKernel() {
   try {
     const result = await kernelRequest(
       "billing.set",
-      { billing: billingState(), policy: modelUsagePolicy() },
+      { billing: billingState(), policy: modelUsagePolicy(), budget: kernelBudget() },
       8000,
     );
     return { ok: true, ...result };
@@ -5075,11 +5274,21 @@ async function authoriseProviderRequest({
     };
   }
   return withBillingGate(async () => {
+    // The owner's spending cap is judged on a count that holds every call made so far, plus what this one may cost.
+    const costs = billingFirewall.billingClass(model) !== "free" && modelBudget().configured;
+    if (costs) await collectKernelUses();
+    const guess = costs
+      ? modelUsage.costUsd(modelAccess.usdPerMillion(model), {
+          promptTokens: modelUsage.estimateTokens(content),
+          completionTokens: modelUsage.ANSWER_TOKENS_GUESS,
+        }) || 0
+      : 0;
     const verdict = billingFirewall.guardProviderRequest({
       model,
       billing: billingState(),
       explicitPaid,
       policy: modelUsagePolicy(),
+      budget: costs ? budgetVerdict(guess) : null,
     });
     if (!verdict.allowed) {
       const message = billingFirewall.describeBlock(verdict, model);
@@ -5098,7 +5307,10 @@ async function authoriseProviderRequest({
         await pushBillingToKernel();
       }
     }
-    return { allowed: true, verdict, message: null };
+    if (!guess) return { allowed: true, verdict, message: null };
+    const hold = ++spendHoldSeq;
+    spendHolds.set(hold, guess);
+    return { allowed: true, verdict, message: null, release: () => spendHolds.delete(hold) };
   });
 }
 
@@ -5122,6 +5334,14 @@ const LOCAL_SERVICE = {
 };
 async function ensureLocalService(model) {
   if (model?.type !== "local") return;
+  // An own ONNX model has a small server of its own, started for it.
+  if (model.meta?.providerId === "onnx") {
+    const slug = String(model.meta.modelName || "").replace(/^imported-/, "");
+    await onnxRunner().open(slug);
+    return;
+  }
+  // llama.cpp serves it and starts with the load itself: Ollama stays closed until it is needed.
+  if (modelsApi.mainRunnerServes(ollamaTagOfRow(model) || "")) return;
   const id = LOCAL_SERVICE[model?.meta?.providerId || model?.providerId];
   if (!id) return;
   try {
@@ -5344,6 +5564,7 @@ async function streamOnceRaw({
     try {
       socket = new WebSocketImpl(`ws://${KERNEL_HOST}:${KERNEL_PORT}/bridge`);
     } catch (error) {
+      auth.release?.();
       resolve({
         ok: false,
         received: false,
@@ -5388,6 +5609,8 @@ async function streamOnceRaw({
       } catch {
         /* already closed */
       }
+      // The kernel hands over what this call really used; the guess held for it goes with that.
+      if (auth.release) void collectKernelUses().then(auth.release);
       resolve({
         latencyMs: Date.now() - startedAt,
         ...(firstWordsAt ? { ttftMs: firstWordsAt - startedAt } : {}),
@@ -5753,10 +5976,10 @@ function settleColdStart({ candidates, request, task, wanted, prompt }) {
       ["coding", "reasoning", "research", "vision", "tools"].includes(String(task)) ||
       String(prompt || "").length > 1500;
     const voice = request?.routingSurface === "voice";
-    // On a card that holds one model at a time a live voice session keeps its brain: it also answers the easy typed
-    // turns, and only a hard one is worth a load.
-    if (!voice && !manual && !hard && voiceHoldsSmallCard()) {
-      const speaker = loaded.find((m) =>
+    // On a PC that holds one model at a time a live voice session keeps its brain: it answers the typed turns too, also a
+    // hard one, because loading the bigger model would leave him talking to nobody. A model he picked himself still loads.
+    if (!voice && !manual && voiceHoldsTheMemory()) {
+      const speaker = candidates.find((m) =>
         modelRouter.isTaggedAs(m.meta.modelName, voiceBrainTag() || ""),
       );
       if (speaker) return [speaker, ...candidates.filter((m) => m !== speaker)];
@@ -6048,7 +6271,7 @@ async function runPlannedChat(ctx) {
     if (result.ok) {
       lastChatRoute = result.route || null;
       const answeredBy = modelRouter.formatAnsweredBy({
-        winner: result.model,
+        winner: servedNow(result.model),
         failures,
         auto: wanted.length === 0 && routeChoice(request.routingSurface).ids.length === 0,
       });
@@ -6194,6 +6417,7 @@ async function startChat(request) {
     chatsInFlight.delete(requestId);
     chatAborts.forget(requestId);
     warmAfterSwap();
+    voiceBrainBack();
   }
 }
 
@@ -6205,8 +6429,26 @@ function warmAfterSwap() {
   if (chatsInFlight.size) return;
   const next = swapMemory.take();
   if (!next || !modelPrewarm) return;
-  if (voiceHoldsSmallCard() && !modelRouter.isTaggedAs(next.tag, voiceBrainTag() || "")) return;
+  if (voiceHoldsTheMemory() && !modelRouter.isTaggedAs(next.tag, voiceBrainTag() || "")) return;
   modelPrewarm.request({ trigger: "after-swap", tag: next.tag, role: next.role });
+}
+
+/**
+ * A model he picked himself for a typed turn took the place of the voice brain on a PC that holds one at a time. While
+ * the talk goes on the brain comes back as soon as that answer has ended, so his next sentence does not wait for a load.
+ */
+function voiceBrainBack() {
+  if (chatsInFlight.size || !voiceHoldsTheMemory()) return;
+  const brain = voiceBrainTag();
+  if (!brain || !modelsApi.mainRunnerServes(brain) || !mainRunner.service.isRunning()) return;
+  const held = mainRunner.service.residents();
+  if (!held.length || held.some((m) => modelRouter.isTaggedAs(m.id, brain))) return;
+  void loadLeases
+    .runLoad("prefetch", () => warmAndPrime(brain), {
+      cancel: () => modelsApi.ollamaUnload(brain),
+      label: `${brain} warm`,
+    })
+    .catch(() => undefined);
 }
 
 async function startChatTurn(request, requestId, prompt) {
@@ -6374,7 +6616,7 @@ async function startChatTurn(request, requestId, prompt) {
           surface: request.routingSurface === "voice" ? "voice" : "chat",
         });
         const answeredBy = modelRouter.formatAnsweredBy({
-          winner: model,
+          winner: servedNow(model),
           failures,
           auto: wanted.length === 0 && routeChoice(request.routingSurface).ids.length === 0,
         });
@@ -7028,6 +7270,23 @@ function createWindow() {
   };
   win.on("restore", wake);
   win.on("show", wake);
+  // Another monitor is another refresh rate and scale: the page gets its frame budget again.
+  const panel = require("./perf-profile.cjs").createPanelWatch({
+    displayId: () => {
+      try {
+        return win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()).id : null;
+      } catch {
+        return null;
+      }
+    },
+    trailing: (run) => appVisibility.createTrailingCall(run, { ms: 400 }),
+    onPanel: () => {
+      refitWindowMinimum();
+      pushPerfProfile("a move to another panel");
+    },
+  });
+  win.on("move", panel.moved);
+  win.on("closed", panel.stop);
   // The page follows `app:visibility`: it pauses what is for the eye while the window is hidden and resumes the instant
   // the window is back, with one repaint so the first frame after a restore is not a stale one.
   visibility.attachWindow(win, { onVisible: () => repaintWindow("shown") });
@@ -8101,6 +8360,7 @@ let trayResumeRequested = false;
 let autoWasListening = false;
 let autoListeningSince = 0;
 ipcMain.on("voice:state", (_e, state) => {
+  voiceTurn.noteState(state);
   backgroundThrottle?.setKeepAwake(require("./background-throttle.cjs").voiceNeedsAwake(state));
   // Auto mode starting to listen is the moment the audio service and the speech path matter: cover them (EcoQoS).
   const autoListening = state?.mode === "auto" && Boolean(state?.listening);
@@ -8458,7 +8718,9 @@ async function measureEarLoad(warm) {
     return Number(reading?.freeMb) || null;
   };
   const chatLoaded = () =>
-    Boolean(governor?.status().resident.some((row) => row.role !== "speech" && row.role !== "embed"));
+    Boolean(
+      governor?.status().resident.some((row) => row.role !== "speech" && row.role !== "embed"),
+    );
   const before = chatLoaded() ? null : await freeMb();
   const answer = await warm();
   if (before !== null)
@@ -8515,7 +8777,7 @@ function bootWarmNow() {
       detect: async () => {
         const scan = await toolchain.detectTools({ force: false });
         await discoverLocalBuildsAsync().catch(() => []);
-        recordInventory(scan);
+        await recordInventory(scan);
       },
       // A scan like the page's: the Install Manager, the Models page and the brain read the index again.
       announce: () => send("installer:catalog-changed", { reason: "scan", at: Date.now() }),
@@ -8536,6 +8798,19 @@ function bootWarmNow() {
       // The chat warm goes after the ear only when voice comes first (Auto, or hands-free); Chat mode warms the chat model.
       afterEarWarm: (fn) => stt.afterEarWarm(fn),
       earFirst: () => voiceComesFirst(),
+    },
+    // The same warm-up the window asks for when Auto starts (once a run), done while the owner waits anyway.
+    speaker: {
+      wanted: () => voiceComesFirst() && voiceModeApi.speakerMode() !== "cloud",
+      installed: () =>
+        require("./voice-weights.cjs")
+          .voiceModelsOnDisk(paths.root() || "", fs.existsSync)
+          .some((row) => row.kind === "tts"),
+      warm: () => {
+        // The privacy check of a spoken line builds its rules at the first one: that is not the first answer's turn.
+        require("./privacy-firewall.cjs").classify("ready");
+        return neuralVoice.speakPcm({ warm: true });
+      },
     },
     model: {
       hasIntent: () =>
@@ -8606,11 +8881,14 @@ function storedVoiceIntent() {
   };
   const mode = read("friday.assistant.mode");
   return {
-    mode: typeof mode === "string" ? mode.toLowerCase() : "",
+    mode: typeof mode === "string" && mode ? mode.toLowerCase() : "auto",
     handsFree: read("friday.assistant.handsfree") === true,
   };
 }
-/** Voice comes first at boot (the stored mode is Auto, or hands-free is on): the chat warm then waits for the ear. */
+/**
+ * Voice comes first at boot (the stored mode is Auto, or hands-free is on): the chat warm then waits for the ear. The
+ * first start has no stored mode and opens in Auto.
+ */
 function voiceComesFirst() {
   const intent = storedVoiceIntent();
   return intent.mode === "auto" || intent.handsFree;
@@ -9850,6 +10128,10 @@ function applyOwnerPreferenceEffects(value) {
     }
     ensureSenses().apply(toggles, fields);
     void coreWiring.apply(toggles.brainCoreEnabled);
+    if (toggles.llamaRunnerEnabled !== appliedLlamaRunner) {
+      appliedLlamaRunner = toggles.llamaRunnerEnabled;
+      void mainRunner.settle();
+    }
   } catch (error) {
     log(`preference side effects: ${error?.message || error}`);
   }
@@ -9978,6 +10260,60 @@ ipcMain.handle("voice:own-make", (_e, payload) => ownVoices.make(payload || {}))
 ipcMain.handle("voice:own-rename", (_e, payload) => ownVoices.rename(payload?.id, payload?.label));
 ipcMain.handle("voice:own-remove", (_e, id) => ownVoices.remove(id));
 ipcMain.handle("voice:own-sample", (_e, id) => ownVoices.sample(id));
+ipcMain.handle("voice:own-export", async (_e, id) => {
+  const found = ownVoices.exportable(id);
+  if (!found.ok) return found;
+  const picked = await dialog.showSaveDialog(liveWin(), {
+    title: "Save this voice",
+    defaultPath: found.name,
+    filters: [{ name: "Sound", extensions: ["wav"] }],
+  });
+  if (picked.canceled || !picked.filePath) return { ok: false, code: "cancelled", reason: "" };
+  await fs.promises.copyFile(found.file, picked.filePath);
+  return { ok: true, name: path.basename(picked.filePath) };
+});
+
+/** A file of the kernel folder: the packed copy, else the one of this checkout. */
+function kernelFile(...parts) {
+  const packed = path.join(process.resourcesPath || "", "kernel", ...parts);
+  return fs.existsSync(packed) ? packed : path.join(__dirname, "..", "kernel", ...parts);
+}
+
+// Make a voice from words: the optional kit of electron/voice-designer.cjs, built on first use.
+let voiceDesignerShared = null;
+function voiceDesigner() {
+  if (voiceDesignerShared) return voiceDesignerShared;
+  const designer = require("./voice-designer.cjs");
+  voiceDesignerShared = designer.createVoiceDesigner({
+    root: () => paths.root(),
+    temp: () => paths.ensureDir("cache"),
+    script: () => kernelFile("voice_designer.py"),
+    governor,
+    halted: () => Boolean(governor?.status?.().halted),
+    vramGb: () => Number(routingHardwareFacts()?.vramGb) || 0,
+    // Half of the real cores: the window, her voice and his work go on beside it.
+    threads: () => Number(routingHardwareFacts()?.cpu?.physicalCores) / 2,
+    started: (child) => {
+      appLifecycle.trackOwned("voice designer", child, "python voice_designer.py");
+      try {
+        const osApi = require("node:os");
+        osApi.setPriority(child.pid, osApi.constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        /* it ended already, or the system refused: it runs at the usual priority */
+      }
+    },
+    stopChild: (child) => appLifecycle.stopChild(child),
+    emit: (event) => send("voice:designer-progress", event),
+    keep: (made) => ownVoices.makeDesigned(made),
+    log: (line) => log(line),
+  });
+  return voiceDesignerShared;
+}
+ipcMain.handle("voice:designer-status", () => voiceDesigner().status());
+ipcMain.handle("voice:designer-design", (_e, payload) => voiceDesigner().design(payload || {}));
+ipcMain.handle("voice:designer-cancel", () => voiceDesigner().cancel());
+ipcMain.handle("voice:designer-save", (_e, payload) => voiceDesigner().save(payload || {}));
+ipcMain.handle("voice:designer-drop", () => voiceDesigner().drop());
 
 ipcMain.handle("voice:remove", (_e, filePath) => {
   const resolved = insideVoicesDir(filePath);
@@ -10424,9 +10760,10 @@ ipcMain.handle("models:inventory", () => modelsApi.inventory(modelsContext()));
 ipcMain.handle("models:search", (_e, query, options) =>
   modelsApi.searchOnlineModels(query || "", { ...modelsContext(), ...(options || {}) }),
 );
-/** The cloud chat models both firewalls allow now, free ones first. None while chat is kept on this PC. */
+/** The cloud chat models both firewalls allow now, free ones first. None in privacy mode or while chat is kept on this PC. */
 async function askableCloudModels() {
-  if (modelRouteMode() === "local-only" || modelQualityTarget() === "private") return [];
+  if (voicePrivacyOn() || modelRouteMode() === "local-only" || modelQualityTarget() === "private")
+    return [];
   const { models } = await refreshRoutable(false);
   const policy = modelUsagePolicy();
   const now = Date.now();
@@ -10633,7 +10970,11 @@ async function probeModelGoverned(model, prompt) {
     const slot = await loadLeases.runLoad("chat", () => modelsApi.ollamaProbeRun(tag, prompt));
     if (!slot.ran)
       return { ok: false, error: `${tag} was not loaded: other models are still loading.` };
-    if (slot.value?.ok) taken.lease?.loaded?.();
+    if (slot.value?.ok) {
+      taken.lease?.loaded?.();
+      // the owner pressed Test: measured again, so a new card or driver is seen
+      await measureOwnDraft(tag, { force: true });
+    }
     return slot.value || { ok: false, error: "the load did not answer" };
   } finally {
     taken.lease?.release();
@@ -10682,6 +11023,7 @@ ipcMain.handle("models:verify-capabilities", async (_e, modelId) => {
     return { ok: false, refused: true, reason: auth.message, modelId: spec.id };
   }
   const probe = await modelsApi.probeModel(spec);
+  countDirectCall(auth, spec.id, PROBE_USAGE);
   return { ...probe, modelId: spec.id };
 });
 ipcMain.handle("models:sync-kernel", (_e, force) => syncKernelModels(Boolean(force)));
@@ -10726,6 +11068,10 @@ ipcMain.handle("models:health", async (_e, modelId) => {
     };
   }
   const probe = await modelsApi.probeModel(spec);
+  // A key or an address that was refused did no work, so nothing was billed.
+  if (probe.ok || !(probe.status >= 400 && probe.status < 500))
+    countDirectCall(auth, spec.id, PROBE_USAGE);
+  else auth.release?.();
   return { ...probe, modelId: spec.id, provider: spec.meta.providerId };
 });
 
@@ -10780,33 +11126,30 @@ require("./llama-runtime.cjs").setSleepIdleSource(() => {
   return Number.isFinite(ms) && ms > 0 ? ms / 1000 : 0;
 });
 ipcMain.handle("models:prewarm", (_e, payload) => {
+  if (payload?.trigger === "voice-mode") {
+    // Auto mode starts: the head of the spoken prompt as his settings are now. A brain that is loaded reads it at once,
+    // one that still loads reads it after its load (warmAndPrime).
+    // Read again it costs nothing: the engine still knows it.
+    if (typeof payload.head === "string")
+      noteSpokenPrompt(`${payload.head}\n${require("./model-prewarm.cjs").SPOKEN_NOTES}`);
+    const tag = voiceBrainTag();
+    if (!tag || !residentModelTag(tag)) return { status: "skipped", reason: "cold" };
+    void primeSpokenHead(tag).catch(() => undefined);
+    return { status: "scheduled" };
+  }
   const trigger = payload?.trigger === "chat-focus" ? "chat-focus" : "model-switch";
   const ids = Array.isArray(payload?.ids) && payload.ids.length ? payload.ids : modelSelection();
   return prewarmModelFor(trigger, ids, Math.max(0, Date.now() - lastChatTurnAt));
 });
 ipcMain.handle("models:set-allowlist", (_e, value) => setModelAllowlist(value));
 ipcMain.handle("models:set-budget", (_e, value) => setModelBudget(value));
-ipcMain.handle("models:record-spend", (_e, event) => {
-  const settings = readSettings();
-  const result = modelRouter.recordSpend(settings.modelBudget, {
-    usd: event?.usd,
-    at: event?.at,
+ipcMain.handle("models:record-spend", (_e, event) =>
+  recordModelSpend({
     modelId: event?.modelId,
-    log: settings.modelSpendLog,
-  });
-  if (!result.ok) return { ok: false, reason: result.reason };
-  writeSettingsAsync({
-    ...readSettings(),
-    modelBudget: result.budget,
-    modelSpendLog: result.log,
-  });
-  return {
-    ok: true,
-    allows: result.allows,
-    reason: result.reason,
-    budget: modelRouter.budgetDecision(result.budget),
-  };
-});
+    usd: event?.usd === undefined ? NaN : event.usd,
+    at: event?.at || "",
+  }),
+);
 ipcMain.handle("models:set-policy", (_e, value) => setModelUsagePolicy(value));
 // ------------------------------------------------------------ billing safety
 // Paid AI usage is off by default and can only be unlocked here. Every answer
@@ -11009,7 +11352,9 @@ async function generateImageInComfy(prompt, checkpoint) {
         : status.reason,
     };
   }
-  const drawn = await comfy.run(comfy.textToImageWorkflow({ checkpoint, prompt }), {
+  const workflow = await comfy.workflowFor({ checkpoint, prompt });
+  if (!workflow) return { ok: false, error: `ComfyUI does not list every file of ${checkpoint}` };
+  const drawn = await comfy.run(workflow, {
     outDir: path.join(paths.ensureDir("assets"), "comfyui"),
   });
   if (!drawn.ok) return { ok: false, error: drawn.reason };
@@ -11045,7 +11390,7 @@ async function generateImageRouted(payload) {
     return {
       ok: false,
       error:
-        "no connected provider has an image model I may use. Connect OpenAI, Together AI, xAI, Gemini, DeepInfra or Hugging Face in Models, or turn paid access on.",
+        "no connected provider has an image model I may use. Connect Cloudflare (free every day), OpenAI, Together AI, xAI, Gemini, DeepInfra or Hugging Face in Models, or turn paid access on.",
     };
   }
   // The router alone chooses the model, after the billing and privacy guards. A kernel that cannot answer
@@ -11103,8 +11448,11 @@ async function generateImageRouted(payload) {
       model: model.providerModelId,
       prompt,
       key: model.api_key,
+      endpoint: model.endpoint || model.meta?.endpoint,
       size: payload?.size ? String(payload.size) : undefined,
     });
+    if (picture.ok) countDirectCall(auth, model.id);
+    else auth.release?.();
     if (!picture.ok) {
       problems.push(`${model.displayName || model.id}: ${picture.error}`);
       continue;
@@ -11125,6 +11473,48 @@ async function generateImageRouted(payload) {
 ipcMain.handle("image:generate", (_e, payload) =>
   cappedJob("generation", () => generateImageRouted(payload), null, null),
 );
+// The reranking model of memory search: its own small server, started by the first search that needs it.
+let memoryReranker = null;
+ipcMain.handle("memory:rerank-texts", (_e, payload) => rerankTexts(payload));
+function rerankTexts(payload) {
+  if (governor?.status?.().halted) return { ok: false, reason: "Stop everything is on" };
+  // An own reranking model in the ONNX format has its own runner.
+  const slug = onnxSlugOf(payload?.model);
+  if (slug) return onnxRunner().rank(slug, payload);
+  memoryReranker ||= require("./rerank-server.cjs").createReranker({
+    root: () => paths.root() || paths.base(),
+    modelsDir: () => paths.dir("models"),
+    // One the owner added himself is known by its tag (electron/chat-files.cjs).
+    fileOf: (tag) => mainRunner.service.fileOf(tag)?.model || "",
+    admit: async (run) => {
+      const slot = await loadLeases.runLoad("background", run, {
+        waitMs: 3000,
+        deadlineMs: 25_000,
+      });
+      return slot.ran ? slot.value : null;
+    },
+  });
+  return memoryReranker.rank(payload || {});
+}
+/** The folder name of an own ONNX model (`imported-<slug>`, models/imported/<slug>), or "" for any other model. */
+function onnxSlugOf(model) {
+  const slug = /^(?:onnx:)?imported-([\w.-]+)$/.exec(String(model || ""))?.[1] || "";
+  return slug && require("./onnx-runner.cjs").modelAt(paths.root(), slug) ? slug : "";
+}
+/** Models in the ONNX format the owner added (electron/onnx-runner.cjs): a small server of their own, on demand. */
+function onnxRunner() {
+  onnxServer ||= require("./onnx-runner.cjs").createOnnxRunner({
+    root: () => paths.root() || "",
+    admit: async (run) => {
+      const slot = await loadLeases.runLoad("background", run, {
+        waitMs: 3000,
+        deadlineMs: 60_000,
+      });
+      return slot.ran ? slot.value : null;
+    },
+  });
+  return onnxServer;
+}
 ipcMain.handle("comfyui:status", async () => {
   const comfy = require("./comfyui-client.cjs");
   const status = await comfy.status();
@@ -11193,6 +11583,33 @@ ipcMain.handle("models:local-status", async () =>
     engines: await modelsApi.engineStatus(),
   }),
 );
+ipcMain.handle("runners:state", () => mainRunner.state());
+ipcMain.handle("runners:retry", async (_e, payload) => {
+  const tag = String(payload?.tag || payload || "").trim();
+  if (!tag) return { ok: false, error: "no model named" };
+  if (governor?.status?.().halted)
+    return { ok: false, error: "Stop everything is on: nothing loads until you resume." };
+  // Like every load it waits its turn, so two models never land on the PC together.
+  const slot = await loadLeases.runLoad("chat", () => mainRunner.retry(tag));
+  void reconcileResidents({ force: true });
+  return slot.ran ? slot.value : { ok: false, error: "other models are still loading" };
+});
+ipcMain.handle("runners:choose", async (_e, payload) => {
+  const tag = require("./chat-files.cjs").tagKey(payload?.tag);
+  const runner = String(payload?.runner || "");
+  if (!tag || !["", "llamacpp", "ollama"].includes(runner))
+    return { ok: false, error: "this runner cannot take the model" };
+  const { [tag]: _before, ...picks } = readSettings().modelRunnerPicks || {};
+  writeSettingsAsync({
+    ...readSettings(),
+    modelRunnerPicks: runner ? { ...picks, [tag]: runner } : picks,
+  });
+  // The one that held it lets go, so the next turn does not find the model twice in memory.
+  await modelsApi.ollamaUnload(tag).catch(() => undefined);
+  await mainRunner.settle();
+  void syncKernelModels(true);
+  return { ok: true };
+});
 ipcMain.handle("models:engine-stop", async (_e, id) => {
   const result = ENGINE_SERVICE[id]
     ? { ...(await toolServices.stop(ENGINE_SERVICE[id])), id }
@@ -11200,6 +11617,15 @@ ipcMain.handle("models:engine-stop", async (_e, id) => {
   if (result.ok) announceModelInstalled(id);
   return result;
 });
+
+/** A model that brings its own draft head is asked once with and once without it: it stays on only where it is faster here. */
+async function measureOwnDraft(tag, { force = false } = {}) {
+  const seen = await modelsApi.measureDraft(tag, { force });
+  if (seen.measured)
+    log(
+      `${tag}: ${seen.base} tokens a second alone, ${seen.spec} with its own draft head; the head is ${seen.enabled ? "on" : "off"}`,
+    );
+}
 
 /**
  * A model is only "Ready" when it actually answers.
@@ -11219,6 +11645,7 @@ async function verifyLocalModel(name, jobId, model) {
   try {
     const probe = await modelsApi.ollamaProbeRun(name);
     if (probe.ok && String(probe.response || "").trim()) {
+      await measureOwnDraft(name);
       return {
         verified: true,
         state: "ready",
@@ -11244,6 +11671,7 @@ async function verifyLocalModel(name, jobId, model) {
 function announceModelInstalled(provider) {
   // A new model is on disk: the remembered folder scan is dropped first (models.cjs localFoldersAsync).
   modelsApi.forgetLocalFolders();
+  void mainRunner.filesChanged().catch(() => undefined);
   // The speaker model may just have come: a saved voice on the basic check is built again with it, by itself.
   voiceEnroll.upgradeProfile();
   void refreshRoutable(true).then(() => {
@@ -11320,7 +11748,7 @@ async function pinnedModelInPlace(modelId, folderId, dir, sources, deps = {}) {
  * catalog and FRIDAY keeps the first one that really delivers the bytes.
  */
 ipcMain.handle("models:download", async (_e, payload) => {
-  const { modelId, sources = [], jobId } = payload || {};
+  const { modelId, jobId } = payload || {};
   if (!modelId) return { ok: false, error: "modelId is required" };
   // The id becomes a folder under the models root: only a plain id passes, never a path.
   if (!modelDownload.isSafeModelId(modelId)) return { ok: false, error: "model id is not valid" };
@@ -11340,6 +11768,14 @@ ipcMain.handle("models:download", async (_e, payload) => {
   }
   const controller = new AbortController();
   modelJobs.set(id, controller);
+  // The tag it goes by here, when it has one: its official GGUF is asked first while llama.cpp serves the models.
+  const { pinOf } = require("./chat-files.cjs");
+  const tag = typeof payload.tag === "string" ? payload.tag.trim().slice(0, 200) : "";
+  const mainServes = mainRunner.service.state().enabled && mainRunner.service.state().installed;
+  const sources = modelDownload.withOfficialGguf(
+    payload.sources || [],
+    tag && mainServes ? pinOf(tag) : null,
+  );
   const ctx = modelsContext();
   // A speech size goes where the speech worker opens it (<root>\cache\stt\<size>);
   // every other model lands in <root>\models\<id>.
@@ -11362,11 +11798,12 @@ ipcMain.handle("models:download", async (_e, payload) => {
       return { jobId: id, ...inPlace };
     }
     const result = await modelDownload.downloadModel(
-      { modelId: folderId, sources, dir, control: pump, transferId: id },
+      { modelId: folderId, sources, dir, control: pump, transferId: id, ...(tag ? { tag } : {}) },
       (event) => send("models:pull-progress", { jobId: id, model: modelId, ...event }),
       controller.signal,
       {
         ollamaPull: modelsApi.ollamaPull,
+        adopt: (tag, file, parts) => mainRunner.adopt(tag, file, parts),
         // Gated and private repositories open with the owner's own account.
         hfToken: modelsApi.readKeys(keyStoreRoot())?.huggingface || null,
       },
@@ -11388,7 +11825,7 @@ ipcMain.handle("models:download", async (_e, payload) => {
       const started = await modelsApi.startEngine("ollama", {}).catch(() => null);
       if (started?.ok) {
         const registered = await modelDownload.registerGgufWithFamily(
-          modelId,
+          tag || modelId,
           result.path,
           () => {},
         );
@@ -11417,7 +11854,11 @@ ipcMain.handle("models:download", async (_e, payload) => {
     // download that was not registered is reported exactly as what it is.
     const runnable =
       result.ok &&
-      (result.via === "ollama" ? result.ref || modelId : result.registered ? modelId : null);
+      (result.via === "ollama"
+        ? result.ref || modelId
+        : result.registered
+          ? (result.via === "hf-gguf" && tag) || modelId
+          : null);
     const verification = runnable ? await verifyLocalModel(runnable, id, modelId) : null;
     const finalResult = { ...result, ...(verification || {}) };
     send("models:pull-done", { jobId: id, model: modelId, ...finalResult });
@@ -11453,6 +11894,9 @@ function modelRunnerInstalled(id) {
     if (id === "llamacpp")
       return Boolean(require("./llama-runtime.cjs").findServer(paths.root() || paths.base()));
     if (id === "transformers") return require("./hf-runner.cjs").detect(paths.root()).installed;
+    if (id === "onnx") return require("./onnx-runner.cjs").detect().installed;
+    // Part of FRIDAY herself: setup brings it, and the hearing test says so when it cannot start.
+    if (id === "speech") return true;
   } catch {
     /* a probe that fails reads as not installed */
   }
@@ -11476,6 +11920,8 @@ ipcMain.handle("models:remove-import", async (_e, payload) => {
   const result = await modelImport.removeImport(payload || {}, {
     root: getWorkspaceRoot(),
     unregister: async (engine, id) => {
+      // Her speech engine keeps no list: the page takes the pick back, and the folder goes with his yes.
+      if (engine === "speech") return { ok: true };
       if (engine === "transformers")
         return require("./hf-runner.cjs").unregister(paths.root(), id)
           ? { ok: true }
@@ -11534,23 +11980,37 @@ ipcMain.handle("models:import", async (_e, payload) => {
         },
         llama: {
           installed: () => modelRunnerInstalled("llamacpp"),
-          start: async (file) => {
+          record: async (tag, dir, record) => {
+            const row = require("./chat-files.cjs").writeRecord(getWorkspaceRoot(), tag, record, {
+              dir,
+            });
+            await mainRunner.filesChanged();
+            return Boolean(row);
+          },
+          test: async (tag, kind) => {
             if (governor?.status?.().halted)
               return { ok: false, error: "Stop everything is on: nothing starts until you resume" };
-            // It serves one model at a time, so the one it holds makes room.
-            const stopped = await modelsApi.stopEngine("llamacpp");
-            const started = await modelsApi.startEngine("llamacpp", { selectedModel: file });
-            return started.ok && started.detail === "already running"
-              ? {
-                  ok: false,
-                  error: stopped.error || "it is already running with another model; stop it first",
-                }
-              : started;
+            if (kind === "embedding") return modelsApi.ollamaEmbedProbe(tag);
+            if (kind === "rerank") {
+              const ranked = await rerankTexts({ model: tag, query: "tea", texts: ["tea", "car"] });
+              return ranked.ok ? { ok: true } : { ok: false, error: ranked.reason };
+            }
+            const slot = await loadLeases.runLoad("chat", () => mainRunner.service.test(tag));
+            return slot.ran ? slot.value : { ok: false, error: "other models are still loading" };
           },
-          verify: () => modelsApi.engineProbeRun("llamacpp", "default"),
         },
-        register: (name, file, extra) =>
-          modelDownload.registerGgufWithFamily(name, file, emit, controller.signal, extra),
+        onnx: {
+          ready: (kind) => require("./onnx-runner.cjs").ready(kind),
+          test: (slug, kind) => onnxRunner().test(slug, kind),
+        },
+        speech: { test: (slug) => stt.testOwnEar(slug, ownEarTestClip()) },
+        register: async (name, file, extra) => {
+          // The same bytes under a second name when the drive allows it; Ollama then has nothing to copy.
+          await require("./chat-files.cjs")
+            .linkIntoOllama(getWorkspaceRoot(), name)
+            .catch(() => undefined);
+          return modelDownload.registerGgufWithFamily(name, file, emit, controller.signal, extra);
+        },
         verify: async (name, kind) => {
           if (kind === "embedding") return modelsApi.ollamaEmbedProbe(name);
           const probe = await modelsApi.ollamaProbeRun(name);
@@ -11564,6 +12024,15 @@ ipcMain.handle("models:import", async (_e, payload) => {
       modelJobs.delete(id);
       modelPumps.delete(id);
       modelsApi.forgetLocalFolders();
+    });
+  // He named the runner himself: it stays the one that serves this model.
+  if (result.ok && result.registeredAs && result.engine === "ollama" && payload?.runner)
+    writeSettingsAsync({
+      ...readSettings(),
+      modelRunnerPicks: {
+        ...(readSettings().modelRunnerPicks || {}),
+        [result.registeredAs]: String(payload.runner),
+      },
     });
   emit({ status: result.ok ? "done" : "failed", progress: 100, done: true, result });
   if (result.ok && result.registered) announceModelInstalled("ollama");
@@ -12159,6 +12628,55 @@ modelsApi.setLoadLane?.(async (run, options) => {
   return !slot.ran && halted() ? { ran: false, reason: "halted" } : slot;
 });
 
+/**
+ * llama.cpp, her main runner (electron/main-runner.cjs): on unless the owner switched it off. Every local model goes there
+ * first; Ollama and the others take what it cannot run. It starts with the services at boot, or with the first model.
+ */
+let appliedLlamaRunner;
+let onnxServer = null;
+const mainRunner = require("./main-runner.cjs").createMainRunner({
+  models: modelsApi,
+  residency,
+  leases: loadLeases,
+  root: () => paths.root() || "",
+  enabled: () => ownerPrefToggle("llamaRunnerEnabled", true) !== false,
+  picks: () => readSettings().modelRunnerPicks || {},
+  governorStatus: () => governor?.status() || null,
+  facts: () => {
+    try {
+      return routingHardwareFacts();
+    } catch {
+      return null;
+    }
+  },
+  freeVramMb: () => systemMonitor.cachedVram()?.freeMb,
+  specOf: residencySpecOf,
+  kernelRequest: (method, params, timeoutMs) =>
+    kernelReady ? kernelRequest(method, params, timeoutMs) : Promise.reject(new Error("not ready")),
+  answerKernel: (params) => sendSessionKernel("runner.decide", params),
+  send,
+  rewarm: (tag) => loadLeases.runLoad("voice", () => warmAndPrime(tag)),
+  catalogueChanged: () => {
+    if (kernelReady) void syncKernelModels(true).catch(() => undefined);
+  },
+  // A memory model in the ONNX format answers from its own runner.
+  openOther: async (tag) => {
+    const slug = onnxSlugOf(tag);
+    return slug ? onnxRunner().open(slug) : null;
+  },
+  installed: modelRunnerInstalled,
+  isRunning: (id) => localRunnerSeen(id),
+  log: (line) => log(line),
+});
+modelsApi.setOnnxRunner(onnxRunner());
+/** Did this runner answer when the catalogue was last read? */
+function localRunnerSeen(id) {
+  return (routableCache.models || []).some(
+    (m) =>
+      m?.meta?.kind === "local" && (m.meta.runner || m.meta.providerId) === id && m.meta.loaded,
+  );
+}
+
 // The speech worker books its own spec (and the planned size) with the governor, so it is a resident the idle sweep sees.
 loadHooks.afterLoad("stt", (engine) => engine.setResidency?.(residency));
 
@@ -12177,10 +12695,10 @@ const coldLoadStats = require("./model-prewarm.cjs").createColdLoadStats({
 });
 modelPrewarm = require("./model-prewarm.cjs").createPrewarm({
   tier: () => scheduler.tier(),
-  warm: ({ tag }) => {
+  warm: ({ tag, trigger }) => {
     const startedAt = Date.now();
     return loadLeases
-      .runLoad("prefetch", () => warmAndPrime(tag), {
+      .runLoad("prefetch", () => warmAndPrime(tag, trigger), {
         // A voice load pre-empts a warm-up: the warm is unloaded (keep_alive 0) so the speech model gets the card.
         cancel: () => modelsApi.ollamaUnload(tag),
         label: `${tag} warm`,
@@ -12290,8 +12808,17 @@ function runnersNow() {
   return runnerManager;
 }
 // Stop everything and the app quit reach the workers and MCP children even when nothing had started them.
-governorHalt.hook = (reason) => capabilityWiringNow().stopAll(reason || "stop-everything");
-governorHalt.resume = () => capabilityWiringNow().resume();
+governorHalt.hook = (reason) => {
+  // The governor says "halted" only after its hooks: the stop itself is asked for here.
+  void mainRunner.halt();
+  onnxRunner().stop();
+  memoryReranker?.stop();
+  return capabilityWiringNow().stopAll(reason || "stop-everything");
+};
+governorHalt.resume = () => {
+  void mainRunner.settle();
+  return capabilityWiringNow().resume();
+};
 
 // Every download loop yields the line to interactive traffic through the governor's one share rule.
 require("./download-safety.cjs").setBulkPacer((bytes) => (governor ? governor.netPace(bytes) : 0));
@@ -13282,8 +13809,8 @@ function recordInventory(scan) {
   const root = getWorkspaceRoot();
   if (!root || !scan) return;
   // A scan with no tool rows still rewrites the folders, engines, kits and setup's records; the tool rows of the last
-  // index are kept (install-inventory writeInventory).
-  installInventory.writeInventory(root, scan, {
+  // index are kept (install-inventory writeInventory). The folders are read in a worker, never on the window's thread.
+  const written = installInventory.writeInventoryAsync(root, scan, {
     latest: latestSeen,
     version: productVersion(),
     // Models a local build on this PC holds get a `localSource` row in inventory.json.
@@ -13292,21 +13819,36 @@ function recordInventory(scan) {
     toolkits: () => toolkitInventoryItems(),
     toolkitHealth: () => toolkitRuntime.healthSnapshot(),
   });
-  if (readinessTrace.backgroundWorkAllowed()) void runPostUpdateModelCheck();
+  // The model check notes its result in the same file, so it follows the write.
+  return written
+    .catch((error) => log(`the root index was not written: ${error?.message || error}`))
+    .then(() => {
+      if (readinessTrace.backgroundWorkAllowed()) void runPostUpdateModelCheck();
+    });
 }
 // The one live read of the root index (inventory.json, schema 2): every tool, model, engine, kit, the venv, Ollama's
 // models and the OCR data, with setup's record of each. An index of another folder or an older schema is rebuilt from
 // this root first. Paths leave the main process relative to the root (or scrubbed), never as this PC's absolute path.
 // The disk is read again at most every 30 s, so chat and the pages can ask freely without a scan per question.
 let inventoryReadMemo = null;
+let inventoryReading = null;
 ipcMain.handle("inventory:read", (_e, force) => {
+  if (!force && inventoryReading) return inventoryReading;
+  const reading = readInventoryForPages(force).finally(() => {
+    if (inventoryReading === reading) inventoryReading = null;
+  });
+  inventoryReading = reading;
+  return reading;
+});
+async function readInventoryForPages(force) {
   const root = getWorkspaceRoot();
   if (!root) return { ok: false, error: "no FRIDAY folder is set", inventory: null, notice: "" };
   const now = Date.now();
   if (!force && inventoryReadMemo?.root === root && now - inventoryReadMemo.at < 30_000)
     return inventoryReadMemo.value;
   try {
-    const read = installInventory.readIndex(root, {
+    await discoverLocalBuildsAsync(root).catch(() => []);
+    const read = await installInventory.readIndexAsync(root, {
       scan: null,
       rebuild: true,
       latest: latestSeen,
@@ -13324,11 +13866,11 @@ ipcMain.handle("inventory:read", (_e, force) => {
   } catch (error) {
     return { ok: false, error: String(error?.message || error), inventory: null, notice: "" };
   }
-});
+}
 ipcMain.handle("tools:detect", async (_e, force) => {
   const scan = await toolchain.detectTools({ force: Boolean(force) });
   await discoverLocalBuildsAsync().catch(() => []);
-  recordInventory(scan);
+  await recordInventory(scan);
   // A forced scan (Scan All, the re-scan after a job) changed what the catalogue reads: its list asks again.
   if (force) send("installer:catalog-changed", { reason: "scan", at: Date.now() });
   return scan;
@@ -13583,15 +14125,27 @@ ipcMain.handle("installer:update", async (_e, request) => {
   });
   if (!decision.allowed) return gateRefusal(decision);
   log(`installer update ${id} allowed (${decision.via})`);
-  const result = await toolchain.runJob(
-    { id, action: "update", root: paths.root() || getWorkspaceRoot() },
-    (event) => send("tools:progress", event),
-  );
+  const result = await runToolJob(id, "update");
   // The answer goes back once the scan and the newest answers were read again, so the row it updated no longer says
   // "update" in either list.
   await resyncToolCatalogue("update").catch(() => {});
   return { ...result, allowed: true, via: decision.via };
 });
+/**
+ * One job of the Install Manager. llama.cpp is in use while FRIDAY runs: before it is removed or changed back its server
+ * ends (Windows keeps the files of a running program), and after every job the main runner looks which build is there.
+ */
+async function runToolJob(id, action) {
+  const isMain = (toolchain.toolById(id)?.id || id) === "llama.cpp";
+  if (isMain && ["uninstall", "rollback", "repair"].includes(action))
+    await mainRunner.service.stop();
+  const result = await toolchain.runJob(
+    { id, action, root: paths.root() || getWorkspaceRoot() },
+    (event) => send("tools:progress", event),
+  );
+  if (isMain) await mainRunner.filesChanged().catch(() => undefined);
+  return result;
+}
 // Tools the owner adds by data (config/install-extensions.user.json). Nothing here runs a command: an entry is
 // checked by electron/install-extensions.cjs and installs through the same winget, npm or pip paths as the rest.
 ipcMain.handle("tools:extensions", () => toolchain.listExtensions(getWorkspaceRoot()));
@@ -13641,9 +14195,7 @@ ipcMain.handle("tools:run", async (_e, job) => {
   const action = String(job?.action || "install");
   const gated = await gatedToolJob({ id, action, consent: job?.consent });
   if (!gated.gate) return gated;
-  return toolchain.runJob({ id, action, root: paths.root() || getWorkspaceRoot() }, (event) =>
-    send("tools:progress", event),
-  );
+  return runToolJob(id, action);
 });
 
 // ---- Import & in-app build -------------------------------------------------
@@ -16381,16 +16933,18 @@ function finetuneOwnerWiring() {
 /** The night schedule: looked at from the governor's own window (no new timer), at most every 15 minutes. */
 function learnScheduleTick() {
   try {
-    if (!governor) return;
+    // Off (as it ships) costs nothing: the training engine is not even loaded. A talk is no time to look either.
+    if (!governor || voiceTurn.open() || ownerPrefToggle("brainLearnAdapters", false) !== true)
+      return;
     const status = governor.status();
     const hour = (value, fallback) => {
       const n = Number(String(value || "").split(":")[0]);
       return Number.isInteger(n) && n >= 0 && n <= 23 ? n : fallback;
     };
     const { dial, halted } = ownerAutonomyState();
-    finetune.scheduleTick({
+    readyFinetune().scheduleTick({
       now: new Date(),
-      enabled: ownerPrefToggle("brainLearnAdapters", false) === true,
+      enabled: true,
       onAc: status.power?.stress === "none",
       chatOrVoiceLease: status.leases.some((l) => l.priority === "voice" || l.priority === "chat"),
       governorOk: status.level === "ok" && !status.lag?.paused && (status.holds || []).length === 0,
@@ -16406,20 +16960,34 @@ function learnScheduleTick() {
   }
 }
 
+let startFinetune = null;
+/** The training engine, wired once before its first use. */
+function readyFinetune() {
+  const start = startFinetune;
+  startFinetune = null;
+  start?.();
+  return finetune;
+}
+
 function initSelfMaintenance(root) {
   if (!root) return;
   // Local LoRA/QLoRA training lives beside self-maintenance: same workspace
-  // root, same logging, and it never runs without the owner's approval.
-  finetune.init({
-    send,
-    log,
-    // A training run takes a background lease from the resource governor and gives it back when it ends.
-    governor,
-    projectRoot: app.isPackaged ? null : path.join(__dirname, ".."),
-    // The one privacy classifier (kernel/privacy.py): rows the kernel cannot classify never train.
-    classify: (text) => kernelRequest("privacy.classify", { text: String(text || "") }),
-    ...finetuneOwnerWiring(),
-  });
+  // root, same logging, and it never runs without the owner's approval. Nothing needs it at a start, so it loads on a
+  // calm PC, or with the first call of its page.
+  startFinetune = () =>
+    finetune.init({
+      send,
+      log,
+      // A training run takes a background lease from the resource governor and gives it back when it ends.
+      governor,
+      projectRoot: app.isPackaged ? null : path.join(__dirname, ".."),
+      // The one privacy classifier (kernel/privacy.py): rows the kernel cannot classify never train.
+      classify: (text) => kernelRequest("privacy.classify", { text: String(text || "") }),
+      ...finetuneOwnerWiring(),
+    });
+  void whenIdleAfterStart()
+    .then(readyFinetune)
+    .catch((error) => log(`training was not prepared: ${error?.message || error}`));
   selfMaintenance.init({
     root,
     send,
@@ -16508,19 +17076,19 @@ async function switchAdaptersLive() {
     log(`adapters: ${e?.message || e}`);
   }
 }
-ipcMain.handle("finetune:state", () => finetune.snapshot());
-ipcMain.handle("finetune:probe", () => finetune.probe());
-ipcMain.handle("finetune:start", (_e, payload) => finetune.start(payload || {}));
-ipcMain.handle("finetune:startEmbed", (_e, payload) => finetune.startEmbed(payload || {}));
-ipcMain.handle("finetune:cancel", () => finetune.cancel());
-ipcMain.handle("finetune:adapters", () => finetune.listAdapters());
+ipcMain.handle("finetune:state", () => readyFinetune().snapshot());
+ipcMain.handle("finetune:probe", () => readyFinetune().probe());
+ipcMain.handle("finetune:start", (_e, payload) => readyFinetune().start(payload || {}));
+ipcMain.handle("finetune:startEmbed", (_e, payload) => readyFinetune().startEmbed(payload || {}));
+ipcMain.handle("finetune:cancel", () => readyFinetune().cancel());
+ipcMain.handle("finetune:adapters", () => readyFinetune().listAdapters());
 ipcMain.handle("finetune:activate", async (_e, id) => {
-  const result = finetune.activate(id ? String(id) : null);
+  const result = readyFinetune().activate(id ? String(id) : null);
   if (result.ok) await switchAdaptersLive();
   return result;
 });
 ipcMain.handle("finetune:remove", async (_e, id) => {
-  const result = finetune.remove(String(id || ""));
+  const result = readyFinetune().remove(String(id || ""));
   await switchAdaptersLive();
   return result;
 });
@@ -16916,11 +17484,20 @@ ipcMain.handle("root:registry", () => rebuildRootIndexes(getWorkspaceRoot()));
 
 // Sliced (electron/capabilities.cjs listAsync): a large tree is scanned or validated in short steps, so the window keeps
 // its answers while the list is built, and calls made while one runs share it.
-ipcMain.handle("capabilities:list", async () => {
+const listCapabilitiesWithRuns = async () => {
   const roots = capabilityRoots();
   // What the pages read beside the list itself: how often each item ran, when, and how it went (the one run log).
   return capabilityIndex.withRuns(await capabilityIndex.listAsync(roots), roots.workspaceRoot);
+};
+const capabilityFeed = require("./capability-feed.cjs").createCapabilityFeed({
+  read: listCapabilitiesWithRuns,
 });
+// `{since}` asks for the cards that changed after that revision; without a question the whole list travels.
+ipcMain.handle("capabilities:list", (_e, ask) =>
+  ask && typeof ask === "object" ? capabilityFeed.list(ask.since) : listCapabilitiesWithRuns(),
+);
+// The full items of some cards, one short answer at a time.
+ipcMain.handle("capabilities:detail", (_e, ids) => capabilityFeed.detail(ids));
 ipcMain.handle("capabilities:reset-builtin", (_e, id) => {
   const result = capabilityIndex.resetBuiltin(capabilityRoots(), String(id || ""));
   if (result.ok) send("capabilities:changed", { reset: result.id });
@@ -18088,7 +18665,7 @@ function mcpDeskDeps() {
       inventory: async () => {
         const root = getWorkspaceRoot();
         if (!root) return null;
-        const read = installInventory.readIndex(root, {
+        const read = await installInventory.readIndexAsync(root, {
           latest: latestSeen,
           version: productVersion(),
         });
@@ -18284,7 +18861,10 @@ function closeWithPage(sender) {
  * Close every realtime voice session and the streaming ear, and drop the resumption handles (privacy on, Stop
  * everything, leaving Auto).
  */
+/** Counts the closes, so a start that was still reading the model list opens nothing after a stop. */
+let realtimeCloses = 0;
 function closeRealtimeVoice() {
+  realtimeCloses += 1;
   try {
     geminiEar.closeAll();
     if (realtimeSessions.count() > 0) realtimeSessions.closeAll({ forget: true });
@@ -18321,7 +18901,9 @@ ipcMain.handle("realtime:open-cloud", async (e, id, providerId, model, consent) 
   const isFree = (p, m) => require("./model-access.cjs").modelFreeOnEvidence(p, m);
   let wanted = String(model || "").trim();
   if (!wanted && provider === "gemini") {
+    const since = realtimeCloses;
     const found = await geminiLiveModels(key, isFree);
+    if (since !== realtimeCloses) return { ok: false, error: "stopped" };
     if (found.error) return { ok: false, code: found.code, error: found.error };
     wanted = found.models.find((id) => !liveModelRest.resting(id)) || "";
     if (!wanted && found.models.length)
@@ -18335,12 +18917,13 @@ ipcMain.handle("realtime:open-cloud", async (e, id, providerId, model, consent) 
   const gate = require("./realtime-session.cjs").cloudOpenGate({
     consent,
     privacyOn: voicePrivacyOn(),
-    paid: billingPolicy.paidUnlocked(billingState()),
+    paid: paidSpeechUnlocked(),
     provider,
     model: wanted,
     isFree,
   });
   if (!gate.ok) return { ok: false, error: gate.error };
+  if (gate.free === false) recordModelSpend({ modelId: `${provider}:${wanted}`, usd: null });
   closeWithPage(e.sender);
   return realtimeSessions.startCloud(String(id || ""), provider, wanted, key, {
     onOpen: () => e.sender.send("realtime:opened", { id }),
@@ -18414,7 +18997,8 @@ const earUsage = require("./voice-ear-usage.cjs").createEarUsage({
   },
 });
 const voiceCloudApi = voiceCloud.createVoiceCloud({
-  paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
+  paidUnlocked: () => paidSpeechUnlocked().allowed === true,
+  paidReason: () => paidSpeechUnlocked().reason,
   getSecret: (id) => require("./credentials.cjs").getSecret(keyStoreRoot(), id),
   hasModelKey: (id) => Boolean(modelsApi.readKeys(keyStoreRoot())?.[String(id || "")]),
   // The Gemini speaker uses the Models key, read here in main only; the billing firewall is asked per model.
@@ -18423,6 +19007,20 @@ const voiceCloudApi = voiceCloud.createVoiceCloud({
     require("./model-access.cjs").modelFreeOnEvidence(String(provider || ""), String(model || "")),
   earUsage,
   prefs: () => settingsCache.get(paths.preferencesFile(), null)?.voice || {},
+});
+loadHooks.afterLoad("stt", (engine) =>
+  engine.setOwnEar(() => settingsCache.get(paths.preferencesFile(), null)?.voice?.ownEar || ""),
+);
+/** Her own voice says a fixed Hinglish line: what an own ear is tested with. */
+const ownEarTestClip = () => fs.readFileSync(kernelFile("voices", "friday.wav"));
+ipcMain.handle("voice:own-ear", async (_e, name) => {
+  if (!name) return { ok: true, ...stt.ownEarStatus() };
+  if (governor?.status?.().halted) return { ok: false, error: "Stop everything is on" };
+  try {
+    return await stt.testOwnEar(String(name), ownEarTestClip());
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
 });
 loadHooks.afterLoad("stt", (engine) =>
   engine.setCloudGate((provider, facts) => {
@@ -18440,7 +19038,8 @@ const voiceModeApi = require("./voice-mode.cjs").createVoiceMode({
     loadHooks.isLoaded("stt") && lastEarStatus
       ? require("./voice-mode.cjs").localEarState(lastEarStatus)
       : null,
-  paidUnlocked: () => billingPolicy.paidUnlocked(billingState()).allowed === true,
+  paidUnlocked: () => paidSpeechUnlocked().allowed === true,
+  paidReason: () => paidSpeechUnlocked().reason,
   costsMoney: (id) => voiceCloud.PAID_PROVIDERS.has(String(id || "")),
   // A lane is Ready only when the gate the speech engine itself asks says yes (the same quota, approval and key checks).
   realGate: (id, stage) => voiceCloudApi.gate(String(id || ""), stage),
@@ -18488,6 +19087,90 @@ loadHooks.afterLoad("stt", (engine) => {
   });
 });
 ipcMain.handle("voice:mode-status", () => voiceModeApi.status());
+
+// The voice test: her voice into memory, that sound to the ear in use, one short question to the voice brain, each with
+// its real time (electron/voice-turn-test.cjs). No microphone, nothing played, nothing stored.
+const voiceTurnTest = require("./voice-turn-test.cjs").createVoiceTurnTest({
+  halted: () => Boolean(governor?.status?.().halted),
+  private: () => settingsCache.get(paths.preferencesFile(), null)?.voice?.privacyMode === true,
+  speakLocal: (request, onFrame) => neuralVoice.speakPcmStream(request, onFrame),
+  speakCloud: (provider, request, onAudio) => voiceCloudApi.speak(provider, request, onAudio),
+  speakEdge: async (line) => {
+    const out = await neuralVoice.speak({ text: line, voice: "hi-IN-SwaraNeural" });
+    return { ...out, ok: Boolean(out?.audioBase64), engine: "edge" };
+  },
+  transcribe: (request) => stt.transcribe(request),
+  spareClip: () => {
+    try {
+      const wav = fs.readFileSync(kernelFile("voices", "friday.wav"));
+      return { pcm: wav.subarray(44), sampleRate: 24000 };
+    } catch {
+      return null;
+    }
+  },
+  think: (question, onText) => askForTest(question, onText),
+  thinker: async ({ routeMode }) => {
+    const [first] = await resolveChatModels([], "chat", routeMode || null, {
+      surface: "voice",
+      lane: "full",
+    });
+    return {
+      cloud: Boolean(first) && !modelAccess.isLocalModel(first),
+      model: first?.label || first?.meta?.modelName || first?.id || "",
+    };
+  },
+});
+
+/** One spoken question through the real chat road of a voice turn; kept nowhere, no tools. */
+function askForTest({ prompt, system, routeMode, limitMs }, onText) {
+  const requestId = `voice-test-${require("node:crypto").randomUUID()}`;
+  return new Promise((resolve) => {
+    let by = null;
+    const end = (answer) => {
+      clearTimeout(limit);
+      chatWatchers.delete(requestId);
+      resolve(answer);
+    };
+    const limit = setTimeout(() => {
+      stopChat(requestId);
+      end({ ok: false, error: "the model did not answer in time" });
+    }, limitMs);
+    chatWatchers.set(requestId, (channel, event) => {
+      if (channel === "chat:delta" && event.text) {
+        by = event.modelId || by;
+        onText(event.text);
+      } else if (channel === "chat:done") {
+        const id = event.modelId || by || "";
+        end({
+          ok: event.cancelled !== true,
+          model: event.answeredBy?.display || id,
+          local: event.answeredBy ? event.answeredBy.badge === "LOCAL" : true,
+        });
+      } else if (channel === "chat:error") end({ ok: false, error: event.error });
+    });
+    void startChat({
+      requestId,
+      sessionId: requestId,
+      prompt,
+      // The fixed head of her real spoken prompt when there is one, laid out as in a real turn, so the time is the real one.
+      system: readSettings().spokenPromptHead
+        ? `${readSettings().spokenPromptHead}\n\n${require("./model-prewarm.cjs").SPOKEN_NOTES}`
+        : system,
+      draft: true,
+      routingSurface: "voice",
+      lane: "full",
+      ...(routeMode ? { routeMode } : {}),
+    }).then(
+      () => setTimeout(() => end({ ok: false, error: "no model answered" }), 500),
+      (error) => end({ ok: false, error: String(error?.message || error) }),
+    );
+  });
+}
+ipcMain.handle("voice:turn-test", (_e, payload) =>
+  payload?.preview === true
+    ? voiceTurnTest.preview(payload)
+    : voiceTurnTest.run(payload || {}, (stage) => send("voice:turn-test-stage", { stage })),
+);
 ipcMain.handle("voice-cloud:speak", (e, provider, request) => {
   const stream = String(request?.stream || "");
   if (!/^[A-Za-z0-9-]{1,40}$/.test(stream))
@@ -19249,6 +19932,7 @@ function currentToolCatalog() {
 async function pushToolCatalog() {
   if (!kernelReady) return null;
   try {
+    await readCapabilitiesFirst();
     toolSync.online = isPcOnline();
     toolCatalog = currentToolCatalog();
     const pushed = await kernelRequest(
@@ -19282,13 +19966,17 @@ function toolkitInventoryItems() {
   return Array.isArray(listed?.tools) ? listed.tools : [];
 }
 
-/** Many changes in a row become one catalogue push, 800 ms after the last. */
+/**
+ * Many changes in a row become one catalogue push, 800 ms after the last. While FRIDAY starts the changes come in for
+ * seconds and the kernel already has the first catalogue, so the pushes wait longer and are one instead of five.
+ */
 function scheduleToolCatalogPush() {
   if (toolCatalogTimer) clearTimeout(toolCatalogTimer);
+  const waitMs = fridayReadyFlag ? 800 : 3000;
   toolCatalogTimer = setTimeout(() => {
     toolCatalogTimer = null;
     void pushToolCatalog();
-  }, 800);
+  }, waitMs);
   if (toolCatalogTimer.unref) toolCatalogTimer.unref();
 }
 
@@ -21086,8 +21774,8 @@ function startAfterKernel(root, bootStartedAt) {
     },
   });
 
-  // The speech ear and the fast chat model load beside the kernel's import: right after the spawn on a strong PC, once
-  // FRIDAY is ready on a common or small one (TIER_POLICY warmAt). Two background stages of the boot plan; neither holds
+  // The speech ear, her voice and the fast chat model load beside the kernel's import: right after the spawn on a strong PC, once
+  // FRIDAY is ready on a common or small one (TIER_POLICY warmAt). Three background stages of the boot plan; none holds
   // the boot screen, and loading a model never opens the microphone. A start that runs no background work skips them.
   if (!process.env.FRIDAY_BOOT_SELFTEST) {
     scheduler.define({
@@ -21096,6 +21784,14 @@ function startAfterKernel(root, bootStartedAt) {
       cost: "cpu",
       run: () => {
         void bootWarmNow().warmSpeech();
+      },
+    });
+    scheduler.define({
+      id: "speaker-warm",
+      label: "Preparing FRIDAY Voice",
+      cost: "cpu",
+      run: () => {
+        void bootWarmNow().warmSpeaker();
       },
     });
     scheduler.define({
@@ -21136,15 +21832,19 @@ function startAfterKernel(root, bootStartedAt) {
           // against disk, so nothing counts as installed just because a folder
           // exists. Off the first paint — never blocks the window.
           setImmediate(() => {
-            void rebuildRootIndexes(root, { ms: Date.now() - bootStartedAt }).then((result) => {
-              if (!result) return boot("Rebuilding registry", "warn", "registry not written");
-              const { totals } = result.registry;
-              boot(
-                "Rebuilding registry",
-                totals.invalid ? "warn" : "ok",
-                `${totals.registered}/${totals.components} components validated`,
-              );
-            });
+            const bootMs = Date.now() - bootStartedAt;
+            void voiceTurn
+              .whenQuiet()
+              .then(() => rebuildRootIndexes(root, { ms: bootMs }))
+              .then((result) => {
+                if (!result) return boot("Rebuilding registry", "warn", "registry not written");
+                const { totals } = result.registry;
+                boot(
+                  "Rebuilding registry",
+                  totals.invalid ? "warn" : "ok",
+                  `${totals.registered}/${totals.components} components validated`,
+                );
+              });
           });
           // "Scanning folders" is done when the scan is: it is reported from the scan's own result below.
           void rescan(root)

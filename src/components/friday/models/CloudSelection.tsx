@@ -103,7 +103,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
         text: result.cleared
           ? "Nothing selected, so no restriction is saved: every connected model your cost policy allows can be used."
           : paidOn
-            ? "Saved. A paid model in the list still waits for paid access and a budget."
+            ? "Saved. A paid model in the list still waits for paid access, and your spending cap still applies."
             : "Saved. Only the selected models are ever used.",
       });
     } else {
@@ -191,7 +191,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
                 tone: "info",
                 text: paidOn
                   ? "Paid models in the list are no longer confirmed."
-                  : "Paid is confirmed for the models you select. Paid access (Limits tab) and a budget still apply.",
+                  : "Paid is confirmed for the models you select. Paid access and your spending cap (Limits tab) still apply.",
               });
             }}
           >

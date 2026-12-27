@@ -65,6 +65,8 @@ describe("wake word", () => {
   it("treats stop words as an interruption, never a command", () => {
     for (const text of ["stop", "Friday, stop", "cancel", "रुक जाओ", "Ruko.", "ruk jao"])
       expect(isStopCommand(text)).toBe(true);
+    for (const text of ["बस चुप हो जाओ", "bas, chup ho jao", "stop, enough"])
+      expect(isStopCommand(text), text).toBe(true);
     expect(isStopCommand("stop the music")).toBe(false);
     expect(isStopCommand("ruko pehle second wala batao")).toBe(false);
   });

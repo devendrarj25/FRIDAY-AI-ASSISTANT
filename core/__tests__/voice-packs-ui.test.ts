@@ -343,7 +343,7 @@ describe("wiring", () => {
     const voice = voiceSettingsSource();
     expect(voice).toContain("Voice language packs");
     expect(voice).toMatch(/install Hindi, English or Hinglish in one click/);
-    expect(voice).toMatch(/navigate\(\{ to: "\/models" \}\)/);
+    expect(voice).toMatch(/to: "\/models",\s*search: \{ section: "voice", open: "packs" \}/);
   });
 
   it("the live card reads the real stores and not a second timer", () => {

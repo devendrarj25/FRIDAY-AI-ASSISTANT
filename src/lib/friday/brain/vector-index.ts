@@ -278,7 +278,7 @@ class VectorIndex {
     query: string,
     k = 8,
     rerank: RerankMode = "auto",
-    judgeOverride?: string,
+    modelOverride?: string,
   ): Promise<VectorHit[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
@@ -290,14 +290,14 @@ class VectorIndex {
     );
     if (!first) return [];
     const hits = first.results ?? [];
-    if (hits.length) return this.reorder(trimmed, hits, rerank, judgeOverride);
+    if (hits.length) return this.reorder(trimmed, hits, rerank, modelOverride);
     if (variants.length < 2) return hits;
     const second = await this.call<{ results: VectorHit[] }>(
       "memory.search",
       { query: variants[1]!, k },
       { timeoutMs: QUERY_TIMEOUT_MS },
     );
-    return this.reorder(trimmed, second?.results ?? [], rerank, judgeOverride);
+    return this.reorder(trimmed, second?.results ?? [], rerank, modelOverride);
   }
 
   /**
@@ -308,24 +308,50 @@ class VectorIndex {
     query: string,
     hits: VectorHit[],
     mode: RerankMode = "auto",
-    judgeOverride?: string,
+    modelOverride?: string,
   ): Promise<VectorHit[]> {
     if (hits.length < 2 || mode === "none") return hits;
-    const model = mode === "judge" ? null : this.embeddingModel();
-    const judge = mode === "embedding" ? null : (judgeOverride ?? this.rerankModel());
+    const model =
+      mode === "judge"
+        ? null
+        : ((mode === "embedding" ? modelOverride : null) ?? this.embeddingModel());
+    const judge = mode === "embedding" ? null : (modelOverride ?? this.rerankModel());
     if (mode === "judge" && !judge) return hits;
+    const texts = hits.map((hit) => `${hit.title}\n${hit.snippet}`);
+    const cross = judge ? this.crossEncoder(judge) : null;
+    if (cross) {
+      // The first search also loads the model; one that is late leaves the order, and the next search finds it ready.
+      const scored = await Promise.race([
+        cross(query, texts).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), QUERY_TIMEOUT_MS)),
+      ]);
+      if (scored?.ok && scored.scores) return blendEmbeddingScores(hits, scored.scores);
+      // It is not there now: the embedding model orders the list, unless this one way was asked for alone.
+      if (mode === "judge") return hits;
+    }
     const ranked = await this.call<{ ok: boolean; scores?: number[] }>("memory.rerank", {
       query,
-      texts: hits.map((hit) => `${hit.title}\n${hit.snippet}`),
-      ...(judge ? { judge } : model ? { model } : {}),
+      texts,
+      ...(judge && !cross ? { judge } : model ? { model } : {}),
     });
     return ranked?.ok && ranked.scores ? blendEmbeddingScores(hits, ranked.scores) : hits;
   }
 
+  /** Every installed embedding model but the assigned one, by engine tag: what the retrieval check can compare. */
+  otherEmbeddingModels: () => string[] = () => [];
   /** The model assigned to Embedding in Task routing, when it is known. */
   embeddingModelProvider: () => string | null = () => null;
   /** The chat model assigned to Rerank in Task routing, when one is. It then judges relevance in place of embeddings. */
   rerankModelProvider: () => string | null = () => null;
+  /** The scorer of a real reranking model on this PC, or null for a chat model that judges. */
+  crossEncoder: (
+    model: string,
+  ) =>
+    | ((
+        query: string,
+        texts: string[],
+      ) => Promise<{ ok: boolean; scores?: number[]; reason?: string } | null>)
+    | null = () => null;
   private rerankModel(): string | null {
     try {
       return this.rerankModelProvider();

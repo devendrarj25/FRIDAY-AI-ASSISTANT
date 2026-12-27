@@ -30,7 +30,30 @@ import { cn } from "@/lib/utils";
  * and moves them. Outside the main window (a test, another page) the boxes are plain containers.
  */
 
-export type FrameParts = { top: number; chrome: number; need: number };
+export type FrameParts = {
+  top: number;
+  chrome: number;
+  need: number;
+  /** The level these rows were measured at, and the fixed rows at Compact and Expanded where they differ (captions). */
+  measuredAt?: ChatLevel;
+  chromes?: readonly [number, number] | undefined;
+};
+
+/**
+ * The rows as they will be at `level`. A box that closes keeps its old text until it has arrived, so what was measured
+ * belongs to the level it leaves; aimed with those numbers it would stop short or too far and then move a second time.
+ */
+export function partsAt(parts: FrameParts, level: ChatLevel): FrameParts {
+  const { chromes, need } = parts;
+  if (!chromes) return parts;
+  // The transcript hides the graphic, which keeps the place it has at Expanded.
+  const at = level === 3 ? 2 : level;
+  if (!parts.measuredAt || parts.measuredAt === at) return parts;
+  const chrome = chromes[at - 1] as number;
+  // Compact has no row that can grow: only its strip.
+  const kept = need && level > 1 ? Math.max(0, need - parts.chrome + chrome) : 0;
+  return { ...parts, chrome, need: kept };
+}
 type Frame = {
   /** The level on screen. While the box closes it stays the old one, so the text does not change under the owner. */
   level: ChatLevel;
@@ -76,6 +99,8 @@ export function useDockRows(
   rows: readonly React.RefObject<HTMLElement | null>[],
   fixed: () => number,
   key?: unknown,
+  /** The fixed rows at Compact and at Expanded, for a box whose rows are not the same at both. */
+  levels?: () => readonly [number, number],
 ): void {
   const frame = useContext(FrameContext);
   useSizes(
@@ -86,6 +111,8 @@ export function useDockRows(
       frame?.report({
         chrome: Math.ceil(fixed()),
         need: need > 0 ? Math.ceil(need + (DOCK_LINE_H * rem) / 16 + 2) : 0,
+        measuredAt: frame.level,
+        ...(levels ? { chromes: levels() } : { chromes: undefined }),
       });
     },
     frame !== null,

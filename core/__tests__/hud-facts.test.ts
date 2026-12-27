@@ -293,6 +293,41 @@ describe("the voice words are the owner's", () => {
     expect(say({}, "ja\u001fan").action).toBe("Listening · say “ja an”");
   });
 
+  it("muted, nobody is heard: the graphic says so, and a turn that still runs is still shown", () => {
+    for (const voiceState of ["LISTENING", "SPEECH_DETECTED"]) {
+      const live = hudFacts(inputs({ cue: cue({ mode: "auto", voiceState, muted: true }) }));
+      expect(live.action).toBe("Microphone muted");
+      const intent = live.components.find((c) => c.id === "intent")!;
+      expect(intent).toMatchObject({ active: false, status: "microphone muted", short: "muted" });
+    }
+    const at = inputs(
+      { cue: cue({ mode: "auto", voiceState: "LISTENING", muted: true }) },
+      { runs: [run()], activeRunId: "r1" },
+    );
+    expect(hudFacts(at).voice).toBe("thinking");
+  });
+
+  it("a run that waits for his yes says so on the status row too, not that it waits for a model", () => {
+    const step = { id: "t", nodeId: "thinking.intent", state: "done", detail: "", startedAt: 1 };
+    const at = inputs(
+      {},
+      {
+        runs: [run({ trace: [step] as never, state: "awaiting-approval" as Run["state"] })],
+        activeRunId: "r1",
+        approval: {
+          runId: "r1",
+          agent: "a",
+          tool: "files.write",
+          risk: "write",
+          reason: "x",
+        } as never,
+      },
+    );
+    const hud = deriveHud(at.brain, at.ledger, at.cue);
+    expect(hud.runLabel).toBe("Waiting for your approval");
+    expect(hud.runLabel).toBe(hudFacts(at).action);
+  });
+
   it("names the voice engine while she speaks", () => {
     const at = inputs({
       cue: cue({ mode: "auto", voiceState: "SPEAKING", tts: { engine: "supertonic", voice: "" } }),

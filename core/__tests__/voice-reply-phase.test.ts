@@ -9,6 +9,8 @@ type Hooks = { onStart?: () => void; onEnd?: () => void };
 const speaker = vi.hoisted(() => ({
   spoken: [] as string[],
   made: [] as string[],
+  /** Everything the voice was asked to make, in that order. */
+  asked: [] as string[],
   play: null as null | ((text: string, hooks: Hooks) => Promise<"neural" | "none">),
 }));
 
@@ -16,9 +18,13 @@ vi.mock("../../src/lib/friday/voice-library", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   duckSpeech: () => undefined,
   stopSpeaking: () => undefined,
-  prefetchSpeech: (text: string) => void speaker.made.push(text),
+  prefetchSpeech: (text: string) => {
+    speaker.made.push(text);
+    speaker.asked.push(text);
+  },
   speakText: (text: string, _tuning: unknown, hooks: Hooks) => {
     speaker.spoken.push(text);
+    speaker.asked.push(text);
     return speaker.play!(text, hooks);
   },
 }));
@@ -88,6 +94,7 @@ beforeEach(async () => {
   guard.length = 0;
   speaker.spoken.length = 0;
   speaker.made.length = 0;
+  speaker.asked.length = 0;
   meeting = false;
   asked = 0;
   starts = 0;
@@ -170,6 +177,12 @@ describe("one reply is one speaking phase", () => {
     queue("Ho gaya.", "Aapka project poora ho gaya.", "Aur kuch karna hai?", "Bolo to karun.");
     await vi.advanceTimersByTimeAsync(50);
     expect(speaker.made).toEqual(["Aapka project poora ho gaya.", "Aur kuch karna hai?"]);
+  });
+
+  it("the clause he waits for is asked of the voice before the ones after it", async () => {
+    queue("Ho gaya.", "Aapka project poora ho gaya.");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(speaker.asked).toEqual(["Ho gaya.", "Aapka project poora ho gaya."]);
   });
 
   it("... or three clauses, however short", async () => {

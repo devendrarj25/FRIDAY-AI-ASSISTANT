@@ -10,6 +10,7 @@
  * It degrades honestly: if the desktop engine is not installed, `available()`
  * returns false and the caller keeps using Web Speech.
  */
+import { lastSttStatus } from "./stt-last-status";
 import { notifications } from "./notifications";
 import {
   CONFIRMED_END_MS,
@@ -41,6 +42,7 @@ import { normalizeListenStyle, pttCapturing, pttHeldForMs } from "./push-to-talk
 import { noteStreamDenoise, noteStreamVad, voiceGate } from "./voice-audio";
 import {
   ProvisionalDecoder,
+  PROVISIONAL_MIN_SCORE,
   provisionalWanted,
   type ProvisionalHandle,
 } from "./voice-engine/provisional-decode";
@@ -318,9 +320,6 @@ export function sttInitialPrompt(opts?: {
   return (topic ? `${list} ${topic}` : list).slice(0, 360);
 }
 
-let cached: { at: number; value: SttStatus } | null = null;
-let cachedLocal: { at: number; value: SttStatus } | null = null;
-
 /** Is on-device transcription usable right now? Cached for a minute.
  *  Pass `warm` only when starting Auto Mode / dictation so the worker loads
  *  once — UI polls must not force a model load.
@@ -330,13 +329,12 @@ export async function sttStatus(
   localOnly = false,
   warm = false,
 ): Promise<SttStatus> {
-  const entry = localOnly ? cachedLocal : cached;
+  const entry = localOnly ? lastSttStatus.local : lastSttStatus.any;
   if (entry && !force && !warm && Date.now() - entry.at < 60_000) return entry.value;
   const api = desktop();
   if (!api?.sttStatus) {
     const value = OFFLINE;
-    if (localOnly) cachedLocal = { at: Date.now(), value };
-    else cached = { at: Date.now(), value };
+    lastSttStatus[localOnly ? "local" : "any"] = { at: Date.now(), value };
     return value;
   }
   try {
@@ -398,13 +396,11 @@ export async function sttStatus(
       value.hinglishEarTrelisReady = raw.hinglishEarTrelisReady;
     if (typeof raw?.hinglishEarSkipped === "string" && raw.hinglishEarSkipped)
       value.hinglishEarSkipped = raw.hinglishEarSkipped;
-    if (localOnly) cachedLocal = { at: Date.now(), value };
-    else cached = { at: Date.now(), value };
+    lastSttStatus[localOnly ? "local" : "any"] = { at: Date.now(), value };
     return value;
   } catch (error) {
     const value = { ...OFFLINE, reason: String((error as Error)?.message || error) };
-    if (localOnly) cachedLocal = { at: Date.now(), value };
-    else cached = { at: Date.now(), value };
+    lastSttStatus[localOnly ? "local" : "any"] = { at: Date.now(), value };
     return value;
   }
 }
@@ -484,16 +480,12 @@ export async function awaitSttWarm(
   return state;
 }
 
-export function cachedSttStatus(): SttStatus | null {
-  return cachedLocal?.value || cached?.value || null;
-}
-
 /** Install the on-device transcriber (pip install faster-whisper). */
 export async function installStt(): Promise<{ ok: boolean; error?: string }> {
   const api = desktop();
   if (!api?.installStt) return { ok: false, error: "not running inside the FRIDAY desktop app" };
-  cached = null;
-  cachedLocal = null;
+  lastSttStatus.any = null;
+  lastSttStatus.local = null;
   try {
     return (await api.installStt()) as { ok: boolean; error?: string };
   } catch (error) {
@@ -512,6 +504,11 @@ const BUSY_RETRIES = 4;
 const BUSY_RETRY_MS = 400;
 /** A restarting speech worker is waited for with the utterance in hand up to this long; later the words would be stale. */
 const RESTART_WAIT_MS = 10_000;
+/**
+ * Over her voice he is noticed late (a higher bar for longer): 0.7 s into "Bharat ki rajdhani kya hai", and the usual
+ * half second before that left the first word out, so the question was read as nonsense. The clip begins earlier there.
+ */
+const OVER_HER_LEAD_MS = 500;
 /** A microphone fault that did not go away is tried again this often. */
 const FAULT_RETRY_MS = 60_000;
 /** The segment clock runs on the judged audio; its timer steps in when none was judged for this long. */
@@ -603,6 +600,8 @@ export interface DictationOptions {
     meta?: {
       wake?: WakeProbe | null;
       ms?: number;
+      /** How long ago his clip was closed: its turn in the line and the reading of it. */
+      ageMs?: number;
       prosody?: VoiceProsody | null;
       durationMs?: number | null;
       /** How sure the speech model was about these words and their language. */
@@ -663,6 +662,8 @@ export interface DictationOptions {
   turnLang?: () => EotLang | undefined;
   /** The words heard so far, when the caller has them (the stream's own partials are used first). */
   turnTail?: () => string;
+  /** Whether the words are a whole thing to say: it ends a pause that the end-of-turn model was not sure of. */
+  turnWhole?: (text: string) => boolean;
   /** The speech worker is in a crash loop: say so in the voice status, with its retry time. */
   onListeningPaused?: (pause: ListeningPause) => void;
 }
@@ -805,6 +806,14 @@ export function reclaimUnowned(holder: DictationHolder | null): boolean {
 let turnScoreReady: "unknown" | "absent" | "ready" = "unknown";
 
 export type TurnHold = "idle" | "scoring" | "extend" | "confirmed" | "done";
+
+/**
+ * The streaming ear wrote English although nobody chose English: it takes the language from the first sound and puts a
+ * Hindi sentence into English words. The Hindi ear on this PC looks at the same audio first (a tenth of a second).
+ */
+export function streamHeardEnglish(text: string, preference: string): boolean {
+  return !/^en/i.test(preference) && /[a-z]/i.test(text) && !/[\u0900-\u097f]/.test(text);
+}
 
 /** One quiet frame of the end-of-turn rules (the calibration module counts waits in these). */
 const EOT_FRAME_MS = 80;
@@ -957,11 +966,24 @@ export class DesktopDictation {
     blob: Blob;
     wake: WakeProbe | null;
     provisional: EarlyRead;
+    at: number;
   }> = [];
   /** The early read of this pause: started at the model-confirmed end, cancelled when speech resumes. */
   private readonly provisional = new ProvisionalDecoder<ProvisionalReply>({
     now: () => Date.now(),
-    transcribe: ({ utteranceId, samples }) => this.readEarly(utteranceId, samples),
+    transcribe: async ({ utteranceId, samples }) => {
+      const gen = this.turnGen;
+      const reply = await this.readEarly(utteranceId, samples);
+      // The model doubted the end and the words do not: the pause closes as an ordinary one, with these words in hand.
+      if (
+        gen === this.turnGen &&
+        this.turnHold === "extend" &&
+        reply?.ok &&
+        this.options.turnWhole?.((reply.text ?? "").trim())
+      )
+        this.turnHold = "done";
+      return reply;
+    },
     cancel: (utteranceId) => desktop()?.cancelTranscribe?.({ utteranceId }),
   });
   /** The end-of-turn model's probability for the current pause (null until it answers). */
@@ -1035,6 +1057,11 @@ export class DesktopDictation {
   /** A running average of the last finished readings in ms, or null before the first one. */
   get typicalDecodeMs(): number | null {
     return this.decodeMs;
+  }
+
+  /** He has said more than what was read just now: a second clip of his waits for the reader. */
+  get moreToRead(): boolean {
+    return this.queue.length > 0;
   }
 
   /** False when the live track is producing no audio. A dead holder is reclaimed. */
@@ -1458,7 +1485,7 @@ export class DesktopDictation {
     this.pttSegment = this.pttFollows() && pttCapturing(Date.now(), this.lang() || "en");
     this.startedMono = start.startedMono;
     this.startedAt = Date.now() - (performance.now() - start.startedMono);
-    this.pcmFrom = start.pcmFrom;
+    this.pcmFrom = start.pcmFrom - (voiceGate.getSnapshot().speakingGuard ? OVER_HER_LEAD_MS : 0);
     this.segmentSamples = 0;
     this.spill = [];
     this.spillSamples = 0;
@@ -1897,7 +1924,10 @@ export class DesktopDictation {
     return samples.length < 1600 ? null : samples;
   }
 
-  /** At the model-confirmed end of the pause: read what was said now, so the answer is ready when the pause closes. */
+  /**
+   * At the model-confirmed end of the pause: read what was said now, so the answer is ready when the pause closes. A pause
+   * the model doubts is read as well when the words may settle it (`turnWhole`).
+   */
   private maybeReadEarly(input: { speech: boolean; tooLong: boolean; quietMs: number }) {
     // The streaming ear already reads this utterance; a second decode would only wait for its turn gate.
     if (this.streamSession?.owns) return;
@@ -1906,7 +1936,10 @@ export class DesktopDictation {
     if (this.segmentSamples > (LONGFORM_EARLY_READ_MAX_MS / 1000) * STREAM_RATE) return;
     if (
       !provisionalWanted({
-        score: this.turnScore,
+        score:
+          this.turnHold === "extend" && this.options.turnWhole
+            ? PROVISIONAL_MIN_SCORE
+            : this.turnScore,
         speech: input.speech,
         tooLong: input.tooLong,
         busy: this.busy || this.queue.length > 0,
@@ -1976,7 +2009,7 @@ export class DesktopDictation {
    * drops the OLDEST one, and even that is reported.
    */
   private enqueue(blob: Blob, wake: WakeProbe | null = null, provisional: EarlyRead = null) {
-    const entry = { blob, wake, provisional };
+    const entry = { blob, wake, provisional, at: Date.now() };
     const admitted = admitUtterance(
       this.queue.map((row) => ({ item: row, samples: utteranceSamples(row.blob) })),
       entry,
@@ -2013,7 +2046,7 @@ export class DesktopDictation {
     while (this.queue.length) {
       const next = this.queue.shift();
       if (!next) break;
-      await this.send(next.blob, next.wake, next.provisional);
+      await this.send(next.blob, next.wake, next.provisional, next.at);
     }
   }
 
@@ -2075,7 +2108,12 @@ export class DesktopDictation {
     }
   }
 
-  private async send(blob: Blob, early: WakeProbe | null = null, provisional: EarlyRead = null) {
+  private async send(
+    blob: Blob,
+    early: WakeProbe | null = null,
+    provisional: EarlyRead = null,
+    closedAt = Date.now(),
+  ) {
     const api = desktop();
     if (!api?.transcribe) {
       provisional?.cancel();
@@ -2154,15 +2192,27 @@ export class DesktopDictation {
           bytes: blob.size,
         });
       }
-      const result =
-        adopted ??
-        (await this.decode({
+      const read = (more: { streamText?: string } = {}) =>
+        this.decode({
           audioBytes,
           mime: blob.type,
           ...this.decodeFields(),
           localOnly,
           ...(keepUtteranceWavs() ? { keepWav: true } : {}),
-        }));
+          ...more,
+        });
+      let result = adopted;
+      if (
+        adopted &&
+        provisional &&
+        "source" in provisional &&
+        provisional.source === "stream" &&
+        streamHeardEnglish(adopted.text ?? "", this.lang())
+      ) {
+        const checked = await read({ streamText: (adopted.text ?? "").trim() });
+        if (checked?.ok && checked.text?.trim()) result = checked;
+      }
+      result ??= await read();
       wake ??= lateWake;
       if (result?.ok) {
         this.pause = null;
@@ -2235,6 +2285,7 @@ export class DesktopDictation {
             voice,
             wake,
             ms: Date.now() - startedAt,
+            ageMs: Date.now() - closedAt,
             prosody: result.audio?.prosody ?? null,
             durationMs: result.audio?.durationMs ?? null,
             heardBy: { engine: String(result.engine || ""), cloudTried: result.cloudTried ?? null },

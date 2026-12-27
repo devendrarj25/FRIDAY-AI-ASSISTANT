@@ -12,7 +12,7 @@ import { useVoiceFacts } from "./voice/use-voice-facts";
  */
 export function HelperEngines() {
   const { facts } = useVoiceFacts();
-  const openSettings = useOpenVoiceSettings();
+  const openSettings = useOpenVoiceSettings("cleanup");
   const groups = helperGroups(facts);
   return (
     <HudPanel

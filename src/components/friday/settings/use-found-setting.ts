@@ -40,6 +40,13 @@ export function useFoundSetting(
       const row = settingRow(root, find);
       if (!row) return false;
       marked = row;
+      // A row inside a closed group is on the page but cannot be seen: the group opens.
+      for (
+        let box = row.closest("details");
+        box;
+        box = box.parentElement?.closest("details") ?? null
+      )
+        box.open = true;
       row.classList.add(...MARK);
       row.scrollIntoView({ block: "center" });
       const control = row.matches(CONTROL) ? row : row.querySelector<HTMLElement>(CONTROL);

@@ -17,7 +17,9 @@ import type { ModelChip, RowChips } from "./model-chips";
 import type { ModelRowData, MoreActionId, RowPrimaryKind } from "./model-row-data";
 import type { ModelSpec } from "./model-catalog";
 import type { ModelKind } from "./model-sections";
+import type { RunnerModel } from "./desktop";
 import { isProgramRow } from "./model-runners";
+import { canRetryMain, placeOf, runnerChoices, runnerName } from "./runners-view";
 
 /* ------------------------------------------------------------- installed list */
 
@@ -37,7 +39,7 @@ export const EARS_VOICES_LINE = "Ears and voices are in Voice.";
 
 /** The Local tab does not pin an engine per model: say what really decides it. */
 export const ENGINE_CHOICE_LINE =
-  "FRIDAY serves each model from the engine it was installed in. To pin one model for chat, use Chat, Manual.";
+  "FRIDAY runs each model on llama.cpp when it can, else on the next runner that fits. To pin one model for chat, use Chat, Manual.";
 
 export type ListedKind = "chat" | "embedding" | "image" | "voice";
 
@@ -192,6 +194,8 @@ export type PlannedMenuItem = {
   reason?: string;
   checked?: boolean;
   label?: string;
+  /** One more line of the delete question. */
+  ask?: string;
 };
 
 export type InstalledPlanInput = {
@@ -205,7 +209,7 @@ export type InstalledPlanInput = {
   keepSupported: boolean;
   /** Real desktop app, or the preview with simulated numbers. */
   bridge: "desktop" | "simulated";
-  /** The engine has a command to load and probe this model (an Ollama tag). */
+  /** Its runner has a command to load and probe this model (an engine tag of the chain). */
   hasTag: boolean;
   /** The desktop exposes the probe call. */
   canProbe: boolean;
@@ -216,13 +220,15 @@ export type InstalledPlanInput = {
   voiceStack: boolean;
   /** Why Delete cannot run here (another program holds the model), or nothing. */
   deleteReason?: string;
+  /** The model as its runner reports it (`runners:state`), when a runner of the chain serves it. */
+  served?: RunnerModel | null;
 };
 
 export const NO_LOAD_COMMAND =
   "This engine loads the model when a turn needs it. There is no load command here.";
 export const NEEDS_DESKTOP = "This runs in the FRIDAY desktop app on this PC.";
 
-/** Whether Load, Test and Benchmark are real for this model: the desktop probes an Ollama tag, the preview simulates. */
+/** Whether Load, Test and Benchmark are real for this model: the desktop probes an engine tag, the preview simulates. */
 function loadIssue(input: Pick<InstalledPlanInput, "bridge" | "hasTag" | "canProbe">): string {
   if (input.bridge === "simulated") return "";
   if (!input.canProbe) return NEEDS_DESKTOP;
@@ -297,6 +303,7 @@ export function planInstalledMenu(input: InstalledPlanInput): PlannedMenuItem[] 
       ...(input.keptLoaded ? { label: "Release after idle" } : {}),
     });
   }
+  if (input.served) items.push(...planRunnerItems(input.served, input.loaded));
   items.push({ id: "benchmark", ...(issue ? { disabled: true, reason: issue } : {}) });
   // A model the owner added or found has no page of its own in the catalogue.
   if (input.spec.url) items.push({ id: "official-source" });
@@ -312,9 +319,33 @@ export function planInstalledMenu(input: InstalledPlanInput): PlannedMenuItem[] 
         ? { disabled: true, reason: "A download is running for this model." }
         : input.deleteReason
           ? { disabled: true, reason: input.deleteReason }
-          : {}),
+          : input.served?.source === "ollama"
+            ? { ask: "Its file lies in Ollama's folder, so it is removed from Ollama too." }
+            : {}),
   });
   return items;
+}
+
+/** The runner items of a row: the next runner that can take the model, and another try on the main one after a failure. */
+export function planRunnerItems(served: RunnerModel, loaded = false): PlannedMenuItem[] {
+  const items: PlannedMenuItem[] = [];
+  const fits = runnerChoices(served);
+  const next = fits[(fits.indexOf(served.runner) + 1) % fits.length];
+  if (next && next !== served.runner)
+    items.push({
+      id: "runner",
+      label: `Run on ${runnerName(next)}`,
+      ...(loaded ? { reason: "It is unloaded first and loads there when a turn needs it." } : {}),
+    });
+  if (canRetryMain(served)) items.push({ id: "retry-runner", label: "Try llama.cpp again" });
+  return items;
+}
+
+/** The runner the "Run on ..." item moves a model to: "" when it goes back to FRIDAY's own order. */
+export function nextRunnerPick(served: RunnerModel, main = "llamacpp"): string {
+  const fits = runnerChoices(served);
+  const next = fits[(fits.indexOf(served.runner) + 1) % fits.length] ?? main;
+  return next === main ? "" : next;
 }
 
 export type CatalogPlanInput = {
@@ -382,6 +413,8 @@ export type RunnerLive = {
   id: string;
   name: string;
   running: boolean;
+  /** Is the program on this PC? Null or absent when the desktop has no way to see it. */
+  installed?: boolean | null;
   canStart: boolean;
   servable: number;
   models: number;
@@ -397,12 +430,27 @@ export type EngineChipTone = "accent" | "primary" | "warning" | "destructive" | 
 export type EngineChip = {
   id: string;
   name: string;
-  /** The words on the chip: "serving", "stopped", "not found", "no model loaded", "failed", or "unknown". */
+  /** The words on the chip: "serving", "stopped", "not running" (nobody can see whether it is installed), "not found", "no model loaded", "failed", or "unknown". */
   label: string;
   tone: EngineChipTone;
   /** A Start button belongs on it: the engine is installed, stopped and can be launched. */
   canStart: boolean;
 };
+
+/**
+ * What the desktop cannot see itself (Jan, KoboldCpp: programs with no command) the Install Manager's scan knows: an
+ * engine it did not find is not installed, and never "stopped".
+ */
+export function withInstallScan(live: RunnerLive, scan: string | null | undefined): RunnerLive {
+  if (scan !== "Not installed" || live.running || live.canStart || live.installed != null)
+    return live;
+  return {
+    ...live,
+    installed: false,
+    state: "runner-not-installed",
+    line: `${live.name} is not installed on this PC.`,
+  };
+}
 
 /** One chip per launcher in the config, from the status the desktop read. Unknown until the first read. */
 export function engineChips(
@@ -435,8 +483,8 @@ export function engineChips(
         return {
           id: runner.id,
           name: runner.name,
-          label: "stopped",
-          tone: "warning",
+          label: row.canStart || row.installed ? "stopped" : "not running",
+          tone: row.canStart || row.installed ? "warning" : "muted",
           canStart: row.canStart,
         };
       case "failed":
@@ -465,7 +513,7 @@ export type RunnerActionId =
 /**
  * Which launcher buttons a tile shows. With no live status (the preview, or before the first read) nothing is known, so
  * only what is always true is offered: its page, its newest release and its install. With a status, the tile shows what makes sense: a running engine can be opened, checked and
- * stopped; a stopped one started; one that is not installed is installed, or downloaded from its page when FRIDAY has no
+ * stopped; a stopped one started when FRIDAY can start it; one that is not installed is installed, or downloaded from its page when FRIDAY has no
  * installer for it.
  */
 export function runnerActionsFor(live: RunnerLive | null, hasInstaller: boolean): RunnerActionId[] {
@@ -476,7 +524,11 @@ export function runnerActionsFor(live: RunnerLive | null, hasInstaller: boolean)
       return ["open", "check", "stop", "uninstall"];
     case "runner-stopped":
     case "failed":
-      return ["start", "open", "check", "uninstall"];
+      return live.canStart
+        ? ["start", "open", "check", "uninstall"]
+        : live.installed
+          ? ["open", "check", "uninstall"]
+          : ["open", "check"];
     default:
       return hasInstaller ? ["install", "open", "check"] : ["download", "open", "check"];
   }
@@ -512,6 +564,8 @@ export type LoadedRow = {
   idle: string;
   kept: boolean;
   tokensPerSec: number;
+  /** "llama.cpp", "Ollama" ..., or "" when no runner reports it. */
+  runner: string;
 };
 
 const gbText = (n: number) =>
@@ -547,6 +601,8 @@ export function loadedRows(input: {
   keptIds: readonly string[];
   nameOf: (id: string) => string;
   ctxOf: (id: string) => number;
+  /** The model as its runner reports it, when one of the chain serves it. */
+  servedOf?: (id: string) => RunnerModel | null;
   matchResident: (id: string, resident: readonly ResidentRow[]) => ResidentRow | null;
   isKnownResident: (resident: ResidentRow) => boolean;
 }): LoadedRow[] {
@@ -558,15 +614,18 @@ export function loadedRows(input: {
     if (res) seen.add(res);
     const kept = input.keptIds.includes(rt.modelId) || res?.pinned === true;
     const ctx = input.ctxOf(rt.modelId);
+    const served = input.servedOf?.(rt.modelId) ?? null;
     rows.push({
       id: rt.modelId,
       name: input.nameOf(rt.modelId),
       size: rt.state === "Loading" ? "loading" : gbText(rt.vramGb + rt.ramGb),
-      device: rt.state === "Loading" ? "" : deviceOf(rt.vramGb, rt.ramGb),
+      device:
+        rt.state === "Loading" ? "" : placeOf(served?.placement) || deviceOf(rt.vramGb, rt.ramGb),
       ctx: ctx > 0 ? `ctx ${Math.round(ctx * 1024)}` : "",
       idle: kept ? "kept loaded" : unloadsInLine(res?.idleMs, res?.ttlMs),
       kept,
       tokensPerSec: rt.tokensPerSec,
+      runner: served ? runnerName(served.runner) : "",
     });
   }
   for (const res of input.resident) {
@@ -577,6 +636,7 @@ export function loadedRows(input: {
       size: "",
       device: "",
       ctx: "",
+      runner: "",
       idle: res.pinned ? "kept loaded" : unloadsInLine(res.idleMs, res.ttlMs),
       kept: res.pinned === true,
       tokensPerSec: 0,

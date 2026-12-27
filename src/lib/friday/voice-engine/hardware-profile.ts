@@ -202,8 +202,8 @@ export type BudgetOptions = {
   cpuBench?: { rtf: number };
   /**
    * The old call shape (the video memory the planned chat models hold on the card). It is accepted and ignored: the
-   * card's TOTAL video memory decides speech (from 7 GB turbo at float16, from 3 GB turbo at int8_float16, from 1.2 GB
-   * the small ear on the GPU at int8_float16, below that the CPU table).
+   * card's TOTAL video memory decides speech (from 11 GB turbo beside the brain; from 3.5 GB the brain needs the
+   * card and the ears run on the processor; from 1.2 GB the small ear on the GPU; below that the CPU table).
    */
   llmResidentVramGb?: number;
 };
@@ -219,7 +219,7 @@ export type SpeechCell = {
 export type SpeechTierPlan = {
   tier: "T8" | "T16" | "T32" | "G6";
   ramTier: "T8" | "T16" | "T32";
-  gpuClass: "nvidia-6gb-plus" | "other-gpu" | "none";
+  gpuClass: "nvidia-ear-and-brain" | "other-gpu" | "none";
   stt: {
     english: { fast: SpeechCell; best: SpeechCell; alt?: SpeechCell };
     hindi: { fast: SpeechCell; best: SpeechCell };
@@ -253,6 +253,8 @@ export type VoiceBudget = {
   sttSize: string;
   sttDevice: "cpu" | "cuda";
   sttCompute: "int8" | "float16" | "int8_float16" | "int8_float32";
+  /** The card belongs to the brain, but a large ear the owner picks himself may open on it. */
+  ownPickOnCard?: true;
   ttsEngine: "supertonic";
   packs: {
     id: string;
@@ -293,12 +295,16 @@ export type VoiceBudget = {
 };
 
 const SPEECH_CAP_GB = 4;
-/** The card's TOTAL video memory from which large-v3-turbo runs on the GPU at int8_float16 (the chat models are never subtracted). */
-const GPU_SPEECH_MIN_VRAM_GB = 3;
+/** The card's TOTAL video memory from which large-v3-turbo runs beside the brain at int8_float16; below it the brain needs the card and the ears run on the processor. */
+const GPU_SPEECH_MIN_VRAM_GB = 11;
+/** From this much video memory a card carries a brain. */
+const GPU_BRAIN_MIN_VRAM_GB = 3.5;
+/** The video memory from which the small ear runs at float16. */
+const GPU_SMALL_FP16_MIN_VRAM_GB = 3;
 /** The TOTAL video memory from which the SMALL ear runs on the GPU at int8_float16 (about 1 GB); below it speech stays on the CPU. */
 const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
-/** The total video memory from which large-v3-turbo runs at float16; from 3 GB up to here it runs at int8_float16. */
-const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
+/** The total video memory from which large-v3-turbo runs at float16; below it int8_float16 leaves the room to the brain's window. */
+const GPU_TURBO_FP16_MIN_VRAM_GB = 30;
 /** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
 const SIXTEEN_GB_TIER = 15;
 /** Speech RAM cap by PC size: 4 GB below 15 (8 GB is the floor), 5 GB from 15 (a 16 GB PC), 8 GB from 30, 12 GB from 60 (electron/voice-weights.cjs `speechCapGb`). */
@@ -416,11 +422,10 @@ export function optionalPlanFor(
 
 /* The speech plan per language and tier: TOTAL RAM and TOTAL video memory only (same table as `speechTierPlan` in
  * electron/voice-weights.cjs; core/__tests__/voice-tier-plan.test.ts keeps them equal). T16 is a CPU PC of 16 to 30 GB (the floor),
- *  T32 30 GB and up, G6 a verified NVIDIA card with 6 GB of video memory or more. */
+ *  T32 30 GB and up, G6 a verified NVIDIA card with 11 GB of video memory or more. */
 const T16_MIN_RAM_GB = SIXTEEN_GB_TIER;
 const T32_MIN_RAM_GB = 30;
-const G6_MIN_VRAM_GB = 6;
-const LARGE_FP16_MIN_VRAM_GB = 8;
+const G6_MIN_VRAM_GB = GPU_SPEECH_MIN_VRAM_GB;
 const NO_GPU_TEXT = "no GPU available";
 const STREAM_EAR_ID = "stream-ear-nemotron";
 const WHISPER = (size: string) => STT_SIZE_MODEL[size] ?? `faster-whisper-${size}`;
@@ -497,7 +502,7 @@ export function speechTierPlan(
     mixedHinglish: {
       fast: swift,
       best: g6
-        ? gpuCell("hinglish-ear-trelis", vram, LARGE_FP16_MIN_VRAM_GB, cc)
+        ? gpuCell("hinglish-ear-trelis", vram, GPU_TURBO_FP16_MIN_VRAM_GB, cc)
         : big
           ? cell("hinglish-ear-trelis")
           : collabora,
@@ -546,7 +551,7 @@ export function speechTierPlan(
   return {
     tier: g6 ? "G6" : ramTier,
     ramTier,
-    gpuClass: g6 ? "nvidia-6gb-plus" : vram > 0 || gpuInfo.name ? "other-gpu" : "none",
+    gpuClass: g6 ? "nvidia-ear-and-brain" : vram > 0 || gpuInfo.name ? "other-gpu" : "none",
     stt,
     tts,
     onDemand,
@@ -650,15 +655,18 @@ export function budgetFor(
   const cc = ccOf(gpuInfo);
   const ccOk = cc === null || cc >= CC_INT8_MIN;
   const verified = gpuInfo.cudaRuntimeReady === true;
+  // A card that carries the brain and has no room for an ear beside it: the ears run on the processor.
+  const brainsCard = vram >= GPU_BRAIN_MIN_VRAM_GB && vram < GPU_SPEECH_MIN_VRAM_GB;
   const deferred =
     !verified &&
+    !brainsCard &&
     !gpuInfo.proofFailed &&
     gpuInfo.cudaDriverReady === true &&
     vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB &&
     (cc === null || cc >= CC_LIBS_MIN);
   const usable = verified || deferred;
   // The card's TOTAL video memory decides, never a free or "already resident" reading. No GPU-name matching.
-  const gpuFits = usable && ccOk && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB;
+  const gpuFits = usable && ccOk && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB && !brainsCard;
   const turboFits = usable && ccOk && vram >= GPU_SPEECH_MIN_VRAM_GB;
   const weakCpu = options.cpuClass === "low";
   let device: "cpu" | "cuda" = "cpu";
@@ -673,7 +681,7 @@ export function budgetFor(
     size = "small";
     if (gpuFits) {
       device = "cuda";
-      compute = gpuComputeFor(vram, GPU_SPEECH_MIN_VRAM_GB, cc);
+      compute = gpuComputeFor(vram, GPU_SMALL_FP16_MIN_VRAM_GB, cc);
     }
     if (device === "cpu" && weakCpu && size === "small") {
       size = "base";
@@ -718,6 +726,10 @@ export function budgetFor(
   if (!verified && gpuInfo.proofFailed) {
     notes.push(
       `${gpuInfo.name || "a GPU"} was found but ${gpuInfo.proofFailed}, so speech stays on the CPU in int8`,
+    );
+  } else if (brainsCard && ccOk && (verified || gpuInfo.cudaDriverReady === true)) {
+    notes.push(
+      `the card's ${vram} GB of video memory go to the brain, so the ears run on the processor`,
     );
   } else if (deferred) {
     notes.push(
@@ -830,6 +842,8 @@ export function budgetFor(
     sttSize: size,
     sttDevice: device,
     sttCompute: compute,
+    // The brain has this card, but a large size the owner picks himself still opens on it when there is room.
+    ...(brainsCard && ccOk && verified ? { ownPickOnCard: true as const } : {}),
     ttsEngine: "supertonic",
     packs,
     install,

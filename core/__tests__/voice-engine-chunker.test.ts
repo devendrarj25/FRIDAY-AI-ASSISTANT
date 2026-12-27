@@ -476,8 +476,8 @@ describe("the first clause table: English, Devanagari and Hinglish", () => {
       "Check www.example.org/docs for the full guide",
     ],
     ["Dr Mehta ji ne kal sham ko call kiya tha", "Dr Mehta ji ne kal"],
-    ["मेरे दोस्त का घर बहुत दूर है इसलिए मैं नहीं जा सका", "मेरे दोस्त का घर बहुत दूर"],
-    ["कल शाम को पाँच बजे मीटिंग है और उसके बाद डिनर", "कल शाम को पाँच बजे मीटिंग"],
+    ["मेरे दोस्त का घर बहुत दूर है इसलिए मैं नहीं जा सका", "मेरे दोस्त का घर बहुत दूर है"],
+    ["कल शाम को पाँच बजे मीटिंग है और उसके बाद डिनर", "कल शाम को पाँच बजे मीटिंग है"],
     ["आपका कैलेंडर आज बिल्कुल खाली है, आराम से काम करिए", "आपका कैलेंडर आज बिल्कुल खाली है,"],
     ["Aaj ka mausam bahut accha hai lekin shaam ko baarish hogi", "Aaj ka mausam bahut accha hai"],
     ["Kal ki meeting ke baad hum dinner par chalenge sab log", "Kal ki meeting ke baad hum"],
@@ -494,7 +494,7 @@ describe("the first clause table: English, Devanagari and Hinglish", () => {
   it.each(table)("%s", (text, expected) => {
     const cut = firstClauseCut(`${text} `);
     expect(cut?.spoken).toBe(expected);
-    // never longer than six words unless a number, a unit, a name or a postposition had to stay whole
+    // never longer than six words unless a number, a unit, a name, a postposition or a verb had to stay whole
     expect(whole(text)[0]).toBe(expected);
     // a short answer is spoken whole, never cut in two
     expect(text.startsWith(expected)).toBe(true);
@@ -505,5 +505,17 @@ describe("the first clause table: English, Devanagari and Hinglish", () => {
       expect(whole(text)).toEqual([text]);
       expect(firstClauseCut(`${text} `)).toBeNull();
     }
+  });
+});
+
+describe("the first clause never cuts a Hindi verb in two", () => {
+  it("waits for the end of the verb", () => {
+    expect(
+      firstClauseCut("Ek gaon mein ek ladki rehti thi, jise taare pasand the aur chand bhi.")
+        ?.spoken,
+    ).toBe("Ek gaon mein ek ladki rehti thi,");
+    expect(firstClauseCut("मैं अभी तुम्हारा काम कर रही हूँ और फिर बताती हूँ सब कुछ")?.spoken).not.toMatch(
+      /(?:कर|रही)$/u,
+    );
   });
 });

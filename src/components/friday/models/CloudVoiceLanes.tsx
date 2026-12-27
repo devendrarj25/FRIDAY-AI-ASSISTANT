@@ -26,7 +26,7 @@ const GATE_PILL: Record<
  */
 export function CloudVoiceLanes() {
   const { lane, phase, error, refresh, reading } = useVoiceFacts();
-  const openSettings = useOpenVoiceSettings();
+  const openSettings = useOpenVoiceSettings("cloud");
   const rows = laneRows(lane);
 
   return (

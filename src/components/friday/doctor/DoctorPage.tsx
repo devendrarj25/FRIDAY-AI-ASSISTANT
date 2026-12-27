@@ -48,6 +48,8 @@ import { useAutonomy } from "@/lib/friday/self/use-self";
 import { useDoctor } from "@/lib/friday/use-doctor";
 import { usePageLink } from "@/lib/friday/use-page-section";
 import { CheckDetails } from "./CheckDetails";
+import { HudPanel } from "@/components/friday/ui";
+import { TurnTestCard } from "@/components/friday/settings/voice/TurnTestCard";
 import { ChecksSection } from "./ChecksSection";
 import { GuideSection } from "./GuideSection";
 import { NeedsSection } from "./NeedsSection";
@@ -415,6 +417,11 @@ export function DoctorPage() {
                 onOpen={openCheck}
               />
             )}
+            {section === "checks" ? (
+              <HudPanel title="Voice test" hint="hearing, thinking and speaking, with their times">
+                <TurnTestCard />
+              </HudPanel>
+            ) : null}
           </>
         ) : null}
         {section === "permissions" ? <PermissionsPanel /> : null}

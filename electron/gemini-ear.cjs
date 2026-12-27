@@ -99,6 +99,7 @@ function createGeminiEar({
         });
     };
     stream.finish = finish;
+    stream.told = (info) => handlers.onClose?.(info);
 
     const settled = () => {
       const text = stream.text.replace(/\s+/g, " ").trim();
@@ -178,7 +179,7 @@ function createGeminiEar({
     return { ok: false, error: "that message is not allowed on this stream" };
   }
 
-  function close(id) {
+  function close(id, tell = false) {
     if (opening === id) opening = "";
     const stream = streams.get(id);
     if (stream) {
@@ -188,6 +189,12 @@ function createGeminiEar({
       streams.delete(id);
       sessions.close(id, { forget: true });
       stream.waiter?.({ ok: false, error: "that stream was closed" });
+      // Closed from here and not by the page: it is told, as after a silence, so his next words may open a new one.
+      try {
+        if (tell && stream.ready) stream.told({ code: 0, reason: "idle", retry: false });
+      } catch {
+        /* the page is gone: there is nobody to tell */
+      }
     }
     return { ok: true };
   }
@@ -200,7 +207,7 @@ function createGeminiEar({
     /** Privacy on, Stop everything, leaving Auto: nothing stays connected. */
     closeAll: () => {
       opening = "";
-      for (const id of [...streams.keys()]) close(id);
+      for (const id of [...streams.keys()]) close(id, true);
     },
     count: () => streams.size,
   };

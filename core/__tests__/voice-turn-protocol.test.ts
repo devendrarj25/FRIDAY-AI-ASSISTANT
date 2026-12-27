@@ -389,7 +389,7 @@ describe("the speaker and the room never reach approval code", () => {
       if (/\bturnRecord\b|\blastTurn\(|\blastInterruptedPlayedMs\b/.test(line)) owners.add(current);
     }
     expect([...owners].sort()).toEqual(
-      ["acceptFinalUtterance", "lastTurn", "trimReplyToHeard", "turnHints"].sort(),
+      ["lastTurn", "takeUtterance", "trimReplyToHeard", "turnHints"].sort(),
     );
   });
 

@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +281,7 @@ class NemoReading:
     tokens: list[str] | None = None  # pieces in text form (the word mark is a space)
     timestamps: list[float] | None = None  # seconds of each piece's first frame
     logprobs: list[float] | None = None
+    plain_logprob: float | None = None  # a line changed by hotwords: the mean score of what was heard without them
 
 
 class _TimedReader:
@@ -447,7 +448,9 @@ class NemoEar:
                 except ValueError:  # too few frames to align: the pieces without times
                     return self._reading(best.tokens, None, None)
                 scores = [float(rows[a : b + 1, tok].sum()) for tok, (a, b) in zip(best.tokens, spans, strict=True)]
-                return self._reading(best.tokens, [a for a, _ in spans], scores)
+                heard = self._reading(best.tokens, [a for a, _ in spans], scores)
+                plain = self._read_ctc(rows, None).logprobs
+                return replace(heard, plain_logprob=sum(plain) / len(plain) if plain else None)
         greedy = ctc_greedy(rows, self.blank_id)
         if not greedy.tokens:
             return self._reading([], [], [])

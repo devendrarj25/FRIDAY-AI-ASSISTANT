@@ -229,11 +229,11 @@ describe("setup's GPU proof stands in when the kernel verdict is unknown", () =>
       throw new Error("no nvidia-smi");
     },
     hardwareFacts: () => ({
-      vramGb: 6,
+      vramGb: 12,
       ramGb: 15.8,
       gpuVendor: "nvidia",
-      gpuName: "NVIDIA GeForce RTX 2060",
-      gpus: [{ vendor: "nvidia", name: "NVIDIA GeForce RTX 2060", vramGb: 6, computeCap: 7.5 }],
+      gpuName: "NVIDIA GeForce RTX 3060",
+      gpus: [{ vendor: "nvidia", name: "NVIDIA GeForce RTX 3060", vramGb: 12, computeCap: 7.5 }],
       cudaReady: false,
       cpuClass: "high",
       sources: ["facts"],

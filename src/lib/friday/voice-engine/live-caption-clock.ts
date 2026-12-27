@@ -5,7 +5,7 @@
  * the words so far and how much sound has arrived, and answers one question: which words has the speaker reached? The
  * words are weighed by syllable (Devanagari and Latin alike, `played-text.ts`), so a long word takes longer. It is an
  * ESTIMATE of where each word sits; it can be off by a word or two, but three things always hold:
- *   · a word is never shown before the speaker is `LEAD_MS` from it by that estimate, and nothing is shown in silence;
+ *   · a word is never shown before the speaker reached it by that estimate, and nothing is shown in silence;
  *   · the shown part only grows;
  *   · once the answer is complete, its last word comes when the last sound does.
  * At an interruption `cut` freezes the words at the played moment: the same words stay on the screen, in the chat and in
@@ -13,8 +13,6 @@
  */
 import { ESTIMATED_UNIT_MS, firstWords, pauseUnits, wordUnits } from "./played-text";
 
-/** A word may appear this much before its sound: a frame of the screen and the eye. */
-export const LEAD_MS = 80;
 /** One syllable of real speech lies between these, whatever the arrival of sound and words suggests. */
 const UNIT_MIN_MS = 110;
 const UNIT_MAX_MS = 320;
@@ -104,7 +102,7 @@ export class LiveCaptionClock {
       const done = this.ended && playedMs >= this.audioMs - 1;
       if (done) this.shown = total;
       else {
-        const reached = (playedMs + LEAD_MS) / this.unitMs();
+        const reached = playedMs / this.unitMs();
         while (this.shown < total && (this.starts[this.shown] ?? 0) <= reached) this.shown += 1;
       }
     }

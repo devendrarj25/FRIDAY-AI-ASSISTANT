@@ -10,7 +10,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { assistantMode, voiceBudgetLine } from "@/lib/friday/assistant-mode";
@@ -68,6 +68,13 @@ import {
 import type { AssistantModeState } from "@/lib/friday/assistant-mode";
 import { gateSpeechKey, voiceGate } from "@/lib/friday/voice-audio";
 import { captureClockNote, setKeepUtteranceWavs } from "@/lib/friday/voice-hearing";
+
+/** The Test of Settings > Voice, loaded with this panel and not with the main window. */
+const TurnTestCard = lazy(() =>
+  import("@/components/friday/settings/voice/TurnTestCard").then((page) => ({
+    default: page.TurnTestCard,
+  })),
+);
 
 /**
  * Voice Diagnostics — the real values behind Auto Mode, in the Auto Mode
@@ -764,6 +771,11 @@ export function VoiceDiagnostics({ voice }: { voice: AssistantModeState }) {
           ))}
         </ul>
       ) : null}
+      <div className="mt-3 border-t border-border/60 pt-2">
+        <Suspense fallback={null}>
+          <TurnTestCard />
+        </Suspense>
+      </div>
     </section>
   );
 }

@@ -247,8 +247,8 @@ describe("the order of work", () => {
     expect(update).toBeGreaterThanOrEqual(0);
     // fast first, then best (the plan's pair); there is no voice twin pull any more
     expect(pulls).toHaveLength(2);
-    expect(pulls[0]).toBe("pull qwen3.5:2b");
-    expect(pulls[1]).toBe("pull qwen3.5:9b");
+    expect(pulls[0]).toBe("pull gemma4:e2b-it-qat");
+    expect(pulls[1]).toBe("pull gemma4:e4b-it-qat");
     const firstPull = at(pulls[0] as string);
     const firstPack = r.events.findIndex((event) =>
       /^download (smart-turn|silero-vad)/.test(event),
@@ -260,7 +260,7 @@ describe("the order of work", () => {
     expect(firstEar).toBeGreaterThan(firstPack);
     // the rows come in the same order
     const ids = r.rows.map((row: { id: string }) => row.id);
-    expect(ids.indexOf("qwen3.5:4b")).toBeLessThan(ids.indexOf("smart-turn"));
+    expect(ids.indexOf("gemma4:e4b-it-qat")).toBeLessThan(ids.indexOf("smart-turn"));
     expect(ids.indexOf("smart-turn")).toBeLessThan(ids.indexOf("stt-base"));
   });
 
@@ -274,7 +274,7 @@ describe("the order of work", () => {
     expect(r.events.some((event) => /download (base|small)$/.test(event))).toBe(false);
     const ollamaOnly = await runAll({ phases: ["ollama-models"] });
     expect(ollamaOnly.events.every((event) => event.startsWith("pull "))).toBe(true);
-    expect(ollamaOnly.events.map((event) => event)).toContain("pull qwen3.5:9b");
+    expect(ollamaOnly.events.map((event) => event)).toContain("pull gemma4:e4b-it-qat");
   });
 
   it("a phase run alone says ready (size) for what is already there", async () => {
@@ -967,7 +967,7 @@ describe("a model the plan leaves out is a skipped-by-plan row", () => {
     ).toEqual([]);
   });
 
-  it("the voice step returns the turbo row as data and prints no line about it (a 2 GB card is below the 3 GB turbo needs)", async () => {
+  it("the voice step returns the turbo row as data and prints no line about it (a 2 GB card is below the 11 GB turbo needs beside the brain)", async () => {
     const dir = temp();
     const lines: string[] = [];
     const downloads: string[] = [];
@@ -1001,7 +1001,7 @@ describe("a model the plan leaves out is a skipped-by-plan row", () => {
     });
     const turbo = rows.find((row: { id: string }) => row.id === "stt-large-v3-turbo");
     expect(turbo).toMatchObject({ ok: true, skipped: true, state: "skipped-by-plan" });
-    expect(String(turbo.reason)).toMatch(/3 GB of video memory/);
+    expect(String(turbo.reason)).toMatch(/needs 11 GB of video memory, this GPU has 2 GB/);
     expect(downloads).not.toContain("large-v3-turbo");
     expect(lines.filter((line) => /large-v3-turbo/.test(line) && /skipp/i.test(line))).toHaveLength(
       0,

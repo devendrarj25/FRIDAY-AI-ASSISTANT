@@ -11,13 +11,14 @@
  */
 
 import { createContext, useContext, useRef, useSyncExternalStore } from "react";
-import { assistantMode } from "./assistant-mode";
+import { assistantLive } from "./assistant-live";
 import type { StageId } from "./brain-catalog";
 import { brain, type BrainState, type Run } from "./brain-engine";
-import { capabilityList, type CapabilityIndex } from "./capability-trees";
+import type { CapabilityCardIndex } from "./capability-feed";
+import { capabilityCards } from "./capability-trees";
 import { toolTitle } from "./chat-turn";
 import { hudFactsStore, NO_FACTS, type HudFacts } from "./hud-facts";
-import { modelById } from "./model-catalog";
+import { specById } from "./model-catalog";
 import { models, type ModelsState } from "./models-engine";
 import { preferences } from "./preferences";
 import { shallowEqual } from "./use-assistant-mode";
@@ -269,6 +270,7 @@ export function voiceCueKey(
     mode: string;
     voiceState: string;
     paused: boolean;
+    muted?: boolean;
     interim?: string;
     mic?: { available?: boolean };
     stt?: { lastError?: string | null };
@@ -296,6 +298,7 @@ export function voiceCueKey(
     cueText(wakeWord, 40),
     cueText(state.tts?.engine, 40),
     cueText(state.tts?.voice, 60),
+    state.muted ? "1" : "0",
   ].join("\u001f");
 }
 
@@ -332,6 +335,7 @@ type VoiceCue = {
   wakeWord: string;
   engine: string;
   engineVoice: string;
+  muted: boolean;
 };
 type WakeNeed = "free" | "awake" | "word";
 
@@ -347,6 +351,7 @@ function readVoiceCue(key: string): VoiceCue {
     wakeWord = "",
     engine = "",
     engineVoice = "",
+    muted = "0",
   ] = key.split("\u001f");
   return {
     mode,
@@ -359,6 +364,7 @@ function readVoiceCue(key: string): VoiceCue {
     wakeWord: wakeWord || "friday",
     engine,
     engineVoice,
+    muted: muted === "1",
   };
 }
 
@@ -371,10 +377,12 @@ export function wakeLine(cue: { wake: WakeNeed; wakeWord: string }): string {
 /** The centre card's ACTION line while Auto cannot listen: the same facts as the Intent line, in the same order. */
 export function unavailableActionLine(input: {
   paused: boolean;
+  muted?: boolean;
   micAvailable: boolean;
   earPreparing?: boolean;
 }): string {
   if (input.paused) return "Microphone paused";
+  if (input.muted) return "Microphone muted";
   if (!input.micAvailable) return "Microphone unavailable";
   return input.earPreparing ? "Getting the speech model ready" : "Speech recognition not ready";
 }
@@ -383,6 +391,7 @@ export function unavailableActionLine(input: {
 export function intentStatusLine(input: {
   voice: string;
   paused: boolean;
+  muted?: boolean;
   micAvailable: boolean;
   earPreparing?: boolean;
   sttReason?: string;
@@ -390,6 +399,7 @@ export function intentStatusLine(input: {
 }): string {
   if (input.voice === "unavailable") {
     if (input.paused) return "microphone paused";
+    if (input.muted) return "microphone muted";
     if (input.micAvailable && input.earPreparing) return "getting the speech model ready";
     // The worker's raw words stay in Voice diagnostics; a normal idle worker is warming up, not "not ready".
     if (input.micAvailable) return earIntentLine(input.sttReason);
@@ -404,11 +414,16 @@ function activeRunOf(brainState: BrainState): Run | null {
   return brainState.runs.find((r) => r.id === brainState.activeRunId) ?? null;
 }
 
-/** The phase the graphic shows: in Auto mode a run in flight turns "listening" or "off" into "thinking". */
+/**
+ * The phase the graphic shows: in Auto mode a run in flight turns "listening" or "off" into "thinking". Muted, the
+ * microphone is closed while the session itself still stands on "listening": nobody is being heard then.
+ */
 function livePhase(cue: VoiceCue, run: unknown): VoicePhase {
   const reported = voicePhaseFromState(cue.mode, cue.voiceState as VoiceState);
-  return cue.mode === "auto" && run && (reported === "listening" || reported === "off")
-    ? "thinking"
+  if (cue.mode === "auto" && run && (reported === "listening" || reported === "off"))
+    return "thinking";
+  return cue.muted && (reported === "listening" || reported === "hearing")
+    ? "unavailable"
     : reported;
 }
 
@@ -529,11 +544,16 @@ export function deriveHud(
   const stage = run?.stages.find((s) => s.state === "running");
   const runLabel = !run
     ? null
-    : run.trace?.length
-      ? runAction(run).action
-      : (stage?.label ?? run.intentLabel);
+    : // The run stands still until he answers: it waits for him, not for a model.
+      brainState.approval
+      ? APPROVAL_LINE
+      : run.trace?.length
+        ? runAction(run).action
+        : (stage?.label ?? run.intentLabel);
   return { working, runLabel, session: sessionTotals(brainState, ledgerState, facts) };
 }
+
+const APPROVAL_LINE = "Waiting for your approval";
 
 /** What a run does now, in words, and the mood that fits it. */
 function runAction(run: Run): { action: string; emotion: string } {
@@ -569,7 +589,7 @@ export type CapabilityCounts = Record<
   TreeCount
 >;
 /** On and all of each kind, with the names; null while the list was never read. */
-export function capabilityCounts(index: CapabilityIndex | null): CapabilityCounts | null {
+export function capabilityCounts(index: CapabilityCardIndex | null): CapabilityCounts | null {
   if (!index) return null;
   const count = (tree: string): TreeCount => {
     const items = index.items.filter((item) => item.tree === tree);
@@ -612,7 +632,8 @@ function residentModel(modelsState: Pick<ModelsState, "runtimes">): string | nul
     .filter((rt) => rt.state === "Running")
     .sort((a, b) => Math.max(b.lastUsed, b.loadedAt) - Math.max(a.lastUsed, a.loadedAt))[0];
   if (!running) return null;
-  const name = modelById.get(running.modelId)?.name ?? running.modelId;
+  // A model of the plan or his own is not in the catalogue: its id still names it.
+  const name = specById(running.modelId)?.name ?? running.modelId;
   const where =
     running.vramGb > 0 ? (running.ramGb > running.vramGb * 0.1 ? "GPU + CPU" : "GPU") : "CPU";
   return `${name} · ${where}`;
@@ -667,7 +688,7 @@ export function hudFacts(input: HudInputs): FridayLive {
 
   const { action, emotion } = lineOf();
   function lineOf(): { action: string; emotion: string } {
-    if (awaitingApproval) return { action: "Waiting for your approval", emotion: "Cautious" };
+    if (awaitingApproval) return { action: APPROVAL_LINE, emotion: "Cautious" };
     if (voice === "hearing") return { action: "Hearing you", emotion: "Attentive" };
     if (run && (step || stage || steps)) return runAction(run);
     if (voice === "speaking") return { action: "Speaking", emotion: "Smiling" };
@@ -767,6 +788,7 @@ export function hudFacts(input: HudInputs): FridayLive {
   const intentIdle = intentStatusLine({
     voice,
     paused: cue.paused,
+    muted: cue.muted,
     micAvailable: cue.micAvailable,
     earPreparing: cue.earPreparing,
     sttReason: cue.sttReason || "not verified",
@@ -777,11 +799,13 @@ export function hudFacts(input: HudInputs): FridayLive {
       ? intentIdle
       : cue.paused
         ? "mic paused"
-        : !cue.micAvailable
-          ? "no microphone"
-          : cue.earPreparing
-            ? "getting ready"
-            : "not ready";
+        : cue.muted
+          ? "muted"
+          : !cue.micAvailable
+            ? "no microphone"
+            : cue.earPreparing
+              ? "getting ready"
+              : "not ready";
   const intentNow =
     voice === "hearing"
       ? "hearing you"
@@ -799,7 +823,7 @@ export function hudFacts(input: HudInputs): FridayLive {
       now: action,
       details: [
         line("model", resident ?? "none loaded"),
-        line("now", run ? `${action}${steps ? ` · step ${steps}` : ""}` : "waiting"),
+        line("now", run ? action : "waiting"),
         line("errors", session.errors),
       ],
     },
@@ -1028,9 +1052,9 @@ const liveStore = (() => {
       brain.getSnapshot(),
       models.getSnapshot(),
       ledger.getSnapshot(),
-      voiceCueKey(assistantMode.getSnapshot(), preferences.getSnapshot().voice.wakeWord),
+      voiceCueKey(assistantLive.getSnapshot(), preferences.getSnapshot().voice.wakeWord),
       memory.getSnapshot(),
-      capabilityList.getSnapshot(),
+      capabilityCards.getSnapshot(),
       hudFactsStore.getSnapshot(),
     ] as const;
   type Inputs = ReturnType<typeof read>;
@@ -1126,10 +1150,10 @@ const liveStore = (() => {
           brain.subscribe(onChange),
           models.subscribe(onChange),
           ledger.subscribe(onChange),
-          assistantMode.subscribe(onChange),
+          assistantLive.subscribe(onChange),
           preferences.subscribe(onChange),
           memory.subscribe(onChange),
-          capabilityList.subscribe(onChange),
+          capabilityCards.subscribe(onChange),
           hudFactsStore.subscribe(onChange),
         ];
         onChange();

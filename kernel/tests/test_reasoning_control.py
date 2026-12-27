@@ -255,3 +255,20 @@ async def test_a_qwen3_voice_turn_reaches_the_ollama_body_with_think_false_and_a
     ]
     assert client.bodies[0]["think"] is False
     assert client.bodies[0]["options"] == {"num_predict": 180}
+
+
+def test_a_turn_without_thinking_asks_for_the_lowest_effort_the_model_has():
+    """Google: ``minimal`` on gemini-helium and Flash-Lite; the other Gemini 4 models answer it with an error 400."""
+
+    def sent(record: dict, requested: str | None) -> dict:
+        spec = rc.spec_for({"reasoningControl": record}, requested)
+        return rc.openai_fields(spec, {})
+
+    lite = {"control": "effort", "off": "minimal", "effort": "none"}
+    assert sent(lite, "none") == {"reasoning_effort": "minimal"}
+    # Flash-Lite stays near-off when nobody asked, and still thinks when a turn does.
+    assert sent(lite, None) == {"reasoning_effort": "minimal"}
+    assert sent(lite, "high") == {"reasoning_effort": "high"}
+    assert sent({"control": "effort", "off": "low"}, "none") == {"reasoning_effort": "low"}
+    # A record without the field, or with one nobody knows, keeps the level every provider takes.
+    assert sent({"control": "effort", "off": "zero"}, "none") == {"reasoning_effort": "low"}

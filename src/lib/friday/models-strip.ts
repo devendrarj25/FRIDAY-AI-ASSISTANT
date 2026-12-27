@@ -431,6 +431,8 @@ export type AttentionInput = {
   noChatModel: boolean;
   noCloudProvider: boolean;
   runnersStopped: readonly { id: string; name: string }[];
+  /** The main runner in words when it cannot serve (missing, too old, did not start), else nothing. */
+  mainRunner?: { text: string; detail: string } | null;
   keyProblems: readonly { id: string; name: string }[];
   quarantined: number;
   cooling: number;
@@ -477,6 +479,18 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
       });
     }
   }
+  if (input.mainRunner)
+    items.push({
+      id: "main-runner",
+      text: input.mainRunner.text,
+      detail: input.mainRunner.detail,
+      tone: "warning",
+      fix: {
+        kind: "jump",
+        label: "Open engines",
+        target: { section: "local", open: "engines" },
+      },
+    });
   const stopped = input.runnersStopped.map((runner) => runner.name);
   if (stopped.length > 0) {
     items.push({

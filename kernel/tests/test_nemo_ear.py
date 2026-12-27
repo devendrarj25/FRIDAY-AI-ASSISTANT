@@ -598,6 +598,9 @@ def test_a_biased_ctc_reading_from_the_timed_reader_keeps_times_and_acoustic_sco
     timed = ear._read_ctc(rows, graph, timed=True)
     assert timed.tokens == plain.tokens and timed.timestamps == pytest.approx([0.08, 0.24])
     assert timed.logprobs == pytest.approx([float(rows[1, 1]), float(rows[3, 2])])  # acoustic only, no bonus in it
+    greedy = ear._read_ctc(rows, None)
+    assert greedy.plain_logprob is None and greedy.logprobs
+    assert timed.plain_logprob == pytest.approx(sum(greedy.logprobs) / len(greedy.logprobs))
 
 
 def test_hotwords_that_were_not_spoken_leave_the_timed_reading_exactly_greedy():

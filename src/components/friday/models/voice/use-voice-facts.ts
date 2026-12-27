@@ -26,9 +26,11 @@ type Extra = {
   usage: LaneFacts["usage"];
   /** True until the first read finished, so a block can say "reading". */
   reading: boolean;
+  /** The names of the saved keys were really read. A read that failed is not "no key". */
+  keysRead: boolean;
 };
 
-let extra: Extra = { keys: {}, budget: null, usage: {}, reading: true };
+let extra: Extra = { keys: {}, budget: null, usage: {}, reading: true, keysRead: false };
 let inFlight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
@@ -73,9 +75,12 @@ function readExtra(): Promise<void> {
         budget,
         usage: readUsage(),
         reading: false,
+        keysRead: Boolean(row) && typeof row === "object",
       });
     })
-    .catch(() => publish({ keys: {}, budget: null, usage: readUsage(), reading: false }))
+    .catch(() =>
+      publish({ keys: {}, budget: null, usage: readUsage(), reading: false, keysRead: false }),
+    )
     .finally(() => {
       inFlight = null;
     });
@@ -91,7 +96,7 @@ const subscribe = (fn: () => void) => {
 
 /** Tests start each case from a clean state. */
 export function resetVoiceFactsForTest() {
-  extra = { keys: {}, budget: null, usage: {}, reading: true };
+  extra = { keys: {}, budget: null, usage: {}, reading: true, keysRead: false };
   inFlight = null;
   listeners.clear();
 }
@@ -206,10 +211,10 @@ export function useVoiceFacts(): VoiceFactsRead {
       keys: read.keys,
       paidAccess,
       privacyMode: voice.privacyMode === true,
-      keysKnown: !read.reading && typeof desktopApi()?.voiceCloudKeyStatus === "function",
+      keysKnown: read.keysRead,
       usage: read.usage,
     }),
-    [voice, read.keys, read.reading, read.usage, paidAccess],
+    [voice, read.keys, read.keysRead, read.usage, paidAccess],
   );
 
   return {

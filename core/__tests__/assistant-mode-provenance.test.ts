@@ -193,7 +193,11 @@ describe("where the tag comes from", () => {
 
   it("the tag is spread into the whole and the side payload only, never into a yes or approval path", () => {
     expect(modeSource.match(/\.\.\.this\.voiceOriginOption\(\)/g)).toHaveLength(2);
-    expect(modeSource.match(/heardSpeaker/g)?.length).toBe(4);
+    // Beside the four of the tag itself, one line only ever takes it away: the finished sentence was not his.
+    expect(modeSource).toContain(
+      'else if (voiceTurn.who && this.heardSpeaker === "owner") this.heardSpeaker = "unknown";',
+    );
+    expect(modeSource.match(/heardSpeaker/g)?.length).toBe(6);
     const yes = modeSource.indexOf("private yesRefusal(");
     const body = modeSource.slice(yes, modeSource.indexOf("\n  }\n", yes));
     expect(body).not.toContain("heardSpeaker");

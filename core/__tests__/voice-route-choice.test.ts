@@ -32,12 +32,12 @@ const local = (tag: string) => ({
   meta: { providerId: "ollama", kind: "local", modelName: tag, connected: true, sizeGb: 3 },
 });
 const cloud = {
-  id: "gemini:gemini-2.5-flash",
+  id: "gemini:gemini-3.5-flash-lite",
   type: "cloud",
   providerId: "gemini",
-  providerModelId: "gemini-2.5-flash",
+  providerModelId: "gemini-3.5-flash-lite",
   contextK: 1000,
-  meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-2.5-flash", connected: true },
+  meta: { providerId: "gemini", kind: "cloud", modelName: "gemini-3.5-flash-lite", connected: true },
 };
 const MODELS = [local("small:2b"), local("big:9b"), cloud];
 

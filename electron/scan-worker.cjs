@@ -13,6 +13,9 @@
 //                   processes: npm, Python, pip). On the main thread they
 //                   froze the window into "Not Responding".
 //   "env-repair"  → one registry repair, or all of them
+//   "install-index" → the root index (inventory.json) read or written from the disk (electron/install-inventory.cjs)
+//   "ollama-held"   → the models Ollama holds, from its own store while its server is down (electron/local-library.cjs)
+//   "chat-files"    → every local GGUF model by its tag, and where its files lie (electron/chat-files.cjs)
 const { parentPort, workerData } = require("node:worker_threads");
 
 function runJob(data) {
@@ -30,6 +33,16 @@ function runJob(data) {
     const previous = data.reuse ? archive.loadIndex(data.root) : null;
     return archive.buildIndex(data.root, { previous });
   }
+  if (data.job === "install-index") {
+    const inventory = require("./install-inventory.cjs");
+    return data.scan === undefined
+      ? inventory.readIndex(data.root, data.options)
+      : inventory.writeInventory(data.root, data.scan, data.options);
+  }
+  if (data.job === "ollama-held")
+    return require("./local-library.cjs").ollamaHeldFromManifests(process.env);
+  if (data.job === "chat-files")
+    return require("./chat-files.cjs").list({ root: data.root, env: process.env });
   if (data.job === "index-diff") return diffStoredIndex(data.root);
   if (data.job === "folder") {
     const folder = require("./folder-report.cjs");

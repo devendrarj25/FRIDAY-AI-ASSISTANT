@@ -155,10 +155,26 @@ def test_the_best_of_three_checks_counts_and_a_pass_stops_early(worker, monkeypa
     ask = {"op": "stream-warm", "streamEngine": "auto", "bench": {"runs": 3, "limitMs": 160}}
     assert stt.handle_request(ask)["bench"]["p95Ms"] == 90.0  # the first was somebody else's burst
     assert asked == [400.0, 90.0]
+    assert worker[0].loaded_name() == ["stream-ear-nemotron"]
     runs = iter([900.0, 500.0, 700.0])
     asked.clear()
     assert stt.handle_request(ask)["bench"]["p95Ms"] == 500.0
     assert len(asked) == 3
+    assert worker[0].loaded_name() == []  # Auto will not use it: a gigabyte is not kept for nothing
+    # The owner's own choice is not judged: it stays loaded however slow it is.
+    runs = iter([900.0, 500.0, 700.0])
+    own = {**ask, "streamEngine": "nemotron"}
+    assert stt.handle_request(own)["bench"]["p95Ms"] == 500.0
+    assert worker[0].loaded_name() == ["stream-ear-nemotron"]
+
+
+def test_an_ear_that_was_too_slow_in_use_is_let_go(worker):
+    host, _ = worker
+    assert stt.handle_request({"op": "stream-open", "streamEngine": "auto", "locale": "en-US"})["ok"] is True
+    reply = stt.handle_request({"op": "stream-close", "unload": True})
+    assert reply["ok"] is True and reply["unloaded"] is True
+    assert host.active is None and host.loaded_name() == []
+    assert stt.handle_request({"op": "stream-close", "unload": True})["ok"] is True  # nothing there: nothing to do
 
 
 def test_a_warm_without_bench_is_unchanged(worker):

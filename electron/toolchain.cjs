@@ -19,6 +19,7 @@ const voiceInstall = require("./voice-install.cjs");
 const vendorSources = require("./vendor-sources.cjs");
 const pinResolver = require("./pin-resolver.cjs");
 const hfRunner = require("./hf-runner.cjs");
+const voiceDesigner = require("./voice-designer.cjs");
 const llamaRuntime = require("./llama-runtime.cjs");
 const cudaTags = require("./cuda-tags.cjs");
 const engineInstall = require("./engine-install.cjs");
@@ -49,8 +50,9 @@ function extractTarArchive(file, dest) {
   execFileSync("tar", spec.args, { cwd: spec.cwd, stdio: "ignore", windowsHide: true });
 }
 
-const run = (cmd, args, timeout = 6000) => {
-  if (GUI_COMMANDS.has(String(cmd || "").toLowerCase())) return Promise.resolve(null);
+const run = async (cmd, args, timeout = 6000) => {
+  if (GUI_COMMANDS.has(String(cmd || "").toLowerCase())) return null;
+  await require("./slice.cjs").turnToStart();
   return require("./load-win-spawn.cjs")
     .loadWinSpawn(__dirname)
     .captureOutput(cmd, args || [], {
@@ -747,6 +749,21 @@ function newestWheelTag(page) {
 }
 
 /**
+ * The start check of a freshly unpacked engine. llama.cpp is the main runner and holds several models at once: a newer
+ * build whose own help no longer names that mode does not replace one that is here (the installer keeps that one). A help
+ * text that could not be read decides nothing. `deps` is injected by tests.
+ */
+async function mainRunnerHealth(root, spec, bin, args, deps = llamaRuntime) {
+  const started = await deps.healthCheck(bin, args);
+  if (!started?.ok || spec?.id !== "llama.cpp" || !deps.installedBuild(root)?.trusted)
+    return started;
+  const help = await deps.serverHelp(bin);
+  return help && !deps.routerCapable(help)
+    ? { ok: false, reason: "this build cannot serve several models" }
+    : started;
+}
+
+/**
  * Whether the llama-cpp-python wheel indexes carry a Windows wheel for the Python in hand, and when they do not, the
  * newest series FRIDAY may take (python-fit, `pythonPrefer`) that every index needed has. Only the newest allowed
  * series can trail the indexes, so an older interpreter is never checked (no network). `{ series: "" }` keeps the
@@ -1392,11 +1409,11 @@ function hfRunnerMinors() {
 }
 
 /**
- * The command that builds the Hugging Face runner's environment: an interpreter of an allowed series (newest first,
+ * The command that builds an environment with PyTorch of its own (the Hugging Face runner's, the voice designer's): an interpreter of an allowed series (newest first,
  * `hfRunnerMinors`) when one exists, otherwise the interpreter FRIDAY already resolved. An NVIDIA
  * GPU selects the CUDA build of PyTorch that its driver runs (`pytorchCudaStrategy`).
  */
-async function hfRunnerInstallCommand(root) {
+async function hfRunnerInstallCommand(root, installArgs = hfRunner.installArgs) {
   if (!root) return null;
   let base = null;
   // FRIDAY's own Python of an allowed series first: it moves with her folder and no uninstall on the PC takes it away.
@@ -1428,7 +1445,7 @@ async function hfRunnerInstallCommand(root) {
   const gpu = known ? !known.none : await run("nvidia-smi", ["-L"], 6000);
   // The same choice as the PyTorch row and the training kits: the newest index this driver and this card can use.
   const chosen = gpu ? await pytorchCudaStrategy().catch(() => null) : null;
-  return [base.exe, [...base.prefix, ...hfRunner.installArgs(root, chosen?.pipIndex || "")]];
+  return [base.exe, [...base.prefix, ...installArgs(root, chosen?.pipIndex || "")]];
 }
 
 /** The Chromium revision a Playwright package expects (its driver's browsers.json), or "" when it cannot be read. */
@@ -1842,6 +1859,24 @@ const TOOLS = [
   }),
 
   // --- AI runtimes ----------------------------------------------------------
+  T("llama.cpp", "AI Runtimes", {
+    cmd: "llama-server",
+    args: ["--version"],
+    winget: "ggml.llamacpp",
+    url: "https://github.com/ggml-org/llama.cpp",
+    source: "github.com/ggml-org",
+    latest: { kind: "github", ref: "ggml-org/llama.cpp" },
+    // The newest b-tag release is resolved from config/local-runners.json (`resolveRunner("llamacpp")`), never retyped here.
+    pinRunner: "llamacpp",
+    archiveBin: "llama-server.exe",
+    manual:
+      "FRIDAY's main runner: it serves the local chat models. Windows build chosen by this PC (CUDA 13.5 or 12.4, Vulkan or CPU; ROCm, SYCL and OpenVINO optional) from the newest official release, SHA-256 from the release; the CPU zip of that release is the last source. MIT.",
+    // Installs through electron/engine-install.cjs: the build follows the measured facts and falls back one step
+    // (CUDA, Vulkan, CPU) when it does not start.
+    engine: "llama.cpp",
+    detect: engineDetector("llama.cpp", { pathFallback: true }),
+    requirements: { diskBytes: 25_000_000 },
+  }),
   T("Ollama", "AI Runtimes", {
     cmd: "ollama",
     args: ["--version"],
@@ -1868,24 +1903,6 @@ const TOOLS = [
     installerArgs: ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"],
     installerMirrors: ["https://ollama.com/download/OllamaSetup.exe"],
     startAfter: ["ollama", ["serve"]],
-  }),
-  T("llama.cpp", "AI Runtimes", {
-    cmd: "llama-server",
-    args: ["--version"],
-    winget: "ggml.llamacpp",
-    url: "https://github.com/ggml-org/llama.cpp",
-    source: "github.com/ggml-org",
-    latest: { kind: "github", ref: "ggml-org/llama.cpp" },
-    // The newest b-tag release is resolved from config/local-runners.json (`resolveRunner("llamacpp")`), never retyped here.
-    pinRunner: "llamacpp",
-    archiveBin: "llama-server.exe",
-    manual:
-      "Windows build chosen by this PC (CUDA 13.5 or 12.4, Vulkan or CPU; ROCm, SYCL and OpenVINO optional) from the newest official release, SHA-256 from the release; the CPU zip of that release is the last source. MIT.",
-    // Installs through electron/engine-install.cjs: the build follows the measured facts and falls back one step
-    // (CUDA, Vulkan, CPU) when it does not start.
-    engine: "llama.cpp",
-    detect: engineDetector("llama.cpp", { pathFallback: true }),
-    requirements: { diskBytes: 25_000_000 },
   }),
   T("friday-runtime-llm", "AI Runtimes", {
     // Where it lives (the install index reads this): FRIDAY's own engine folder under the FRIDAY folder.
@@ -2463,6 +2480,42 @@ const TOOLS = [
     noUninstall: true,
     manual:
       "installs PyTorch and Transformers into the FRIDAY folder (large download); models are served offline",
+  }),
+  T("ONNX runner", "AI Runtimes", {
+    // ONNX Runtime GenAI (MIT, Microsoft): the chat side of FRIDAY's ONNX runner (kernel/onnx_server.py), for a model folder
+    // with a genai_config.json. It uses the ONNX Runtime that is already in the Python environment; the pip guard keeps a
+    // GPU build of that in place (guardPipCommand).
+    pipDist: "onnxruntime-genai",
+    pip: "onnxruntime-genai",
+    pipImport: "onnxruntime_genai",
+    url: "https://onnxruntime.ai/docs/genai/",
+    source: "pypi.org",
+    latest: { kind: "pypi", ref: "onnxruntime-genai" },
+    requirements: { diskBytes: 25_000_000, recommended: false },
+    manual:
+      "optional: runs chat models in the ONNX format (a folder with genai_config.json) that llama.cpp cannot open; ONNX embedding and rerank models need no extra package",
+  }),
+  T(voiceDesigner.TOOL_ID, "Voice", {
+    // On demand only: "Make a voice" in Settings, Voice offers it. An environment of its own and its weights, both under
+    // the FRIDAY folder; a job starts it and it ends with the job.
+    home: "friday-root",
+    url: "https://github.com/OpenBMB/VoxCPM",
+    source: "github.com/OpenBMB",
+    latest: { kind: "pypi", ref: "voxcpm" },
+    detect: ({ root } = {}) => voiceDesigner.detect(root),
+    customCommand: async (_action, opts = {}) =>
+      hfRunnerInstallCommand(opts.root, voiceDesigner.installArgs),
+    noUninstall: true,
+    manual:
+      "makes new voices for FRIDAY from a description (large download: PyTorch and a 5 GB voice model); needs 16 GB of memory",
+    // The same limits the job itself holds, so a PC that would be refused afterwards is told before the download.
+    requirements: {
+      ramGb: voiceDesigner.NEEDS.ramTotalGb,
+      ramFreeGb: voiceDesigner.NEEDS.ramFreeGb,
+      downloadBytes: voiceDesigner.NEEDS.downloadGb * 1e9,
+      diskBytes: 11e9,
+      recommended: false,
+    },
   }),
   T("Deno", "Languages & Runtimes", {
     cmd: "deno",
@@ -6522,7 +6575,7 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
                 ok: false,
                 error: "a Python runtime is needed to unpack the zip safely",
               }),
-        health: (bin, args) => llamaRuntime.healthCheck(bin, args),
+        health: (bin, args) => mainRunnerHealth(root, spec, bin, args),
         fetchText: async (url) => {
           const { fetchCompat } = require("./net-fetch.cjs");
           return (await fetchCompat(url, { signal: AbortSignal.timeout(8000) })).text();
@@ -8720,6 +8773,7 @@ module.exports = {
   detectResedit,
   detectHuggingFace,
   llamaCppStrategy,
+  mainRunnerHealth,
   llamaWheelTag,
   pytorchCudaStrategy,
   vllmStrategy,

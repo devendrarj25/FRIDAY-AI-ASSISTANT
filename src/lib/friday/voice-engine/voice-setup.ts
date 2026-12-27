@@ -133,7 +133,23 @@ export function applyVoiceSetup(
     live = choice.mode === "cloud";
   }
   const out = (mode: EngineMode) => mode === "cloud" || mode === "hybrid";
-  const opens = live || out(parts.ear) || out(parts.speaker);
+  // His yes is asked for what is NEW: his voice or her words begin to leave this PC with this press. A part that went out
+  // already asks nothing again when another one is changed or brought home.
+  const held = sanitizeCloudPrefs(voice.cloudVoice);
+  // A part he asks for by name whose provider is not allowed yet: without this the press would change nothing.
+  const named = "live" in choice || choice.mode !== "custom" ? {} : choice.parts;
+  const shut = (["ear", "speaker"] as const).some(
+    (part) =>
+      named[part] === "cloud" &&
+      !held.allowedProviders.includes("gemini") &&
+      !alreadyServed(part, held, facts.keys),
+  );
+  const opens =
+    shut ||
+    (live && voice.liveConversation !== true) ||
+    (out(parts.ear) && !out(now.ear)) ||
+    (out(parts.speaker) && !out(now.speaker)) ||
+    (!held.cloudEnabled && (live || out(parts.ear) || out(parts.speaker)));
   if (opens && facts.consent !== true) return { ok: false, ask: CLOUD_CONSENT };
 
   if (parts.ear !== now.ear) patch.earMode = parts.ear;
@@ -141,7 +157,7 @@ export function applyVoiceSetup(
   if (parts.brain !== now.brain) patch.stageModes = { brain: parts.brain };
   if (live !== (voice.liveConversation === true)) patch.liveConversation = live;
   if (opens) {
-    const cloud = sanitizeCloudPrefs(voice.cloudVoice);
+    const cloud = held;
     const needsGemini =
       live ||
       (out(parts.ear) && !alreadyServed("ear", cloud, facts.keys)) ||

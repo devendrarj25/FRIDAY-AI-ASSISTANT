@@ -1440,6 +1440,11 @@ class StreamHost:
             stream = getattr(self._engine, "_stream", None)
             result["providers"] = [str(p) for p in (getattr(stream, "active_providers", None) or [CPU_PROVIDER])]
             reply["bench"] = result
+            auto = str(req.get("streamEngine") or req.get("engine") or "").strip().lower() == "auto"
+            if auto and limit > 0 and result["p95Ms"] > limit:
+                # Auto does not use an ear this slow: its gigabyte goes back at once, while Auto mode holds the rest.
+                self._engine.close()
+                self._engine, self._spec = None, None
         except Exception as exc:  # noqa: BLE001 - a failed bench is no verdict, never a failed warm
             reply["bench"] = {"error": _error_text(exc)}
         return reply
@@ -1679,6 +1684,11 @@ class StreamHost:
         return reply
 
     def _close(self, req: dict[str, Any]) -> dict[str, Any]:
+        if req.get("unload") is True:  # the ear turned out too slow in use: no more turns for it, and its memory back
+            if self._engine is not None:
+                self._engine.close()
+            self._engine, self._spec, self.active = None, None, None
+            return {"ok": True, "op": "stream-close", "final": False, "unloaded": True}
         engine, sid, refusal = self._live(req, "stream-close")
         if engine is None:
             return refusal or {}

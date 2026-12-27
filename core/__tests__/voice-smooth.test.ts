@@ -13,14 +13,14 @@ import {
 import { ageOf, liveGraphicKey, voiceCueKey } from "../../src/lib/friday/use-friday-live";
 import { hudLayout, hudPlanKey } from "../../src/lib/friday/hud-layout";
 import { gateSpeechKey, shouldPublishVad } from "../../src/lib/friday/voice-audio";
+import { formatVoiceRuntimeLine } from "../../src/lib/friday/voice-doctor";
 import {
-  formatVoiceRuntimeLine,
   noteDisplayFrame,
   noteVoiceFrame,
   resetVoiceRenderRate,
   voiceDisplayFps,
   voiceLongTasks,
-} from "../../src/lib/friday/voice-doctor";
+} from "../../src/lib/friday/voice-render-rate";
 import {
   cloudVoiceFor,
   NO_INDIAN_VOICE,

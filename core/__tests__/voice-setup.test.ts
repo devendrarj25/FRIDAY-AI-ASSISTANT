@@ -154,6 +154,19 @@ describe("applyVoiceSetup", () => {
     expect(after(cloud, { mode: "local" })).toMatchObject({ liveConversation: false });
   });
 
+  it("a part that goes out already asks nothing again when another part changes or comes home", () => {
+    const first = after(FRESH, { mode: "custom", parts: { ear: "cloud" } });
+    const home = applyVoiceSetup(first, { mode: "custom", parts: { speaker: "local" } });
+    expect(home).toMatchObject({ ok: true, patch: { speakerMode: "local" } });
+    // Nothing he set is touched by it.
+    expect(home.ok && home.patch.cloudVoice).toBeFalsy();
+    // Her words begin to leave with this one: asked.
+    expect(applyVoiceSetup(first, { mode: "custom", parts: { speaker: "cloud" } }).ok).toBe(false);
+    // Cloud voice switched off since: turning it on again is asked too.
+    const off = { ...first, cloudVoice: { ...first.cloudVoice, cloudEnabled: false } };
+    expect(applyVoiceSetup(off, { mode: "custom", parts: { ear: "cloud" } }).ok).toBe(false);
+  });
+
   it("does not turn privacy mode off, and Live asked for from Custom means Cloud", () => {
     const priv = applyVoiceSetup(
       { ...FRESH, privacyMode: true },

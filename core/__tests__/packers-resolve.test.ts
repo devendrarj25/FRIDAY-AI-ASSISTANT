@@ -188,7 +188,7 @@ describe("the app's model data keeps its names and reads the resolved launcher r
     const before = launcherLines(runner, false);
     expect(before.source).toBe("https://ollama.com/download/windows");
     expect(before.size).toBe("1857946272");
-    expect(before.check).toMatch(/owner click/i);
+    expect(before.check).toBe("You will be asked first");
     expect(launcherLines(runner, true).check).toMatch(/signature/i);
     expect(launcherLines(runner, true).canRun).toBe(false);
     const noDigest = { ...runner, source: { digest: "first-seen" } };
@@ -208,6 +208,6 @@ describe("the app's model data keeps its names and reads the resolved launcher r
       false,
     );
     expect(lines).toMatchObject({ source: "https://example.test/a.exe", size: "12" });
-    expect(lines.check).toMatch(/owner click/i);
+    expect(lines.check).toBe("You will be asked first");
   });
 });

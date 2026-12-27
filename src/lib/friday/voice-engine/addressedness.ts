@@ -25,6 +25,8 @@ export type AddressednessInput = {
   /** FRIDAY just asked a yes/no or a number. */
   expectingAnswer: boolean;
   handsFree: boolean;
+  /** No talk with her is open: only hands-free let this line through, so less is needed to hold it back. */
+  windowClosed?: boolean;
   scene?: { kind: "speech" | "music" | "tv" | "noise"; score: number };
   speaker?: "owner" | "other" | "unknown";
   asrLogProb?: number | null;
@@ -50,6 +52,8 @@ export const ADDRESSEDNESS_WEIGHTS = Object.freeze({
 
 export const NOT_FOR_ME_AT = 0.5;
 export const UNSURE_AT = 0.3;
+/** The same with no window open: another voice, a long run of speech or a story alone asks for her name. */
+export const UNSURE_CLOSED_AT = 0.2;
 
 const SCENE_MIN = 0.6;
 const LOW_LOGPROB = -1.0;
@@ -141,7 +145,7 @@ export function judgeAddressedness(input: AddressednessInput): AddressednessVerd
   if (score >= NOT_FOR_ME_AT) {
     addressed = "not";
     added = true;
-  } else if (score >= UNSURE_AT) {
+  } else if (score >= (input.windowClosed && input.handsFree ? UNSURE_CLOSED_AT : UNSURE_AT)) {
     addressed = "unsure";
     added = input.handsFree && !input.followUp;
   } else {

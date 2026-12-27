@@ -86,10 +86,12 @@ const gpuFacts = (vramGb: number, extra: Facts = {}): Facts => ({
 describe("profile from detected facts (a table of fake PCs)", () => {
   // [label, facts, total RAM, free RAM, profile, size, device, compute]
   const table: [string, Facts, number, number, string, string, string, string][] = [
-    // from 3 GB of video memory left large-v3-turbo runs at int8_float16, from 7 GB at float16
+    // from 11 GB of video memory turbo sits beside the brain at int8_float16, from 30 GB at float16; below, the card is the brain's
+    ["6 GB GPU, CUDA ready", gpuFacts(6), 16, 10, "balanced", "small", "cpu", "int8"],
+    ["8 GB GPU, CUDA ready", gpuFacts(8), 16, 10, "balanced", "small", "cpu", "int8"],
     [
-      "6 GB GPU, CUDA ready",
-      gpuFacts(6),
+      "12 GB GPU, CUDA ready",
+      gpuFacts(12),
       16,
       10,
       "quality",
@@ -97,10 +99,26 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       "cuda",
       "int8_float16",
     ],
-    ["8 GB GPU, CUDA ready", gpuFacts(8), 16, 10, "quality", "large-v3-turbo", "cuda", "float16"],
-    ["12 GB GPU, CUDA ready", gpuFacts(12), 16, 10, "quality", "large-v3-turbo", "cuda", "float16"],
-    ["16 GB GPU, CUDA ready", gpuFacts(16), 32, 20, "quality", "large-v3-turbo", "cuda", "float16"],
-    ["24 GB GPU, CUDA ready", gpuFacts(24), 32, 20, "quality", "large-v3-turbo", "cuda", "float16"],
+    [
+      "16 GB GPU, CUDA ready",
+      gpuFacts(16),
+      32,
+      20,
+      "quality",
+      "large-v3-turbo",
+      "cuda",
+      "int8_float16",
+    ],
+    [
+      "24 GB GPU, CUDA ready",
+      gpuFacts(24),
+      32,
+      20,
+      "quality",
+      "large-v3-turbo",
+      "cuda",
+      "int8_float16",
+    ],
     [
       "8 GB GPU, CUDA not ready",
       gpuFacts(8, { cudaReady: false }),
@@ -133,28 +151,28 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     ],
     ["CPU only, 8 GB", { cudaReady: false }, 8, 5, "balanced", "small", "cpu", "int8"],
     [
-      "8 GB GPU on an 8 GB RAM PC (the 8 GB RAM floor for turbo on the card is met)",
-      gpuFacts(8),
+      "12 GB GPU on an 8 GB RAM PC (the 8 GB RAM floor for turbo on the card is met)",
+      gpuFacts(12),
       8,
       5,
       "quality",
       "large-v3-turbo",
       "cuda",
-      "float16",
+      "int8_float16",
     ],
     [
-      "8 GB GPU on an 8 GB PC that reports 7.5 GB (the 8 GB line is drawn with the floor's slack)",
-      gpuFacts(8),
+      "12 GB GPU on an 8 GB PC that reports 7.5 GB (the 8 GB line is drawn with the floor's slack)",
+      gpuFacts(12),
       7.5,
       5,
       "quality",
       "large-v3-turbo",
       "cuda",
-      "float16",
+      "int8_float16",
     ],
     [
-      "8 GB GPU but 7.2 GB RAM (below the 8 GB floor line: small, on the card)",
-      gpuFacts(8),
+      "12 GB GPU but 7.2 GB RAM (below the 8 GB floor line: small, on the card)",
+      gpuFacts(12),
       7.2,
       5,
       "balanced",
@@ -164,14 +182,14 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     ],
     ["2 GB GPU, CUDA ready", gpuFacts(2), 16, 10, "balanced", "small", "cuda", "int8_float16"],
     [
-      "8 GB GPU with 1.5 GB free (a model is resident): the TOTAL decides",
-      gpuFacts(8, { vramFreeGb: 1.5 }),
+      "12 GB GPU with 1.5 GB free (a model is resident): the TOTAL decides",
+      gpuFacts(12, { vramFreeGb: 1.5 }),
       16,
       10,
       "quality",
       "large-v3-turbo",
       "cuda",
-      "float16",
+      "int8_float16",
     ],
     [
       "12 GB GPU with 6 GB free",
@@ -181,17 +199,17 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       "quality",
       "large-v3-turbo",
       "cuda",
-      "float16",
+      "int8_float16",
     ],
     [
       "6 GB GPU on a 15.8 GB PC with 5 GB of RAM free (the owner's RTX 2060)",
       gpuFacts(6, { vramFreeGb: 0.8 }),
       15.8,
       5,
-      "quality",
-      "large-v3-turbo",
-      "cuda",
-      "int8_float16",
+      "balanced",
+      "small",
+      "cpu",
+      "int8",
     ],
     [
       "24 GB GPU with 8 GB free",
@@ -201,8 +219,10 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       "quality",
       "large-v3-turbo",
       "cuda",
-      "float16",
+      "int8_float16",
     ],
+    ["32 GB GPU, CUDA ready", gpuFacts(32), 32, 20, "quality", "large-v3-turbo", "cuda", "float16"],
+    ["10 GB GPU, CUDA ready", gpuFacts(10), 16, 10, "balanced", "small", "cpu", "int8"],
   ];
   for (const [label, facts, total, free, profile, size, device, compute] of table) {
     it(`${label} -> ${profile} / ${size} / ${device}`, () => {
@@ -236,17 +256,17 @@ describe("profile from detected facts (a table of fake PCs)", () => {
   });
 
   it("never matches a GPU by name: the same numbers give the same profile", () => {
-    const a = weights.budgetForProbe(verifiedProbe(gpuFacts(8, { gpuName: "NVIDIA RTX 4060" })));
+    const a = weights.budgetForProbe(verifiedProbe(gpuFacts(12, { gpuName: "NVIDIA RTX 4060" })));
     const b = weights.budgetForProbe(
-      verifiedProbe(gpuFacts(8, { gpuName: "Unheard Of Card 9000" })),
+      verifiedProbe(gpuFacts(12, { gpuName: "Unheard Of Card 9000" })),
     );
     expect(a).toEqual(b);
   });
 
   it("neither a free reading nor the planned chat memory changes the GPU size: the TOTAL video memory decides", () => {
-    const probe = verifiedProbe(gpuFacts(8));
+    const probe = verifiedProbe(gpuFacts(12));
     const plain = weights.budgetForProbe(probe);
-    expect(plain).toMatchObject({ sttSize: "large-v3-turbo", sttCompute: "float16" });
+    expect(plain).toMatchObject({ sttSize: "large-v3-turbo", sttCompute: "int8_float16" });
     expect((plain as Record<string, unknown>)["vramLeftGb"]).toBeUndefined();
     // the old chat-share input is accepted and ignored, in the setup budget and in the Models page table
     for (const llmResidentVramGb of [2, 6]) {
@@ -258,7 +278,7 @@ describe("profile from detected facts (a table of fake PCs)", () => {
         }),
       ).toEqual(plain);
     }
-    const busy = weights.budgetForProbe(verifiedProbe(gpuFacts(8, { vramFreeGb: 0.3 })));
+    const busy = weights.budgetForProbe(verifiedProbe(gpuFacts(12, { vramFreeGb: 0.3 })));
     expect(busy).toEqual(plain);
   });
 });
@@ -407,7 +427,7 @@ describe("an NVIDIA driver without the CUDA runtime libraries", () => {
     probeWith(gpuFacts(vram), total, free);
 
   it("keeps the planned GPU row, marked deferred, and never says CUDA works", () => {
-    for (const vram of [6, 8, 12, 24]) {
+    for (const vram of [11, 12, 24]) {
       const b = weights.budgetForProbe(driverOnly(vram, 32, 20)) as Budget & {
         gpuDeferred?: { needs: string };
         cpuPromotion?: unknown;
@@ -421,20 +441,20 @@ describe("an NVIDIA driver without the CUDA runtime libraries", () => {
   });
 
   it("says the libraries are installing, with the GPU and its memory, and the plan lines carry it", () => {
-    const b = weights.budgetForProbe(driverOnly(8)) as Budget & {
+    const b = weights.budgetForProbe(driverOnly(12)) as Budget & {
       gpuUpgrade?: { needs: string; vramGb: number; detail: string };
     };
-    expect(b.gpuUpgrade).toMatchObject({ needs: "cuda-runtime", vramGb: 8 });
+    expect(b.gpuUpgrade).toMatchObject({ needs: "cuda-runtime", vramGb: 12 });
     expect(b.gpuUpgrade?.detail).toMatch(/found; installing the CUDA runtime libraries/);
     // setup and Doctor print it
-    const plan = weights.voiceInstallPlan("", driverOnly(8), {
+    const plan = weights.voiceInstallPlan("", driverOnly(12), {
       exists: () => false,
     }) as unknown as {
       lines: string[];
     };
     expect(plan.lines.join("\n")).toMatch(/found; installing the CUDA runtime libraries/);
     // the Models page table gives the same answer
-    const probe = driverOnly(8);
+    const probe = driverOnly(12);
     expect(
       tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
         cpuThreads: probe.cpuThreads,
@@ -443,18 +463,18 @@ describe("an NVIDIA driver without the CUDA runtime libraries", () => {
   });
 
   it("offers nothing when the kernel already verified the runtime, when the driver cannot run CUDA 12, or with no GPU", () => {
-    expect(weights.budgetForProbe(verifiedProbe(gpuFacts(8)))).not.toHaveProperty("gpuUpgrade");
-    expect(weights.budgetForProbe(probeWith(gpuFacts(8, { cudaReady: false })))).not.toHaveProperty(
-      "gpuUpgrade",
-    );
+    expect(weights.budgetForProbe(verifiedProbe(gpuFacts(12)))).not.toHaveProperty("gpuUpgrade");
+    expect(
+      weights.budgetForProbe(probeWith(gpuFacts(12, { cudaReady: false }))),
+    ).not.toHaveProperty("gpuUpgrade");
     expect(weights.budgetForProbe(probeWith({ cudaReady: false, sources: [] }))).not.toHaveProperty(
       "gpuUpgrade",
     );
   });
 
   it("the kernel's yes turns the deferred row into a verified one: same plan, no deferral", () => {
-    const before = weights.budgetForProbe(driverOnly(8));
-    const after = weights.budgetForProbe(verifiedProbe(gpuFacts(8)));
+    const before = weights.budgetForProbe(driverOnly(12));
+    const after = weights.budgetForProbe(verifiedProbe(gpuFacts(12)));
     expect(before).toMatchObject({ sttDevice: "cuda", sttSize: "large-v3-turbo" });
     expect(after).toMatchObject({ sttDevice: "cuda", sttSize: "large-v3-turbo" });
     expect(before).toHaveProperty("gpuDeferred");

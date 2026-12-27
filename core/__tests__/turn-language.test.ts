@@ -85,7 +85,7 @@ describe("one turn-language detector for the Brain hint and her own lines", () =
 
 /** The ear reads Hindi from Devanagari, so a spoken answer to a Roman Hinglish line is Hinglish in both scripts. */
 const SPOKEN_HINGLISH =
-  "Reply language for this turn: Hinglish, Hindi words in Devanagari, English words in Latin letters.";
+  'Reply language for this turn: Hinglish, Hindi words in Devanagari, English words in Latin letters, e.g. "अरे, tension मत लो!"';
 /** On the screen the owner reads the letters he types. */
 const TYPED_HINGLISH =
   "Reply language for this turn: Hinglish, only in Latin letters (no Devanagari).";

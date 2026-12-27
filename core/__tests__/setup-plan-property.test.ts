@@ -119,6 +119,8 @@ describe("property 2: a bigger PC never gets a worse pick", () => {
     const backend = String(plan.llama?.install?.backend || "cpu");
     return {
       chat: best ? (setupPlan.qualityOf(best, tiersFile) ?? -1) : -1,
+      // A mixture of experts with its experts in RAM needs RAM, not a card: how it ranks says nothing about a card.
+      inRam: /-a\d+b/.test(best || "") && plan.chat.placement?.kind !== "gpu",
       ear: plan.voice?.planned ? weights.SIZE_ORDER.indexOf(plan.voice.sttSize) : -1,
       stack: /cuda|rocm/.test(backend) ? 2 : /vulkan/.test(backend) ? 1 : 0,
     };
@@ -132,7 +134,12 @@ describe("property 2: a bigger PC never gets a worse pick", () => {
         if (i === j || classOf(a) !== classOf(b)) return;
         if (b.ram < a.ram || b.vram < a.vram || b.disk < a.disk) return;
         for (const key of ["chat", "ear", "stack"] as const)
-          if (ranks[j]![key] < ranks[i]![key])
+          if (
+            !(key === "chat" && ranks[i]!.inRam && !ranks[j]!.inRam) &&
+            ranks[j]![key] < ranks[i]![key] &&
+            // On a tight disk the small llama.cpp build is what a better model or ear of the bigger PC costs.
+            !(key === "stack" && (ranks[j]!.chat > ranks[i]!.chat || ranks[j]!.ear > ranks[i]!.ear))
+          )
             worse.push(`${key}: ${b.name} (${ranks[j]![key]}) < ${a.name} (${ranks[i]![key]})`);
       });
     });
@@ -395,7 +402,9 @@ describe("property 12: a hybrid laptop is judged by its discrete card; compute c
   it("a PC without AVX2 never gets a chat model past the no-AVX2 cap", () => {
     for (const pc of CLASSES.filter((p) => p.tags.includes("avx2") && p.facts["vramGb"] == null)) {
       const plan = classPlan(pc);
-      expect(Number(plan.chat.needs?.downloadGb ?? 0), pc.name).toBeLessThanOrEqual(2.7);
+      // the cap is the work of a word: a table that is only looked up in RAM is not part of it
+      const table = plan.chat.bestPin?.ramTableGb ?? 0;
+      expect(Number(plan.chat.needs?.downloadGb ?? 0) - table, pc.name).toBeLessThanOrEqual(2.7);
     }
   });
   it("an unread disk and a session without administrator rights still plan", () => {

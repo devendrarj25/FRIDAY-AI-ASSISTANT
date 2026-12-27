@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Cpu,
   Gauge,
   Hand,
   Headphones,
@@ -12,6 +11,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import { BarItem, HudButton } from "@/components/friday/VoiceControlBar";
+import { ModelQuickPick } from "@/components/friday/ModelQuickPick";
+import { VoiceModeChip } from "@/components/friday/VoiceModeChip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { assistantMode, type AssistantModeState } from "@/lib/friday/assistant-mode";
 import { preferences } from "@/lib/friday/preferences";
@@ -21,22 +22,12 @@ import { PTT_KEY_CHOICES, sanitizePttKey } from "@/lib/friday/push-to-talk-key";
 import { listAudioDevices, type AudioDeviceInfo } from "@/lib/friday/voice-audio";
 import { applySpeakerChoice, setVoiceDelivery } from "@/lib/friday/voice-library";
 import { deviceOptions } from "@/lib/friday/voice-engine/audio-devices";
-import { sanitizeEngineMode } from "@/lib/friday/voice-engine/voice-mode";
-import {
-  languageRows,
-  lastReplyText,
-  QUICK_MODE_OPTIONS,
-  quickVoiceMode,
-  quickVoiceModePatch,
-  quickVoiceModeTitle,
-  replayBlockedReason,
-} from "@/lib/friday/voice-quick";
-import { cn } from "@/lib/utils";
+import { languageRows, lastReplyText, replayBlockedReason } from "@/lib/friday/voice-quick";
 
 /**
  * Quick voice controls of the Auto bar. They live in the existing Listen and Speak groups, are built from the bar's own
  * tokens, and each writes the stored key its Settings > Voice row writes (so the two always agree). They change nothing
- * about permissions: the voice mode only narrows what the privacy and billing gates already allow, a device pick
+ * about permissions: the voice mode asks before his voice leaves this PC and both firewalls still decide after it, a device pick
  * reopens the same pipeline Settings reopens, and Replay uses the normal speech path (Auto only, never under Mute).
  * Each one is a BarItem: what does not fit the one row of the bar stands in its More panel.
  */
@@ -274,7 +265,10 @@ const SPEEDS = [0.8, 1, 1.2, 1.5] as const;
 /** Speak group: Replay, speak replies on or off, the voice mode and how fast she speaks. */
 export function SpeakQuickControls({
   voice,
+  model = true,
 }: {
+  /** The Transcript size has the model chip in its foot, where there is room for it at every width. */
+  model?: boolean;
   // The Auto bar passes the stop flag and the mode only: Replay reads its own flag from the voice state, so a caption
   // re-renders this group and never the whole bar. A caller with the whole voice state may pass `captions` instead.
   voice: Pick<AssistantModeState, "stopped" | "mode" | "muted"> & {
@@ -290,7 +284,6 @@ export function SpeakQuickControls({
     return () => clearTimeout(id);
   }, [note]);
   const speakOn = prefs.voice.speakReplies !== false;
-  const mode = quickVoiceMode(prefs.voice);
   const rate = prefs.voice.rate;
   const speeds = SPEEDS.some((speed) => speed === rate) ? SPEEDS : [rate, ...SPEEDS];
   const stopped = voice.stopped === true;
@@ -321,33 +314,15 @@ export function SpeakQuickControls({
           </span>
         ) : null}
       </BarItem>
-      <BarItem id="voice-mode" rank={4}>
-        <label className="inline-flex items-center gap-1">
-          <Cpu className="size-3 text-muted-foreground" aria-hidden="true" />
-          <select
-            aria-label="Voice mode"
-            title={quickVoiceModeTitle(mode.value)}
-            value={mode.value}
-            onChange={(event) => {
-              const picked = event.target.value;
-              if (picked === "mixed") return;
-              preferences.setVoice(quickVoiceModePatch(sanitizeEngineMode(picked)));
-            }}
-            className={cn(QUICK_SELECT, mode.value === "local" && "text-accent")}
-          >
-            {mode.value === "mixed" ? (
-              <option value="mixed" disabled className="bg-background">
-                Mixed
-              </option>
-            ) : null}
-            {QUICK_MODE_OPTIONS.map((row) => (
-              <option key={row.value} value={row.value} className="bg-background">
-                {row.label}
-              </option>
-            ))}
-          </select>
-        </label>
+      {/* Where she hears, thinks and speaks, and which model thinks: seen at every width of the bar. */}
+      <BarItem id="voice-mode" rank={0}>
+        <VoiceModeChip />
       </BarItem>
+      {model ? (
+        <BarItem id="model" rank={1}>
+          <ModelQuickPick surface="voice" className="max-w-[11rem]" />
+        </BarItem>
+      ) : null}
       <BarItem id="speak-replies" rank={8}>
         <HudButton
           icon={speakOn ? Volume2 : VolumeX}

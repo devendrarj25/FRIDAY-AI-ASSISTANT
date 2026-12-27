@@ -30,6 +30,7 @@ export function BrainRow({ selection, chat }: { selection: ChatSelection; chat: 
     const model = registry.models.find((m) => m.id === id);
     return model ? modelNameOf(model) : id;
   };
+  const usable = chat.rows.filter((r) => r.entry.usable).length;
   const last = lastAnsweredBy(live.decisions, nameOf);
 
   return (
@@ -64,6 +65,26 @@ export function BrainRow({ selection, chat }: { selection: ChatSelection; chat: 
                   tone={lead.place === "Cloud" ? "magenta" : "primary"}
                 />
               )}
+            </div>
+          ) : usable ? (
+            // Models are ready; the mode or the pick leaves none of them, and no download would change that.
+            <div className="space-y-1.5">
+              <p className="text-sm text-foreground">
+                {registry.routeMode === "multi"
+                  ? "No model is picked."
+                  : "No model fits this choice."}
+              </p>
+              <p className="text-meta text-muted-foreground">
+                {usable} {usable === 1 ? "model is" : "models are"} ready. Pick among them, or
+                choose Auto above.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => jump({ section: "chat", open: "usable" })}
+              >
+                Models you can use
+              </Button>
             </div>
           ) : (
             <div className="space-y-1.5">

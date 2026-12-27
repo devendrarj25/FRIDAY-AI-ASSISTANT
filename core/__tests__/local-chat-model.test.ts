@@ -101,9 +101,13 @@ describe("the chat model the app serves is the one this PC has", () => {
       cudaReady: true,
       driverVersion: "576.80",
     };
-    const held = ["qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b"];
-    expect(pick(held, { facts: owner })?.tag).toBe("qwen3.5:4b");
-    expect(pick(held, { facts: owner, surface: "chat" })?.tag).toBe("qwen3.5:9b");
+    const held = ["qwen3.5:2b", "gemma4:e4b-it-qat", "qwen3.5:9b"];
+    // One loaded model speaks and writes ordinary answers; the 9b waits for the hard ones.
+    expect(pick(held, { facts: owner })?.tag).toBe("gemma4:e4b-it-qat");
+    expect(pick(held, { facts: owner, surface: "chat" })?.tag).toBe("gemma4:e4b-it-qat");
+    expect(pick(["qwen3.5:2b", "qwen3.5:9b"], { facts: owner, surface: "chat" })?.tag).toBe(
+      "qwen3.5:9b",
+    );
     // An install from before the 4b keeps what it has: nothing is loaded that is not there.
     expect(pick(["qwen3.5:2b", "qwen3.5:9b"], { facts: owner })?.tag).toBe("qwen3.5:2b");
   });
@@ -184,7 +188,7 @@ describe("Auto mode warm-up is wired to the discovery", () => {
     );
     expect(built).toContain("governor.allowsPrefetch()");
     expect(built).toMatch(
-      /loadLeases\s*\.runLoad\("prefetch", \(\) => warmAndPrime\(tag\), \{[\s\S]{0,200}cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
+      /loadLeases\s*\.runLoad\("prefetch", \(\) => warmAndPrime\(tag(?:, trigger)?\), \{[\s\S]{0,200}cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
     );
   });
 });

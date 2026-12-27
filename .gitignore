@@ -36,6 +36,7 @@
 !/config/brain-wiring-ledger.json
 !/config/capability-ttl.json
 !/config/chat-tiers.json
+!/config/cloud-models.json
 !/config/cmd-chain-lock.json
 !/config/cognitive-baseline.json
 !/config/download-hosts.json

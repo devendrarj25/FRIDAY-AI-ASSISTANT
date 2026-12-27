@@ -237,6 +237,21 @@ describe("the Delete voice data button deletes what its dialog says", () => {
     for (const file of his) expect(fs.existsSync(file), file).toBe(true);
   });
 
+  it("takes the recordings a crash left behind while a voice was checked or made", async () => {
+    const mine = [
+      seed(path.join(root, "cache", "voice-enroll-in"), `${HEX16}.wav`),
+      seed(path.join(root, "cache", "voice-upload-aB3xY9"), "recording.wav"),
+    ];
+    const others = [
+      seed(path.join(root, "cache", "voice-upload-aB3xY9"), "notes.txt"),
+      seed(path.join(root, "cache", "voice-uploads"), "recording.wav"),
+    ];
+    const out = privacy.clearVoiceData();
+    expect(out).toMatchObject({ ok: true, removed: 2 });
+    for (const file of mine) expect(fs.existsSync(file), file).toBe(false);
+    for (const file of others) expect(fs.existsSync(file), file).toBe(true);
+  });
+
   it("names what stayed instead of saying it is gone", async () => {
     privacy.useForTests({
       tmpdir: () => sys,

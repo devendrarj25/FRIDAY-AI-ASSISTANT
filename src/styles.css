@@ -1159,8 +1159,10 @@ html .main-layer[data-gliding] :is(.friday-chat-full, .voice-glass) {
 
 /* A narrow bar keeps every icon. The label text stays in the DOM right after
    its icon (screen readers and tests read it); it is only hidden here and
-   slides out, overlaid, on hover or keyboard focus. Width and opacity only. */
-@container voice-bar (max-width: 60rem) {
+   slides out, overlaid, on hover or keyboard focus. Width and opacity only.
+   The bar sets the attribute itself (VoiceControlBar.tsx): it knows whether the
+   controls that never leave the row fit with their labels. */
+.voice-bar[data-icons] {
   .voice-btn {
     position: relative;
     gap: 0;
@@ -1202,6 +1204,13 @@ html .main-layer[data-gliding] :is(.friday-chat-full, .voice-glass) {
   }
 }
 
+/* The smallest window with large text: the voice mode is its icon too, and says its name on hover. */
+@container voice-bar (max-width: 54rem) {
+  [data-voice-mode] > span {
+    display: none;
+  }
+}
+
 /* The names of the autonomy levels need the most room of the one-row bar: they hide first, behind their icons. */
 @container voice-bar (max-width: 90rem) {
   [aria-label="Autonomy"] .voice-btn {
@@ -1215,7 +1224,7 @@ html .main-layer[data-gliding] :is(.friday-chat-full, .voice-glass) {
 .voice-strip {
   container: voice-strip / inline-size;
 }
-@container voice-strip (max-width: 64rem) {
+@container voice-strip (max-width: 82rem) {
   .voice-strip .strip-label {
     display: none;
   }

@@ -129,7 +129,7 @@ describe("the model folder scan", () => {
       "await localFoldersAsync({ workspace, userData })",
     );
     expect(inventory.slice(0, inventory.indexOf("\n}\n"))).not.toMatch(/localFolders\(\{/);
-    expect(source).toContain("rows = ollamaHeldCached(process.env);");
+    expect(source).toContain("ollama.online ? null : await ollamaHeldCached()");
   });
 });
 

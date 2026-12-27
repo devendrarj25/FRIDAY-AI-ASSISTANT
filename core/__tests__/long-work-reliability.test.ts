@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compactHistory } from "../../src/lib/friday/brain/history-compact";
+import { compactHistory, spokenTalk } from "../../src/lib/friday/brain/history-compact";
 import {
   checkWithTools,
   claimedFiles,
@@ -75,6 +75,37 @@ describe("old turns shown to the model", () => {
       { keepRecent: 2 },
     );
     expect(out[0]).toEqual({ role: "friday", text: "short", sensitive: true });
+  });
+});
+
+describe("the talk before a spoken turn", () => {
+  const talk = (turns: number) =>
+    Array.from({ length: turns }, (_, i) => [
+      { role: "user" as const, text: `question ${i}` },
+      { role: "friday" as const, text: `answer ${i}` },
+    ]).flat();
+
+  it("keeps three to five questions, each with its answer", () => {
+    for (let turns = 1; turns <= 40; turns += 1) {
+      const kept = spokenTalk(talk(turns));
+      expect(kept[0]!.role).toBe("user");
+      expect(kept.at(-1)!.text).toBe(`answer ${turns - 1}`);
+      expect(kept.length / 2).toBeGreaterThanOrEqual(Math.min(3, turns));
+      expect(kept.length / 2).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it("begins with the same line in two of three turns, so an engine keeps what it has read", () => {
+    let kept = 0;
+    for (let turns = 6; turns < 36; turns += 1)
+      if (spokenTalk(talk(turns))[0]!.text === spokenTalk(talk(turns + 1))[0]!.text) kept += 1;
+    expect(kept).toBe(20);
+  });
+
+  it("leaves a talk alone that FRIDAY opened", () => {
+    const opened = [{ role: "friday" as const, text: "namaste" }, ...talk(2)];
+    expect(spokenTalk(opened)).toEqual(opened);
+    expect(spokenTalk([])).toEqual([]);
   });
 });
 

@@ -28,18 +28,21 @@ import { libraryAttachment } from "@/lib/friday/attachments";
 import type { CapabilityGroup, CapabilityKind } from "@/lib/friday/capabilities";
 import { composer } from "@/lib/friday/composer";
 import { library } from "@/lib/friday/library-engine";
-import { applySelectionMode } from "@/lib/friday/model-modes";
+import { applySelectionMode, pinManualModel } from "@/lib/friday/model-modes";
 import {
+  choiceOf,
   groupModels,
   modelRegistry,
   MODES_NEEDING_PICKS,
   ROUTE_MODE_HINTS,
   ROUTE_MODE_LABELS,
   ROUTE_MODES,
+  type RouteSurface,
 } from "@/lib/friday/model-registry";
 import { projectWorkspaces } from "@/lib/friday/project-workspace-engine";
 import { useCapabilityGroups } from "@/lib/friday/use-capability-groups";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
+import { usePreferences } from "@/lib/friday/use-preferences";
 
 /**
  * What the menus of the chat toolbar show. They are loaded with the first menu that opens (the dock fetches them while
@@ -81,11 +84,16 @@ const useAttached = () =>
  * straight to the one authoritative router in the main process.
  */
 function RouteModeControls({
+  surface,
+  follows,
   mode,
   showAll,
   hidden,
   picks,
 }: {
+  surface: RouteSurface;
+  /** Voice has no choice of its own: it does what the chat does. */
+  follows: boolean;
   mode: string;
   showAll: boolean;
   hidden: number;
@@ -94,13 +102,22 @@ function RouteModeControls({
   return (
     <>
       <DropdownMenuLabel className="text-note-sm uppercase text-muted-foreground">
-        Routing mode
+        Routing mode{surface === "voice" ? " for voice" : ""}
       </DropdownMenuLabel>
+      {surface === "voice" ? (
+        <DropdownMenuCheckboxItem
+          checked={follows}
+          onCheckedChange={() => void modelRegistry.setVoiceRoute({ follow: true })}
+          onSelect={(e) => e.preventDefault()}
+        >
+          <span className="truncate">Same as chat</span>
+        </DropdownMenuCheckboxItem>
+      ) : null}
       {ROUTE_MODES.map((m) => (
         <DropdownMenuCheckboxItem
           key={m}
-          checked={mode === m}
-          onCheckedChange={() => void applySelectionMode(m)}
+          checked={!(surface === "voice" && follows) && mode === m}
+          onCheckedChange={() => void applySelectionMode(m, { surface })}
           onSelect={(e) => e.preventDefault()}
         >
           <span className="truncate">{ROUTE_MODE_LABELS[m]}</span>
@@ -129,13 +146,28 @@ function RouteModeControls({
   );
 }
 
-/** Default routing for every turn, and the models pinned to this message only. */
-export function ModelsMenu() {
-  const registry = useModelRegistry();
-  const modelGroup = useCapabilityGroups().find((g) => g.kind === "models") ?? null;
-  const attached = useAttached();
-  const attachedIds = attached.map((c) => c.id);
-  const attachedModelCount = attached.filter((c) => c.kind === "models").length;
+/** The picks of one surface: voice writes its own choice, chat the default one. */
+function pickModel(surface: RouteSurface, id: string) {
+  if (surface === "chat") {
+    modelRegistry.toggle(id);
+    return;
+  }
+  const { mode, ids } = modelRegistry.choiceFor("voice");
+  const next = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+  if (mode === "manual" && !ids.includes(id)) void pinManualModel(id, { surface });
+  else void modelRegistry.setVoiceRoute({ ids: next });
+}
+
+/**
+ * Default routing for every turn, and the models pinned to this message only. The chat toolbar, the chat's model chip
+ * and the one of the voice window all open this menu; for voice it reads and writes the choice of voice mode.
+ */
+export function ModelsMenu({ surface = "chat" }: { surface?: RouteSurface }) {
+  const all = useModelRegistry();
+  const navigate = useNavigate();
+  const brainStage = usePreferences().voice.stageModes.brain;
+  const own = choiceOf(all, surface);
+  const registry = { ...all, routeMode: own.mode, selected: own.ids };
   // Installed / reachable models only by default — the same rule the /models
   // page's "Installed" tab applies. "Show every catalog model" opens it up.
   const [modelQuery, setModelQuery] = useState("");
@@ -168,7 +200,15 @@ export function ModelsMenu() {
 
   return (
     <>
+      {surface === "voice" && brainStage !== "auto" ? (
+        <DropdownMenuLabel className="text-note-sm font-normal text-muted-foreground">
+          Voice mode decides first: the brain is set to {brainStage === "local" ? "PC" : brainStage}
+          .
+        </DropdownMenuLabel>
+      ) : null}
       <RouteModeControls
+        surface={surface}
+        follows={surface === "voice" && all.voiceRoute.follow}
         mode={registry.routeMode}
         showAll={registry.showAll}
         hidden={hiddenModelCount}
@@ -183,12 +223,20 @@ export function ModelsMenu() {
             {registry.selected.length ? `${registry.selected.length} picked` : "auto"}
           </span>
         </div>
-        <div className="text-note-sm text-muted-foreground">Persistent routing for all turns</div>
+        <div className="text-note-sm text-muted-foreground">
+          {surface === "voice"
+            ? "Persistent routing for spoken turns"
+            : "Persistent routing for all turns"}
+        </div>
       </div>
 
       <DropdownMenuCheckboxItem
         checked={registry.selected.length === 0}
-        onCheckedChange={() => modelRegistry.clearSelection()}
+        onCheckedChange={() =>
+          surface === "chat"
+            ? modelRegistry.clearSelection()
+            : void modelRegistry.setVoiceRoute({ ids: [] })
+        }
         onSelect={(e) => e.preventDefault()}
       >
         <span className="truncate">Auto</span>
@@ -216,7 +264,7 @@ export function ModelsMenu() {
               key={m.id}
               checked={registry.selected.includes(m.id)}
               disabled={m.visibility === "disabled" || (m.visibility == null && !m.eligible)}
-              onCheckedChange={() => modelRegistry.toggle(m.id)}
+              onCheckedChange={() => pickModel(surface, m.id)}
               onSelect={(e) => e.preventDefault()}
             >
               <span className="truncate">{m.choiceLabel || m.label}</span>
@@ -245,7 +293,7 @@ export function ModelsMenu() {
       ) : null}
       {!registry.loading && !registryGroups.length ? (
         <DropdownMenuLabel className="text-note-sm font-normal text-muted-foreground">
-          {registry.error ?? "No models detected yet — install Ollama or add an API key."}
+          {registry.error ?? "No models detected yet — get one in Models or add an API key."}
         </DropdownMenuLabel>
       ) : null}
       {!registry.loading && !registryGroups.length && registry.error ? (
@@ -263,7 +311,25 @@ export function ModelsMenu() {
         </div>
       ) : null}
 
-      {/* Sub-section 2: Just for this message (per-turn override) */}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        onSelect={() => void navigate({ to: "/models", search: { section: surface } as never })}
+      >
+        Open Models <ArrowRight className="ml-auto size-3" />
+      </DropdownMenuItem>
+      {surface === "chat" ? <TurnModels /> : null}
+    </>
+  );
+}
+
+/** Just for this message: models pinned to the next line only. */
+function TurnModels() {
+  const modelGroup = useCapabilityGroups().find((g) => g.kind === "models") ?? null;
+  const attached = useAttached();
+  const attachedIds = attached.map((c) => c.id);
+  const attachedModelCount = attached.filter((c) => c.kind === "models").length;
+  return (
+    <>
       <DropdownMenuSeparator />
       <div className="px-2 py-1">
         <div className="flex items-center justify-between text-note-sm font-bold uppercase text-muted-foreground">

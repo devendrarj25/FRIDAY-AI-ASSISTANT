@@ -2,6 +2,8 @@
  * Friday can answer about her own ears and voices: the Brain's turn carries one small read-only block built from the
  * engine registry and the caches that already exist, only for a question about them. No probe, no key, no network.
  */
+import { voiceModeBlock } from "../../src/lib/friday/conversation-style";
+import { spokenHead } from "../../src/lib/friday/runtime";
 import { describe, expect, it } from "vitest";
 import {
   formatVoiceExtra,
@@ -81,7 +83,13 @@ describe("what the block says", () => {
     const text = formatVoiceInventory(facts());
     expect(text).toContain("Cloud voice is off; allowed: none");
     const ears = /both firewalls\): ([^;]*); listed but not connected: ([^.]*)\./.exec(text)!;
-    expect(ears[1]!.split(", ").sort()).toEqual(["groq", "openai", "openrouter", "sarvam"]);
+    expect(ears[1]!.split(", ").sort()).toEqual([
+      "gemini",
+      "groq",
+      "openai",
+      "openrouter",
+      "sarvam",
+    ]);
     expect(ears[2]).toContain("deepgram");
     expect(text).toMatch(/Online voices: .*edge.*sarvam/);
     expect(text).toContain("needs the owner's own key and both firewalls");
@@ -137,13 +145,15 @@ describe("what the block says", () => {
 });
 
 describe("the spoken turn is not told it has no tools", () => {
-  it("keeps web results attached by FRIDAY, and sends every other action through the same tools and approvals as chat", () => {
-    const prompt = systemContextPrompt(
+  it("knows web results only from what FRIDAY attached, and asks before a destructive action as in chat", () => {
+    const prompt = `${spokenHead(voiceModeBlock({ brief: true }))}\n${systemContextPrompt(
       { ...readSystemContext(), online: true },
       { surface: "voice" },
-    );
-    expect(prompt).not.toMatch(/no web or browser tool/i);
-    expect(prompt).toMatch(/do not claim you searched the web yourself/);
-    expect(prompt).toMatch(/FRIDAY's own tools and approvals, the same as typed chat/);
+    )}`;
+    expect(prompt).not.toMatch(/no web or browser tool|do not have a web/i);
+    // What the web said stands in the notes; without them she says that she has not looked, and asks before harm.
+    expect(prompt).toMatch(/News, weather, prices and scores only from the notes/);
+    expect(prompt).toMatch(/What you have not looked up, say so/);
+    expect(prompt).toMatch(/Before a destructive or irreversible action/);
   });
 });

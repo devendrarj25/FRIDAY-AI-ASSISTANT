@@ -26,6 +26,7 @@
  * the Gemini speaker, whose billing is asked per model through electron/model-access.cjs); an error text is scrubbed
  * of the key.
  */
+const { capReason } = require("./billing-firewall.cjs");
 const { classify } = require("./privacy-firewall.cjs");
 const { stageMode, STAYED_LOCAL_NOTE, cloudVoiceFor } = require("./voice-mode.cjs");
 const { buildVoiceContent, plainWithPauses } = require("./voice-ssml.cjs");
@@ -568,6 +569,7 @@ function pickGeminiTtsModel(rows, isFree = () => true, { fast = false } = {}) {
  *   prefs: () => any,
  *   costsMoney?: (provider: string) => boolean,
  *   paidUnlocked?: () => boolean,
+ *   paidReason?: () => string,
  *   hasModelKey?: (provider: string) => boolean,
  *   earUsage?: { refusal: (provider: string, limits: object, audioMinutes?: number) => string | null } | null,
  * }} deps
@@ -578,6 +580,7 @@ function createVoiceCloud({
   prefs,
   costsMoney = (id) => PAID_PROVIDERS.has(id),
   paidUnlocked = () => false,
+  paidReason = () => "",
   hasModelKey = () => false,
   earUsage = null,
   getModelKey = () => "",
@@ -618,7 +621,11 @@ function createVoiceCloud({
     } catch {
       paidOff = true;
     }
-    if (paidOff) return { ok: false, error: "paid access is off (this provider costs money)" };
+    if (paidOff)
+      return {
+        ok: false,
+        error: capReason(paidReason) || "paid access is off (this provider costs money)",
+      };
     return null;
   }
 
@@ -692,7 +699,9 @@ function createVoiceCloud({
       )
         return {
           ok: false,
-          error: "that speech model is not proven free and paid access is off or not approved",
+          error:
+            capReason(paidReason) ||
+            "that speech model is not proven free and paid access is off or not approved",
         };
     }
     if (stage === "ear" && earUsage) {

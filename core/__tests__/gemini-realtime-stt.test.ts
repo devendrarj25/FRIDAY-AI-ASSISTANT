@@ -169,6 +169,19 @@ describe("the streaming Gemini ear", () => {
     expect(Socket.made).toHaveLength(0);
   });
 
+  it("a stop from outside the page closes it and says so, so the next words can open a new one", async () => {
+    const e = ear();
+    await e.open();
+    e.api.closeAll();
+    expect(e.api.count()).toBe(0);
+    expect(e.closes).toEqual([{ code: 0, reason: "idle", retry: false }]);
+    // the page's own close needs no echo
+    const own = ear();
+    await own.open();
+    own.api.close("e1");
+    expect(own.closes).toEqual([]);
+  });
+
   it("picks the newest free live transcription model, never a talking one", () => {
     const free = (id: string) => access.modelFreeOnEvidence("gemini", id);
     const rows = [

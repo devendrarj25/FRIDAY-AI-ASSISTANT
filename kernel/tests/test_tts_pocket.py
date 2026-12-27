@@ -608,6 +608,21 @@ def test_nothing_is_made_without_the_consent_or_from_a_bad_file(world, tmp_path)
     assert bad["code"] == "bad-request" and not (tmp_path / "voices").exists()
 
 
+def test_a_voice_made_from_words_keeps_the_words_and_is_never_called_his(world, tmp_path):
+    path = _saved(tmp_path, _recording())
+    ask = {"in": str(path), "voice": "nayi-1", "label": "Nayi", "made": {"description": "a soft voice", "seed": 41}}
+    made = voice_runtime.voice_make_payload(
+        {**ask, "consent": {"kind": "made", "given": True, "givenAt": "2026-01-01T00:00:00Z"}}
+    )
+    assert made["ok"], made
+    record = made["voice"]
+    assert record["origin"] == "made" and record["made"] == {"description": "a soft voice", "seed": 41}
+    uploaded = voice_runtime.voice_make_payload(
+        {**ask, "voice": "u-1", "consent": {"kind": "permission", "given": True}}
+    )
+    assert uploaded["voice"]["origin"] == "uploaded" and "made" not in uploaded["voice"]
+
+
 def test_the_best_part_of_a_long_recording_is_used(world):
     quiet = np.zeros(24000 * 10, np.float32)
     found = tts_pocket.check_recording(np.concatenate([quiet, _recording(30.0), quiet]), 24000)

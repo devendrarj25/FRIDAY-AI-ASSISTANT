@@ -34,7 +34,8 @@ import { capReasoningEffort, VOICE_MAX_TOKENS, voiceBrainRouteMode } from "./bra
 import { checkAnswer, feedbackFor, type CheckFailure } from "./brain/answer-checks";
 import { checkWithTools, claimedFiles, toolChecksFor } from "./brain/tool-checks";
 import { sandboxToolPort } from "./sandbox-agent";
-import { compactHistory } from "./brain/history-compact";
+import { compactHistory, spokenTalk } from "./brain/history-compact";
+import { isFailedTurnNote } from "./brain/quoted-data";
 import {
   quickLaneEligible,
   quickSystem,
@@ -56,7 +57,7 @@ import {
 import { askFriday, canAsk } from "./ask";
 import { scrubSecrets } from "./self/run-receipt";
 import { parseModelRequest, type NamedModel, type NamedProvider } from "./brain/model-request";
-import { inferTurnNeeds, taskPreference } from "./brain/task-routing";
+import { inferTurnNeeds, taskOfPrompt, taskPreference } from "./brain/task-routing";
 import { modelRegistry as usageRegistry } from "./model-registry";
 import {
   createRoutingContract,
@@ -73,7 +74,7 @@ import {
 import { models } from "./models-engine";
 import { readLocalState, restoreFromDisk, writeState } from "./persist";
 import { shouldWriteLessons } from "./settings-runtime";
-import { bootRuntime, completeTurn } from "./runtime";
+import { bootRuntime, completeTurn, spokenHead } from "./runtime";
 import { settleInterrupted, toolActivity, toolTitle, typedLanguageLine } from "./chat-turn";
 import {
   kindOfTool,
@@ -146,9 +147,14 @@ import { brainError } from "./brain/errors";
 import { appendTraceStep, completeRunningStep, type TurnTraceStep } from "./brain/turn-trace";
 import { turnDone, turnMark, turnTimingEnabled, withDeadline } from "./brain/turn-timing";
 import { dispatchPluginHook } from "./plugin-hooks";
-import { openingLine, type SocialContext, voiceModeBlock } from "./conversation-style";
+import { lengthNote, openingLine, type SocialContext, voiceModeBlock } from "./conversation-style";
 import { cleanMood, type VoiceMood } from "./voice-engine/identity-prefs";
-import { SPOKEN_LIMITS, spokenManner, type ReplyLength } from "./voice-engine/spoken-manner";
+import {
+  cleanReplyLength,
+  SPOKEN_LIMITS,
+  spokenManner,
+  type ReplyLength,
+} from "./voice-engine/spoken-manner";
 import { stripDeliveryTags, stripDeliveryTagsLive } from "./voice-engine/delivery-tags";
 import { recallArc } from "./conversation-arc";
 import { userProfileDigest, vocative } from "./brain/user-profile";
@@ -304,18 +310,46 @@ function ownerManner(): { length?: ReplyLength; mood?: VoiceMood } {
 function turnVoiceParts(
   hints: TurnHints | null,
   options: { voice: boolean; deliveryTags: boolean },
-): { languageLine: string; voiceBlock: string } {
+): { languageLine: string; voiceBlock: string; lengthLine: string } {
   const pinned = replyIdentity.getSnapshot().profile.replyLanguage !== "follow-user";
+  const manner = options.voice ? ownerManner() : {};
+  const standing = options.voice ? standingLength() : "short";
   return {
     languageLine: replyLanguageLine(hints, pinned, options.voice ? "voice" : "chat"),
-    voiceBlock: options.voice
-      ? voiceModeBlock({
-          deliveryTags: options.deliveryTags,
-          ...ownerManner(),
-          ...(pcModelPlan.slowVoice() ? { brief: true } : {}),
-        })
-      : "",
+    voiceBlock: options.voice ? spokenBlock(options.deliveryTags) : "",
+    // One line that asks for detail gets it from the notes of this turn: the block above stays the same text.
+    lengthLine: manner.length && manner.length !== standing ? lengthNote(manner.length) : "",
   };
+}
+
+/** The spoken length he set, without what one single line asked for. */
+function standingLength(): ReplyLength {
+  try {
+    return cleanReplyLength(preferences.getSnapshot().voice.replyLength);
+  } catch {
+    return "short"; // preferences are unavailable in some previews
+  }
+}
+
+/** The voice-mode block of his settings: the same words in every spoken turn. A slow PC writes no delivery tags. */
+function spokenBlock(deliveryTags: boolean): string {
+  const { mood } = ownerManner();
+  return voiceModeBlock({
+    brief: true,
+    deliveryTags: deliveryTags && !pcModelPlan.slowVoice(),
+    length: standingLength(),
+    ...(mood ? { mood } : {}),
+  });
+}
+
+/**
+ * Auto mode starts: the main process gets what every spoken prompt begins with and lets the loaded voice brain read it
+ * now, so his first sentence waits only for its own words. Nothing is answered, and nothing leaves this PC.
+ */
+export function readSpokenHeadAhead(): void {
+  void desktopApi()
+    ?.prewarmModel?.({ trigger: "voice-mode", head: spokenHead(spokenBlock(true)) })
+    ?.catch?.(() => undefined);
 }
 
 /**
@@ -473,6 +507,7 @@ import { appControlNeedsApproval, APP_RESTART_TOOL, APP_SHUTDOWN_TOOL } from "./
 import { kernelApi } from "./kernel-api";
 import { composer } from "./composer";
 import { mergeTurnExtra, turnAwarenessExtra } from "./turn-awareness";
+import { ownAnswer } from "./brain/own-hinglish";
 import { identity as replyIdentity } from "./brain/identity";
 import { pcModelPlan } from "./pc-model-plan";
 import { devanagariShare, romanChatText } from "./voice-engine/roman-caption";
@@ -716,6 +751,8 @@ export type Message = {
   interrupted?: boolean;
   /** Milliseconds of the reply the speaker had played at the cut, when the sample player's clock said. */
   playedMs?: number;
+  /** A late line (a slow tool, a finished change): Auto mode announces it by itself, it is not read out as a reply too. */
+  announced?: true;
   /** The turn took the private route (books, PC facts, sensitive text): later turns never carry it to a cloud model. */
   private?: true;
 };
@@ -1187,17 +1224,24 @@ function agentOutput(id: AgentId, prompt: string): string {
 
 /* ------------------------------------------------------------------- store */
 
+/** The lines in which the composer names what he attached to a message (capabilities.ts capabilityDirective). */
+const ATTACHED_LINES = /^The owner attached these capabilities[^\n]*\n((?:- [^\n]*(?:\n|$))+)/m;
+
 /**
  * The routing task for one turn. The agent the intent picked decides it, and an
  * explicit capability directive from the composer (vision, web/deep research,
  * deep thinking) overrides it because the owner asked for that mode by hand.
+ * Only that directive is read: the voice rules, the text of an attachment or the
+ * screen say "code" and "image" too, and made every spoken turn a coding job.
+ * Plain talk has no agent of its own; his words say what kind of job it is.
  */
 export function resolveRoutingTask(run: Run, extra?: string): RoutingTask {
-  const hint = (extra ?? "").toLowerCase();
+  const hint = (ATTACHED_LINES.exec(extra ?? "")?.[1] ?? "").toLowerCase();
   if (/vision|image|screenshot|picture/.test(hint)) return "vision";
   if (/deep research|web search|browse|search the web/.test(hint)) return "research";
   if (/deep think|reasoning|analyse|analyze/.test(hint)) return "reasoning";
   if (/code|coding|refactor|debug/.test(hint)) return "coding";
+  if (run.intent === "chat") return taskOfPrompt(run.prompt);
   return run.agents[0]?.task ?? "brain";
 }
 
@@ -1593,14 +1637,20 @@ class BrainStore {
       this.keepTurnExtras(runId, { ...extras, offers });
   }
 
-  subscribe = (l: () => void) => {
-    this.listeners.add(l);
-    // React may call subscribe while committing useSyncExternalStore. Emitting
-    // synchronously from inside subscribe can recursively restart that commit
-    // in optimized desktop builds. Hydrate after the current commit instead.
+  /**
+   * The first listener of either channel loads the saved state. React may call subscribe while committing
+   * useSyncExternalStore; emitting synchronously from inside subscribe can recursively restart that commit in
+   * optimized desktop builds, so it loads after the current commit.
+   */
+  private hydrateSoon() {
     if (!this.hydrated && typeof window !== "undefined") {
       window.setTimeout(() => this.hydrate(), 0);
     }
+  }
+
+  subscribe = (l: () => void) => {
+    this.listeners.add(l);
+    this.hydrateSoon();
     return () => {
       this.listeners.delete(l);
       if (this.listeners.size === 0) this.stopTimer();
@@ -1631,6 +1681,7 @@ class BrainStore {
    */
   subscribeText = (listener: () => void) => {
     this.textListeners.add(listener);
+    this.hydrateSoon();
     return () => {
       this.textListeners.delete(listener);
     };
@@ -2400,7 +2451,10 @@ class BrainStore {
     // A failed run is spoken plain: its id and script are no use to the speech path.
     this.dropVoiceRun(run.id);
     // The owner reads one plain sentence with a next step; the raw error stays in the log below.
-    const plain = plainFailure(error, { attempts: this.repairedRuns.has(run.id) ? 2 : 0 });
+    const plain = ownAnswer(
+      run.prompt,
+      plainFailure(error, { attempts: this.repairedRuns.has(run.id) ? 2 : 0 }),
+    );
     const settled = settleInterrupted(run.answer, plain);
     if (!(settled.keep && settled.text == null)) {
       const text = stripDeliveryTags(shown ?? settled.text ?? plain);
@@ -2563,6 +2617,7 @@ class BrainStore {
         const layer = layerForTier(hit.item.tier, hit.item.scope);
         if (!enabled(layer)) continue;
         if (looksSensitive(`${hit.item.title} ${hit.item.text}`)) continue;
+        if (isFailedTurnNote(hit.item)) continue;
         const key = squash(`${hit.item.title} ${hit.item.text}`);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -2801,7 +2856,7 @@ class BrainStore {
       };
     }
     // A spoken turn also gets the voice-mode block (tone, pacing, pronunciation, variety).
-    const { languageLine, voiceBlock } = turnVoiceParts(hints, {
+    const { languageLine, voiceBlock, lengthLine } = turnVoiceParts(hints, {
       voice: surface === "voice",
       deliveryTags: true,
     });
@@ -2822,7 +2877,7 @@ class BrainStore {
         ? {
             ...startOptions,
             // The voice block never changes between two spoken turns, so it leads: what an engine has read stays read.
-            extra: mergeTurnExtra(voiceBlock, options.extra, context, languageLine),
+            extra: mergeTurnExtra(voiceBlock, options.extra, context, lengthLine, languageLine),
           }
         : startOptions,
       rawOptions.owner,
@@ -3705,7 +3760,14 @@ class BrainStore {
       const own = about.wait || about.ownerOnly ? `late:${id}` : "";
       this.state.messages = [
         ...this.state.messages,
-        { id, role: "friday", text: line, at: Date.now(), ...(own ? { runId: own } : {}) },
+        {
+          id,
+          role: "friday",
+          text: line,
+          at: Date.now(),
+          ...(own ? { runId: own } : {}),
+          ...(this.autoMode ? { announced: true as const } : {}),
+        },
       ];
       if (about.ownerOnly) this.noteTurnExtras(own, { ownerOnly: about.ownerOnly });
       if (about.wait) void this.noteWaits(own, [about.wait], this.state.runs[0]?.id ?? "");
@@ -3973,7 +4035,7 @@ class BrainStore {
         this.failDesktopRun(
           run,
           `no live model is reachable (${route.reason})`,
-          noLiveModelLine(text, route.reason),
+          noLiveModelLine(text, route.reason, surface),
         );
         return;
       }
@@ -4242,7 +4304,7 @@ class BrainStore {
     const wasHindi = new Set(
       typed ? this.state.runs.filter((r) => asksForDevanagari(r.prompt)).map((r) => r.id) : [],
     );
-    return compactHistory(
+    const lines = compactHistory(
       this.state.messages
         // A run stopped by the owner's interruption keeps the part that was heard (the model sees it cut, marked).
         .filter(
@@ -4264,6 +4326,7 @@ class BrainStore {
           };
         }),
     );
+    return this.voiceRuns.has(runId) || this.draft?.id === runId ? spokenTalk(lines) : lines;
   }
 
   /**
@@ -4548,7 +4611,7 @@ class BrainStore {
       }
     }
 
-    text = stripDeliveryTags(text);
+    text = ownAnswer(run.prompt, stripDeliveryTags(text));
     this.state.messages = [
       ...this.state.messages,
       { id: nextId("msg"), role: "friday", text, at: Date.now(), runId: run.id },

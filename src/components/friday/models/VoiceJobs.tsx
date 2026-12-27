@@ -23,7 +23,7 @@ const SELECT =
 export function VoiceJobs({ section }: { section: "ears" | "voices" }) {
   const { facts, budget, refresh } = useVoiceFacts();
   const prefs = usePreferences();
-  const openSettings = useOpenVoiceSettings();
+  const openSettings = useOpenVoiceSettings(section === "ears" ? "hearing" : "overview");
   const jobs = jobsInGroup("voice").filter(
     (job) => job.id === (section === "ears" ? "speech" : "voice"),
   );

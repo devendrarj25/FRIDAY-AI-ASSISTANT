@@ -29,6 +29,9 @@ import { formatTasksExtra } from "./tasks-awareness";
 import { formatTerminalExtra, terminalSnapshot } from "./terminal-awareness";
 import { formatVoiceExtra } from "./voice-awareness";
 
+/** The end of the terminal a spoken question about it reads. */
+const SPOKEN_TERMINAL_CHARS = 1200;
+
 export type TurnAwarenessKind = "typed" | "voice" | "phone";
 
 export function mergeTurnExtra(...blocks: Array<string | undefined | null>): string {
@@ -41,10 +44,11 @@ export function mergeTurnExtra(...blocks: Array<string | undefined | null>): str
 /**
  * Build the awareness block for one turn.
  *
- * Voice always carries a non-empty terminal/sandbox snapshot (the owner is
- * not looking at those pages). Typed and phone turns attach a surface only
- * when the prompt is actually about it, plus an optional library force-in
- * when files were just taught.
+ * Voice always knows the last command of the terminal (the owner is not
+ * looking at that page), in one line; the lines on a surface ride along, on
+ * every road, only when the prompt is about it: a processor reads a full
+ * terminal for ten seconds before her first word. A library that was just
+ * taught can be forced in.
  */
 export function turnAwarenessExtra(
   prompt: string,
@@ -61,9 +65,15 @@ export function turnAwarenessExtra(
     }
     if (kind === "voice") {
       const snap = terminalSnapshot();
-      if (snap.cwd || snap.lines.length) parts.push(formatTerminalExtra());
+      if (shouldAttachTerminalExtra(prompt)) {
+        if (snap.cwd || snap.lines.length) parts.push(formatTerminalExtra(SPOKEN_TERMINAL_CHARS));
+      } else if (snap.lastCommand) {
+        const end = snap.lastExitOk === null ? "" : snap.lastExitOk ? ", it worked" : ", it failed";
+        parts.push(`TERMINAL: the last command was "${snap.lastCommand.slice(0, 80)}"${end}.`);
+      }
       const sandbox = sandboxSnapshot();
-      if (sandbox.projectId || sandbox.output) parts.push(formatSandboxExtra());
+      if (shouldAttachSandboxExtra(prompt) && (sandbox.projectId || sandbox.output))
+        parts.push(formatSandboxExtra());
     } else {
       if (shouldAttachTerminalExtra(prompt)) parts.push(formatTerminalExtra());
       if (shouldAttachSandboxExtra(prompt)) parts.push(formatSandboxExtra());

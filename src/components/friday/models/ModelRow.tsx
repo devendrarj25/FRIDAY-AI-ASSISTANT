@@ -13,6 +13,7 @@ import {
 import {
   Check,
   ChevronDown,
+  Cpu,
   ExternalLink,
   EyeOff,
   FlaskConical,
@@ -20,6 +21,7 @@ import {
   Info,
   Pin,
   Play,
+  RefreshCw,
   Square,
   Star,
   Trash2,
@@ -95,6 +97,7 @@ export type RowPrimary = {
  *  - `delete` always asks first.
  *  - `official-source` is a link (`href`).
  *  - `keep-loaded` is a toggle: pass `checked`.
+ *  - `runner` moves the model to another runner that can take it: pass the label with its name.
  */
 export type RowMenuItem = {
   id: MoreActionId;
@@ -105,6 +108,8 @@ export type RowMenuItem = {
   checked?: boolean;
   /** Replaces the default label ("Release" for a kept model, for example). */
   label?: string;
+  /** `delete` only: one more line of its question. */
+  ask?: string;
 };
 
 export type ModelRowProps = {
@@ -215,6 +220,8 @@ const MENU_ICONS: Record<MoreActionId, LucideIcon> = {
   load: Play,
   unload: Square,
   "keep-loaded": Pin,
+  runner: Cpu,
+  "retry-runner": RefreshCw,
   benchmark: Gauge,
   "official-source": ExternalLink,
   hide: EyeOff,
@@ -279,6 +286,7 @@ function ModelRowImpl({
   );
 
   const labelOf = (item: RowMenuItem) => item.label ?? MORE_ACTION_LABELS[item.id];
+  const deleteAsk = items.find((item) => item.id === "delete")?.ask;
 
   const detailActions: DetailAction[] = items
     .filter((item) => item.id !== "details")
@@ -353,7 +361,9 @@ function ModelRowImpl({
           ))}
         </div>
         {row.hint ? (
-          <p className="truncate text-meta-sm text-muted-foreground">{row.hint}</p>
+          <p className="truncate text-meta-sm text-muted-foreground" title={row.hint}>
+            {row.hint}
+          </p>
         ) : null}
       </div>
 
@@ -526,6 +536,7 @@ function ModelRowImpl({
               <AlertDialogDescription>
                 This removes the model from this PC. You can download it again later. Your chats and
                 settings are not touched.
+                {deleteAsk ? ` ${deleteAsk}` : ""}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

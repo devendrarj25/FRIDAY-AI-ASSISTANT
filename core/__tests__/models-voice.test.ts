@@ -394,6 +394,12 @@ describe("the pipeline", () => {
     expect(card.name).toBe("Reading...");
     expect(card.chips[0]!.label).toBe("Not read yet");
   });
+  it("the voice card is not called unset while it is only being read", () => {
+    const phase = (statusPhase: "loading" | "error") => voiceCard(facts({ statusPhase }));
+    expect(phase("loading")).toMatchObject({ name: "Reading..." });
+    expect(phase("error")).toMatchObject({ name: "Not read yet" });
+    expect(phase("error").chips[0]!.label).toBe("Not read yet");
+  });
   it("the voice card follows the live chain and lists the rungs after it", () => {
     const f = facts({ status: status(), statusPhase: "ready" });
     expect(autoVoice(f)?.ladderId ?? autoVoice(f)?.id).toMatch(/supertonic/);

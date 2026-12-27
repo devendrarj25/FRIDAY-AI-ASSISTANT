@@ -124,9 +124,9 @@ describe("the Hinglish lexicon data", () => {
     const added = json.sureHindiAdded.flatMap(([v]) => v.split("|"));
     const scored = new Set(lexiconLines().map((l) => l.split("|")[1]));
     for (const w of added) expect(scored.has(w), w).toBe(true);
-    for (const w of ["ruko", "rukiye", "dekh", "ji"]) expect(scored.has(w), w).toBe(true);
+    for (const w of ["ruko", "rukiye", "dekh", "ji", "badhao", "chalao"]) expect(scored.has(w), w).toBe(true);
   });
 });
 
-const PINNED_LINES = 1154;
-const PINNED_HASH = "0ce37ee1df1689264e3dfc0b417cdafdcac1f1921bb414436523a1baef42ad21";
+const PINNED_LINES = 1400;
+const PINNED_HASH = "febc59b364a13cce7e1fb13b95230eaf836a304ae9fb0c5ba65f56e29e7105c3";

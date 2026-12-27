@@ -116,7 +116,12 @@ describe("turn engine shadow: the product calls it (source)", () => {
     expect(SOURCE.slice(applied, applied + 80)).toMatch(
       /applyGateVerdict\(verdict\);\s*shadow\(\);/,
     );
-    const legacy = at("const verdict = judgeInterruption(text, {");
+    // The judge of a paused reply of this PC; `liveTakes` has its own for a Live answer, which this shadow never sees.
+    const legacy = SOURCE.indexOf(
+      "const verdict = judgeInterruption(text, {",
+      at("private settleInterruption(text: string): boolean {"),
+    );
+    expect(legacy).toBeGreaterThan(-1);
     expect(
       SOURCE.indexOf("const shadow = this.shadowJudge(verdict, text);", legacy),
     ).toBeGreaterThan(legacy);

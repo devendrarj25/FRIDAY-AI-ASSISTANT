@@ -17,11 +17,12 @@ import {
   DockPlaceContext,
   FrameContext,
   HudStatusRow,
+  partsAt,
   remPx,
   useVoiceWindowLevel,
   type FrameParts,
 } from "@/components/friday/main-frame";
-import { assistantMode } from "@/lib/friday/assistant-mode";
+import { assistantLive } from "@/lib/friday/assistant-live";
 import {
   mainLayout,
   selectionHeldIn,
@@ -30,6 +31,7 @@ import {
   type MainLayout,
   type MainMode,
 } from "@/lib/friday/chat-level";
+import { afterFirstPaint } from "@/lib/friday/defer-effect";
 import { hudLayout } from "@/lib/friday/hud-layout";
 import { GLIDE_EASE, GLIDE_MS, motionOff } from "@/lib/friday/hud-motion";
 import { stage } from "@/lib/friday/stage";
@@ -46,7 +48,7 @@ import { cn } from "@/lib/utils";
  */
 
 // The voice screen and everything only it reads (voice session, captions, the pipeline panels) stay out of the first
-// screen's parse. The chunk starts loading as soon as the main window mounts, in either mode, so the stop control and
+// screen's parse. The chunk starts loading right after the first frame, in either mode, so the stop control and
 // the autonomy dial are almost always there the moment Auto mode is shown; the waiting view is the one every other
 // page uses. A failed load is dropped silently and retried by the next mount, with a fresh lazy component.
 const loadAutoMode = () =>
@@ -74,8 +76,8 @@ function showNode(node: LiveComponent) {
         ? `last activity: ${ageOf(node.activeAt, Date.now()) ?? "now"}`
         : "",
   ].filter(Boolean);
-  if (assistantMode.getSnapshot().mode === "auto") {
-    assistantMode.show({ kind: "list", title, items });
+  if (assistantLive.getSnapshot().mode === "auto") {
+    assistantLive.engine()?.show({ kind: "list", title, items });
   } else
     stage.show({
       id: `hud:${node.id}`,
@@ -222,14 +224,14 @@ export const MainWindow = memo(function MainWindow() {
   const [parts, setParts] = useState<FrameParts>(NO_PARTS);
 
   const target = useMemo(
-    () => mainLayout({ mode, level, ...room, ...parts }),
+    () => mainLayout({ mode, level, ...room, ...partsAt(parts, level) }),
     [mode, level, room, parts],
   );
   const { view, layerRef, statusRef } = useGlide(target, mode, level, room);
   // The height the box has when no row in it asks for more: the composer grows within it.
   const base = useRef(0);
   useLayoutEffect(() => {
-    base.current = mainLayout({ mode, level, ...room, ...parts, need: 0 }).dock.h;
+    base.current = mainLayout({ mode, level, ...room, ...partsAt(parts, level), need: 0 }).dock.h;
   }, [mode, level, room, parts]);
 
   // Before the first paint, so the graphic never shows at a size it will not keep.
@@ -250,14 +252,16 @@ export const MainWindow = memo(function MainWindow() {
     return () => ro.disconnect();
   }, [layerRef]);
 
-  useEffect(() => {
-    preloadAutoMode();
-  }, []);
+  useEffect(() => afterFirstPaint(preloadAutoMode), []);
 
   const report = useCallback((next: Partial<FrameParts>) => {
     setParts((prev) => {
       const merged = { ...prev, ...next };
-      return merged.top === prev.top && merged.chrome === prev.chrome && merged.need === prev.need
+      return merged.top === prev.top &&
+        merged.chrome === prev.chrome &&
+        merged.need === prev.need &&
+        merged.measuredAt === prev.measuredAt &&
+        merged.chromes?.join() === prev.chromes?.join()
         ? prev
         : merged;
     });

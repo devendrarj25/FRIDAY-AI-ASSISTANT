@@ -58,6 +58,40 @@ describe("local model status says which fact is missing", () => {
     expect(report.runners.find((row: { id: string }) => row.id === "llamacpp").canStart).toBe(true);
   });
 
+  it("never calls a program 'stopped' that is not on this PC, or that nobody can see", () => {
+    const { runners } = status.describeLocal({
+      engines: [
+        // vLLM without a model: its own hint does not say that the program is missing.
+        { id: "vllm", name: "vLLM", running: false, canStart: false, installed: false, hint: "x" },
+        {
+          id: "jan",
+          name: "Jan",
+          running: false,
+          canStart: false,
+          installed: null,
+          hint: "Open Jan",
+        },
+        {
+          id: "a",
+          name: "A",
+          running: false,
+          canStart: false,
+          installed: true,
+          hint: "needs a file",
+        },
+        { id: "b", name: "B", running: true, canStart: false, installed: null },
+      ],
+    });
+    const by = Object.fromEntries(runners.map((row: { id: string }) => [row.id, row]));
+    expect(by["vllm"]).toMatchObject({
+      state: "runner-not-installed",
+      line: "vLLM is not installed on this PC.",
+    });
+    expect(by["jan"]).toMatchObject({ installed: null, line: "Jan is not running. Open Jan" });
+    expect(by["a"]).toMatchObject({ state: "runner-stopped", line: "A is stopped. needs a file" });
+    expect(by["b"]).toMatchObject({ installed: true, state: "not-loaded" });
+  });
+
   it("says a downloaded file has no runner at all, instead of listing it as ready", () => {
     const report = status.describeLocal({
       inventory: inventory([

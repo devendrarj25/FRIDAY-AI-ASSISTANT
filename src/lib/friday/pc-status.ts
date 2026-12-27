@@ -525,7 +525,7 @@ const ROLE_TEXT: Record<string, string> = {
   stt: "Speech worker",
   wake: "Wake word",
   tts: "Voice output",
-  core: "FRIDAY Core (llama-server)",
+  core: "llama.cpp",
   ollama: "Ollama",
   runner: "Model runner",
   engine: "Model engine",

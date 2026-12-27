@@ -342,3 +342,47 @@ def test_a_tuned_model_load_asks_the_governor_and_a_resident_one_does_not(monkey
     again = asyncio.run(embedder.rank("q", ["a"], "fake"))
     assert again["ok"] and asked == []
     embedder.reset()
+
+
+class _Echo(BaseHTTPRequestHandler):
+    seen: list[list[str]] = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        _Echo.seen.append(body["input"])
+        data = json.dumps({"embeddings": [[1.0, 0.0] for _ in body["input"]]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_model_trained_with_its_own_words_gets_them_and_bge_m3_gets_plain_text():
+    embedder.reset()
+    _Echo.seen = []
+    server = HTTPServer(("127.0.0.1", 0), _Echo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        for model in ("embeddinggemma-2:270m-q8_0-text", "qwen3-embedding:4b", "bge-m3"):
+            assert asyncio.run(embedder.rank("bill kab", ["bijli ka bill"], model, base=base))["ok"]
+    finally:
+        server.shutdown()
+        embedder.reset()
+    gemma, qwen, plain = _Echo.seen
+    assert gemma == ["task: search result | query: bill kab", "title: none | text: bijli ka bill"]
+    # Qwen wants the instruction on the question alone.
+    assert qwen[0].startswith("Instruct: ") and qwen[0].endswith("\nQuery: bill kab")
+    assert qwen[1] == "bijli ka bill"
+    assert plain == ["bill kab", "bijli ka bill"]
+
+
+def test_the_two_offers_are_candidates_and_not_the_default():
+    assert embedder.is_candidate("embeddinggemma-2:270m-q8_0-text")
+    assert embedder.is_candidate("qwen3-embedding:4b")
+    # The plain tag is the 1.3 GB build with eyes and ears, not the text model that was measured.
+    assert not embedder.is_candidate("embeddinggemma-2")
+    assert embedder.DEFAULT_MODEL == "bge-m3"

@@ -54,6 +54,7 @@ describe("the shipped table", () => {
       "localai",
       "mlx",
       "ollama",
+      "onnx",
       "transformers",
       "vllm",
     ]);
@@ -67,6 +68,7 @@ describe("the shipped table", () => {
       jan: "http://127.0.0.1:1337",
       koboldcpp: "http://127.0.0.1:5001",
       transformers: "http://127.0.0.1:8083",
+      onnx: "http://127.0.0.1:8084",
       gpt4all: "http://127.0.0.1:4891",
       mlx: "http://127.0.0.1:8082",
     });

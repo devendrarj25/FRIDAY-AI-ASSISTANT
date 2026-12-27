@@ -841,7 +841,7 @@ export function inspectSelf(): SelfReport {
       title: "No model is reachable",
       detail:
         "I can still handle everything my own brain covers, but anything open-ended needs a model.",
-      fix: "Install Ollama and pull a local model, or add a free provider key in Models → Providers.",
+      fix: "Get a local model in Models → Local (llama.cpp runs it), or add a free provider key in Models → Providers.",
       ...(searchExpertise("connect model provider ollama", 1)[0]
         ? { knowledge: searchExpertise("connect model provider ollama", 1)[0]! }
         : {}),

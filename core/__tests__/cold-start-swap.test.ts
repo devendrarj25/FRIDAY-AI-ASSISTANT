@@ -1,7 +1,7 @@
 /**
  * What a turn does about a model that is not loaded (electron/main.cjs settleColdStart and warmAfterSwap, the real text of
  * both): speech never waits, typed chat is answered by the loaded model twice at most while the right one loads behind it,
- * and on a small card a live voice session keeps its brain for the easy typed turns too.
+ * and on a PC that holds one model at a time a live voice session keeps its brain for every typed turn too.
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -37,7 +37,7 @@ function rig(o: { smallCard?: boolean; picks?: string[]; brain?: string } = {}) 
   const deps: Record<string, unknown> = {
     residentModelTag: (tag: string) => loaded.has(tag),
     routeChoice: () => ({ ids: o.picks ?? [] }),
-    voiceHoldsSmallCard: () => o.smallCard === true,
+    voiceHoldsTheMemory: () => o.smallCard === true,
     voiceBrainTag: () => o.brain ?? "small:4b",
     modelRouter: router,
     coldLoadStats: { median: () => null },
@@ -103,11 +103,100 @@ describe("speech", () => {
     expect(r.asked).toEqual([{ trigger: "after-swap", tag: "big:9b", role: "fast" }]);
   });
 
-  it("keeps its brain on a small card: easy typed turns use it, hard ones may load, nothing loads behind", () => {
+  it("keeps its brain where one model fits: every typed turn uses it, nothing bigger loads, his own pick still does", () => {
     const r = rig({ smallCard: true });
     for (let i = 0; i < 4; i += 1) expect(r.turn()).toBe(SMALL.id);
     r.ended();
     expect(r.asked).toEqual([]);
-    expect(r.turn({ task: "coding" })).toBe(BIG.id);
+    // the bigger model never loads during a voice session, whatever the question
+    for (const task of ["coding", "reasoning", "vision"]) expect(r.turn({ task })).toBe(SMALL.id);
+    expect(r.sent).toEqual([]);
+    expect(r.turn({ task: "coding", wanted: [BIG.id] })).toBe(BIG.id);
+    // the brain that is still loading takes the turn too, instead of a second model beside it
+    r.loaded.clear();
+    expect(r.turn({ task: "coding" })).toBe(SMALL.id);
+  });
+
+  it("asks the plan which PCs hold one model at a time", () => {
+    const held = (vramGb: number, kind: string, live = true) =>
+      new Function(
+        "residency",
+        "routingHardwareFacts",
+        "modelsApi",
+        `${sourceOf("function voiceHoldsTheMemory() {")}\nreturn voiceHoldsTheMemory();`,
+      )({ voiceSessionLive: () => live }, () => ({ vramGb }), {
+        chatPlanNow: () => ({ placement: { kind } }),
+      });
+    expect(held(0, "cpu")).toBe(true);
+    expect(held(6, "hybrid")).toBe(true);
+    expect(held(8, "gpu")).toBe(true);
+    expect(held(12, "hybrid")).toBe(true); // the 26b with its experts in RAM
+    expect(held(12, "gpu")).toBe(false);
+    expect(held(6, "hybrid", false)).toBe(false);
+  });
+});
+
+describe("the voice brain that made room for a model he picked himself", () => {
+  const rigged = (
+    o: { live?: boolean; held?: string[]; busy?: boolean; running?: boolean } = {},
+  ) => {
+    const warmed: string[] = [];
+    const deps: Record<string, unknown> = {
+      chatsInFlight: new Set(o.busy ? ["r"] : []),
+      voiceHoldsTheMemory: () => o.live !== false,
+      voiceBrainTag: () => "small:4b",
+      modelsApi: { mainRunnerServes: () => true, ollamaUnload: () => undefined },
+      mainRunner: {
+        service: {
+          isRunning: () => o.running !== false,
+          residents: () => (o.held ?? ["big:9b"]).map((id) => ({ id })),
+        },
+      },
+      modelRouter: router,
+      loadLeases: { runLoad: async (_lane: string, run: () => unknown) => run() },
+      warmAndPrime: (tag: string) => warmed.push(tag),
+    };
+    const code = `${sourceOf("function voiceBrainBack() {")}\nreturn voiceBrainBack;`;
+    new Function(...Object.keys(deps), code)(...Object.values(deps))();
+    return warmed;
+  };
+
+  it("comes back when that answer has ended, and only while the talk goes on", () => {
+    expect(rigged()).toEqual(["small:4b"]);
+    expect(rigged({ live: false })).toEqual([]);
+    expect(rigged({ busy: true })).toEqual([]);
+    expect(rigged({ held: ["small:4b"] })).toEqual([]);
+    // Nothing was loaded in its place (Stop, or a server he closed): nothing is loaded by itself.
+    expect(rigged({ held: [] })).toEqual([]);
+    expect(rigged({ running: false })).toEqual([]);
+    expect(main).toMatch(/warmAfterSwap\(\);\s*voiceBrainBack\(\);/);
+  });
+});
+
+describe("a job of the Install Manager on llama.cpp", () => {
+  const job = async (id: string, action: string) => {
+    const steps: string[] = [];
+    const deps: Record<string, unknown> = {
+      toolchain: {
+        toolById: (name: string) => ({ id: name === "llama-cpp" ? "llama.cpp" : name }),
+        runJob: async () => steps.push("job"),
+      },
+      mainRunner: {
+        service: { stop: async () => steps.push("stop") },
+        filesChanged: async () => steps.push("look again"),
+      },
+      paths: { root: () => "/r" },
+      getWorkspaceRoot: () => "/r",
+      send: () => undefined,
+    };
+    const code = `${sourceOf("async function runToolJob(")}\nreturn runToolJob;`;
+    await new Function(...Object.keys(deps), code)(...Object.values(deps))(id, action);
+    return steps;
+  };
+
+  it("ends the server before its files go, and the main runner sees a new build at once", async () => {
+    expect(await job("llama-cpp", "uninstall")).toEqual(["stop", "job", "look again"]);
+    expect(await job("llama.cpp", "update")).toEqual(["job", "look again"]);
+    expect(await job("Ollama", "uninstall")).toEqual(["job"]);
   });
 });

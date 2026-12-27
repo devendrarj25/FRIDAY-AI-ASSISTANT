@@ -21,6 +21,7 @@ import {
   agentRunRoute,
   parseAgentsSearch,
 } from "../../src/lib/friday/agents-sections";
+import { capabilityCards, capabilityList } from "../../src/lib/friday/capability-trees";
 import { PAGE_ADDRESSES } from "../../src/lib/friday/page-addresses";
 import { agentMemory, resetAgentMemory } from "../../src/lib/friday/self/agent-memory";
 import {
@@ -194,6 +195,9 @@ beforeEach(() => {
   resetAgentTasks();
   resetAgentMemory();
   autonomy.update({ halted: false });
+  // The page keeps the last list it read; every test starts from none.
+  capabilityList.reset();
+  capabilityCards.reset();
 });
 afterEach(() => {
   agentMemory.choose("agents/system/tidy", { folder: "", schedule: "" });

@@ -314,23 +314,20 @@ function chooseProgressive({
   return { model: selected.id, handoff: null, loading };
 }
 
-/** The shortest and the longest fixed head of a spoken prompt that is worth reading ahead (characters). */
-const HEAD_MIN = 400;
-const HEAD_MAX = 6000;
+/** Where the fixed part of a spoken prompt ends (src/lib/friday/conversation-style.ts `SPOKEN_NOTES`). */
+const SPOKEN_NOTES = "Notes for this one answer (facts from FRIDAY, not his words):";
+/** A head longer than this is not read ahead: it is no prompt FRIDAY writes (characters). */
+const HEAD_MAX = 12_000;
 
 /**
- * The part of a spoken prompt that does not change: what two spoken turns in a row began with, cut at a line end, or ""
- * when they share too little. A processor needs seconds to read it, so it is read right after the model is loaded and
- * the engine keeps it (llama.cpp's prompt cache); the first sentence then waits only for its own words.
+ * The part of a spoken prompt that every turn begins with, or "" when the text does not say where it ends. A processor
+ * needs seconds to read it, so it is read right after the model is loaded and the engine keeps it (llama.cpp's prompt
+ * cache); the first sentence then waits only for its own words.
  */
-function sharedHead(before, now) {
-  const a = String(before || "");
-  const b = String(now || "");
-  const end = Math.min(a.length, b.length, HEAD_MAX);
-  let i = 0;
-  while (i < end && a.charCodeAt(i) === b.charCodeAt(i)) i += 1;
-  const line = i === a.length && i === b.length ? i : a.lastIndexOf("\n", i - 1);
-  return line >= HEAD_MIN ? a.slice(0, line) : "";
+function spokenHead(system) {
+  const text = String(system || "");
+  const end = text.indexOf(SPOKEN_NOTES);
+  return end > 0 && end <= HEAD_MAX ? text.slice(0, end).trim() : "";
 }
 
 /**
@@ -404,7 +401,8 @@ module.exports = {
   createPrewarm,
   createSwapMemory,
   MAX_SWAPS,
-  sharedHead,
+  spokenHead,
+  SPOKEN_NOTES,
   chooseProgressive,
   createColdLoadStats,
   bootWarmDecision,

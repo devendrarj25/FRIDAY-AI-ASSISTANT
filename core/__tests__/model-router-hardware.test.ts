@@ -178,6 +178,23 @@ describe("GPU offload hint passes through", () => {
     expect(route(undefined).hardwareHints).toEqual({});
   });
 
+  it("the per-layer table of Gemma 4 E4B is asked of the RAM, so a 6 GB card holds the rest of it", () => {
+    const small = pc({ ramGb: 16, freeGb: 8, vramGb: 6, cuda: "12.6" });
+    const plain = router.hardwareFit(local("ollama:some-model:9b", 6.1), small);
+    const e4b = router.hardwareFit(local("ollama:gemma4:e4b-it-qat", 6.1), small);
+    expect(plain.ramTableGb).toBeUndefined();
+    expect(e4b).toMatchObject({ fit: "gpu", needGb: plain.needGb, ramTableGb: 2.31 });
+    expect(plain.fit).not.toBe("gpu");
+    const { placementOf } = require_("../../electron/load-lease.cjs");
+    const booked = placementOf(e4b);
+    expect(booked.placement).toEqual({ kind: "gpu" });
+    expect(booked.option.vramGb + booked.option.ramGb).toBeCloseTo(e4b.needGb, 5);
+    expect(booked.option.vramGb).toBeLessThan(6);
+    // too little RAM for the table: the whole model is judged as before
+    const noRam = pc({ ramGb: 8, freeGb: 2, vramGb: 6, cuda: "12.6" });
+    expect(router.hardwareFit(local("ollama:gemma4:e4b-it-qat", 6.1), noRam).fit).not.toBe("gpu");
+  });
+
   it("hardwareFit exposes the arithmetic", () => {
     const fit = router.hardwareFit({ sizeGb: 5 }, BIG_PC);
     expect(fit).toMatchObject({ fit: "gpu", offload: "gpu" });

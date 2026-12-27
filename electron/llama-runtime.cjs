@@ -865,30 +865,53 @@ const KV_CACHE_TYPE = "q8_0";
 const KV_Q8_ABOVE_CTX = 16384;
 
 /**
- * Draftless speculative decoding (llama.cpp `--spec-type ngram-mod`), a benchmarked candidate and never a default.
- * It guesses the next tokens from the text already in the context (no second model), so it costs no video memory and a
- * draft model, which would not fit a 6 GB card next to the main one, is not used (`draftModel` is refused). It helps
- * repetitive output (code edits, quoting a document) and can slow other output down, so only a speed measured on this PC
- * turns it on: `speculativeDecision` reads two measured rates and answers `enabled` only when the gain is at least
- * `SPEC_MIN_GAIN`. The flag names follow the llama-server README read 2026-12-06 and are unverified on a pinned build.
+ * Speculative decoding: two benchmarked candidates, never a default.
+ *   `ngram-mod`  draftless: it guesses the next tokens from the text already in the context, so it costs no video memory
+ *                and helps repetitive output (code edits, quoting a document)
+ *   `draft-mtp`  the model's OWN draft head (multi-token prediction), inside its file or in the small file its maker
+ *                trained for it. Published gains on NVIDIA cards are 1.4x to 2.5x
+ * Another, foreign draft model would not fit a small card next to the main one and is refused. Each can also slow a model
+ * down, so only a speed measured on this PC turns one on: `speculativeDecision` reads two measured rates and answers
+ * `enabled` only when the gain is at least `SPEC_MIN_GAIN`. The flag names follow the llama-server README read 2026-12-26.
  */
 const SPEC_CANDIDATE = "ngram-mod";
+const SPEC_OWN_HEAD = "draft-mtp";
 const SPEC_MIN_GAIN = 0.1;
+/** How many tokens the model's own head guesses at a time; two is the usual best start, and six already loses often. */
+const SPEC_DEPTH = 2;
+const SPEC_DEPTH_MAX = 6;
+
+const specDepth = (value) => {
+  const depth = Math.floor(finite(value) ?? SPEC_DEPTH);
+  return Math.min(SPEC_DEPTH_MAX, Math.max(1, depth));
+};
+const ownDraftFile = (row) =>
+  typeof row?.draftModel === "string" && row.draftModel.trim()
+    ? { draftModel: row.draftModel }
+    : {};
 
 /**
  * Decide from two measured decode rates (tokens per second, the same prompt) whether the candidate may be enabled.
- * Pure: `{ enabled, gain, reason }`. No measurement, a bad number or a gain under `SPEC_MIN_GAIN` keeps it off.
+ * Pure: `{ enabled, gain, reason }`, with `type` and `depth` when the candidate is the model's own head (`ownHead: true`).
+ * No measurement, a bad number or a gain under `SPEC_MIN_GAIN` keeps it off; a foreign draft model stays refused.
  */
 function speculativeDecision(measured = {}) {
   const base = finite(measured.baseTokPerSec);
   const spec = finite(measured.specTokPerSec);
-  if (measured.draftModel) return { enabled: false, gain: null, reason: "draft-model-refused" };
+  if (measured.draftModel && measured.ownHead !== true)
+    return { enabled: false, gain: null, reason: "draft-model-refused" };
   if (base === null || spec === null || base <= 0 || spec <= 0)
     return { enabled: false, gain: null, reason: "not-measured" };
   const gain = spec / base - 1;
-  return gain >= SPEC_MIN_GAIN
-    ? { enabled: true, gain, reason: "measured-faster" }
-    : { enabled: false, gain, reason: "not-faster-enough" };
+  if (gain < SPEC_MIN_GAIN) return { enabled: false, gain, reason: "not-faster-enough" };
+  return {
+    enabled: true,
+    gain,
+    reason: "measured-faster",
+    ...(measured.ownHead === true
+      ? { type: SPEC_OWN_HEAD, depth: specDepth(measured.depth), ...ownDraftFile(measured) }
+      : {}),
+  };
 }
 
 /**
@@ -982,7 +1005,15 @@ function launchTuning(facts, opts = {}) {
     ...(numa ? { numa } : {}),
     ...(gpu && device ? { device } : {}),
     ...(power.capped ? { poll: 0 } : {}),
-    ...(opts.speculative?.enabled === true ? { speculative: SPEC_CANDIDATE } : {}),
+    ...(opts.speculative?.enabled === true
+      ? opts.speculative.type === SPEC_OWN_HEAD
+        ? {
+            speculative: SPEC_OWN_HEAD,
+            draftDepth: specDepth(opts.speculative.depth),
+            ...ownDraftFile(opts.speculative),
+          }
+        : { speculative: SPEC_CANDIDATE }
+      : {}),
   };
 }
 
@@ -1224,6 +1255,10 @@ function coreArgs({
   if (!moeFlag.length && gpu && Number.isFinite(tuning?.fitTargetMb) && tuning.fitTargetMb > 0)
     args.push("--fit-target", String(Math.round(tuning.fitTargetMb)));
   if (tuning?.speculative === SPEC_CANDIDATE) args.push("--spec-type", SPEC_CANDIDATE);
+  if (tuning?.speculative === SPEC_OWN_HEAD) {
+    args.push("--spec-type", SPEC_OWN_HEAD, "--spec-draft-n-max", String(tuning.draftDepth));
+    if (tuning.draftModel) args.push("--spec-draft-model", tuning.draftModel);
+  }
   args.push(...moeFlag);
   args.push(...loraArgs(adapters, loraMode));
   return args;
@@ -1483,6 +1518,8 @@ function coreDiskNames(deps = {}) {
   }
 }
 const MMPROJ_NAME = /(^|[-_.])mmproj([-_.]|$)/i;
+/** A reranking model answers no chat; electron/rerank-server.cjs starts it. */
+const RERANK_NAME = /rerank/i;
 
 /**
  * The GGUF files the generic "start the one model you have" rule may count: projectors (`mmproj`) and the FRIDAY Core
@@ -1492,7 +1529,7 @@ function chatCandidates(paths, deps = {}) {
   const core = coreDiskNames(deps);
   return (paths || []).filter((p) => {
     const base = path.basename(String(p));
-    return !MMPROJ_NAME.test(base) && !core.has(base);
+    return !MMPROJ_NAME.test(base) && !core.has(base) && !RERANK_NAME.test(base);
   });
 }
 
@@ -1589,6 +1626,7 @@ function readChatPlan(root, deps = {}) {
           ? { efficiencyCores: r.efficiencyCores }
           : {}),
         kvCache: r.kvCache === "q8_0" ? "q8_0" : "f16",
+        ...(r.mmprojOffload === false ? { mmprojOffload: false } : {}),
         // The experts of a mixture of experts the plan keeps in RAM ("all", or a layer count).
         ...(r.nCpuMoe === "all" ||
         (Number.isInteger(r.nCpuMoe) && r.nCpuMoe > 0 && r.nCpuMoe <= 4096)
@@ -1606,32 +1644,35 @@ function readChatPlan(root, deps = {}) {
 const SLEEP_FLAG = "--sleep-idle-seconds";
 const HELP_TIMEOUT_MS = 5000;
 const HELP_CAP = 256 * 1024;
-/** `<binary path>|<mtime>|<size>` -> true/false: does this build list the idle sleep flag. A new build is asked again. */
-const sleepFlagCache = new Map();
+/** `<binary path>|<mtime>|<size>` -> what `--help` of this build says. A new build is asked again. */
+const helpCache = new Map();
 
 /** True when a `llama-server --help` text lists the idle sleep flag. Pure. */
 const helpListsSleep = (text) =>
   new RegExp(`(^|\\s)${SLEEP_FLAG}(\\s|=|,|$)`, "m").test(String(text || ""));
 
+/** Does this llama-server build support `--sleep-idle-seconds`? See `serverHelp`; an unread help answers false. */
+const sleepIdleFlag = async (bin, deps = {}) => helpListsSleep(await serverHelp(bin, deps));
+
 /**
- * Does this llama-server build support `--sleep-idle-seconds`? Asked once per binary (`--help`, async, short timeout,
- * output capped, no key in its environment); `deps.helpText` answers without a probe, `deps.probeHelp === false` or a
- * binary that is not on disk answers false. Never throws, never blocks the main process.
+ * What `llama-server --help` of this build says. Asked once per binary (async, short timeout, output capped, no key in
+ * its environment); `deps.helpText` answers without a probe, `deps.probeHelp === false` or a binary that is not on disk
+ * answers "". Never throws, never blocks the main process.
  */
-async function sleepIdleFlag(bin, deps = {}) {
-  if (typeof deps.helpText === "string") return helpListsSleep(deps.helpText);
-  if (deps.probeHelp === false || typeof bin !== "string" || !path.isAbsolute(bin)) return false;
+async function serverHelp(bin, deps = {}) {
+  if (typeof deps.helpText === "string") return deps.helpText;
+  if (deps.probeHelp === false || typeof bin !== "string" || !path.isAbsolute(bin)) return "";
   let key;
   try {
     const st = (deps.probeStat || fs.statSync)(bin);
     key = `${path.resolve(bin)}|${Math.round(Number(st.mtimeMs))}|${st.size}`;
   } catch {
-    return false;
+    return "";
   }
-  if (sleepFlagCache.has(key)) return sleepFlagCache.get(key);
+  if (helpCache.has(key)) return helpCache.get(key);
   // Its own injectable spawn (`helpSpawn`): `probeSpawn` belongs to the device probe.
   const spawnFn = deps.helpSpawn || require("node:child_process").spawn;
-  const listed = await new Promise((resolve) => {
+  const text = await new Promise((resolve) => {
     let out = "";
     let done = false;
     let child = null;
@@ -1647,7 +1688,7 @@ async function sleepIdleFlag(bin, deps = {}) {
       } catch {
         /* already gone */
       }
-      finish(helpListsSleep(out));
+      finish(out);
     }, HELP_TIMEOUT_MS);
     timer.unref?.();
     try {
@@ -1660,7 +1701,7 @@ async function sleepIdleFlag(bin, deps = {}) {
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch {
-      finish(false);
+      finish("");
       return;
     }
     const take = (chunk) => {
@@ -1668,12 +1709,70 @@ async function sleepIdleFlag(bin, deps = {}) {
     };
     child.stdout?.on("data", take);
     child.stderr?.on("data", take);
-    child.once("error", () => finish(false));
-    child.once("close", () => finish(helpListsSleep(out)));
+    child.once("error", () => finish(""));
+    child.once("close", () => finish(out));
   });
-  if (sleepFlagCache.size >= 8) sleepFlagCache.delete(sleepFlagCache.keys().next().value);
-  sleepFlagCache.set(key, listed);
-  return listed;
+  // A read that was cut or failed is asked again next time.
+  if (text) {
+    if (helpCache.size >= 8) helpCache.delete(helpCache.keys().next().value);
+    helpCache.set(key, text);
+  }
+  return text;
+}
+
+/* ------------------------------------------------- the main runner: one server, one child process per model */
+
+/**
+ * Can this build serve several models (its router mode)? The flags FRIDAY needs are read from its own help. A build
+ * that lists them but was compiled without child processes says so in its log when it is asked to load a model.
+ */
+const routerCapable = (helpText) =>
+  ["--models-preset", "--models-max"].every((flag) =>
+    new RegExp(`(^|\\s)${flag}(\\s|,|=|$)`, "m").test(String(helpText || "")),
+  );
+
+/** The command line of the main runner. Its key is in the environment (`coreEnv`), everything per model in the preset file. */
+function routerArgs({ port, preset, modelsMax }) {
+  if (!Number.isInteger(port) || port <= 0 || port === STOCK_PORT)
+    throw new Error("the main runner needs its own free loopback port");
+  return [
+    ...["--host", LOOPBACK, "--port", String(port)],
+    ...["--models-preset", preset, "--models-max", String(Math.max(1, Math.floor(modelsMax) || 1))],
+    "--no-webui",
+  ];
+}
+
+/**
+ * The launch settings of one model as preset keys: what `coreArgs` puts on a command line, in the words of the preset
+ * file. One conversation at a time (`parallel`), so the whole window is its own.
+ */
+function presetValues({ ctx, tuning = null, gpu = false, mmprojOffload = true } = {}) {
+  const t = tuning || {};
+  const out = {
+    "ctx-size": ctx,
+    parallel: CORE_SLOTS,
+    threads: t.threads ?? threadBudget(),
+    "flash-attn": t.flashAttn ?? "auto",
+  };
+  if (Number.isInteger(t.threadsBatch) && t.threadsBatch > 0) out["threads-batch"] = t.threadsBatch;
+  if (Number.isInteger(t.batch) && t.batch > 0) out["batch-size"] = t.batch;
+  if (Number.isInteger(t.ubatch) && t.ubatch > 0) out["ubatch-size"] = t.ubatch;
+  if (t.kvCache) {
+    out["cache-type-k"] = t.kvCache;
+    out["cache-type-v"] = t.kvCache;
+  }
+  if (t.numa === "distribute") out.numa = "distribute";
+  if (t.poll === 0) out.poll = 0;
+  if (!gpu) return out;
+  out["n-gpu-layers"] = "auto";
+  if (typeof t.device === "string" && DEVICE_ID.test(t.device)) out.device = t.device;
+  if (mmprojOffload === false) out["mmproj-offload"] = false;
+  // Experts in RAM are a placement of their own; --fit and its margin stand down for it (see coreArgs).
+  if (t.nCpuMoe === "all") out["cpu-moe"] = true;
+  else if (Number.isInteger(t.nCpuMoe) && t.nCpuMoe > 0) out["n-cpu-moe"] = t.nCpuMoe;
+  else if (Number.isFinite(t.fitTargetMb) && t.fitTargetMb > 0)
+    out["fit-target"] = Math.round(t.fitTargetMb);
+  return out;
 }
 
 /** main.cjs hands in the live residency (this PC's tier, the owner's idle switches and pins): `() => seconds`. */
@@ -1781,6 +1880,8 @@ async function coreLaunch(root, deps = {}) {
               physicalCores: chatPlan?.runtime?.physicalCores,
               performanceCores: chatPlan?.runtime?.performanceCores,
               efficiencyCores: chatPlan?.runtime?.efficiencyCores,
+              // a decision measured on this PC, or null: speculative decoding stays off
+              speculative: deps.speculative ?? chatPlan?.runtime?.speculative ?? null,
             })
           : null;
   // The measured topology (facts, else what the chat plan recorded) feeds the one thread rule on EVERY launch path.
@@ -1805,7 +1906,9 @@ async function coreLaunch(root, deps = {}) {
       threads: tuning ? tuning.threads : threadBudget(cpus, topology),
       gpu: isGpuBackend(backend),
       ...(tuning ? { tuning } : {}),
-      ...(deps.mmprojOffload === false ? { mmprojOffload: false } : {}),
+      ...((deps.mmprojOffload ?? chatPlan?.runtime?.mmprojOffload) === false
+        ? { mmprojOffload: false }
+        : {}),
       adapters,
       loraMode,
       ...(sleepSeconds > 0 ? { sleepIdleSeconds: sleepSeconds } : {}),
@@ -2632,6 +2735,10 @@ module.exports = {
   watchOffload,
   offloadOf,
   sleepIdleFlag,
+  serverHelp,
+  routerCapable,
+  routerArgs,
+  presetValues,
   sleepIdleSecondsOf,
   setSleepIdleSource,
   helpListsSleep,
@@ -2684,12 +2791,12 @@ module.exports = {
   batchSizes,
   parseListDevices,
   chooseDevice,
+  isGpuBackend,
   speculativeDecision,
   SPEC_CANDIDATE,
   SPEC_MIN_GAIN,
   newLaunchKey,
   freeLoopbackPort,
-  isGpuBackend,
   coreArgs,
   readChatPlan,
   KV_Q8_ABOVE_CTX,

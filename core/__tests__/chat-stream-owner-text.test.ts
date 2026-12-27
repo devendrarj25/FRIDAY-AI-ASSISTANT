@@ -229,6 +229,14 @@ describe("the local model is warmed with the window the chat uses", () => {
       "utf8",
     ) as string;
     const warm = source.slice(source.indexOf("async function ollamaWarm("));
-    expect(warm.slice(0, 600)).toContain("JSON.stringify(ollamaWarmBody(model, keepAlive))");
+    // The way through Ollama, after llama.cpp, whose window comes from the same function (electron/main-runner.cjs ctxOf).
+    expect(warm.slice(0, warm.indexOf("\n}\n"))).toContain(
+      "JSON.stringify(ollamaWarmBody(model, keepAlive))",
+    );
+    const joined = require_("node:fs").readFileSync(
+      require_("node:path").resolve(__dirname, "../../electron/main-runner.cjs"),
+      "utf8",
+    ) as string;
+    expect(joined).toContain("ctxOf: (tag) => deps.models.ollamaNumCtx({ model: tag })");
   });
 });

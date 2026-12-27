@@ -77,7 +77,7 @@ const REGISTRY = [
   {
     id: "video-generation",
     match:
-      /sora|veo-?\d|runway|kling|luma-|hunyuan-?video|wan-?\d|ltx-video|cogvideo|pika-|text-to-video/,
+      /sora|veo-?\d|genie-\d|gemini-omni|runway|(^|[/_-])kling|luma-|hunyuan-?video|wan-?\d|ltx-video|cogvideo|pika-|text-to-video/,
     caps: { ...NON_CHAT, video: true },
   },
   {
@@ -93,6 +93,13 @@ const REGISTRY = [
     caps: { ...NON_CHAT, audio: true, textToSpeech: true },
   },
   // ------------------------------------------- Never chat, whoever makes them
+  {
+    // Live talk needs a socket and a decision model answers no words: neither takes a chat request.
+    id: "not-a-chat-request",
+    match:
+      /^gemini.*(-live($|-)|-native-audio|-decision|-embedding|-streaming)|^gpt-live|^lyria-|^genie-/,
+    caps: { ...NON_CHAT },
+  },
   {
     id: "deepseek-reasoner",
     match: /deepseek-(r1|reasoner)|^r1(-|$)/,
@@ -118,6 +125,12 @@ const REGISTRY = [
     match: /research|search|sonar|perplex|compound/,
     caps: { research: true, tools: true, longContext: true },
   },
+  // Models that only read the text of a picture. dots.ocr reads Devanagari; GLM-OCR does not.
+  {
+    id: "text-reader",
+    match: /dots[.-]?ocr|glm-?ocr/,
+    caps: { vision: true, tools: false },
+  },
   {
     id: "embeddings",
     match: /bge|e5-|gte-|nomic-embed|all-minilm|mxbai-embed|rerank/,
@@ -132,7 +145,7 @@ const REGISTRY = [
   // ---------------------------------------------------------------- OpenAI
   {
     id: "openai-o-series",
-    match: /^(o[134])(-|$)|^gpt-5/,
+    match: /^(o[134])(-|$)|^gpt-[5-9]/,
     caps: { vision: true, tools: true, reasoning: true, coding: true, longContext: true },
   },
   {
@@ -169,6 +182,12 @@ const REGISTRY = [
     match: /gemini/,
     caps: { vision: true, tools: true, coding: true, reasoning: true, longContext: true },
   },
+  {
+    id: "google-gemma-4",
+    // The two hosted sizes. A file on this PC says for itself whether its picture part came with it.
+    match: /gemma-4-(31b|26b-a4b)-it$/,
+    caps: { vision: true, tools: true, coding: true, reasoning: true, longContext: true },
+  },
   { id: "google-gemma", match: /gemma/, caps: { tools: true, coding: true } },
   // ----------------------------------------------------------------- Meta
   { id: "meta-llama-vision", match: /llama.*(vision|-vl)/, caps: { vision: true, tools: true } },
@@ -185,6 +204,12 @@ const REGISTRY = [
     id: "llava",
     match: /llava|moondream|bakllava|minicpm-v/,
     caps: { vision: true, tools: false },
+  },
+  { id: "gpt-oss", match: /gpt-oss/, caps: { tools: true, coding: true, reasoning: true } },
+  {
+    id: "xai-grok",
+    match: /grok-[4-9]/,
+    caps: { vision: true, tools: true, coding: true, reasoning: true, longContext: true },
   },
   { id: "phi", match: /phi-?[34]/, caps: { tools: true, coding: true, reasoning: true } },
   { id: "starcoder", match: /starcoder|granite-code|codegemma/, caps: { coding: true } },
@@ -257,7 +282,11 @@ function declaredCapabilities(model) {
   const routeType = String(
     catalogue?.type || catalogue?.task || catalogue?.pipeline_tag || catalogue?.pipelineTag || "",
   ).toLowerCase();
-  if (/embedding|rerank|moderation|classification|guard|image|audio|speech/.test(routeType)) {
+  if (
+    /embedding|rerank|moderation|classification|guard|image|audio|speech|translation|summarization|detection/.test(
+      routeType,
+    )
+  ) {
     out.chat = false;
     out.tools = false;
   } else if (/chat|language|text-generation|conversational|code/.test(routeType)) {
@@ -416,7 +445,22 @@ function resolveReasoning(model) {
   if (/qwen3/.test(name) && !/instruct-2507/.test(name)) {
     return { control: "enable_thinking", keepAcrossToolTurns: true, source: "curated" };
   }
-  if (/^(o[134])(-|$)|^gpt-5|gpt-oss/.test(name)) {
+  // Google's thinking page (2026-12-26): Gemini 3 and newer take `reasoning_effort`, and think by default. The lowest
+  // level is `minimal` where the model has it and `low` where it does not (that one answers `minimal` with an error).
+  if (/^gemini-(?!1|2)/.test(name) && !/-(live|image|tts|transcribe|embedding)/.test(name)) {
+    const minimal = /^gemini-(helium|3\.6-flash|3\.5-flash-lite|3\.1-flash-lite|3-flash)/.test(
+      name,
+    );
+    return {
+      control: "effort",
+      off: minimal ? "minimal" : "low",
+      // Flash-Lite answers ordinary turns: it stays near-off unless a turn asks for thought.
+      ...(/flash-lite/.test(name) ? { effort: "none" } : {}),
+      keepAcrossToolTurns: false,
+      source: "curated",
+    };
+  }
+  if (/^(o[134])(-|$)|^gpt-[5-9]|gpt-oss/.test(name)) {
     return { control: "effort", keepAcrossToolTurns: false, source: "curated-unverified" };
   }
   // Any other model of an Ollama that says it can think (Gemma 4 for one): Ollama thinks by default when the request
@@ -570,7 +614,7 @@ function resolveQualityProfile(model, capabilities = null, telemetry = {}) {
     reliabilityScore: 0.5,
   };
 
-  if (/^(o[134])(-|$)|^gpt-5|r1|reasoner|qwq/i.test(name)) {
+  if (/^(o[134])(-|$)|^gpt-[5-9]|r1|reasoner|qwq/i.test(name)) {
     profile.reasoningScore = 0.95;
     profile.codingScore = Math.max(profile.codingScore, 0.9);
   } else if (caps.reasoning) {
@@ -585,6 +629,14 @@ function resolveQualityProfile(model, capabilities = null, telemetry = {}) {
 
   if (/mini|flash|small|fast|turbo|8b|7b/i.test(name)) {
     profile.speedScore = 0.85;
+  }
+
+  // A reader of printed text is not Auto's eye: a general vision model comes first, and GLM-OCR last of all, because it
+  // fails on Devanagari (GlotOCR Bench, arXiv 2604.12978: 0.2 % of the lines; dots.ocr 90.2 %). His own pick stays his.
+  if (/dots[.-]?ocr|glm-?ocr/.test(name)) {
+    profile.visionScore = /dots/.test(name) ? 0.4 : 0.05;
+    profile.chatScore = 0.05;
+    profile.toolScore = 0;
   }
 
   if (telemetry.latencyMs && telemetry.latencyMs > 0) {

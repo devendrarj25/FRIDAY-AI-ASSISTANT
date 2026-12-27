@@ -10,7 +10,7 @@
  */
 import { models } from "./models-engine";
 import { preferences } from "./preferences";
-import { cachedSttStatus } from "./voice-stt";
+import { cachedSttStatus } from "./stt-last-status";
 import {
   voiceInventory,
   voiceEngineById,

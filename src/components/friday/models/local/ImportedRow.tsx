@@ -9,9 +9,11 @@ import {
   type ImportedModel,
   type ModelsState,
 } from "@/lib/friday/models-engine";
+import { ownEarName } from "@/lib/friday/models-voice";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import { pinChatModel, pinVoiceModel } from "../chat/chat-actions";
 import { useModelsJump } from "../use-models-jump";
+import { OwnEarButtons } from "../voice/OwnEar";
 
 const TONE = {
   ready: "accent",
@@ -166,6 +168,9 @@ export function ImportedRow({ row, own }: { row: ImportedModel; own: ModelsState
                 Use in Voice
               </Button>
             </>
+          ) : null}
+          {row.kind === "ear" && row.engine === "speech" ? (
+            <OwnEarButtons name={ownEarName(row.registeredAs)} label={row.name} />
           ) : null}
           {row.kind === "ear" ? null : (
             <Button

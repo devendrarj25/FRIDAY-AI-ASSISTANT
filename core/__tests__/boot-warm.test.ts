@@ -14,10 +14,12 @@ const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const warmApi = require_("../../electron/boot-warm.cjs") as {
   createBootWarm: (deps: Record<string, unknown>) => {
     warmSpeech: () => Promise<void>;
+    warmSpeaker: () => Promise<void>;
     warmModel: () => Promise<void>;
   };
   VOICE_LABEL: string;
   MODEL_LABEL: string;
+  SPEAKER_LABEL: string;
 };
 const sched = require_("../../electron/startup-scheduler.cjs") as {
   TIER_POLICY: Record<
@@ -44,6 +46,7 @@ function rig(
     model?: () => Promise<{ status: string; reason?: string }>;
     halted?: boolean;
     whenReady?: Promise<unknown>;
+    speaker?: { wanted?: boolean; installed?: boolean; warm?: () => Promise<Value> };
   } = {},
 ) {
   const events: string[] = [];
@@ -84,6 +87,14 @@ function rig(
     whenReady: over.whenReady ?? Promise.resolve(),
     halted: () => over.halted === true,
     speech,
+    speaker: {
+      wanted: () => over.speaker?.wanted ?? true,
+      installed: () => over.speaker?.installed ?? true,
+      warm: async () => {
+        events.push("speaker");
+        return over.speaker?.warm ? over.speaker.warm() : { ok: true };
+      },
+    },
     model,
     now: () => clock.t,
     sleep: async (ms: number) => {
@@ -92,6 +103,51 @@ function rig(
   });
   return { bootWarm, speech, model, reports, details, begins, milestones, clock, events };
 }
+
+describe("the warm of her own voice", () => {
+  const rows = (r: ReturnType<typeof rig>) =>
+    r.reports.filter(([label]) => label === warmApi.SPEAKER_LABEL);
+
+  it("loads after the ear, and on a small PC before the chat model", async () => {
+    const order: string[] = [];
+    const r = rig("T1", {
+      model: async () => {
+        order.push(...r.events, "model");
+        return { status: "warmed" };
+      },
+    });
+    await Promise.all([r.bootWarm.warmSpeech(), r.bootWarm.warmSpeaker(), r.bootWarm.warmModel()]);
+    expect(order).toEqual(["plan", "warm", "speaker", "model"]);
+    expect(rows(r)).toEqual([[warmApi.SPEAKER_LABEL, "ok", "her voice is loaded on this PC"]]);
+    expect(plan.stageFor(warmApi.SPEAKER_LABEL)).toBe("speaker");
+    expect(plan.STAGES.find((stage) => stage.id === "speaker")?.background).toBe(true);
+  });
+
+  it("does not make the chat model wait for it on a strong PC", async () => {
+    let loaded = () => {};
+    const r = rig("T2", {
+      speaker: { warm: () => new Promise((resolve) => (loaded = () => resolve({ ok: true }))) },
+    });
+    const speaker = r.bootWarm.warmSpeaker();
+    await r.bootWarm.warmModel();
+    expect(r.model.warm).toHaveBeenCalledTimes(1);
+    expect(rows(r)).toEqual([]);
+    loaded();
+    await speaker;
+  });
+
+  it.each([
+    [{ halted: true }, "skipped", "Stop everything is on"],
+    [{ speaker: { wanted: false } }, "skipped", "Auto mode is off: her voice loads when it starts"],
+    [{ speaker: { installed: false } }, "skipped", "no local voice is installed yet"],
+    [{ speaker: { warm: async () => ({ ok: false, reason: "no Python" }) } }, "warn", "no Python"],
+    [{ speaker: { warm: () => Promise.reject(new Error("gone")) } }, "warn", "gone"],
+  ] as const)("says why when it does not load", async (over, status, why) => {
+    const r = rig("T2", over as Parameters<typeof rig>[1]);
+    await r.bootWarm.warmSpeaker();
+    expect(rows(r)).toEqual([[warmApi.SPEAKER_LABEL, status, why]]);
+  });
+});
 
 describe("the speech warm", () => {
   it("loads the ear on this PC and ends ok only when the status says it is ready", async () => {
@@ -319,12 +375,18 @@ describe("the plan, the policy and the wiring", () => {
       main.indexOf("async function localChatTag("),
     );
     expect(factory).toContain("stt.status(false, { localOnly: true, warm: true })");
+    // Loading is not speaking: her voice gets the engine's own warm-up, which carries no words.
+    const warmHer = "neuralVoice.speakPcm({ warm: true })";
+    expect(factory).toContain(warmHer);
+    expect(body).toContain("void bootWarmNow().warmSpeaker();");
     // Loading is not listening: no microphone, capture or speaking call in the warm wiring.
-    expect(factory).not.toMatch(/transcribe|speak|mic|capture|handsFree|autoApprove/i);
+    expect(
+      factory.replace(warmHer, "").replace("speaker: {", "").replace(".speakerMode()", ""),
+    ).not.toMatch(/transcribe|speak|mic|capture|handsFree|autoApprove/i);
     expect(factory).toContain("modelPrewarm.request(");
     // The module itself is pure: nothing but the injected hooks.
     const module_ = read("electron/boot-warm.cjs");
     expect(module_).not.toMatch(/require\(["'](?!node:)/);
-    expect(module_).not.toMatch(/transcribe|speak\(|getUserMedia/);
+    expect(module_).not.toMatch(/transcribe|speak\(|speakPcm|getUserMedia/);
   });
 });

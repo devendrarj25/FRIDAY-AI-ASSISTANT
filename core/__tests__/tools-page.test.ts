@@ -43,7 +43,11 @@ import {
   usageFromRuns,
   type ToolRun,
 } from "../../src/components/friday/tools/tool-model";
-import type { CapabilityItem } from "../../src/lib/friday/capability-trees";
+import {
+  capabilityCards,
+  capabilityList,
+  type CapabilityItem,
+} from "../../src/lib/friday/capability-trees";
 import { preferences, pinnedToolsOf, togglePinnedTool } from "../../src/lib/friday/preferences";
 import { installer } from "../../src/lib/friday/installer-engine";
 import { governance } from "../../src/lib/friday/self/governance";
@@ -196,6 +200,11 @@ beforeAll(() => {
   window.requestAnimationFrame ??= (cb: FrameRequestCallback) =>
     setTimeout(() => cb(0), 0) as unknown as number;
 });
+beforeAll(async () => {
+  // The chunk of the route is lazy: loaded once, so the tests measure the page and not the loader.
+  const { Route } = await import("../../src/routes/tools.tsx");
+  await (Route.options.component as { preload?: () => Promise<void> }).preload?.();
+}, 60_000);
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -208,6 +217,9 @@ async function mountTools(
   at = "/tools",
 ) {
   fakeBridge(extra, items);
+  // The page keeps the last list it read; every start here is a first one.
+  capabilityList.reset();
+  capabilityCards.reset();
   const mod = (await import("../../src/routes/tools.tsx")) as {
     Route: { options: { component: React.ComponentType & { preload?: () => Promise<void> } } };
   };

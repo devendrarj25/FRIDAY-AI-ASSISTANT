@@ -117,6 +117,7 @@ type BrainInner = {
     approval: { runId: string; tool: string; reason: string } | null;
     log: { level: string; line: string }[];
   };
+  autoMode: boolean;
   emit: (persist?: boolean) => void;
   gateAction: (run: Run, tool: string, risk: string, label: string) => Promise<boolean>;
   answerQuick: (text: string, surface: "voice" | "chat") => Promise<void>;
@@ -135,6 +136,29 @@ function listenLikeAuto() {
   unsubscribe.push(brain.subscribe(() => d.speakNewReplies()));
   unsubscribe.push(brain.onQuickAnswer((answer) => d.speakQuickAnswer(answer)));
 }
+
+describe("a line that comes after its turn", () => {
+  it("is announced once: the reply reader leaves it to the announcement", async () => {
+    listenLikeAuto();
+    inner.autoMode = true;
+    try {
+      inner.state.messages = [
+        ...inner.state.messages,
+        { id: "late-u", role: "user", text: "Jaipur se Dilli kitni door hai", at: T0, runId: "r1" },
+      ];
+      inner.emit(false);
+      recorded = [];
+      brain.followUp("Maps & Routes · route: 290 km.", { label: "Maps & Routes", ok: true });
+      await vi.waitFor(() => expect(recorded).toHaveLength(1));
+      await Promise.resolve();
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toContain("290 km");
+      expect(inner.state.messages.at(-1)).toMatchObject({ announced: true });
+    } finally {
+      inner.autoMode = false;
+    }
+  });
+});
 
 /** A run in the real Brain state, as `startRun` leaves it while a turn is working. */
 function injectRun(

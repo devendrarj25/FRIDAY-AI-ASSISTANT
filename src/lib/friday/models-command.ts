@@ -20,6 +20,9 @@ import {
 import { buildFleetSnapshot, answerFleetQuestion } from "./brain/fleet-snapshot";
 import { refreshRuntime, runtimeSnapshot } from "./capability-runtime";
 import type { GovernorStatusWithRunners } from "./runner-status";
+import { preferences } from "./preferences";
+import { runnerChoices, runnerName, runnersLine } from "./runners-view";
+import { pickRunner, refreshRunners, runnersSnapshot } from "./use-runners";
 import { formatTokens, modelLive, modelLiveState, type ModelLiveState } from "./model-live";
 import { modelRegistry, type RegistryState } from "./model-registry";
 import { models as modelsStore, formatGb, isJobActive, type ModelsState } from "./models-engine";
@@ -27,7 +30,12 @@ import { canonicalCommand, isDirectAsk } from "./installer-answers";
 import { cachedGpuState, readGpuState } from "./brain/pc-awareness";
 import type { GpuState } from "./gpu-state";
 import { actionMode, autonomyAllows } from "./brain/action-risk";
-import type { EngineResult, GovernorEvictResult, GovernorRelieveResult } from "./desktop";
+import type {
+  EngineResult,
+  GovernorEvictResult,
+  GovernorRelieveResult,
+  RunnersState,
+} from "./desktop";
 
 export type ModelsView = {
   models: ModelsState;
@@ -38,6 +46,8 @@ export type ModelsView = {
   runners?: GovernorStatusWithRunners | null;
   /** The GPU manager's last state (gpu:state), so the fleet can say whether she computes on the GPU and why not. */
   gpu?: Pick<GpuState, "headline" | "compute" | "fallback"> | null;
+  /** Which runner serves the models here (`runners:state`), when the desktop reported it. */
+  chain?: RunnersState | null;
 };
 
 const list = (items: string[], max = 8) =>
@@ -46,7 +56,10 @@ const list = (items: string[], max = 8) =>
     : `${items.slice(0, max).join(", ")} and ${items.length - max} more`;
 
 function installedLine(view: ModelsView): string {
-  const local = modelCatalog.filter((m) => m.kind === "local" && view.models.installed[m.id]);
+  // The models of FRIDAY's plan and his own are not all in the catalogue; they are installed all the same.
+  const local = [...modelCatalog, ...(view.models.ownSpecs ?? [])].filter(
+    (m) => m.kind === "local" && view.models.installed[m.id],
+  );
   const imported = view.models.imported.filter((m) => m.state === "ready").map((m) => m.name);
   const downloading = view.models.jobs.filter((j) => isJobActive(j.phase));
   const parts: string[] = [];
@@ -146,6 +159,7 @@ export function answerModelsQuestion(text: string, view: ModelsView): string | n
   // Only a clear, short, direct question gets the fixed inventory; "mere kahne ki kya jarurat hai ... sirf ek model ke
   // bharose chalogi kya tum" mentions "model" but is a whole thought for the chat model.
   if (!isDirectAsk(t)) return null;
+  if (view.chain && asksForRunner(t)) return runnersLine(view.chain);
   const fleet = answerFleetQuestion(
     t,
     buildFleetSnapshot({
@@ -190,6 +204,17 @@ export function answerModelsQuestion(text: string, view: ModelsView): string | n
   return null;
 }
 
+/** "Which runner is main?", "main runner kaunsa hai", "llama.cpp chal raha hai kya", "is llama.cpp running". */
+function asksForRunner(t: string): boolean {
+  const asks = HAS(/\b(which|what|is|kya|kaun\s*s[aei]|kon\s*s[aei]|batao|bata\w*|status)\b/, t);
+  if (!asks) return false;
+  if (HAS(/\b(main|default|first|pehl[ae])\b/, t) && HAS(/\brunners?\b/, t)) return true;
+  return (
+    HAS(/\bllama[\s.-]*cpp\b/, t) &&
+    HAS(/\b(running|runs?|chal\w*|chalu|on|ready|installed|version|status)\b/, t)
+  );
+}
+
 /** A catalog model the words name exactly, or null (never a guess between two). */
 export function modelNamed(text: string): ModelSpec | null {
   return catalogModelNamed(text, true);
@@ -225,6 +250,7 @@ function currentView(): ModelsView {
     now: Date.now(),
     runners: runtimeSnapshot().status as GovernorStatusWithRunners | null,
     gpu: cachedGpuState(),
+    chain: runnersSnapshot().state,
   };
 }
 
@@ -328,6 +354,9 @@ export type RuntimeRequest =
   | { kind: "relieve"; gpuOnly: boolean }
   | { kind: "load"; model: string }
   | { kind: "engine"; op: "start" | "stop" | "restart"; engine: string; name: string }
+  /** Which runner is asked first for every model, and which one takes one model. */
+  | { kind: "first-runner"; engine: "llamacpp" | "ollama"; name: string }
+  | { kind: "model-runner"; model: string; engine: "llamacpp" | "ollama"; name: string }
   | { kind: "compute"; compute: "gpu" | "cpu" | "auto" };
 
 /** The local engines FRIDAY can start and stop (electron/models.cjs ENGINE_CONTROL ids), by the names people use. */
@@ -343,6 +372,7 @@ const ENGINE_ALIASES: Array<[RegExp, string, string]> = [
   [/^(?:the\s+)?local\s*ai(?:\s+(?:server|engine))?$/i, "localai", "LocalAI"],
   [/^(?:the\s+)?jan(?:\s+(?:server|engine|app))?$/i, "jan", "Jan"],
   [/^(?:the\s+)?kobold(?:\s*cpp)?(?:\s+(?:server|engine))?$/i, "koboldcpp", "KoboldCpp"],
+  [/^(?:the\s+)?onnx(?:\s*runtime)?(?:\s+(?:runner|server|engine))$/i, "onnx", "ONNX runner"],
   [
     /^(?:the\s+)?(?:transformers|hugging\s*face\s+runner|hf\s+runner)(?:\s+(?:server|engine))?$/i,
     "transformers",
@@ -420,6 +450,8 @@ export function parseRuntimeRequest(text: string): RuntimeRequest | null {
     if (model && (load[2] || /^[\w.-]+:[\w.-]+$/.test(model) || modelNamed(model)))
       return { kind: "load", model };
   }
+  const chosen = parseRunnerChoice(t);
+  if (chosen) return chosen;
   const engine = /^(start|stop|restart)\s+(?:the\s+)?(.+)$/i.exec(t);
   if (engine) {
     const named = engineNamed(engine[2]!);
@@ -432,6 +464,39 @@ export function parseRuntimeRequest(text: string): RuntimeRequest | null {
       };
   }
   return null;
+}
+
+/** The runners a model can be moved between: the two that read the same files. */
+function chainRunner(text: string): { engine: "llamacpp" | "ollama"; name: string } | null {
+  const named = engineNamed(text);
+  return named?.id === "llamacpp" || named?.id === "ollama"
+    ? { engine: named.id, name: named.name }
+    : null;
+}
+
+const DO = String.raw`(?:karo|kar\s*do|kardo|banao|bana\s*do|rakho|kijiye)`;
+
+/** "llama.cpp ko main runner banao", "use ollama first"; "qwen ko ollama par chalao", "run qwen3:8b on llama.cpp". */
+function parseRunnerChoice(t: string): RuntimeRequest | null {
+  const first =
+    /^(?:use|try|make|set)\s+(.+?)\s+(?:first|(?:as\s+|to\s+)?(?:the\s+|my\s+)?(?:main|default)(?:\s+runner)?)$/i.exec(
+      t,
+    ) ??
+    new RegExp(
+      String.raw`^(.+?)\s+(?:ko\s+)?(?:main|default|first|pehl[ae])(?:\s+runner)?(?:\s+(?:use|on))?\s+${DO}$`,
+      "i",
+    ).exec(t);
+  const main = first && chainRunner(first[1]!);
+  if (main) return { kind: "first-runner", ...main };
+  const move =
+    /^(?:run|serve|move)\s+(.+?)\s+(?:on|in|with|to)\s+(.+)$/i.exec(t) ??
+    /^(.+?)\s+(?:ko\s+)?(\S+(?:\s+(?:cpp|server))?)\s+(?:par|pe|pr|me|mein|se)\s+(?:chalao|chala\s*do|run\s+karo|rakho)$/i.exec(
+      t,
+    );
+  const to = move && chainRunner(move[2]!);
+  if (!move || !to) return null;
+  const model = cleanModel(move[1]!.replace(/\s+ko$/i, ""));
+  return looksLikeModel(model) ? { kind: "model-runner", model, ...to } : null;
 }
 
 const ALL_WORD = /^(?:all|every(?:thing)?|sab|sabhi|saare|सब|सभी)(?:\s|$)/iu;
@@ -476,6 +541,10 @@ export function runtimeLabel(req: RuntimeRequest): string {
       return `load ${req.model}`;
     case "engine":
       return `${req.op} ${req.name}`;
+    case "first-runner":
+      return `use ${req.name} first for the models on this PC`;
+    case "model-runner":
+      return `run ${req.model} on ${req.name}`;
     case "compute":
       return `set Compute to ${req.compute.toUpperCase()}`;
   }
@@ -521,7 +590,7 @@ const runtimeBridge = (): RuntimeBridge | null =>
 
 /** The prewarm's skip reasons (electron/model-prewarm.cjs), in plain words. */
 const LOAD_SKIP: Record<string, string> = {
-  "no-local-model": "it is not a local Ollama model I can warm ahead",
+  "no-local-model": "it is not a model on this PC I can load ahead",
   tier: "this PC's performance tier does not warm models ahead",
   disabled: "warming ahead is switched off",
   busy: "the PC is busy right now",
@@ -610,10 +679,37 @@ export async function runRuntimeRequest(req: RuntimeRequest): Promise<string> {
           out = await api.startModelEngine(req.engine);
         }
         void refreshRuntime();
+        void refreshRunners();
         const did = { start: "started", stop: "stopped", restart: "restarted" }[req.op];
         return out.ok
           ? `${req.name} ${did}.${out.detail ? ` ${out.detail}` : ""}`
           : `${req.name} was not ${did}: ${out.error || out.detail || "the engine did not answer"}.`;
+      }
+      case "first-runner": {
+        preferences.setToggle("llamaRunnerEnabled", req.engine === "llamacpp");
+        return req.engine === "llamacpp"
+          ? "llama.cpp goes first now. The other runners take what it cannot run."
+          : 'Ollama goes first now. Say "use llama.cpp first" to go back.';
+      }
+      case "model-runner": {
+        await refreshRunners();
+        const rows = runnersSnapshot().state?.llamacpp.models ?? [];
+        const words = req.model
+          .toLowerCase()
+          .split(/[\s:]+/)
+          .filter(Boolean);
+        const hits = rows.filter((row) => words.every((w) => row.tag.toLowerCase().includes(w)));
+        const row =
+          rows.find((one) => one.tag.toLowerCase() === req.model.toLowerCase()) ?? hits[0];
+        if (!row) return `I found no model called ${req.model} on this PC.`;
+        if (hits.length > 1 && row.tag.toLowerCase() !== req.model.toLowerCase())
+          return `Several models match: ${list(hits.map((one) => one.tag))}. Say the full name.`;
+        if (!runnerChoices(row).includes(req.engine))
+          return `${row.tag} cannot run on ${req.name}. It runs on ${runnerName(row.runner)}.`;
+        const why = await pickRunner(row.tag, req.engine === "llamacpp" ? "" : req.engine);
+        return why
+          ? `${row.tag} stays on ${runnerName(row.runner)}: ${why.replace(/[.\s]+$/, "")}.`
+          : `${row.tag} runs on ${req.name} from the next turn.`;
       }
       case "compute": {
         if (!api.gpuSetMode) return NO_DESKTOP;

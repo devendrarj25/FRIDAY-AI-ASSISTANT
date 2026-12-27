@@ -2,6 +2,56 @@
   "checked": "2026-12-04",
   "runners": [
     {
+      "id": "llamacpp",
+      "name": "llama.cpp",
+      "role": "main",
+      "officialPage": "https://github.com/ggml-org/llama.cpp/releases",
+      "docs": "https://github.com/ggml-org/llama.cpp",
+      "api": "http://127.0.0.1:8080",
+      "installScope": "portable",
+      "requiresAdmin": false,
+      "catalog": "none",
+      "catalogNote": "The main runner. It opens GGUF files: the ones of the chat table (config/chat-tiers.json), an imported GGUF, or a Hugging Face file. llama.cpp publishes release binaries, not a model library.",
+      "release": {
+        "repo": "ggml-org/llama.cpp",
+        "asset": "llama-<tag>-bin-win-cpu-x64.zip",
+        "tag": null,
+        "url": null,
+        "bytes": null,
+        "sha256": null,
+        "sizeHint": 25288075
+      },
+      "start": null,
+      "stopHint": "Stop the llama-server process.",
+      "uninstallHint": "Delete the unzipped folder.",
+      "backends": [
+        "cpu",
+        "vulkan",
+        "cuda-12.4",
+        "cuda-13.5",
+        "opencl-adreno",
+        "openvino",
+        "sycl",
+        "rocm"
+      ],
+      "arches": ["x64", "arm64"],
+      "source": {
+        "sources": [
+          {
+            "kind": "github-releases",
+            "repo": "ggml-org/llama.cpp",
+            "asset": "^llama-{tag}-bin-win-cpu-x64\\.zip$",
+            "strip": "^b",
+            "tagPattern": "^b[0-9]+$",
+            "allowPrerelease": true
+          }
+        ],
+        "compare": "integer",
+        "assetTemplate": "llama-{tag}-bin-win-{backend}-{arch}.zip",
+        "cudartTemplate": "cudart-llama-bin-win-cuda-{cuda}-{arch}.zip"
+      }
+    },
+    {
       "id": "ollama",
       "name": "Ollama",
       "officialPage": "https://ollama.com/download/windows",
@@ -182,55 +232,6 @@
       "start": null,
       "stopHint": "Stop it from the Install Manager (Services).",
       "uninstallHint": "Delete the runtime\\Hugging_Face_runner folder in the FRIDAY folder. Models in models\\huggingface are kept."
-    },
-    {
-      "id": "llamacpp",
-      "name": "llama.cpp",
-      "officialPage": "https://github.com/ggml-org/llama.cpp/releases",
-      "docs": "https://github.com/ggml-org/llama.cpp",
-      "api": "http://127.0.0.1:8080",
-      "installScope": "portable",
-      "requiresAdmin": false,
-      "catalog": "none",
-      "catalogNote": "llama.cpp publishes release binaries, not a model library. Import a GGUF or use a Hugging Face file.",
-      "release": {
-        "repo": "ggml-org/llama.cpp",
-        "asset": "llama-<tag>-bin-win-cpu-x64.zip",
-        "tag": null,
-        "url": null,
-        "bytes": null,
-        "sha256": null,
-        "sizeHint": 25288075
-      },
-      "start": null,
-      "stopHint": "Stop the llama-server process.",
-      "uninstallHint": "Delete the unzipped folder.",
-      "backends": [
-        "cpu",
-        "vulkan",
-        "cuda-12.4",
-        "cuda-13.5",
-        "opencl-adreno",
-        "openvino",
-        "sycl",
-        "rocm"
-      ],
-      "arches": ["x64", "arm64"],
-      "source": {
-        "sources": [
-          {
-            "kind": "github-releases",
-            "repo": "ggml-org/llama.cpp",
-            "asset": "^llama-{tag}-bin-win-cpu-x64\\.zip$",
-            "strip": "^b",
-            "tagPattern": "^b[0-9]+$",
-            "allowPrerelease": true
-          }
-        ],
-        "compare": "integer",
-        "assetTemplate": "llama-{tag}-bin-win-{backend}-{arch}.zip",
-        "cudartTemplate": "cudart-llama-bin-win-cuda-{cuda}-{arch}.zip"
-      }
     }
   ],
   "curated": [

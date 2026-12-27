@@ -51,7 +51,7 @@ describe("Auto Mode local speech recognition contract", () => {
     expect(assistant).toContain("this.holdForInterruption();");
     expect(assistant).toContain("this.cancelSpeech();");
     expect(assistant).toContain(
-      "if ((this.recentlySpeaking() && this.isSelfEcho(text)) || this.ackEchoHeard(text))",
+      "(this.recentlySpeaking() && !this.isStopHeard(text, false) && this.isSelfEcho(text)) ||",
     );
 
     expect(assistant).toContain(

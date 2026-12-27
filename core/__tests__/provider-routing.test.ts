@@ -39,9 +39,9 @@ describe("provider routing", () => {
   });
 
   it("sends the provider id first and the catalog id as a fallback", () => {
-    const refs = routeRefs(["hf-router-qwen3-coder", "nvidia-llama3.3-70b"]);
+    const refs = routeRefs(["hf-router-qwen3-coder", "nvidia-qwen4-35b"]);
     expect(refs[0]).toBe("Qwen/Qwen3-Coder-480B-A35B-Instruct");
-    expect(refs).toContain("meta/llama-3.3-70b-instruct");
+    expect(refs).toContain("qwen/qwen4-35b-a3b");
     expect(refs).toContain("hf-router-qwen3-coder");
   });
 

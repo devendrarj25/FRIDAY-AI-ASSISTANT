@@ -310,7 +310,7 @@ const ERRORS: ExpertiseEntry[] = [
     steps: [
       "FRIDAY marks that model unhealthy and falls back to the next free candidate automatically.",
       "Add a second free provider key so the fallback chain has somewhere to go.",
-      "For steady work, pull a local Ollama model — local routes are never rate limited.",
+      "For steady work, get a local model in Models → Local — local routes are never rate limited.",
     ],
   },
   {
@@ -471,7 +471,7 @@ const GUIDES: ExpertiseEntry[] = [
     keywords: ["connect model", "add model", "provider", "routing"],
     summary: "Local first when privacy or rate limits matter; free cloud when quality matters.",
     steps: [
-      "Local: install Ollama, `ollama pull qwen2.5:7b`, then refresh Models — it appears automatically.",
+      "Local: Models → Local → Get models, then press Download. llama.cpp runs it; Ollama takes over when it cannot.",
       "Cloud: paste a provider key in Models → Providers; free models are preferred by policy.",
       "Pin a model per task (brain / coding / reasoning / vision) in Models → Routing; the pin always wins.",
     ],

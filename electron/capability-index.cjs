@@ -253,6 +253,41 @@ function writeSnapshot(cacheDir, snapshot) {
   }
 }
 
+/** The snapshot as text, item by item, so a long index is written in slices of the window's thread. */
+function* snapshotText({ app, workspace, ...about }) {
+  const parts = [];
+  for (const [name, items] of [
+    ["app", app],
+    ["workspace", workspace],
+  ]) {
+    const rows = [];
+    for (const item of items) {
+      rows.push(JSON.stringify(item) ?? "null");
+      yield;
+    }
+    parts.push(`${JSON.stringify(name)}:[${rows.join(",")}]`);
+  }
+  const head = JSON.stringify({ ...about, schema: SNAPSHOT_SCHEMA, scanVersion: SCAN_VERSION });
+  return `${head.slice(0, -1)},${parts.join(",")}}`;
+}
+
+/** `writeSnapshot` for the running app: text in slices, the file without holding the thread. */
+async function writeSnapshotAsync(cacheDir, snapshot, { runSliced } = require("./slice.cjs")) {
+  const file = snapshotPath(cacheDir);
+  if (!file) return false;
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    const text = await runSliced(snapshotText(snapshot));
+    await fs.promises.mkdir(cacheDir, { recursive: true });
+    await fs.promises.writeFile(temp, text, "utf8");
+    await fs.promises.rename(temp, file);
+    return true;
+  } catch {
+    await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+    return false;
+  }
+}
+
 /* --------------------------------------------------- manifest schema bits */
 
 const ACTIVATION_PREFIXES = [
@@ -533,6 +568,7 @@ module.exports = {
   fileToken,
   readSnapshot,
   writeSnapshot,
+  writeSnapshotAsync,
   normalizeActivates,
   deriveActivates,
   normalizeNames,

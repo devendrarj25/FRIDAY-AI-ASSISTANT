@@ -596,7 +596,8 @@ BEST_SECONDS = 15.0
 MIN_SPEECH_SECONDS = 4.0
 MAX_CLIPPED = 0.002
 MIN_SNR_DB = 12.0
-CONSENTS = ("own-voice", "permission")
+#: Why a voice may be used: it is his own, he has the person's permission, or no person has it (made from words here).
+CONSENTS = {"own-voice": "own", "permission": "uploaded", "made": "made"}
 
 _REFUSALS = {
     "unreadable": "This file could not be read as sound. Use a WAV, MP3, M4A, OGG or FLAC file.",
@@ -755,7 +756,9 @@ def measure_gain(engine: Pocket, state: dict[str, Any]) -> float:
     return round(min(18.0, max(-18.0, voice_fx.FINISH_TARGET_LUFS - level)), 1)
 
 
-def make_voice(source: Path, voice_id: str, label: str, consent: Mapping[str, Any]) -> dict[str, Any]:
+def make_voice(
+    source: Path, voice_id: str, label: str, consent: Mapping[str, Any], made: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Make one of the owner's voices from his recording and keep it in ``voices/library/<id>/``.
 
     The folder appears only when everything worked: ``voice.wav`` (the part that was used), ``voice.npy`` (the voice),
@@ -765,6 +768,7 @@ def make_voice(source: Path, voice_id: str, label: str, consent: Mapping[str, An
     import os
     import shutil
 
+    # ``made`` holds the words and the seed of a voice that was made from a description (electron/voice-designer.cjs).
     if not OWN_ID.match(voice_id):
         raise PocketError("bad-request", "This voice name cannot be used.")
     if consent.get("kind") not in CONSENTS or consent.get("given") is not True:
@@ -799,7 +803,7 @@ def make_voice(source: Path, voice_id: str, label: str, consent: Mapping[str, An
             "id": voice_id,
             "label": label.strip()[:60] or voice_id,
             "engine": MODEL_DIR,
-            "origin": "own" if consent["kind"] == "own-voice" else "uploaded",
+            "origin": CONSENTS[consent["kind"]],
             "gainDb": gain,
             "seconds": round(len(part) / RATE, 1),
             "encoderSha256": encoder_sha(engine),
@@ -811,6 +815,11 @@ def make_voice(source: Path, voice_id: str, label: str, consent: Mapping[str, An
             },
             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+        if consent["kind"] == "made" and made:
+            record["made"] = {
+                "description": str(made.get("description") or "")[:600],
+                "seed": int(made.get("seed") or 0),
+            }
         _write_json(spare / "voice.json", record)
         os.replace(spare, folder)
     except OSError as exc:

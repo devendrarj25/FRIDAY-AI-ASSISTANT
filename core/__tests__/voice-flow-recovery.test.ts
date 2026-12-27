@@ -83,9 +83,9 @@ describe("the supervisor's remedies end in a true state", () => {
 
   it("lets go of the playback before it says Listening (release and restart-tts)", () => {
     expect(tickBody).toMatch(
-      /verdict\.remedy === "release" \|\| verdict\.remedy === "restart-tts"\) this\.dropPlayback\(false\)/,
+      /verdict\.remedy === "release" \|\| verdict\.remedy === "restart-tts"\)\s*this\.dropPlayback\(false, "show"\)/,
     );
-    expect(tickBody.indexOf("this.dropPlayback(false)")).toBeLessThan(
+    expect(tickBody.indexOf('this.dropPlayback(false, "show")')).toBeLessThan(
       tickBody.indexOf("this.forceListening(verdict.reason)"),
     );
   });

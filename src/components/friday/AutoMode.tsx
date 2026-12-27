@@ -115,6 +115,18 @@ import {
 import { pttKeyHint } from "@/lib/friday/push-to-talk-key";
 import { namedEarLine, namedSpeakerLine, type EarLang } from "@/lib/friday/ear-lines";
 import { useEarFacts } from "@/lib/friday/use-ear-facts";
+import { LiveTalkLine } from "@/components/friday/LiveTalkLine";
+import { ModelQuickPick } from "@/components/friday/ModelQuickPick";
+import {
+  voiceNotices,
+  type VoiceNotice,
+  type VoiceNoticeAction,
+} from "@/components/friday/voice-notices-model";
+import { desktopApi, isDesktopApp } from "@/lib/friday/desktop";
+import { quickPick } from "@/lib/friday/model-quick-pick";
+import { useCoreLive } from "@/lib/friday/use-kernel-status";
+import { useModelRegistry } from "@/lib/friday/use-model-registry";
+import { PANEL_BUTTON } from "@/components/friday/ui";
 
 /**
  * What Auto Mode puts into the main window: the voice bar over the graphic and the caption box under it.
@@ -161,7 +173,8 @@ function StripButton({
       )}
     >
       <Icon className="size-3.5" />
-      <span className="strip-label">{label}</span>
+      {/* A narrow strip hides the words, but never one that asks or warns ("muted", "click again"). */}
+      <span className={tone ? undefined : "strip-label"}>{label}</span>
     </button>
   );
 }
@@ -451,7 +464,7 @@ const ControlBar = memo(function ControlBar({
       className="flex max-w-full shrink-0 flex-nowrap items-center gap-1.5 overflow-x-clip px-3 py-2.5 text-meta-sm"
     >
       <HudGroup label="Listen">
-        <BarItem id="mic" rank={0}>
+        <BarItem id="mic" rank={0} wish={10}>
           {/* What the microphone is doing right now. Never hidden, never moved
             into More. */}
           <span
@@ -461,7 +474,7 @@ const ControlBar = memo(function ControlBar({
             title={micLine}
             data-mic={micState(voice)}
             className={cn(
-              "voice-mic-chip inline-flex h-6 w-40 items-center gap-1.5 rounded-ctl border px-2",
+              "voice-mic-chip inline-flex h-6 w-40 min-w-0 items-center gap-1.5 rounded-ctl border px-2",
               voice.error
                 ? "border-destructive/40 bg-destructive/10 text-destructive"
                 : voice.listening
@@ -573,7 +586,7 @@ const ControlBar = memo(function ControlBar({
             label={voice.muted ? "Unmute voice" : "Mute voice"}
           />
         </BarItem>
-        <SpeakQuickControls voice={voice} />
+        <SpeakQuickControls voice={voice} model={!full} />
         {speakerLine ? (
           <BarItem id="speaker" rank={23}>
             <span
@@ -688,13 +701,63 @@ const ControlBar = memo(function ControlBar({
   );
 });
 
+/** The page a brain without a model is mended on. */
+const MODEL_PAGE = {
+  "get-model": { section: "local", open: "get" },
+  "connect-model": { section: "cloud" },
+  "choose-model": { section: "voice" },
+} as const;
+
+/** Why she cannot hear, think or speak now, one line each, with the press that mends it. */
+function ReasonRows({
+  rows,
+  onPress,
+}: {
+  rows: VoiceNotice[];
+  onPress: (id: VoiceNoticeAction) => void;
+}) {
+  return rows.map((row) => (
+    <span
+      key={row.id}
+      role="status"
+      data-voice-reason={row.id}
+      className={cn(
+        "inline-flex min-h-6 max-w-full flex-wrap items-center gap-1.5 rounded-ctl border px-2 py-0.5",
+        row.chosen
+          ? "border-primary/25 bg-primary/5 text-muted-foreground"
+          : "border-warning/40 bg-warning/10 text-warning",
+      )}
+    >
+      <span className="min-w-0 break-words">{row.line}</span>
+      <button type="button" className={PANEL_BUTTON} onClick={() => onPress(row.id)}>
+        {row.label}
+      </button>
+    </span>
+  ));
+}
+
+/** A Live talk he asked for that is not up, for a reason nothing else on the bar shows. */
+const selectLiveTrouble = (state: AssistantModeState) =>
+  (state.live.phase === "blocked" || state.live.phase === "fallback") &&
+  !["off", "muted", "paused", "halted"].includes(state.live.code);
+const selectHeldByCall = () => assistantMode.heldByCall();
+const selectVoiceFailed = (state: AssistantModeState) =>
+  state.tts.engine === "none" ? (state.tts.lastError ?? "") : "";
+
 /**
  * What is wrong or under way, the most important first, in the one notice row: the microphone, a fault with its Fix
  * control, the speech model, a download.
  */
 const VoiceNotices = memo(function VoiceNotices() {
   const voice = useAssistantSlice(selectBar, shallowEqual);
-  const faultLang = faultLanguage(usePreferences().voice);
+  const prefs = usePreferences();
+  const faultLang = faultLanguage(prefs.voice);
+  const registry = useModelRegistry();
+  const serviceUp = useCoreLive();
+  const heldByCall = useAssistantSlice(selectHeldByCall);
+  const voiceFailed = useAssistantSlice(selectVoiceFailed);
+  const liveTrouble = useAssistantSlice(selectLiveTrouble);
+  const router = useRouter({ warn: false });
   const errorLine = voice.error
     ? plainFaultLine(voice.error, faultLang, faultContext(voice))
     : null;
@@ -715,11 +778,55 @@ const VoiceNotices = memo(function VoiceNotices() {
     downloadShown,
     fixable,
   });
+  const reasons = voiceNotices({
+    stopped: voice.stopped === true,
+    paused: voice.paused,
+    muted: voice.muted,
+    heldByCall,
+    serviceUp: isDesktopApp() ? serviceUp : null,
+    model: quickPick(registry, "voice", { stage: prefs.voice.stageModes.brain }).fault,
+    speakReplies: prefs.voice.speakReplies !== false,
+    voiceFailed,
+    fixShown: voice.repair.running || (errorChip.show && fixable),
+  });
+  const mend = (id: VoiceNoticeAction) => {
+    switch (id) {
+      case "resume-all":
+        autonomy.resume();
+        return;
+      case "resume":
+        assistantMode.setPaused(false);
+        return;
+      case "unmute":
+        assistantMode.setMuted(false);
+        return;
+      case "listen-in-call":
+        assistantMode.listenDuringCall();
+        return;
+      case "restart-service":
+        void desktopApi()?.restartKernel?.("owner asked");
+        return;
+      case "speak-replies":
+        preferences.setVoice({ speakReplies: true });
+        return;
+      case "fix-voice":
+        assistantMode.fixVoice();
+        return;
+      default:
+        void router?.navigate({ to: "/models", search: MODEL_PAGE[id] as never });
+    }
+  };
+  // The voice that failed is one fault: with a row of its own the chip does not say it a second time.
+  const saidBelow = reasons.some((row) => row.id === "fix-voice");
   return (
     <NoticeRow>
       <MicFaultPanel onRetry={() => assistantMode.fixVoice()} />
-      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-meta-sm empty:hidden">
-        {errorChip.show && voice.error ? (
+      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-meta-sm not-first:pt-1.5 empty:hidden">
+        <ReasonRows rows={reasons} onPress={mend} />
+        {liveTrouble && prefs.voice.liveConversation === true ? <LiveTalkLine /> : null}
+        {errorChip.show &&
+        !(saidBelow && /voice output failed/i.test(voice.error ?? "")) &&
+        voice.error ? (
           <span
             data-voice-error-fault={errorFault}
             className={cn(
@@ -964,7 +1071,10 @@ const CaptionBox = memo(function CaptionBox({
   // The conversation holds what was said to FRIDAY and what she said back.
   // Room talk she overheard (tag "ambient") stays in the heard log and the
   // pipeline panel, where it can be checked, not in the conversation.
-  const conversation = voice.captions.filter((caption) => caption.tag !== "ambient");
+  const conversation = voice.captions.filter(
+    // A line of hers that has not sounded yet takes no place.
+    (caption) => caption.tag !== "ambient" && !(caption.live && !caption.text),
+  );
   const visible = tall ? conversation : conversation.slice(-2);
   // One plain-words fault line for the empty transcript.
   const errorLine = voice.error
@@ -978,11 +1088,17 @@ const CaptionBox = memo(function CaptionBox({
   const composerRef = useRef<ComposerHandle>(null);
   /** "type" was pressed at Compact: the box takes the focus as soon as it stands. */
   const wantsBox = useRef(false);
+  // The strip over the captions (none in the transcript), and from Expanded on the box with one line and its padding.
+  const strip = useRef(0);
+  const fixedRows = useCallback((at: ChatLevel, box = at > 1): number => {
+    strip.current = stripRef.current?.offsetHeight || strip.current || remPx() * 2.5;
+    return Math.ceil((at < 3 ? strip.current : 0) + (box ? remPx() * 3.875 + 5 : 0) + 2);
+  }, []);
   useDockRows(
     [stripRef, footRef],
-    // The strip, and from Expanded on the box with one line of text and its padding.
-    () => (stripRef.current?.offsetHeight ?? 0) + (tall ? remPx() * 3.875 + 5 : 0) + 2,
+    () => fixedRows(level, tall),
     `${tall}:${full}`,
+    () => [fixedRows(1), fixedRows(2)],
   );
   useEffect(() => {
     if (!tall || !wantsBox.current) return;
@@ -1068,7 +1184,7 @@ const CaptionBox = memo(function CaptionBox({
         {full ? null : (
           <CaptionStrip
             showing={Boolean(voice.display)}
-            stateLabel={plainStateLabel(voice.voiceState).toLowerCase()}
+            stateLabel={voice.muted ? "muted" : plainStateLabel(voice.voiceState).toLowerCase()}
             pipelineCount={voice.voiceLogCount}
             muted={voice.muted}
             level={level}
@@ -1160,6 +1276,7 @@ const CaptionBox = memo(function CaptionBox({
                 onCopy={copyTranscript}
                 onDeleteHeard={deleteHeard}
               />
+              <ModelQuickPick surface="voice" />
             </div>
             <div className="flex min-w-0 items-center gap-3">
               <SessionNumbers />

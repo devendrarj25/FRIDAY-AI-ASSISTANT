@@ -145,6 +145,8 @@ const MILESTONES = [
   "kernel-ready",
   "voice-warm-start",
   "voice-warm-done",
+  "speaker-warm-start",
+  "speaker-warm-done",
   "model-warm-start",
   "model-warm-done",
   "interactive",

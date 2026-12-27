@@ -11,7 +11,7 @@
  * (config/hinglish-lexicon.json, the first spelling of a row), English words back in English, then letter rules with the
  * silent a dropped the way Hindi drops it. Latin words, digits, links and punctuation pass through. Pure.
  */
-import lexicon from "../../../../config/hinglish-lexicon.json";
+import lexicon from "../../../../config/hinglish-lexicon.json" with { type: "json" };
 
 export type CaptionScript = "roman" | "devanagari";
 export const CAPTION_SCRIPT_DEFAULT: CaptionScript = "roman";

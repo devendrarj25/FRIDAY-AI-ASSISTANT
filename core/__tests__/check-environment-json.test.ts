@@ -269,7 +269,7 @@ describe("the phases and the row ids", () => {
     expect(probes.rowIdOf({ name: "Ollama (local models)", noticeId: "ollama" })).toBe("ollama");
     expect(
       probes.rowIdOf({
-        name: "Chat model in Ollama: qwen3.5:4b",
+        name: "Chat model: qwen3.5:4b",
         group: "local-models",
         noticeId: "qwen3.5:4b",
       }),
@@ -335,7 +335,7 @@ describe("the new rows the doctor could never fix", () => {
   it("a row whose own fix is the bare doctor gets the exact command of its phase", () => {
     const base = { required: true, ok: false, fix: "npm run doctor", found: "x", want: "y" };
     expect(
-      probes.envRow({ ...base, name: "Chat model in Ollama: qwen3.5:4b", group: "local-models" })
+      probes.envRow({ ...base, name: "Chat model: qwen3.5:4b", group: "local-models" })
         .fix,
     ).toBe("node scripts/setup-python.cjs --phase ollama-models");
     expect(

@@ -8,9 +8,12 @@ import {
   type ModeResolution,
   type ModeValidation,
 } from "@/lib/friday/model-modes";
-import type { RouteSurface } from "@/lib/friday/model-registry";
+import type { RegistryState, RouteMode, RouteSurface } from "@/lib/friday/model-registry";
+import type { ModelsState } from "@/lib/friday/models-engine";
 import { useBilling } from "@/lib/friday/use-billing";
 import { useBrain } from "@/lib/friday/use-brain";
+import { useModelRegistry } from "@/lib/friday/use-model-registry";
+import { useModels } from "@/lib/friday/use-models";
 import { useModelsPage } from "../use-models-page";
 
 /** What the page knows about "what will really happen" on one surface for the mode the owner has set. */
@@ -35,11 +38,31 @@ export type ChatSelection = {
  */
 export function useChatSelection(surface: RouteSurface = "chat"): ChatSelection {
   const { state, registry } = useModelsPage();
+  return useSelection(surface, state.routing, registry);
+}
+
+/**
+ * The model that would answer a spoken turn, for a page outside Models (Settings, Voice): the same preview, with the
+ * place the voice mode puts the brain in (`mode`) before the model choice.
+ */
+export function useVoiceBrain(mode: RouteMode | undefined, offline: boolean) {
+  const registry = useModelRegistry();
+  const { ctx, resolution } = useSelection("voice", useModels().routing, registry);
+  return useMemo(
+    () => (resolution ? resolveSelection({ ...ctx, ...(mode ? { mode } : {}), offline }) : null),
+    [ctx, resolution, mode, offline],
+  );
+}
+
+function useSelection(
+  surface: RouteSurface,
+  routing: ModelsState["routing"],
+  registry: RegistryState,
+): ChatSelection {
   const { billing } = useBilling();
   const brain = useBrain();
   const paidOpen = billing.paidAccess && !billing.killSwitch;
   const collaboration = brain.settings.multiModel;
-  const routing = state.routing;
 
   const lead = useMemo(
     () => taskPreference({ prompt: "", surface, routing, rows: registry.models }),

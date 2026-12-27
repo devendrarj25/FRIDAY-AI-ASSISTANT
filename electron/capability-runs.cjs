@@ -334,8 +334,9 @@ function usage(workspaceRoot, { now = Date.now() } = {}) {
  * log changes.
  */
 const statsCache = new Map();
+const NO_STATS = Object.freeze({});
 function stats(workspaceRoot) {
-  if (!workspaceRoot) return {};
+  if (!workspaceRoot) return NO_STATS;
   const stamp = [RUN_LOG_OLD, RUN_LOG]
     .map((name) => {
       const stat = fs.statSync(path.join(workspaceRoot, name), { throwIfNoEntry: false });

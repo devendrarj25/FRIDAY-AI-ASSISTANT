@@ -17,6 +17,7 @@ import { assistantMode } from "@/lib/friday/assistant-mode";
 import { brain, type SendResult } from "@/lib/friday/brain-engine";
 import { useAssistantMode } from "@/lib/friday/use-assistant-mode";
 import { useBrain } from "@/lib/friday/use-brain";
+import { useCaptionText } from "@/lib/friday/use-caption-text";
 import { useFridayLive } from "@/lib/friday/use-friday-live";
 import { characterBridge } from "./bridge";
 import { onSpeechAmplitude } from "./speech-audio";
@@ -98,6 +99,8 @@ export function useCharacterLink() {
   const brainState = useBrain();
   const voiceState = useAssistantMode();
   const live = useFridayLive();
+  // His growing line in the letters he picked for captions, like the voice window shows it.
+  const interim = useCaptionText(voiceState.interim);
   const lastPublished = useRef<string>("");
   const lastStructural = useRef<string>("");
   const lastSpeechAt = useRef(0);
@@ -119,8 +122,8 @@ export function useCharacterLink() {
     const speech =
       voiceState.speaking && caption
         ? caption.text
-        : voiceState.interim
-          ? voiceState.interim
+        : interim
+          ? interim
           : (caption?.text ?? lastFriday?.text ?? "");
 
     const errored = live.session.errors > 0 && !live.busy && live.emotion === "";
@@ -173,7 +176,7 @@ export function useCharacterLink() {
     pendingSpeech.current = null;
     snapshot.current = state;
     void bridge.characterPublish(state);
-  }, [brainState.approval, brainState.messages, voiceState, live]);
+  }, [brainState.approval, brainState.messages, voiceState, interim, live]);
 
   useEffect(
     () => () => {

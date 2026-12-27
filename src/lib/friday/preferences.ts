@@ -334,6 +334,11 @@ export const EAR_PICK_LANGS = ["hi", "en", "hinglish"] as const;
 export type EarEnginePicks = Partial<Record<(typeof EAR_PICK_LANGS)[number], string>>;
 
 /** A stored per-language ear pick: only the three languages, only an id shaped like a registry id; "auto" is not stored. */
+export function sanitizeOwnEar(value: unknown): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  return /^[a-z0-9_][\w.-]{0,79}$/.test(name) ? name : "";
+}
+
 export function sanitizeEarEngines(value: unknown): EarEnginePicks {
   const out: EarEnginePicks = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return out;
@@ -678,6 +683,8 @@ export type VoicePreferences = {
   speakingEngine: SpeakingPick;
   /** The listening ear picked by hand for each language (`hi`, `en`, `hinglish`): an ear id of the engine registry. Missing means auto (this PC and the language decide). */
   earEngines: EarEnginePicks;
+  /** The owner's own Whisper folder that hears every turn (its folder name under models/imported); "" is FRIDAY's own ears. */
+  ownEar: string;
   /** Auto mode ends by itself after this many idle seconds (0 = never, the default). It never opens a microphone. */
   idleAutoEndSec: number;
   /** Pause the media another app plays while FRIDAY speaks. Off; it can only be switched on where the desktop app can do it. */
@@ -766,6 +773,8 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     autoBuild: false,
     /** FRIDAY Core (the local llama.cpp brain) starts only when the owner turns it on; off until the A/B gate on this PC. */
     brainCoreEnabled: false,
+    /** llama.cpp serves the models it can run; the other runners take the rest. Off starts the order at Ollama. */
+    llamaRunnerEnabled: true,
     /** On-device learning (an adapter on top of the base model) is opt-in. Nothing trains until this is on. */
     brainLearnAdapters: false,
     /** Words from lines the owner corrected become hints for the ears. Local and reversible. */
@@ -984,6 +993,7 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     loudnessTrimDb: 0,
     speakingEngine: "auto",
     earEngines: {},
+    ownEar: "",
     idleAutoEndSec: 0,
     pauseMediaWhileSpeaking: false,
     models: [],
@@ -1068,6 +1078,7 @@ function merge(
         patch.voice?.speakingEngine ?? base.voice.speakingEngine,
       ),
       earEngines: sanitizeEarEngines(patch.voice?.earEngines ?? base.voice.earEngines),
+      ownEar: sanitizeOwnEar(patch.voice?.ownEar ?? base.voice.ownEar),
       idleAutoEndSec: sanitizeIdleAutoEndSec(
         patch.voice?.idleAutoEndSec ?? base.voice.idleAutoEndSec,
       ),
@@ -1234,8 +1245,14 @@ class PreferencesStore {
     // Features that are finished now and were off in this install: switched on once. A later "off" of his is kept.
     const rev = Number((stored?.voice as { defaultsRev?: unknown } | undefined)?.defaultsRev) || 0;
     if (stored?.voice && rev < VOICE_DEFAULTS_REV) {
+      // Before revision 2 the brain's Cloud and Hybrid only followed the chat route. Now they send spoken words out, so
+      // an update never does that by itself; a Live talk he had already agreed to stays as it was.
+      const placed = this.state.voice.stageModes.brain;
+      const follows =
+        (placed === "cloud" || placed === "hybrid") && !this.state.voice.liveConversation;
       this.state = merge(this.state, {
         voice: {
+          ...(follows ? { stageModes: { brain: ENGINE_MODE_DEFAULT } } : {}),
           instantAck: true,
           liveWords: true,
           ...eagerTurnPatch(true, this.state.voice.ears),

@@ -187,7 +187,7 @@ type BarRow = {
   hidden: ReadonlySet<string>;
   /** The open More panel: the controls that do not fit are drawn in there, with the very same handlers. */
   more: HTMLElement | null;
-  enter: (id: string, rank: number, el: HTMLElement | null) => void;
+  enter: (id: string, rank: number, el: HTMLElement | null, wish?: number) => void;
   leave: (id: string) => void;
 };
 const BarRowContext = createContext<BarRow | null>(null);
@@ -196,12 +196,26 @@ const BarRowContext = createContext<BarRow | null>(null);
  * One control of the bar. `rank` 0 never leaves the row; the higher the rank, the earlier it goes into More. Outside a
  * bar it is just its children.
  */
-export function BarItem({ id, rank, children }: { id: string; rank: number; children: ReactNode }) {
+export function BarItem({
+  id,
+  rank,
+  wish,
+  children,
+}: {
+  id: string;
+  rank: number;
+  /** Its width in rem when there is room. It gives way below that, down to its icon, before a control leaves the row. */
+  wish?: number;
+  children: ReactNode;
+}) {
   const row = useContext(BarRowContext);
   const enter = row?.enter;
   const leave = row?.leave;
   useEffect(() => () => leave?.(id), [leave, id]);
-  const ref = useCallback((el: HTMLElement | null) => enter?.(id, rank, el), [enter, id, rank]);
+  const ref = useCallback(
+    (el: HTMLElement | null) => enter?.(id, rank, el, wish),
+    [enter, id, rank, wish],
+  );
   if (!row) return <>{children}</>;
   if (!row.hidden.has(id)) {
     return (
@@ -209,7 +223,10 @@ export function BarItem({ id, rank, children }: { id: string; rank: number; chil
       <span
         ref={ref}
         data-bar-item={id}
-        className="inline-flex shrink-0 items-center gap-1.5 empty:hidden"
+        className={cn(
+          "inline-flex items-center gap-1.5 empty:hidden",
+          wish ? "min-w-8 shrink" : "shrink-0",
+        )}
       >
         {children}
       </span>
@@ -223,8 +240,13 @@ export function BarItem({ id, rank, children }: { id: string; rank: number; chil
 /** The room between two controls (gap-1.5) and the More button, in px at 16 px root text. */
 const BAR_GAP = 6;
 const MORE_PX = 34;
-/** At this width of the bar and below, its buttons show icons (styles.css `@container voice-bar`). */
+/**
+ * At this width of the bar and below, its buttons show icons (`data-icons`, styles.css), and on a wider one too while
+ * the controls that never leave the row do not fit with their labels.
+ */
 const BAR_LABELS_REM = 60;
+/** This much empty row is enough to measure the first control of More again. */
+const REMEASURE_REM = 3.5;
 /** The width a kept control is given before it was ever seen ("Stop speaking" with its icon). */
 const KEPT_REM = 7.4;
 
@@ -243,10 +265,17 @@ export function BarRowBox({
   keep?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const items = useRef(new Map<string, { rank: number; width: number; el: HTMLElement | null }>());
+  const items = useRef(
+    new Map<
+      string,
+      { rank: number; width: number; el: HTMLElement | null; wish?: number | undefined }
+    >(),
+  );
   const observer = useRef<ResizeObserver | null>(null);
   const tight = useRef<boolean | null>(null);
-  const kept = useRef(0);
+  /** The width of `keep` when it was last there, with labels and with icons. */
+  const kept = useRef({ labels: 0, icons: 0 });
+  const tried = useRef("");
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [more, setMore] = useState<HTMLElement | null>(null);
 
@@ -262,33 +291,69 @@ export function BarRowBox({
       lines -
       (Number.parseFloat(style.paddingLeft) || 0) -
       (Number.parseFloat(style.paddingRight) || 0);
-    // The labels just went away or came back (styles.css, the same width): what is in More has another width now, so
-    // it is measured on the bar once more.
-    const nowTight = el.clientWidth <= BAR_LABELS_REM * rem;
+    const gap = (BAR_GAP * rem) / 16;
+    const widthOf = (item: { el: HTMLElement | null; wish?: number | undefined }) =>
+      Math.max(item.el?.offsetWidth ?? 0, item.el ? (item.wish ?? 0) * rem : 0);
+    // Labels are shown when the row that never leaves the bar fits with them. Asked with them on, in one go before the
+    // paint, so what is seen never flips.
+    const fitsWithLabels = () => {
+      el.removeAttribute("data-icons");
+      let used = (MORE_PX * rem) / 16;
+      let keeps = !keep;
+      for (const [id, item] of items.current) {
+        const width = item.rank === 0 ? widthOf(item) : 0;
+        if (width) used += width + gap;
+        if (id === keep && width) keeps = true;
+      }
+      return used + (keeps ? 0 : (kept.current.labels || KEPT_REM * rem) + gap) <= room;
+    };
+    // The labels just went away or came back: what is in More has another width now, so it is measured on the bar once
+    // more.
+    const nowTight = el.clientWidth <= BAR_LABELS_REM * rem || !fitsWithLabels();
+    el.toggleAttribute("data-icons", nowTight);
     const turned = tight.current !== null && tight.current !== nowTight;
     tight.current = nowTight;
     const rows: { id: string; rank: number; width: number }[] = [];
     for (const [id, item] of items.current) {
       if (turned && !item.el) item.width = 0;
       // A control in More keeps the width it had on the bar.
-      if (item.el) item.width = item.el.offsetWidth;
+      if (item.el) item.width = widthOf(item);
       if (item.width > 0) rows.push({ id, rank: item.rank, width: item.width });
-      if (id === keep) kept.current = item.width;
+      if (id === keep && item.width) kept.current[nowTight ? "icons" : "labels"] = item.width;
     }
-    if (turned) kept.current = 0;
     if (keep && !rows.some((row) => row.id === keep)) {
-      rows.push({ id: keep, rank: 0, width: kept.current || (nowTight ? 2 : KEPT_REM) * rem });
+      const width = nowTight
+        ? kept.current.icons || 2 * rem
+        : kept.current.labels || KEPT_REM * rem;
+      rows.push({ id: keep, rank: 0, width });
     }
-    const next = barOverflow(rows, room, (BAR_GAP * rem) / 16, (MORE_PX * rem) / 16);
+    const next = barOverflow(rows, room, gap, (MORE_PX * rem) / 16);
+    // A control in More was last measured when it left the row, perhaps before the labels or the fonts were there. When
+    // a good piece of the row stands empty, the next one is measured on it once more; `tried` keeps that to one time.
+    const shown = rows.filter((item) => !next.includes(item.id));
+    const free = room - shown.reduce((sum, item) => sum + item.width + gap, (MORE_PX * rem) / 16);
+    const first = rows
+      .filter((item) => next.includes(item.id))
+      .sort((a, b) => a.rank - b.rank)
+      .at(0);
+    const mark = first ? `${first.id} ${Math.round(free / rem)}` : "";
+    if (first && free > REMEASURE_REM * rem && tried.current !== mark) {
+      tried.current = mark;
+      const held = items.current.get(first.id);
+      if (held && !held.el) {
+        held.width = 0;
+        next.splice(next.indexOf(first.id), 1);
+      }
+    }
     setHidden((prev) =>
       prev.size === next.length && next.every((id) => prev.has(id)) ? prev : new Set(next),
     );
   }, [keep]);
 
-  const enter = useCallback((id: string, rank: number, el: HTMLElement | null) => {
+  const enter = useCallback<BarRow["enter"]>((id, rank, el, wish) => {
     const held = items.current.get(id);
     if (held?.el && observer.current) observer.current.unobserve(held.el);
-    items.current.set(id, { rank, width: held?.width ?? 0, el });
+    items.current.set(id, { rank, width: held?.width ?? 0, el, wish });
     if (el) observer.current?.observe(el);
   }, []);
 
@@ -362,11 +427,18 @@ export function BarRowBox({
 export function NoticeRow({ children }: { children: ReactNode }) {
   const inner = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  /** How much of the notices is seen while they are folded: the first line, whole, and nothing of the next. */
+  const [fold, setFold] = useState(NOTICE_PX);
   const [more, setMore] = useState(false);
   useLayoutEffect(() => {
     const el = inner.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const look = () => setMore(el.offsetHeight > NOTICE_PX + 6);
+    const look = () => {
+      const first = Math.ceil(firstLineEnd(el) - el.getBoundingClientRect().top);
+      const line = first > 0 ? Math.min(NOTICE_PX, first) : NOTICE_PX;
+      setFold(line);
+      setMore(el.offsetHeight > line + 12);
+    };
     const ro = new ResizeObserver(look);
     ro.observe(el);
     return () => ro.disconnect();
@@ -376,8 +448,9 @@ export function NoticeRow({ children }: { children: ReactNode }) {
       <div
         className={cn(
           "min-w-0 flex-1",
-          open && more ? "max-h-40 overflow-y-auto" : "max-h-13 overflow-hidden",
+          open && more ? "max-h-40 overflow-y-auto" : more ? "overflow-hidden" : "max-h-16",
         )}
+        style={more && !open ? { maxHeight: fold } : undefined}
       >
         <div ref={inner}>{children}</div>
       </div>
@@ -395,8 +468,21 @@ export function NoticeRow({ children }: { children: ReactNode }) {
     </div>
   );
 }
-/** One notice line with its space above, in px. */
+/** The most one folded notice line takes with its space above, in px. */
 const NOTICE_PX = 52;
+
+/** Where the first line of the notices ends: the notices are boxes that stand in rows, some of them in a panel. */
+function firstLineEnd(el: Element): number {
+  const box = el.getBoundingClientRect();
+  const rows = [...el.children]
+    .map((child) => ({ child, box: child.getBoundingClientRect() }))
+    .filter((row) => row.box.height > 2);
+  if (!rows.length || Number.parseFloat(getComputedStyle(el).borderTopWidth) > 0) return box.bottom;
+  const top = Math.min(...rows.map((row) => row.box.top));
+  return Math.max(
+    ...rows.filter((row) => row.box.top < top + 4).map((row) => firstLineEnd(row.child)),
+  );
+}
 
 const PHASE_TONE: Record<PhaseChipModel["tone"], string> = {
   idle: "border-primary/25 bg-primary/5 text-muted-foreground",

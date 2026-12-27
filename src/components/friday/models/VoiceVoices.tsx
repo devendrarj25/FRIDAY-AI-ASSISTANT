@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState, FilterTabs, HudPanel } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
+import { herVoiceRows, ownVoiceList } from "@/lib/friday/her-voice";
 import { preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import {
@@ -29,6 +30,7 @@ export function VoiceList({ show }: { show: "use" | "get" }) {
   const { facts, phase, error, refresh } = useVoiceFacts();
   const voice = usePreferences().voice;
   const openSettings = useOpenVoiceSettings();
+  const openCloud = useOpenVoiceSettings("cloud");
   const jump = useModelsJump();
   const preview = useVoicePreview();
   const [filter, setFilter] = useState<VoiceFilter>("any");
@@ -38,6 +40,13 @@ export function VoiceList({ show }: { show: "use" | "get" }) {
   const rows = show === "get" ? toGet : all.filter((row) => row.action.kind !== "download");
   const order = useMemo(() => voiceFallback(facts, null), [facts]);
   const filterLabel = VOICE_LANG_TABS.find((t) => t.key === filter)?.label ?? "All";
+  const own = useSyncExternalStore(
+    ownVoiceList.subscribe,
+    ownVoiceList.getSnapshot,
+    ownVoiceList.getSnapshot,
+  );
+  const hers = herVoiceRows([], own);
+  const mine = hers.filter((row) => row.group === "mine").length;
   const gate = preview.stateOf({ previewLang: "en", reason: "" });
 
   return (
@@ -96,7 +105,7 @@ export function VoiceList({ show }: { show: "use" | "get" }) {
                 preferences.setVoice(voicePickPatch(voice, row.engineKey));
                 refresh();
               }}
-              onSettings={openSettings}
+              onSettings={openCloud}
               preview={preview}
             />
           )}
@@ -107,6 +116,11 @@ export function VoiceList({ show }: { show: "use" | "get" }) {
           <p data-voice-order="" className="text-meta-sm text-muted-foreground">
             <span className="font-medium text-foreground">If a voice fails (read-only): </span>
             {order.length ? `${order.join(" > ")}. ` : ""}Cloud voices only after you allow them.
+          </p>
+          <p data-voice-own-count="" className="text-meta-sm text-muted-foreground">
+            <span className="font-medium text-foreground">FRIDAY's own engine </span>
+            has {hers.length} voices{mine ? `, ${mine} of them yours` : ""}. Which one speaks, a new
+            one and your uploads are in Settings &gt; Voice.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button

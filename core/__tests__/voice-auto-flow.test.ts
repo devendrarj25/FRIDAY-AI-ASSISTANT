@@ -89,7 +89,7 @@ describe("notes and meetings by voice", () => {
   it("starts on the wake word and writes the lines that follow", () => {
     drive.handleHeard("Friday start a note");
     expect(voiceNotes.active()?.kind).toBe("note");
-    expect(spoken.join(" ")).toMatch(/Note shuru/);
+    expect(spoken.join(" ")).toMatch(/Note started/);
     drive.handleHeard("buy milk and call the plumber");
     expect(voiceNotes.active()?.lines).toEqual(["buy milk and call the plumber"]);
   });
@@ -431,6 +431,85 @@ describe("what she does with a line once it is addressed", () => {
     drive.awakeUntil = Date.now() + 8000;
     drive.handleHeard("open the downloads folder");
     expect(sent).toEqual(["open the downloads folder"]);
+  });
+
+  it("a short line that waited long for a cold recogniser is still his, one without any voice is not", () => {
+    const heard = vi.spyOn(voiceGate, "heardSpeechWithin");
+    heard.mockImplementation((ms) => ms >= 11_000); // he spoke eleven seconds ago
+    const clip = drive as unknown as { lastClipAgeMs: number };
+    drive.lastHeardQuality = { avgLogprob: -0.8, languageProbability: 1 };
+    try {
+      clip.lastClipAgeMs = 0;
+      drive.handleHeard("Friday sonona");
+      expect(sent).toEqual([]);
+      clip.lastClipAgeMs = 10_500;
+      drive.handleHeard("Friday sonona");
+      expect(sent).toEqual(["sonona"]);
+    } finally {
+      clip.lastClipAgeMs = 0;
+      heard.mockRestore();
+    }
+  });
+
+  it("a word or two that the recogniser only guessed is no turn, a sure or a whole one is", () => {
+    drive.followUpUntil = Date.now() + 8000;
+    drive.lastHeardQuality = { avgLogprob: -1.87, languageProbability: 1 };
+    drive.handleHeard("sa");
+    expect(sent).toEqual([]);
+    drive.handleHeard("haan");
+    drive.followUpUntil = Date.now() + 8000;
+    drive.lastHeardQuality = { avgLogprob: -0.6, languageProbability: 1 };
+    drive.handleHeard("biryani");
+    expect(sent).toEqual(["haan", "biryani"]);
+  });
+
+  describe("hands-free long after the last word", () => {
+    const d = drive as unknown as {
+      wakeWordRequired: boolean;
+      roomLineTimes: number[];
+      lastOwnerAt: number;
+      addressFacts: unknown;
+      lastSpeechMs: number | null;
+    };
+    beforeEach(() => {
+      drive.state.handsFree = true;
+      Object.assign(d, {
+        wakeWordRequired: false,
+        roomLineTimes: [],
+        lastOwnerAt: Date.now() - 600_000,
+        addressFacts: null,
+        lastSpeechMs: 1500,
+      });
+    });
+
+    it("takes a request without her name", () => {
+      drive.handleHeard("open the downloads folder");
+      expect(sent).toEqual(["open the downloads folder"]);
+    });
+
+    it("needs her name again when hands-free is off", () => {
+      drive.state.handsFree = false;
+      d.wakeWordRequired = true;
+      drive.handleHeard("open the downloads folder");
+      expect(sent).toEqual([]);
+    });
+
+    it("leaves a television, another voice and a long run of speech alone", () => {
+      const request = "what is the price of gold today";
+      d.addressFacts = { scene: { kind: "tv", score: 0.7 } };
+      drive.handleHeard(request);
+      d.addressFacts = { speaker: "other" };
+      drive.handleHeard(request);
+      d.lastSpeechMs = 9000;
+      drive.handleHeard(request);
+      expect(sent).toEqual([]);
+      // Three lines for somebody else in a minute: the room talks, so only her name counts now.
+      d.lastSpeechMs = 1500;
+      drive.handleHeard(request);
+      expect(sent).toEqual([]);
+      drive.handleHeard(`Friday ${request}`);
+      expect(sent).toHaveLength(1);
+    });
   });
 });
 

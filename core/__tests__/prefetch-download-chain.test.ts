@@ -508,7 +508,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
     const model = modelOf();
     model.pin.gguf.sha256 = good;
     const place = (text: string) => {
-      const folder = path.join(dir, "models", "chat", "qwen3.5_4b");
+      const folder = path.join(dir, "models", "chat", "qwen3.5--4b");
       mkdirSync(folder, { recursive: true });
       writeFileSync(path.join(folder, "m.gguf"), text);
     };
@@ -535,7 +535,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
     place("xyz");
     expect((await go()).ok).toBe(true);
     expect(fetched).toEqual(["m.gguf"]);
-    expect(readFileSync(path.join(dir, "models", "chat", "qwen3.5_4b", "m.gguf"), "utf8")).toBe(
+    expect(readFileSync(path.join(dir, "models", "chat", "qwen3.5--4b", "m.gguf"), "utf8")).toBe(
       content,
     );
   });

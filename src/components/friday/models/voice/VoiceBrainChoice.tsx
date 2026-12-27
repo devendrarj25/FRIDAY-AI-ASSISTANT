@@ -2,23 +2,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { SegmentedControl } from "@/components/friday/ui";
 import { modelRegistry } from "@/lib/friday/model-registry";
 import { toggleMultiPick } from "@/lib/friday/model-modes";
-import { preferences } from "@/lib/friday/preferences";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
-import { usePreferences } from "@/lib/friday/use-preferences";
-import { ENGINE_MODE_PICKS, type EngineMode } from "@/lib/friday/voice-engine/voice-mode";
-import { voicePartsOf } from "@/lib/friday/voice-engine/voice-setup";
 import { ChangeModelMenu } from "../chat/ChangeModelMenu";
 import { FieldRow } from "../chat/chat-bits";
 import { ModeRow } from "../chat/ModeRow";
 import { useChatRows } from "../chat/use-chat-rows";
 import type { ChatSelection } from "../chat/use-chat-selection";
-
-const PLACE_LABEL: Record<EngineMode, string> = {
-  auto: "Auto",
-  local: "Local",
-  cloud: "Cloud",
-  hybrid: "Hybrid",
-};
+import { StageModeControl } from "./StageModeControl";
 
 /**
  * Where the brain of a spoken turn runs (the same stored part as Settings > Voice), and which model answers when he
@@ -28,30 +18,20 @@ const PLACE_LABEL: Record<EngineMode, string> = {
  */
 export function VoiceBrainChoice({
   selection,
+  keys,
   onChanged,
 }: {
   selection: ChatSelection;
+  keys: Record<string, boolean>;
   onChanged: () => void;
 }) {
-  const voice = usePreferences().voice;
   const { voiceRoute } = useModelRegistry();
   const chat = useChatRows(selection);
   const own = !voiceRoute.follow;
   const usable = chat.rows.filter((row) => row.entry.usable);
   return (
     <div className="@container space-y-2" data-voice-brain={own ? "own" : "follow"}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="label-xs text-muted-foreground">Brain for voice mode</span>
-        <SegmentedControl
-          label="Brain for voice mode"
-          value={voicePartsOf(voice).brain}
-          options={ENGINE_MODE_PICKS.map((id) => ({ id, label: PLACE_LABEL[id] }))}
-          onChange={(brain) => {
-            preferences.setVoice({ stageModes: { brain } });
-            onChanged();
-          }}
-        />
-      </div>
+      <StageModeControl stage="brain" keys={keys} onChanged={onChanged} />
       <SegmentedControl
         label="Which model answers in voice"
         value={own ? "own" : "chat"}

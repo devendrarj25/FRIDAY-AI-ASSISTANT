@@ -131,6 +131,16 @@ describe("she does not talk over herself", () => {
     d.handleHeard("Friday uh");
     expect(spoken).toEqual(["Mm-hmm."]);
   });
+
+  it("takes a bare 'haan' after her own question as the answer, never as a hum to hum back to", () => {
+    const sent: string[] = [];
+    d.dispatch = (command: string) => void sent.push(command);
+    d.spokenText = "Kya main file khol doon?";
+    d.followUpUntil = Date.now() + 8000;
+    d.handleHeard("haan");
+    expect(sent).toEqual(["haan"]);
+    expect(spoken).toEqual([]);
+  });
 });
 
 describe("the voice check does not load a second speech model", () => {

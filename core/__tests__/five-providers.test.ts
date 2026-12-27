@@ -81,8 +81,8 @@ describe("Google Gemini", () => {
   const view = see(
     "gemini",
     ids([
-      "models/gemini-2.5-pro",
-      "models/gemini-2.5-flash",
+      "models/gemini-3.8-flash",
+      "models/gemini-3.5-flash-lite",
       "models/gemini-2.5-flash-preview-tts",
       "models/imagen-4.0-generate-001",
       "models/veo-3.0-generate-001",
@@ -91,12 +91,12 @@ describe("Google Gemini", () => {
     ]),
   );
   it("uses the free-tier families on the free plan", () => {
-    expect(view.get("gemini-2.5-pro")).toMatchObject({
+    expect(view.get("gemini-3.8-flash")).toMatchObject({
       kind: "Chat",
       access: "free",
       free: "show",
     });
-    expect(view.get("gemini-2.5-flash")).toMatchObject({ access: "free", free: "show" });
+    expect(view.get("gemini-3.5-flash-lite")).toMatchObject({ access: "free", free: "show" });
   });
   it("never offers speech, image, video or embedding models as chat", () => {
     expect(view.get("gemini-2.5-flash-preview-tts")).toMatchObject({

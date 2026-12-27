@@ -90,10 +90,14 @@ export async function click(node: Element | null | undefined): Promise<void> {
   });
 }
 
+/** The real one, taken before a test puts fake timers in its place. */
+const nextTurn = globalThis.setImmediate;
+
+/** Lets everything that is already on its way arrive: whole turns of the loop, so a longer chain of promises is no matter. */
 export async function settle(times = 3): Promise<void> {
   for (let i = 0; i < times; i += 1) {
     await act(async () => {
-      await Promise.resolve();
+      await new Promise<void>((resolve) => nextTurn(resolve));
     });
   }
 }

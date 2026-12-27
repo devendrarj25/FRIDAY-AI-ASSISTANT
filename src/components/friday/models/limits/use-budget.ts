@@ -5,9 +5,9 @@ import { useClock } from "./use-clock";
 import { useBilling } from "@/lib/friday/use-billing";
 
 /**
- * The spending cap as the router reports it (`models:budget`): whether paid answers are still allowed under it, and why.
- * The router exposes the verdict, not an amount, so the page shows the verdict and never a made-up figure. One store,
- * read again when the billing record changes: no timer.
+ * The spending cap as the main process reports it (`models:budget`): the caps, what was counted, whether paid answers are
+ * still allowed and why. The page shows that and never a figure of its own. One store, read again when the billing
+ * record changes and told of every counted call: no timer.
  */
 export type BudgetSnapshot = {
   phase: "idle" | "loading" | "ready" | "error" | "offline";
@@ -18,6 +18,7 @@ export type BudgetSnapshot = {
 let snap: BudgetSnapshot = { phase: "idle", budget: null, error: null };
 let inFlight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
+let stopListening: (() => void) | null = null;
 
 function publish(next: Partial<BudgetSnapshot>) {
   snap = { ...snap, ...next };
@@ -49,11 +50,30 @@ export const budgetStore = {
   getSnapshot: (): BudgetSnapshot => snap,
   subscribe(fn: () => void) {
     listeners.add(fn);
+    stopListening ??=
+      desktopApi()?.onModelBudgetChanged?.((budget) => {
+        publish({ phase: "ready", budget, error: null });
+      }) ?? null;
     return () => {
       listeners.delete(fn);
+      if (listeners.size === 0) {
+        stopListening?.();
+        stopListening = null;
+      }
     };
   },
   load,
+  /** Write the caps and show what the main process kept. Throws its reason when it refused them. */
+  async setCaps(caps: {
+    perDayUsd: number | null;
+    perMonthUsd: number | null;
+  }): Promise<BudgetRead> {
+    const set = desktopApi()?.setModelBudget;
+    if (!set) throw new Error("the desktop app is not connected");
+    const budget = await set(caps);
+    publish({ phase: "ready", budget, error: null });
+    return budget;
+  },
   reset() {
     snap = { phase: "idle", budget: null, error: null };
     inFlight = null;

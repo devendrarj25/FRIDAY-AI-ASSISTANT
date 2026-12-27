@@ -36,7 +36,7 @@ describe("which chat models are listed", () => {
     expect(out.pulls).toEqual([{ id: BEST, fast: false }]);
     expect(out.listed).toHaveLength(1);
     expect(out.listed[0]).toMatchObject({
-      name: `Chat model in Ollama: ${FAST}`,
+      name: `Chat model: ${FAST}`,
       ok: true,
       required: false,
       group: "local-models",
@@ -52,7 +52,7 @@ describe("which chat models are listed", () => {
       () => false,
     );
     expect(out.listed[0]).toMatchObject({
-      name: `Chat model in Ollama: ${FAST}`,
+      name: `Chat model: ${FAST}`,
       ok: true,
       intentional: true,
       required: false,
@@ -87,7 +87,7 @@ describe("which chat models are listed", () => {
 describe("check-environment lists them (source pin; the file cannot be required)", () => {
   const src = readFileSync(path.join(root, "scripts/check-environment.cjs"), "utf8");
   it("builds the rows from probes.chatModelRows and adds the listed ones", () => {
-    expect(src).toContain("probes.chatModelRows(planData, chat, holds)");
+    expect(src).toMatch(/probes\.chatModelRows\(\s*planData,\s*chat,\s*holds,\s*placeOf,?\s*\)/);
     expect(src).toMatch(/for \(const row of fastRows\)/);
   });
 });

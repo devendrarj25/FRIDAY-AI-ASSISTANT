@@ -163,6 +163,7 @@ export function InstalledModels() {
             prefsId: reg?.id ?? spec.id,
             hidden: plan.hidden,
             toggleKeep: () => keep.toggle(spec.id),
+            served: plan.served ?? null,
             ...(reg ? { use: () => pinChatModel(reg.id, row.name) } : {}),
           };
           return (

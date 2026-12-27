@@ -152,18 +152,18 @@ describe("setup output stays calm on a console", () => {
 describe("the environment check is strict exactly where the setup installs", () => {
   const check = read("scripts/check-environment.cjs");
 
-  it("requires FFmpeg, Tesseract, the Visual C++ runtime, Ollama and the agent tools there", () => {
+  it("requires FFmpeg, Tesseract, the Visual C++ runtime and the agent tools there, and a runner that works", () => {
     expect(check).toContain("const toolsRequired");
-    for (const name of [
-      "FFmpeg",
-      "Tesseract OCR",
-      "Visual C++ 2015-2022 Redistributable",
-      "Ollama (local models)",
-    ]) {
+    for (const name of ["FFmpeg", "Tesseract OCR", "Visual C++ 2015-2022 Redistributable"]) {
       const at = check.indexOf(`name: "${name}"`);
       expect(at, name).toBeGreaterThan(-1);
       expect(check.slice(at, at + 120), name).toContain("required: toolsRequired");
     }
+    // Ollama is the second runner: required there only while llama.cpp, the main one, does not work.
+    const at = check.indexOf('name: "Ollama (local models)"');
+    expect(at).toBeGreaterThan(-1);
+    expect(check.slice(at, at + 120)).toContain("...weight");
+    expect(check).toContain("probes.secondRunnerWeight({ toolsRequired, mainRunner })");
     expect(check).not.toMatch(/optional — (media|screen|needed)/);
   });
 

@@ -21,7 +21,13 @@ for (const name of ["addEventListener", "removeEventListener"] as const) {
   createElement: () => ({ appendChild: () => undefined, setAttribute: () => undefined }),
   createTextNode: () => ({}),
 };
-win.friday = { onVoicePartial: () => () => undefined };
+let partial: (payload: { text: string }) => void = () => undefined;
+win.friday = {
+  onVoicePartial: (listener: typeof partial) => {
+    partial = listener;
+    return () => undefined;
+  },
+};
 
 const { assistantMode } = await import("../../src/lib/friday/assistant-mode");
 const { preferences } = await import("../../src/lib/friday/preferences");
@@ -102,6 +108,16 @@ beforeEach(async () => {
 
 afterEach(() => {
   voiceGate.wake.release(performance.now());
+});
+
+describe("a partial that is no words", () => {
+  it("a row of dots is not shown as his line", () => {
+    d.state["interim"] = "";
+    partial({ text: ". . . . . . ." });
+    expect(d.state["interim"]).toBe("");
+    partial({ text: "kal ka mausam" });
+    expect(d.state["interim"]).toBe("kal ka mausam");
+  });
 });
 
 describe("a leading name in a partial wakes her early", () => {

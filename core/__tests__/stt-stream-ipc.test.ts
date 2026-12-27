@@ -21,6 +21,7 @@ function rig(
     warmFirst?: boolean;
     now?: () => number;
     guard?: (run: () => Promise<unknown>) => Promise<unknown>;
+    settle?: () => Promise<void>;
   } = {},
 ) {
   const gate = stt.createTurnGate();
@@ -40,6 +41,7 @@ function rig(
     ...(options.guard ? { guard: options.guard } : {}),
     ...(options.warmFirst ? { warmFirst: true } : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.settle ? { settle: options.settle } : {}),
     idleMs: 15_000,
     setTimer: (fn: () => void, ms: number) => {
       const entry = { fn, ms, cleared: false };
@@ -210,6 +212,41 @@ describe("stream-open", () => {
     loaded({ ok: true, op: "stream-warm" });
     await vi.waitFor(async () => expect((await r.ear.open(OPEN)).ok).toBe(true));
     expect(r.calls.at(-1)?.payload).toMatchObject({ op: "stream-open", loadedOnly: true });
+  });
+
+  it("the load waits for the sentence in hand: nothing is loaded beside the reading of it", async () => {
+    let calm: () => void = () => undefined;
+    const r = rig(
+      { "stream-open": openOk, "stream-warm": () => ({ ok: true, op: "stream-warm" }) },
+      { warmFirst: true, settle: () => new Promise<void>((done) => (calm = done)) },
+    );
+    for (let turn = 0; turn < 2; turn += 1)
+      expect(await r.ear.open(OPEN)).toMatchObject({ reason: "warming" });
+    expect(r.calls).toHaveLength(0);
+    calm();
+    await vi.waitFor(async () => expect((await r.ear.open(OPEN)).ok).toBe(true));
+    expect(r.calls.filter((c) => c.payload.op === "stream-warm")).toHaveLength(1);
+  });
+
+  it("calm is when the reader has been free for a moment, and a talk that never pauses is not waited out", async () => {
+    vi.useFakeTimers();
+    try {
+      let busy = true;
+      const done: string[] = [];
+      void stt.readerCalm({ busy: () => busy }).then(() => done.push("first"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(done).toEqual([]);
+      busy = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(done).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(done).toEqual(["first"]);
+      void stt.readerCalm({ busy: () => true }).then(() => done.push("second"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(done).toEqual(["first", "second"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a busy load slot never delays the open of a loaded ear: only the load itself is guarded", async () => {

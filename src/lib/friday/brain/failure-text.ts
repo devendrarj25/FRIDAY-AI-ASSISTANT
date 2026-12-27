@@ -57,6 +57,14 @@ const KNOWN: Array<[RegExp, string]> = [
     "FRIDAY cannot reach the network right now. Local models still answer; cloud ones return when it is back. Send again then.",
   ],
   [
+    /\b(?:daily|monthly) cap of \$/i,
+    "Your spending cap for paid models is reached, so no paid model was used. Free and local models still answer; the cap is in Models > Limits.",
+  ],
+  [
+    /\ba spending cap is set and FRIDAY cannot read what this costs\b/i,
+    "A spending cap is set and that model has no price FRIDAY can read, so it was not used. Pick another model, or change the cap in Models > Limits.",
+  ],
+  [
     /\b(privacy firewall|billing firewall|blocked by (?:the )?(?:privacy|billing)|kept on this pc)\b/i,
     "This turn stayed on this PC: it is private or would cost money, so no cloud model was used. Pick a local model, or allow it in Models.",
   ],

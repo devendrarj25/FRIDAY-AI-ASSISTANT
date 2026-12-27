@@ -38,6 +38,8 @@ class Spec:
     effort: str
     budget: int
     keep: bool
+    #: The lowest effort this model takes, for a turn that asks for no thinking: ``minimal`` where the record names it.
+    off: str = "low"
 
     @property
     def active(self) -> bool:
@@ -67,7 +69,8 @@ def spec_for(options: dict | None, requested: str | None) -> Spec:
         # A turn that asks for no thinking (a spoken reply): an on/off or effort control is kept so it can be turned
         # down or off; a budget control sends no thinking at all.
         if control in {"effort", "enable_thinking"}:
-            return Spec(control, OFF, 0, bool(raw.get("keepAcrossToolTurns")))
+            lowest = "minimal" if raw.get("off") == "minimal" else "low"
+            return Spec(control, OFF, 0, bool(raw.get("keepAcrossToolTurns")), lowest)
         return NONE
     if effort not in EFFORTS:
         effort = "medium"
@@ -107,11 +110,19 @@ def anthropic_fields(spec: Spec, body: dict, cap: int | None = None) -> dict:
     return body
 
 
-def openai_fields(spec: Spec, body: dict) -> dict:
+def _thinks(spec: Spec, recorded_think: bool | None) -> bool:
+    """Whether an on/off model thinks in this turn. ``recorded_think`` False (the setup plan's own setting for the
+    models of this PC) lets it think only when the turn asks for high effort, so chat and voice answer at once."""
+    if spec.effort == OFF:
+        return False
+    return spec.effort == "high" if recorded_think is False else spec.effort != "low"
+
+
+def openai_fields(spec: Spec, body: dict, recorded_think: bool | None = None) -> dict:
     if spec.control == "effort":
-        body["reasoning_effort"] = "low" if spec.effort == OFF else spec.effort
+        body["reasoning_effort"] = spec.off if spec.effort == OFF else spec.effort
     elif spec.control == "enable_thinking":
-        body["chat_template_kwargs"] = {"enable_thinking": spec.effort not in ("low", OFF)}
+        body["chat_template_kwargs"] = {"enable_thinking": _thinks(spec, recorded_think)}
     return body
 
 
@@ -124,10 +135,7 @@ def ollama_fields(spec: Spec, body: dict, recorded_think: bool | None = None) ->
     if spec.control == "effort":
         body["think"] = "low" if spec.effort == OFF else spec.effort
     elif spec.control == "enable_thinking":
-        if spec.effort == OFF:
-            body["think"] = False
-        else:
-            body["think"] = spec.effort == "high" if recorded_think is False else spec.effort != "low"
+        body["think"] = _thinks(spec, recorded_think)
     return body
 
 

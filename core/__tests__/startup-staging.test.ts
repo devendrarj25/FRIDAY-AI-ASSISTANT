@@ -613,6 +613,20 @@ describe("the window comes back at once", () => {
       expect(prio.BACKGROUND_ROLES.has(role)).toBe(true);
     expect(prio.BACKGROUND_ROLES.has("kernel")).toBe(false);
     expect(prio.BACKGROUND_ROLES.has("tts")).toBe(false);
+    // A new helper is either one of those or one of the three that run at full speed on purpose.
+    const roles = new Set<string>();
+    const folder = path.join(root, "electron");
+    for (const file of fs.readdirSync(folder).filter((name) => name.endsWith(".cjs")))
+      for (const [, role] of fs
+        .readFileSync(path.join(folder, file), "utf8")
+        .matchAll(/\btrackOwned\(\s*"([a-z-]+)"/g))
+        roles.add(role!);
+    expect(roles.size).toBeGreaterThan(6);
+    expect(
+      [...roles].filter(
+        (role) => !prio.BACKGROUND_ROLES.has(role) && !["kernel", "tts", "terminal"].includes(role),
+      ),
+    ).toEqual([]);
     const life = require_("../../electron/app-lifecycle.cjs") as {
       onTrackedSpawn: (fn: ((role: string, child: unknown) => void) | null) => void;
       trackOwned: (role: string, child: unknown, command: string) => boolean;
@@ -660,10 +674,15 @@ describe("the boot path", () => {
     expect(main).toContain(
       'startupTasks.setGate("after-first-paint", () => afterFirstPaint(3000))',
     );
-    expect(main).toContain('startupTasks.setGate("idle", async () => {');
-    const gate = main.slice(main.indexOf('startupTasks.setGate("idle"'));
-    expect(gate.slice(0, 400)).toContain("fridayReady");
-    expect(gate.slice(0, 600)).toContain("scheduler.whenCalm(");
+    expect(main).toContain('startupTasks.setGate("idle", whenIdleAfterStart);');
+    const gate = body("async function whenIdleAfterStart()", 'startupTasks.setGate("idle"');
+    expect(gate).toMatch(
+      /fridayReady[\s\S]*voiceTurn\.whenQuiet\([\s\S]*return scheduler\.whenCalm\(/,
+    );
+    // The version feeds of the Install Manager and the training engine wait for the same moment.
+    const feeds = body("async function runCatalogueRefresh", "function armCatalogueSchedule");
+    expect(feeds).toMatch(/whenIdleAfterStart\(\)\s*\.then\(\(\) =>\s*getInstallerCatalog\(\)/);
+    expect(main).toMatch(/whenIdleAfterStart\(\)\s*\.then\(readyFinetune\)/);
     // Not awaited: neither the tray phase nor the first-paint phase holds the folder work or the kernel.
     expect(main).not.toContain('await startupTasks.runPhase("after-first-paint");');
     const phase = main.indexOf('void startupTasks.runPhase("after-first-paint");');
