@@ -31,9 +31,10 @@ Contents: [1. How to read and update it](#1-how-to-read-and-update-it) · [2. Ch
 | Architecture | `node scripts/audit-architecture.cjs --strict` | 2026-12-26: pass (exit 0). REVIEW lines about entry points without an importer are notices. |
 | Commit provenance | `npm run check:provenance` | 2026-12-26: `provenance ok (origin/main)`. |
 | Renderer build | `npm run build:desktop` | 2026-12-26: built, `src/routeTree.gen.ts` unchanged. |
-| Dependency advisories | `node scripts/advisory-audit.cjs` | Last read 2026-12-25 on a hosted runner (run 676, job `audit`): production **0** in npm and pip beyond the allow list of section 5. |
-| Pricing snapshot | `npm run pricing:status` | 2026-12-15: every source is past its date (the oldest, DeepSeek, was checked 2026-10-07). A report, not a test; the app reads the provider pages again at start and every 24 hours. |
+| Dependency advisories | `node scripts/advisory-audit.cjs` | Last read 2026-12-26 on a hosted runner (run 683, job `audit`, green): production **0** in npm and pip beyond the allow list of section 5. |
+| Pricing snapshot | `npm run pricing:status` | 2026-12-27: fresh, eleven official pages checked 2026-12-26, good until 2027-01-09. A report, not a test; the app reads the pages again at start and every 24 hours. |
 | Update of a folder without Git | `scripts/root-update-smoke.cjs` | 2026-12-26: its four cases passed with the real npm step. |
+| The whole voice loop | `npm run voice:loop` | 2026-12-27, the last complete run: **12 of 14** scenarios passed; one line with a television behind it became two turns, and her own echo was taken for him. Both causes were worked on after it, and echo, interrupting, talking over her, cold start and follow-ups passed when run again alone. The complete set has not been repeated on the final code. |
 
 Not possible on Linux and therefore skipped by `npm run preflight -- --full`: the Windows NSIS pack, the packaged verify and the installer smoke.
 
@@ -43,6 +44,19 @@ Not possible on Linux and therefore skipped by `npm run preflight -- --full`: th
 - Lines in English, Hinglish and Hindi ran through the real chat brain with a scripted model.
 - A root of the release of 2026-12-16 with a few items of each kind was opened by this build, and the code of that release opened a root this build had used.
 - The Folders page with Tidy and Undo, a changed folder, and the answers about the folder ran from source.
+
+**The voice loop on Linux, 2026-12-27.** The real app, ear, voice and captions on 4 cores without a card, with lines spoken by made voices, no microphone, and in the complete run a scripted brain that begins after 0.4 s. It proves the road, not his voice, a room, echo removal or his PC.
+
+- Of 38 clear lines 31 had the wanted words, of 7 lines in bad rooms 4 (word error 14 percent). From his last word to her first sound: 1.7 s typical, 3.9 s slow; the first sound can be a short hold line. A killed ear, voice or brain, no model and almost no free memory were survived.
+- Captions, measured in headless Chromium with a tone in place of the voice: each word came 29 to 69 ms after its sound, none before it.
+- Her live voice alone: first sound after 96 to 153 ms, about 2.5 times as fast as real time.
+
+**llama.cpp on Linux, 2026-12-27.** A real `llama-server` (build 13636, processor only) through the real kernel router with small models (`qwen3.5:0.8b`, `smollm2:135m`, `all-minilm`): chat, a tool call, a picture, stop, swap, a killed model process, a killed server, a broken file, an unknown architecture, a prompt that was too long. No process was left. Ollama as the second runner was a stand-in.
+
+- After the head of the prompt was read ahead, a spoken turn read 57 to 160 tokens of about 1800, also after a tool turn or a typed chat. The first turn with a tool read all 2174.
+- An own ONNX embedder, reranker and small chat model answered, and so did the BGE reranker; `dots.ocr` read one Hindi bill.
+
+**The graphic in headless Chromium, 2026-12-26 and 27** (software drawing, so no evidence of a frame rate): nothing overlaps at 960x600, 1080x680, 1366x768, 1920x1080 and 2560x1440 in sizes one and two, a mode change keeps the same element, and it goes on while the page is blocked for 1000 ms.
 
 **The FRIDAY folder on Linux, 2026-12-26.** Real programs on throwaway folders with names such as `मेरा FRIDAY & App (1)`.
 
@@ -63,7 +77,7 @@ His own runs on his PC (Windows 11, i7-10870H, RTX 2060 6 GB). A change made aft
 | The packed app | `FRIDAY.exe` | **VERIFIED** 2026-12-16: boots, opens and works. Voice did not work on his PC in the runs since; the repairs are unverified. |
 | Install and uninstall | the Setup EXE | **VERIFIED** 2026-12-15 and 2026-12-16: install, uninstall with keep data, uninstall with erase all data. |
 | Update of the folder | `npm run update:root:build` | **VERIFIED**, last 2026-12-20 in a folder without `.git`: download from GitHub, sources and data kept, build READY. |
-| This tree on Windows | `scripts\build-windows.cmd` | **NOT VERIFIED**: everything changed since 2026-12-20. |
+| This tree on Windows | `scripts\build-windows.cmd` | **NOT VERIFIED**: everything changed since 2026-12-20, the setup steps 6 and 7 (llama.cpp first, chat models as files) among it. |
 | Downloads of the build in the installed app | `electron/staged-assets.cjs` | **NOT VERIFIED**: first start after a build with no folder chosen, and an update over a real install (Linux tests: `staged-assets`, `install-inventory`, `ownership-contract`). |
 | Update in the app, rollback, install edge cases | Settings, Updates | **NOT VERIFIED**: the in-app update from a real repository, rollback, an interrupted Setup, an adopted or linked folder, a file held by an antivirus, FRIDAY Test beside FRIDAY. |
 
@@ -75,12 +89,12 @@ Eleven workflows and four composite actions. The runs below were started by the 
 
 | Workflow | Last evidence |
 | --- | --- |
-| PR Validation | Run 676 (2026-12-25, pull request 117, head `e2e71c7`) green in every job that ran: `gate`, `static`, `kernel`, `kernel-windows`, `tests-linux` 1 to 4, `tests-windows` 1 to 4, `package-windows`, `lifecycle-windows`, `update-windows`, `root-update-windows`, `secrets`, `audit`, `validate`. The branch in work (pull request 118), 2026-12-26: run 680 (head `4644acc`) green in `package-windows`, `lifecycle-windows`, `update-windows` and `root-update-windows`; run 682 (head `6f97d57`) green in every job but `kernel-windows` (`test_voice_memory_admit`) and `update-windows` (the smoke script gave the started app too little time to close), both repaired since. What the newest run says: `npm run pr:status`. |
+| PR Validation | Run 683 (2026-12-26, pull request 118, head `81ec172`, the one that was merged) green in every job: `gate`, `static`, `kernel`, `kernel-windows`, `tests-linux` 1 to 4, `tests-windows` 1 to 4, `package-windows`, `lifecycle-windows`, `update-windows`, `root-update-windows`, `secrets`, `audit`, `validate`. The branch in work has had no run. What the newest run says: `npm run pr:status`. |
 | FRIDAY Release | The release of 2026-12-16 is published (section 6). The last run read job by job is run 2 (2026-11-03): all 23 jobs green, the release pull request merged through Safe Merge, the assets read back, the release branch removed. |
 | FRIDAY Test Build | Run by the owner on 2026-12-16 and reported working. Read here: run 5 (2026-11-21) green; run 6 (2026-12-15) failed at the credential removal, repaired and covered by Linux tests. |
 | Safe Merge | Ran inside FRIDAY Release and merged its pull request each time. |
-| Branch Cleanup, Main Safety Recovery | Green on every owner merge read (runs 26 and 24). |
-| Maintenance Cleanup, Auto Recover, Health Weekly | Green in the runs of 2026-11 (2, 10 and 1). One later Health Weekly run reported a failed full suite without a reason; its report keeps the last lines since. |
+| Branch Cleanup, Main Safety Recovery | Green on every owner merge read, last on 2026-12-26 (runs 110 and 98). |
+| Maintenance Cleanup, Auto Recover, Health Weekly | Auto Recover green, last on 2026-12-27 (run 105). Maintenance Cleanup and Health Weekly green in the runs of 2026-11 (2 and 1). One later Health Weekly run reported a failed full suite without a reason; its report keeps the last lines since. |
 | Security Scan | Run 8 (on schedule, 2026-12-22) red in `secrets` and `audit`. The causes are repaired by pull request 112; no run has confirmed it. |
 | Repository Control | The owner reports it green; its runs were not read. |
 | Dependabot | The npm, pip and Actions updates succeed and were merged. The **security** run for `minimatch` fails after each merge, see [FRIDAY_STATE.md](FRIDAY_STATE.md), Known gaps. |

@@ -48,9 +48,9 @@ A working desktop assistant for one owner on one PC.
 | | What it means |
 | --- | --- |
 | **Private by default** | Chat, memory, files and keys stay on this PC. A privacy firewall keeps anything sensitive off a cloud model |
-| **Local first, cloud when needed** | One router picks the model for each turn: a local engine such as Ollama or llama.cpp when it can do the job, a cloud provider only when both firewalls allow it |
-| **No surprise bills** | Paid and unknown-cost models stay hidden until you switch paid access on. "Free" needs official evidence |
-| **Voice that behaves** | Auto mode is the one voice session, in Hindi, Hinglish and English. Chat and Manual never open the microphone |
+| **Local first, cloud when needed** | One router picks the model for each turn: a model on this PC (llama.cpp first, then Ollama) when it can do the job, a cloud provider only when both firewalls allow it |
+| **No surprise bills** | Paid and unknown-cost models stay hidden until you switch paid access on, and a spending cap stops them at your limit. "Free" needs official evidence |
+| **Voice that behaves** | Auto mode is the one voice session, Hinglish first, in Hindi and English too. Chat and Manual never open the microphone; an answer is read aloud only when you press **Sunao** |
 | **Does things, with a dial for trust** | Skills, tools, agents, plugins and workflows. Ask every time, Balanced or Full autonomy is your choice; **Stop everything** always halts her |
 | **Safe to update** | An update replaces the program and never your data. Models are downloaded once |
 
@@ -87,8 +87,8 @@ Every page with its clicks is in the [user guide](docs/FRIDAY_USER_GUIDE.md); ev
 | Area | What you get | More |
 | --- | --- | --- |
 | **Chat and Auto** | One conversation for typing, voice and your phone. The reply follows your language | [User guide](docs/FRIDAY_USER_GUIDE.md) |
-| **Voice** | Wake word, hands-free or hold to talk; her own voice made on this PC; an online voice only when you choose one and privacy allows it. A spoken yes is short and expires, and a voice match never approves anything | [Voice engine](docs/FRIDAY_VOICE_ENGINE.md) |
-| **Models** | Local engines and cloud providers in one page, with what fits this PC, what is free and what answers now | [Providers](docs/FRIDAY_PROVIDERS_AND_SECRETS.md) |
+| **Voice** | Wake word, hands-free or hold to talk; her own voice, made on this PC and heard while it is made, with captions in step; moods, sister voices, your own voice or one made from words. The cloud only when you choose it and privacy allows it. A spoken yes is short and expires, and a voice match never approves anything | [Voice engine](docs/FRIDAY_VOICE_ENGINE.md) |
+| **Models** | One page for chat and voice: what fits this PC, downloads, your own models, cloud keys, what is free, what answers now | [Providers](docs/FRIDAY_PROVIDERS_AND_SECRETS.md) |
 | **Memory, Brain, Library** | Long-term memory you can read, forget and undo; your own rule book; collections of files she answers from | [Brain](docs/FRIDAY_BRAIN.md) |
 | **Capabilities** | Skills, tools, agents, plugins, workflows and modules. Each has a test, versions and runs. Add your own, or let her write one | [Capabilities](docs/FRIDAY_CAPABILITIES.md) |
 | **Connectors and MCP** | Outside services, MCP servers, FRIDAY as an MCP server (off until you turn it on), messages from Telegram, Slack or Discord | [MCP](docs/FRIDAY_MCP.md) |
@@ -126,7 +126,7 @@ flowchart LR
         main["Electron main process<br/>electron/"]
         kernel["Python kernel<br/>kernel/, FastAPI on 127.0.0.1"]
         fw{"Privacy and billing firewalls"}
-        local["Local engines<br/>Ollama, llama.cpp, LM Studio and more"]
+        local["Local engines<br/>llama.cpp, Ollama, ONNX, Hugging Face and more"]
         stores[("Your FRIDAY folder<br/>models, memory, library, config")]
     end
     cloud["Cloud providers"]

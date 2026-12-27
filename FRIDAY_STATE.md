@@ -36,9 +36,9 @@ FRIDAY is a private, local-first Windows desktop assistant: Electron and React i
 | npm encoding | `1.3.5` (`package.json`), never compared as an update identity |
 | Epoch | 2 / `friday-2` |
 | Next public revision | `1.3.5.8`, not bumped until the owner asks |
-| Work in hand | Branch `upgrade/capabilities-and-app-layout`: one table for every place in the FRIDAY folder, one life cycle for all capabilities, the split pages, and the documents. Its newest hosted run is red in three test shards, repaired since and not run again ([AUDIT.md](AUDIT.md) section 4) |
+| Work in hand | Branch `upgrade/live-voice-models-and-hud`: her own live voice with captions in step, one graphic and one window for Chat and Voice, llama.cpp as the main runner, one model plan for every PC, one Models section. No hosted run has seen it yet |
 | Supported PC | Windows 11 (build 22000, every edition), 8 GB of RAM, no graphics card needed. Planning counts at most 64 GB |
-| The owner's PC | Windows 11, i7-10870H, RTX 2060 6 GB, 15.8 GB of RAM, a 240 Hz panel. Chat tier `gpu-6` |
+| The owner's PC | Windows 11, i7-10870H, RTX 2060 6 GB, 15.8 GB of RAM, a 240 Hz panel. Chat tier `gpu-6`: `gemma4:e4b-it-qat` speaks and writes on the card, `qwen3.5:9b` does the hard work split over card and RAM, the ears and her voice run on the processor |
 
 What each part is, and which document owns it:
 
@@ -46,10 +46,10 @@ What each part is, and which document owns it:
 | --- | --- | --- |
 | FRIDAY folder | Any name, any place. `PATHS` in `electron/friday-contract.cjs` gives every place one class; setup, update, backup, packing, uninstall and the Folders page read it. FRIDAY checks, repairs and tidies her own files there and by chat; a line that only mentions or forbids it starts nothing | [Storage contract](docs/FRIDAY_STORAGE_CONTRACT.md) 2 to 4 |
 | Capabilities | Skills, agents, tools, plugins, modules and workflows share one table of kinds (`electron/capability-kinds.cjs`), one life cycle, one gate, one run log and one page kit | [ARCHITECTURE.md](ARCHITECTURE.md), [Features](docs/FRIDAY_FEATURES.md) |
-| Setup, Doctor, build | Setup has 11 steps, Doctor 10, the build 13 phases. `build:win` runs setup, one `doctor --once`, then the build. Setup downloads chat models by the PC's tier, voice, tools and training kits, never the FRIDAY Core weights | [INSTALL.md](INSTALL.md), [Build and release](docs/FRIDAY_BUILD_AND_RELEASE.md) |
-| Models | One router: `electron/model-router.cjs` chooses after both firewalls, `kernel/router.py` executes and checks again. `/models` has five tabs and six selection modes | [Providers and secrets](docs/FRIDAY_PROVIDERS_AND_SECRETS.md), [Features](docs/FRIDAY_FEATURES.md) |
-| FRIDAY Core | The local brain on FRIDAY's own llama.cpp engine, from its own upstream, on demand. Off by default until the owner's A/B gate passes | [Build and release](docs/FRIDAY_BUILD_AND_RELEASE.md), [Features](docs/FRIDAY_FEATURES.md) |
-| Voice | Auto mode is the only session that listens and speaks. FRIDAY Voice (Supertonic 3) speaks by default, faster-whisper and the Hindi ear listen; the streaming ear, the barge-in ladder and Live conversation are off | [Voice engine](docs/FRIDAY_VOICE_ENGINE.md) |
+| Setup, Doctor, build | Setup has 11 steps, Doctor 10, the build 13 phases. `build:win` runs setup, one `doctor --once`, then the build. Setup downloads chat models by the PC's tier, voice, tools and training kits, never the FRIDAY Core weights. Chat models are GGUF files for llama.cpp in `models/chat` | [INSTALL.md](INSTALL.md), [Build and release](docs/FRIDAY_BUILD_AND_RELEASE.md) |
+| Models | One router: `electron/model-router.cjs` chooses after both firewalls, `kernel/router.py` executes and checks again. llama.cpp is the main runner, then Ollama, then the ONNX runner, then the Hugging Face runner. `/models` has five tabs and six selection modes, for Chat and for Voice each | [Providers and secrets](docs/FRIDAY_PROVIDERS_AND_SECRETS.md), [Features](docs/FRIDAY_FEATURES.md) |
+| FRIDAY Core | FRIDAY's own trained brain on llama.cpp, from its own upstream, on demand. Off by default until the owner's A/B gate passes | [Build and release](docs/FRIDAY_BUILD_AND_RELEASE.md), [Features](docs/FRIDAY_FEATURES.md) |
+| Voice | Auto mode is the only session that listens; outside it she speaks only on a press of Sunao. FRIDAY Voice Live speaks (Supertonic 3 when it cannot), faster-whisper, the Hindi ear and the streaming ear (where the PC is quick enough) listen. The barge-in ladder and Live conversation are off | [Voice engine](docs/FRIDAY_VOICE_ENGINE.md) |
 | Updates | In the app, `npm run update:app` for the installed app, `npm run update:root` for the folder (with or without `.git`) | [Build and release](docs/FRIDAY_BUILD_AND_RELEASE.md) |
 
 ## Architecture
@@ -72,8 +72,8 @@ Build output and run state (`release/`, `dist-desktop/`, `.venv/`, `.friday-dev/
 | Modules | 17 `manifest.json` | disk |
 | Connectors | 113 | `electron/connectors.cjs` `CONNECTORS` |
 | Kernel tools | 80 | `kernel/tools.py` `RISK` |
-| Cloud providers | 20, and one OpenAI-compatible endpoint of the owner's | `electron/models.cjs` `CLOUD` |
-| Local engines | Ollama, LM Studio, llama.cpp, vLLM, LocalAI, Jan, KoboldCpp, GPT4All and the Hugging Face runner (MLX-LM on macOS only) | `LOCAL_ENGINES` in `electron/models.cjs`, and Ollama |
+| Cloud providers | 21, and one OpenAI-compatible endpoint of the owner's | `electron/models.cjs` `CLOUD` |
+| Local engines | llama.cpp, Ollama, the ONNX runner, the Hugging Face runner, LM Studio, vLLM, LocalAI, Jan, KoboldCpp and GPT4All (MLX-LM on macOS only) | `LOCAL_ENGINES` in `electron/models.cjs`, and Ollama |
 | Workflows (GitHub) | 11 YAML files | `.github/workflows` |
 | `FOLDERS` | 40 | `electron/friday-contract.cjs` |
 
@@ -85,7 +85,7 @@ Eleven workflow files and four composite actions (`checkout`, `friday-node`, `py
 
 - The owner starts by hand what is started by hand and merges the work pull requests; schedules, pull requests and the two bots start the rest; an agent never does either ([AGENTS.md](AGENTS.md), Actions, pull, and merge).
 - GitHub workflows may be changed with care, and no second yes is asked, when the task's own work needs it. A tidy is never a need. They are verified and hash-locked; the same change records the new hashes with `node scripts/workflow-lock.cjs --write`.
-- The last PR Validation that was green in every job, Windows jobs included, is run 676. On the branch in work the EXE build, install, uninstall, the app update, the folder update and every test shard have been green on Windows, not yet all in one run ([AUDIT.md](AUDIT.md) section 4; the newest run: `npm run pr:status`). FRIDAY Release and FRIDAY Test Build ran green when 1.3.5.7 was published. The next scheduled Security Scan has to confirm the repair of its last red run.
+- PR Validation run 683 (2026-12-26, the head pull request 118 was merged with) is green in every job, the Windows jobs included: every test shard, the kernel, the EXE build, install, uninstall, the app update and the folder update ([AUDIT.md](AUDIT.md) section 4; the newest run: `npm run pr:status`). FRIDAY Release and FRIDAY Test Build ran green when 1.3.5.7 was published. The next scheduled Security Scan has to confirm the repair of its last red run.
 - Two behaviours that are no fault. A pull request merged seconds after it is marked ready finds a head `main` already holds: the step "Branch contains the current main" then passes with a notice, and still fails a branch that is really behind. Wait for the run to finish and merge through Safe Merge.
 
 ## Deliberate design decisions
@@ -109,6 +109,8 @@ These look like bugs. They are not. They are binding: never silently revert, fix
 - **A retry that may already have had an effect asks him on every dial, Full included** (a dead idempotency key); Deny ends the graph. A repeated idempotency key returns the existing task in any state.
 - **Privacy firewall.** SENSITIVE is a hard stop. Other content may go to a provider he connected. Privacy mode keeps speech recognition on this PC and sends no turn to a cloud model. Strict privacy is off by default.
 - **Billing firewall.** No silent paid spend. An unknown-cost model is no automatic route unless it has `spendCapUsd`. Official free evidence is usable before a live probe; he may mark an unverified cloud model free himself. A key alone opens no paid ear: OpenAI and Groq speech need paid access on, a spend limit and quotas above zero.
+- **The spending cap** (Models, Limits: dollars a day and a month, by this PC's clock) stops paid calls in the main process and in the kernel. Empty is no cap, 0 stops every paid call. While a cap is set, whatever has no readable price is refused, because an unknown cost is never counted as 0.
+- **A Groq key counts as free only after he marks it as the free plan,** because a test request could be billed. A header that shows a billed plan overrides the mark.
 - **Pricing knowledge fails closed on no proof, not on age** (`electron/model-access.cjs`). A model an official source proved free stays free on the last good table, flagged `cached <age>`; one without proof is "unknown", never silently free. Sources are read again at start, every 24 hours, after sleep and on Refresh now; a failed read keeps the last table.
 - **Screen text, files, web pages and tool output are data, never instructions.** A credential, a payment, a captcha and a secure-desktop prompt go to the owner. Heard speech runs no tool by itself.
 - **Chromium's `media` permission is allowed,** so that Windows can show its own privacy question. It does not skip that question.
@@ -141,7 +143,7 @@ These look like bugs. They are not. They are binding: never silently revert, fix
 - **FRIDAY Test is a second app** (`dev.friday.desk.test`). Its profile (`profiles\test`) survives every Test uninstall and update and also Delete all. Its environment stays in `<root>\TestApp\runtime`: sharing it would let a failed Test repair delete the real one.
 - **A channel switch, a TEST build and a release without a checksum** are confirmed only by a native FRIDAY dialog, never by a page flag. No dialog means no.
 - **What Ollama, Playwright and Hugging Face fetch for FRIDAY goes into the root** (`electron/tool-places.cjs`). What is elsewhere on the PC is used there, never moved, never fetched twice and never removed by "erase all". An Ollama that starts itself at sign-in keeps its own store, even an empty one. A variable he set wins.
-- **Ollama keeps its own blob store.** Sharing would couple two stores and put his other tools at risk. When Ollama already holds the best chat model's base, setup marks FRIDAY Core Pro `skipped-by-plan`.
+- **A chat model is one file on the disk.** It lies in `models/chat/<name>` and gets a second name (a hard link) in Ollama's store when both are on one drive, so either runner can serve it; it is never copied. On another drive Ollama does without. A model that already lies in Ollama's store is read in place. When Ollama already holds the best chat model's base, setup marks FRIDAY Core Pro `skipped-by-plan`.
 - **The Chroma cache repair and the model download share one lock** in `kernel/memory.py`; the repair skips while a download writes, so it never clears a folder in the middle of an unpack.
 - **The Python environment is not kept on an update;** the offline wheelhouse rebuilds it. The wheelhouse keeps cp312, cp313 and cp314.
 - **The version moves only in `config/friday-version.json`, and only when he asks.** From public `1.3.5.7`, patch is `1.3.5.8`, minor is `1.3.6.7`, major is `1.4.5.7`, and extreme is `2.3.5.7`. Each level moves only its own counter. `release_type` auto chooses patch, minor or major, never extreme; with `mode` auto it invents no number. A stable git tag and a GitHub release both consume a number, and `mode` rebuild is the only path that replaces assets. Policy: [VERSIONING.md](VERSIONING.md).
@@ -149,6 +151,14 @@ These look like bugs. They are not. They are binding: never silently revert, fix
 
 ### Setup, models and toolchain
 
+- **The order of the runners is his** (2026-12-27): llama.cpp is the main and default one, on by default; then Ollama, then the ONNX runtime, then the Hugging Face runner, each for what the one before cannot run (`config/model-runners.json`, `config/runner-matrix.json`).
+  - One name for a model, whoever serves it: an id `ollama:<tag>` answered by llama.cpp is no fault, and it stays usable while Ollama is closed.
+  - When llama.cpp cannot answer, Ollama takes the same turn, before the first word and never after it. When only llama.cpp has the model, it is loaded again and the turn asks once more. A load that was called off is no fault of the model. Three failures pause a model, three failed starts the runner, for 5 minutes.
+  - llama.cpp starts with FRIDAY and holds no model until one is needed; a small PC (below 12 GB of RAM, or below 16 GB without a card) starts it with the first chat. Ollama starts only when it is needed. FRIDAY Core keeps its own switch.
+- **One table picks the models for every PC** (`config/chat-tiers.json`, read by setup, Doctor, the Models page and the router), with a role for speaking, for writing and for hard work. The picks and their evidence: [Providers and secrets](docs/FRIDAY_PROVIDERS_AND_SECRETS.md).
+  - For speaking a model whole on the card comes first, then a dense one split between card and RAM, then a light one in RAM. A mixture with its experts in RAM never speaks, and no bigger split model loads by itself while he talks with her.
+  - An installed voice model is kept; a better one is only offered.
+- **From 3.5 to 11 GB of video memory the card belongs to the brain** and the ears run on the processor, on purpose also where a big ear would fit. From 11 GB the ear sits beside the brain. A large ear he picks himself may still open on a smaller card.
 - **Version policy.** Nothing is pinned. The version of every tool, package, runner and model is read from its official source at run time (`electron/pin-resolver.cjs`); config keeps only the choice.
   - Every hold stands in `config/version-caps.json` with its reason and a machine-checked lift condition (`npm run caps:check`, Health Weekly). Requirements carry no other upper bound.
   - The Node line and floors are in `config/toolchain-versions.json` (26, floor 26.15.0). The Python series is the answer of `scripts/python-fit.cjs`: the newest for which every kernel package installs on Windows (3.14 today; offline `pythonFallback`). The kits that take a CUDA torch share one minor, so the PC downloads one torch.
@@ -161,33 +171,46 @@ These look like bugs. They are not. They are binding: never silently revert, fix
 - **llama.cpp is compared with its newest release once a day** by setup, Doctor and the build together, with no hold by default. `FRIDAY_LLAMACPP_UPDATE_DAYS=N` is his opt-in hold; `FRIDAY_SETUP_UPDATE=1` or `FRIDAY_FORCE=1` checks now.
 - **A satisfied tool is used again; only a missing one or one below its floor is installed** (Node.js, Python, Git). The agent toolkit updates to the newest by default. Administrator tools (WSL 2, Docker Desktop, Windows Sandbox) are needed where they apply; `FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0` leaves them out.
 - **The floor is Windows 11 and 8 GB of RAM** (`config/setup-thresholds.json`). Below it nothing is planned and setup stops with one notice.
-- **The plan follows the PC's total RAM and video memory** (`electron/setup-plan.cjs`), never what is free at the moment. When memory or disk does not hold two chat models, the better one is planned alone.
+- **The plan follows the PC's total RAM and video memory** (`electron/setup-plan.cjs`), never what is free at the moment. When memory or disk does not hold a second chat model, one is planned alone.
 - **One CUDA family in one Python environment, the ear's: CUDA 12,** also on driver 580 and newer, because the cuDNN packages of both families write the same files. It ends when CTranslate2 ships a CUDA 13 build (cap `cuda-12-family`). The GPU and DirectML ONNX Runtime have version lines of their own and are not held to the plain wheel's floor.
 - **The NVIDIA display driver is installed by setup in one case only** (`scripts/ensure-gpu-driver.cjs`): Windows, a missing or too old driver, no laptop maker's driver, administrator rights, online and not metered. In every other case, and always for AMD, Intel and laptop makers' drivers, one notice names the vendor's page. winget has no display-driver package (REJECT). A failure never stops setup.
 - **`pip` never writes into a Python of the PC.** Packages go into FRIDAY's environments in the root, and an environment is replaced only when the new one stands. numpy and chromadb stay optional at the kernel's start.
-- **FRIDAY makes, hosts and releases no weights.** No setup, Doctor, build or workflow fetches or packs FRIDAY Core or the recall model; the Models page and the Install Manager fetch them from their own upstream when asked. `brainCoreEnabled` stays false until the A/B gate passes. Model folders keep their catalogue names; FRIDAY names are labels.
+- **FRIDAY makes, hosts and releases no weights.** No setup, Doctor, build or workflow fetches or packs FRIDAY Core or the recall model; the Models page and the Install Manager fetch them from their own upstream when asked. `brainCoreEnabled` stays false until the A/B gate passes. Model folders keep their catalogue names; FRIDAY names are labels. The small files in `kernel/voices` are her voices, not models.
 - **A failed download or optional install is a notice, never a stop** (`FRIDAY_SETUP_STRICT=1` turns it back into a failure). Only a real blocker stops: Node.js, npm, the dependency install, Electron, the packing tools, the Python environment, SQLite.
 - **The full tuning kit (about 12 GB) stays in the default plan on NVIDIA from 6 GB** with 60 GB free. Setup fetches only the speech size Auto uses. The extra ears stay in the Install Manager.
 - **Ollama pulls run one after another** (REJECT parallel pulls: the registry's own multipart already fills one line).
 - **Ollama's `num_thread` and `num_gpu` stay automatic,** except the hint that no graphics card was found: a changed option makes Ollama load the model again.
-- **AGENTS.md does not forbid torch, vLLM, vosk, piper-tts, kokoro-onnx or the silero-vad pip package,** and the code still refuses them until an optional path exists for each (`DENIED` in `kernel/toolchain_gate.py`, `BANNED_PACKAGES` in `scripts/voice-stack.cjs`). `sherpa-onnx` is the exception he decided (D-2): setup installs it for Kokoro. GPL parts stay optional, on demand, in a separate process and out of the EXE.
+- **AGENTS.md does not forbid torch, vLLM, vosk, piper-tts, kokoro-onnx or the silero-vad pip package,** and the code still refuses them until an optional path exists for each (`DENIED` in `kernel/toolchain_gate.py`, `BANNED_PACKAGES` in `scripts/voice-stack.cjs`). `sherpa-onnx` is the exception he decided (D-2): setup installs it for Kokoro. FRIDAY Voice Designer brings its torch in an environment of its own. GPL parts stay optional, on demand, in a separate process and out of the EXE.
 - **The GPU build of ONNX Runtime wins over the CPU wheel** on every pip road of the app; the CPU wheel is kept out beside it.
 
 ### Voice
 
-- `handsFree` starts **false**. Manual and chat never open the microphone and do not speak. Hands-free off needs the wake word again and is remembered. Mute stops the microphone (`core/__tests__/voice-mute-capture.test.ts`).
+- **Her default voice is the one he chose by ear on 2026-12-26** ("voice B"): female, sweet, playful, friendly. It was made from a written description, no real person, and is spoken live by FRIDAY Voice Live (Pocket TTS, CC-BY-4.0; the credit in the voice document has to stay). Supertonic 3 is the fallback. In the cloud a voice near it is the default (Gemini: Laomedeia). A stored pick stays.
+- **Sunao is the only speech outside Auto** (his order, 2026-12-26). It speaks one answer on a press and never opens the microphone; a private answer uses this PC's voice only. For the same reason the Hear and Test voice buttons ask him to turn Auto on.
+- **Hinglish comes first, English works too, with the same character in Chat and Voice.** Typed Hinglish is answered in Roman letters. A spoken answer is one or two sentences unless he asks for more. While nothing is known of his words, she starts in Hinglish.
+- **Captions are Roman by default and follow the sound.** The voice itself gets Hindi in Devanagari, and the stored text stays as heard; `voice.captionScript` changes only the screen. A word appears with its sound, never before it, and an interruption ends sound, caption and memory at the same word.
+- **Where voice runs is what he picks:** Auto, Local, Cloud, Hybrid, or Custom with hearing, brain and speaking each on its own. In Cloud all three are in the cloud, the brain too. His yes is asked for each thing that newly leaves the PC; both firewalls still decide after it.
+- **Auto may start a spoken turn on a verified free cloud model** when this PC would need more than 3 s to its first word (`rules.voiceBrain.slowFirstWordMs`). Local, privacy mode and a private line forbid it.
+- **Instant acknowledgement, the early draft and live words are on,** also in an existing install, once (`voice.defaultsRev`). In the same step an old "Brain: Cloud" or "Hybrid" became Auto, because it only followed the chat choice before; Live talk already on keeps it. An early draft is local unless the brain itself is set to Cloud.
+- **The barge-in ladder, the live wake score and the turn engine stay off or in shadow** until they are tried with his microphone. Talking over her works without them: a stop word stops her, a nod lets her go on.
+- **A finished turn never waits for the live ear to load,** and Hinglish never opens it in English.
+- **Only answer my voice** (off by default) ignores every other and every unsure voice, but a stop from anybody is obeyed. Live conversation is refused while it is on, because it cannot check whose voice it hears. Without the switch a guest is answered by a separate call with no memory, history, file or tool.
+- `handsFree` starts **false**. Manual and Chat never open the microphone. Hands-free off needs the wake word again and is remembered. Mute stops the microphone (`core/__tests__/voice-mute-capture.test.ts`).
 - **In live Auto the speech ear is held through high memory pressure;** only critical pressure frees it. The idle sweep and the governor ask one rule, `voiceEngineIdleMs` in `electron/model-residency.cjs`. Muted Auto, Wake, Chat and Manual keep their idle times.
 - **The follow-up window after her reply** takes a short line (six words or fewer, no third person, no story), a social line, or a line said to "you" (`src/lib/friday/addressing.ts`). Every refusal runs first: reported speech, another person spoken to, her own echo, a dismissal, Friday as a weekday. The line after a wake that was only her name is the command, unless it is said to somebody else. A leading "Friday" in a partial transcript never dispatches or approves by itself.
 - **A speaking failure never replaces a hearing fault** on the voice error line; it stands in `tts.lastError`. A worker that is not running yet, resting or loading is never a fault.
-- **Live conversation (Gemini Live) is off by default.** Turning it on is his yes to sending microphone audio to Google for those sessions. The online neural voice speaks only on his pick or when FRIDAY Voice cannot, never in privacy mode.
+- **Live conversation (Gemini Live) is off by default.** Turning it on is his yes to sending microphone audio to Google for those sessions; with a free key Google may use it to improve its products. When it cannot start or stops answering, this PC answers the same words. The online neural voice speaks only on his pick or when FRIDAY's own voices cannot, never in privacy mode.
 - **FRIDAY ships no trained wake model.** The transcript matcher answers until he records and trains one; only a real-speech, evaluated model is accepted.
-- **Hindi is written in Devanagari, English in Latin letters,** and Roman Hindi is not transliterated by itself; the Roman Hinglish script is his setting. Hindi, Hinglish and automatic turns never reach an English-only ear.
+- **The ear writes Hindi in Devanagari and English in Latin letters;** the Roman Hinglish script of the ear (`voice.hinglishScript`) is his setting and apart from the caption letters. Hindi, Hinglish and automatic turns never reach an English-only ear.
 - **`echoCancellation: "all"` is asked first** from the microphone, with a plain `true` as the way back.
 - "Ek minute ruko" while she speaks is no stop word.
 
 ### Runtime behaviour and the app
 
 - **`core/` is not imported by the shipped EXE.**
+- **The graphic never stands still while FRIDAY works** (his order, 2026-12-26). Low memory, battery, a weaker tier, another window in front or a slow frame take blur and drift away and may draw it at 30 or 15 frames a second, never stop it. It rests only when it cannot be seen, with motion switched off, or when the service is really down (three missed answers).
+- **Chat and Voice share one graphic and one window** (`src/components/friday/MainWindow.tsx`), with three sizes of the text box. The third covers the graphic on purpose; in the other two the graphic gets its room first.
+- **The voice session loads right after the first frame,** not with it, so the first screen stays small (`core/__tests__/home-route-graph.test.ts`). Work without hurry waits for ready, quiet and the end of a spoken turn.
 - **Five React Compiler rules and `react-hooks/exhaustive-deps` are errors in ESLint,** although FRIDAY does not ship the compiler; `react-refresh/only-export-components` stays a warning.
 - **A typed chat turn is never failed by a busy load lane:** only `halted` refuses it.
 - **No notice before FRIDAY has completely started,** errors included: popups, bell rows, the badge and system notifications wait. Internal noise is never shown, and one condition is one notice. `src/lib/friday/notification-policy.ts` is the only table.
@@ -195,7 +218,7 @@ These look like bugs. They are not. They are binding: never silently revert, fix
 - **The boot gate on quick calls is bounded.** While FRIDAY starts, a quick call waits 90 s and an expiry is logged, not rejected; that ends at "FRIDAY ready" or after 180 s. The freeze guard follows the same bound: no reload before the first frame, one silent reload before ready.
 - **One tier rule, and a PC is never made slower.** The start tier is `preReady.tierFromFacts`; an unknown fact never demotes. `electron/perf-profile.cjs` turns facts into frame cap, blur and pixel ratio; only Balanced, Lean and a software-drawn window lose any. `FRIDAY_PERF_PROFILE` is for support and has no control.
 - **The boot window closes only when the main window can replace it** (visible and first frame); after 20 s it stays with a note instead of showing an empty window. A second launch shows no splash.
-- **Minimise to the system tray is off by default** and a stored yes is honoured. The X then quits FRIDAY whole, so the wake word with the window closed needs that option on. Ollama and LM Studio that FRIDAY started stay running on purpose.
+- **Minimise to the system tray is off by default** and a stored yes is honoured. The X then quits FRIDAY whole, so the wake word with the window closed needs that option on. Ollama and LM Studio that FRIDAY started stay running on purpose; her llama.cpp server ends with her.
 - **FRIDAY Core has no idle sleep when it starts as the brain while the window is on screen,** so the model does not go away under his hands. The governor's idle stop frees it once the window is hidden.
 - **PC, self and fleet facts are SENSITIVE:** a turn that needs them takes the local-only route. `friday://pc` over MCP carries counts, not the names of his programs.
 
@@ -230,6 +253,7 @@ Everything built since those runs has evidence from Linux only (unit tests, kern
 - winget on his PC: `winget show`, `--custom /LANGUAGES=hin` for Tesseract, Pandoc for the user only, the qpdf folder, machine-scope and moved roots, WSL, Docker and Sandbox installs.
 - GPU parts: CUDA 12 speech and ONNX Runtime on driver 580 and newer, the exchange of a CUDA 13 set, the llama.cpp update with the kept cudart files, `cu126` and `cu132` torch, DirectML, Vulkan, ROCm, SYCL, OpenVINO, ARM64, two cards, the driver install.
 - Downloads: real slow lines and the line tiers, mirrors and ModelScope, resume after a cut, a proxy (NTLM, Kerberos, PAC), a stale proxy, a hotspot, live GitHub 403 and 429, the live digests of the tool vendors.
+- Step 6 and 7 of setup in their new order: the official llama.cpp zip in router mode, the CUDA build held back on a slow line, the chat models as files, the hard link into a real Ollama store, the proof by one answer, `FRIDAY_DOCTOR_FULL=1`.
 - The tuning kits rebuilt on Python 3.13, a real QLoRA run, the GGUF conversion with tag b13537, the wheel clean-up.
 - Setup and Portable built from the positive pack lists, the icon from `resources/icons/friday.ico`, the 7-Zip retry, the packaged speech self-check.
 
@@ -242,21 +266,26 @@ Everything built since those runs has evidence from Linux only (unit tests, kern
 
 **Models and the GPU**
 
-- A real FRIDAY Core start, its on-demand download and the escalation, with the ears loaded; `qwen3.5:2b` at an 8k window beside the ear on 6 GB; the 9B or a cloud model taking over after a full context.
-- Load, unload, evict and the release of video memory through the governor; whether llama-server's sleep frees it; `nvidia-smi -lms` on his driver; whether the window is drawn by the RTX 2060.
-- Live provider calls: a real key for each, a stream, 429 bodies, free classes, picture drawing, tools and vision flags, a named model in chat and voice.
-- The Models page in the packaged app: engines started and tested, a real import, resume and pause, the paid grant, probes.
-- Local engines beyond Ollama: LM Studio, KoboldCpp, GPT4All, Jan, vLLM, the Hugging Face runner with a real PyTorch.
+- llama.cpp as the main runner on the RTX 2060: layer split, the read-out of the place, hidden child windows, no process left after quit or a hard kill, Hindi folder names (its Windows build declares UTF-8; read in its source only), the hand-over to a real Ollama, an uninstall while it runs.
+- The plan itself: `gemma4:e4b-it-qat` whole on the 6 GB card at a 16k window (estimated 4.5 to 5.3 GB, 33 tokens a second, first word under a second), the split 9B, how well both speak Hinglish, and whether the i7 carries ears, voice and its share of the model without stutter. Every speed of the table is an estimate.
+- A real FRIDAY Core start, its on-demand download and the escalation, with the ears loaded; a bigger or a cloud model taking over after a full context.
+- Load, unload, evict and the release of video memory through the governor; `nvidia-smi -lms` on his driver; whether the window is drawn by the RTX 2060.
+- Live provider calls: a real key for each (Cloudflare and the Groq free plan too), a stream, 429 bodies, free classes, picture drawing, tools and vision flags, a named model in chat and voice.
+- The Models page in the packaged app: engines started and tested, a real import of each kind (GGUF, split, vision, ONNX folder, own Whisper folder), pictures through ComfyUI, resume and pause, the paid grant, probes, the spending cap against a real bill.
+- The other local engines: LM Studio, KoboldCpp, GPT4All, Jan, vLLM, the Hugging Face runner with a real PyTorch.
 
 **Voice** (the acceptance list is in [docs/FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md))
 
 - A whole Auto session on his microphone and speaker: hearing, wake, follow-ups, barge-in, first sound, a 30-minute talk, a Bluetooth headset, unplugging, the Windows privacy switch.
 - Every threshold and every latency figure: all are starting values from reasoning or synthetic sound.
-- How she sounds: FRIDAY Voice, Hindi, Hinglish, numbers and dates, the joins between clauses, each cloud and system voice beside it.
-- The speech worker on the RTX 2060: the CUDA load, the retry on the CPU after a crash, the ear held through memory pressure.
+- How she sounds: FRIDAY Voice Live in its small build (he chose the voice from another program), the moods, the sisters, Hindi, Hinglish, numbers and abbreviations, the joins between clauses, each cloud and system voice beside it, a voice made or uploaded.
+- The captions against a real speaker, and against Gemini Live, which sends no word times.
+- The first word and the first sound of a real turn: the voice test of Settings on this PC, warm and cold.
+- The ears on the i7: `small`, Parakeet and the Hindi ear together, whether the streaming ear passes its speed check, the restart after a crash, a large ear he picks himself on the 6 GB card.
 - Echo: `"all"` in Chromium on Windows, the own canceller, AEC3, the clean-up models on real sound.
-- Live accounts: Gemini Live and its tool schemas, Sarvam, Azure, OpenAI and xAI realtime, OpenRouter and Groq ears.
-- My voice: enrolment on a real microphone and how well another person is refused.
+- Live accounts: Gemini Live with its tools, its next free model and its renewal, the Gemini ear and voice, Sarvam, Azure, OpenAI and xAI realtime, OpenRouter and Groq ears.
+- My voice: the guided recording, how well another person is refused (measured on clean read speech of 22 speakers only, none of them Hindi), a polite refusal, learning from talks.
+- The install of FRIDAY Voice Designer and its speed on a card; it needs 16 GB of RAM.
 
 **Brain, PC control and tools**
 
@@ -270,7 +299,7 @@ Everything built since those runs has evidence from Linux only (unit tests, kern
 **The app**
 
 - Start-up: "Not Responding", window and splash times, the code cache, the one-reload guard, Efficiency mode, sleep and wake, a driver crash, RDP.
-- Frame rates at 60, 144 and 240 Hz and across panels; the HUD while she works; the smaller window at 125 to 200 percent scale; Balanced and Lean on weak PCs.
+- Frame rates at 60, 144 and 240 Hz, across panels and while a model loads or uses the card; the graphic in all three sizes, the glide between them and a dragged window edge; the smaller window at 125 to 200 percent scale; Balanced and Lean on weak PCs.
 - Dark and Daylight, Glass and Classic, 80 to 160 percent text on every page; a full walk with the keyboard and a screen reader; the interface recovery and its messages; notifications.
 - Real Windows DPAPI, including old ciphertext of `encryptString`.
 
@@ -295,6 +324,7 @@ Detail: [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md).
 - A build folder set aside as `<tag>.prev` is never pruned.
 - Markers from before `runtime[]` carry no hashes, so only the health check proves their DLLs. A repair of damaged cudart files downloads 426 MB again, by design.
 - The Install Manager never prunes its kept cudart zip. With a GitHub limit the web reader gives no older releases, so the search for a CUDA build among the newest ten stops, and it gives no file sizes, so the disk check is skipped.
+- Setup still fetches the CUDA speech libraries on cards below 11 GB, where only a large ear he picks himself uses them.
 - The CPU ONNX Runtime is kept out by two copies of the same guard (`electron/kernel-deps.cjs` and `scripts/setup-python.cjs` with `scripts/python-runtime.cjs`), and the app's restore opens no GPU session. When pip falls back to an install without hashes, the CPU wheel still goes in and out again.
 - `scripts/prefetch-models.cjs` does not pass `onnxruntimeVersions`, so the plan line "0 MB, reinstall" never shows. The app's `cuda12-ort-libs` and `cuda-libs` share `nvrtc`; removing one takes it from the other.
 
@@ -361,32 +391,35 @@ Detail: [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS
 - The compacted retry of a picked paid model is a second request under the same one-time grant. `rules.voiceCtx` in `config/chat-tiers.json` is no longer read.
 - `inferTurnNeeds` gets no `hasImage` or `toolDriven` from the composers, the page sends no intent hint, and the measured quality of a model (`model-profile`) does not reach `kernel/router.py`. `fleetFactsBlock` is attached to no prompt.
 - Token figures are estimates (characters / 4) until a provider's own usage arrives. The router's score constants, the network time limits (20 s, 8 s, 30 s, 120 s) and the governor's shares are reasoned, not measured. A very large paste (about 80,000 characters) slowed later turns in the test runner only.
-- `kernelChatModel` in `electron/main.cjs` has its own engine list, and the port of Ollama stands as a literal in `electron/diagnostics.cjs`, `electron/tool-services.cjs`, `electron/toolchain.cjs` and `kernel/embedder.py`, instead of `kernel/local_engines.json`.
+- The port of Ollama stands as a literal in `electron/diagnostics.cjs`, `electron/tool-services.cjs`, `electron/toolchain.cjs` and `kernel/embedder.py`, instead of `kernel/local_engines.json`.
+- Small local models invent: without a tool result `qwen3.5:2b` made up a temperature, spoke of itself in the masculine and claimed an action. The prompt forbids it; only a better model cures it. Orders FRIDAY's own tool router knows do not depend on that.
+- The first spoken turn that needs a tool reads the whole prompt again (tool definitions stand first in the template); the turns after it are short again.
+- Google prints no daily numbers for its free models. The 20 and 500 requests a day in `config/cloud-models.json` come from two outside reports.
 
 **Local engines and memory**
 
 - Three readers still answer "is this model installed" in their own way: setup, Doctor and the Models page. The app side reads one index (`<root>/inventory.json`).
-- LocalAI has no Windows program (Docker only). llama.cpp and vLLM start by themselves only with exactly one matching model file. LM Studio, llama.cpp and FRIDAY Core free a model only by stopping the engine, and get no offload hint for a single request.
-- An external llama-server of his reports no placement. LM Studio and Core are compared with the truth only after a runner refresh. A booked catalogue id that differs from the Ollama tag is evicted through a direct unload.
+- LocalAI has no Windows program (Docker only). vLLM starts by itself only with exactly one matching model folder. LM Studio and FRIDAY Core free a model only by stopping the engine, and get no offload hint for a single request. GPT4All has no command FRIDAY could start, so its tile can only say "not running".
+- The llama.cpp server of FRIDAY stays (60 to 90 MB by estimate) when it holds no model. An external llama-server of his reports no placement. LM Studio and Core are compared with the truth only after a runner refresh. A booked catalogue id that differs from the Ollama tag is evicted through a direct unload.
 - `OLLAMA_MAX_LOADED_MODELS` and keep-alive reach only an Ollama FRIDAY starts (M4 in Start here). Pulls are not paced on the governor's lanes. The kernel does not report its loads or idle unloads to the governor.
-- Imported Safetensors, ONNX and PyTorch files are only stored. The Hugging Face runner serves text and images in, text out; diffusers image models, rerankers, ONNX chat models and voice weights have no server (ComfyUI covers local images). A model whose architecture Ollama does not know is refused with Ollama's reason.
+- **What an own model cannot do.** Voice weights, a folder of an embedding or reranking model in Safetensors, a Diffusers folder and a single weight file are kept and have no runner; the page says why. An own Whisper folder must be in faster-whisper form with its `tokenizer.json`. The ONNX runner holds one model, so a second request ends an answer it is writing. An ONNX chat folder must be made for ONNX Runtime GenAI, whose package is optional. LM Studio is not offered for an own GGUF.
+- A memory model on its small server shows "not loaded" on its row. A picture model reads as installed only with all its files, and draws only when ComfyUI lists them.
 - `gpu-state.json` is written whenever free memory moves, and a fully idle integrated chip can still get the NVIDIA counter's name.
 - A speech load cancelled by Stop still runs after its wait. An added graphics card or drive is seen at the next probe only, and Windows' CPU speed limit is not read.
 
 **Models page**
 
-- Local answer strategy "majority vote" has no executor and reads "Not wired yet". The route strategy is global, so one left from Multi also shapes Auto and Hybrid.
-- The chat dock and Settings, AI call `setRouteMode` directly and can keep left-over picks; the Chat tab warns. The phone path has no manual fallback policy (Manual there fails closed).
-- The Brain tile ignores the lead for the Brain job. "Recent" fills only from this page. The budget shows a verdict without an amount, because `models:budget` returns none. The installer's voice rows still stand under Local, Get models.
-- "Test chat" and "Test selected models" are not held back by a private target; they send one fixed word. The engine cards say "waiting for an owner click", "Pin age" and "no catalog".
+- "Majority vote" cannot be chosen and reads "Not wired yet": free answers almost never match word for word.
+- The phone path has no manual fallback policy (Manual there fails closed).
+- **The spending cap** refuses, while it is set, everything without a price FRIDAY can read: Mistral, xAI, the Hugging Face router, own addresses, paid voices, and Gemini until its first daily refresh. It counts at the full rate, so the bill can be lower. Paid voice is not in the sum; it has request limits of its own.
+- An account on Cloudflare Workers Paid is not recognised: its models count as free until he marks the provider paid, so use past the daily allowance could be billed.
 - There is no editable fallback order for a job, an ear or a voice.
-- Small ones: an exhausted paid model with paid access off shows as a disabled row; a resumed download leaves its old failed row; the online search lists GGUF models only; updates of voice models and packs go through their own installers; the reasons on Models and the Install Manager are English only.
+- Small ones: an exhausted paid model with paid access off shows as a disabled row; ears, voices and picture models found online show their page, not an Install; updates of voice models and packs go through their own installers; the reasons on Models and the Install Manager are English only.
 
 **Providers**
 
-- DeepSeek publishes no readable price table and Groq no list of free models, so theirs stay unknown until he marks them. Cloudflare Workers AI and GitHub Models are not providers.
-- Drawing covers OpenAI, Together AI, xAI, Gemini, DeepInfra and Hugging Face only. Cloud video is classified, not used. Gemini's free families were last read on 2026-10-13.
-- The committed pricing snapshot is past its date (`npm run pricing:status`); the running app reads the pages itself.
+- The automatic free order, the successors of retired models and the tables of 11 official price pages were read on 2026-12-26 (`config/cloud-models.json`, `electron/pricing-pages.cjs`). Some successors are the nearest fit, not the vendor's word. A page without its table keeps the last good one.
+- Drawing covers OpenAI, Together AI, xAI, Gemini, DeepInfra, Hugging Face and Cloudflare in the cloud, ComfyUI here. Cloud video is classified, not used. GitHub Models is retired.
 
 ### Voice: listening, speaking and language
 
@@ -394,33 +427,36 @@ Detail and research: [docs/FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md).
 
 **Hearing**
 
-- A critical level of video memory (a big Ollama model that fills the card) still frees the live ear. A resting ear shows "listening" for a moment. The boot warm loads the Hindi ear also for somebody who chose English.
+- Lines still missed or misheard in the voice proof ([AUDIT.md](AUDIT.md) section 2): a voice behind a television, some English words inside Hindi, names, a number sum. The first turn or two after a start can be slow or lose words while the streaming ear is still being judged.
+- Her name rests on how the ear spells it, as long as no wake model is trained.
+- With hands-free on, a line without her name is ignored once 45 s have passed since the last talk, although the user guide says that no name is needed (Owner).
+- A critical level of video memory (a big Ollama model that fills the card) still frees the live ear. A resting ear shows "listening" for a moment. The boot warm loads the Hindi ear also for somebody who chose English. With almost no free memory the Hindi ear is let go and the small Whisper hears Hindi badly.
 - A worker that dies on the card without a readable cause before its model loads (an antivirus, for example) keeps speech on the CPU until Fix voice or Retry on GPU. With only a bigger speech size than planned on disk, that size runs without a check of the RAM.
 - The final local reading of a turn that a cloud ear won is dropped, not cancelled, so the next turn can wait for it. One speech worker serves all, so a long file holds up live turns.
 - The wake guard reads the whole clip length, padding included, so its no-speech refusal is off for transcript and personal wakes. A short line from the room or the TV inside the window can be taken; "bro" or "sir" makes a line read as said to somebody else. The guard is open while the capture is not ready.
-- The level meter and the speech engine capture apart: when the meter reads silence, a one-word command can be dropped. The level loop runs on `requestAnimationFrame`.
 - Tiny and base stay weak for Hindi and Hinglish. The English streaming ear (Moonshine) invents words for Hindi; it is fetched on small PCs only.
 - The Roman Hinglish ear, the Hindi fallback, Ear Hinglish Pro, Swift, Quick and the Trelis ear are picks of his; none was measured on his voice. Hindi and English inside one segment are not split by word.
-- The streaming ear is fetched on capable PCs although `voice.streamEngine` is off (his policy: downloads are wanted). Live words and the streaming ear ignore the ear picked by hand. No chip names a speech model that is about to retire. `pcAudioRef` is stored; the canceller does not read it. The hotword boost is not tuned, and the word timings of the Hindi ear are not used.
+- Live words and the streaming ear ignore the ear picked by hand. No chip names a speech model that is about to retire. The echo reference from the PC's own sound is not built, and its switch says so. The hotword boost is not tuned, and the word timings of the Hindi ear are not used.
 - `kernel/toolchain_gate.py` `DENIED` still lists `sherpa-onnx`, which setup installs for Kokoro.
-- Speech in a script he does not use is dropped as noise (`is_foreign_script`), so Japanese or Arabic needs that rule relaxed. The cleaned caption has no view of the raw words. The kernel's hearing-check clean-up has no setting.
+- Speech in a script he does not use is dropped as noise (`is_foreign_script`), so Japanese or Arabic needs that rule relaxed. The cleaned caption has no view of the raw words. The cut to the near voice shortens about 5 in 310 clean sentences. The kernel's hearing-check clean-up has no setting.
 
 **Speaking**
 
 - A proactive line can bind to a routed turn that was never spoken. Overlapping clips can put a final on the wrong clock.
-- "show me" as a noun reads as English; "hui" stays in Latin letters; a Latin name after a Hindi title stays Latin.
+- "show me" as a noun reads as English; a Latin name after a Hindi title stays Latin. A Roman Hindi word the lexicon does not hold can be spoken as English. The live voice sometimes swallows a very short first word; a silent lead-in hides most of it.
 - The Windows system voice cannot follow the chosen speaker. The `supertonic` package opens its session outside FRIDAY's runtime door. `speak()` has no general quiet-hours gate, because approval questions are spoken.
-- `ttsLadderOrder` and `speech-tts.ts` `chooseTts` still rank the online voice first; they are not on the speaking path.
-- Cloud limits set in Settings are not enforced on the older cloud speech and chat paths. The lanes for Azure, Chirp, Deepgram, ElevenLabs and Cloudflare speech stay closed. A clause is cancelled by language span, not by word.
+- `chooseTts` in `src/lib/friday/speech-tts.ts` is not on the speaking path. Whether an uploaded recording holds one speaker is checked only when the speaker model is installed. A voice file imported by an older FRIDAY has no consent on record and is not used until he imports it again.
+- Cloud limits set in Settings are not enforced on the older cloud speech and chat paths. The lanes for Azure, Chirp, Deepgram, ElevenLabs and Cloudflare speech stay closed.
 
 **Turns and state**
 
-- The turn engine, the barge-in classifier and `BargeInDetector` run in the shadow; the live controller decides. The wake guard's second pass and its ultrasonic check get no input.
+- The turn engine and the barge-in classifier run in the shadow; the live controller decides. The wake guard's second pass and its ultrasonic check get no input.
 - The Brain runs one turn at a time: during work a remark is answered, a short question takes the quick lane, a request waits.
 - The supervisor that frees a stuck state ticks with the microphone's analyser, so a window whose analyser stopped does not tick. An early draft is not shown as a run and leaves its usage in the ledger. Why the wake worker ends on his PC is not known; it pauses for a minute.
 - Dead code: `earLadder`, `pickEarRung`, `wakeOnlyCapability` and `applySttTier` have no production caller; `voiceTurnContext` is built and nothing sends it. `planLiveStt` ignores privacy, so Doctor's Speech engine row can say Ready for Windows speech that the main process then refuses.
-- `voice-hearing.jsonl` is not erased by "Delete my voice data". His raw samples are plain WAV files that tools cannot read, not encrypted.
+- His raw samples are plain WAV files that tools cannot read, not encrypted.
 - A write or exec action asked for in a Live conversation answers "needs the owner" and waits for a normal turn.
+- Live conversation writes captions by an estimate, because Google sends no word times. A recording or a clone of his voice passes every speaker check; that is why a match never approves anything.
 
 ### Brain: memory, recall, context, agents and autonomy
 
@@ -478,15 +514,15 @@ What each does: [docs/FRIDAY_FEATURES.md](docs/FRIDAY_FEATURES.md).
 
 "Look" needs the owner's yes.
 
-- **Look.** At 1080x680 the HUD cards overlap in Manual mode, and the EMOTION line is clipped while the Compact chat's search is open; large Auto cards show one readout line at 1080 high. Memory, tab Index, and some placeholders use technical words or are cut in a narrow window. The Modules list says "1 added" for FRIDAY's own Usage report. At 1440 px the buttons of a Modules or Workflows row take two lines; at 1080x680 the To settle strip pushes the first row of Tools and Plugins down.
-- **Frame rate.** What held his PC at 40 FPS on a 240 Hz panel is not known; only headless Chromium was measured. `displayHz` is read once for each profile, so a window moved to another panel keeps the old rate, and it can read a little high. Two bad sample windows still drop to Balanced during a run.
-- **HUD.** The whole circuit renders again on each 15 s kernel poll. The breathing animation rests at scale 0.957, so small logo marks elsewhere look up to 4.3% smaller at the low point (Start here).
-- **Main process.** `ollamaHeldFromManifests` reads the disk synchronously while Ollama is down (cached 60 s), `inventory:read` too, the capability index writes `markVerified` and its fingerprint synchronously, and a scan of a big model folder starts every stat at once. A stall label is the last work that marked itself and can name the wrong cause. Bursts of 175 to 605 ms at `module:finetune` were measured.
-- **Start-up.** The first start's tier comes from RAM and cores, a later one from the saved plan, so one PC can start lighter once. The splash ends after 90 s, the interface recovery's worst case is about 125 s. The home route has a source budget (`core/__tests__/home-route-graph.test.ts`), because the voice code (about 270 KB) is reached statically.
-- **Doctor in the app.** On a PC without a graphics card the row GPU / VRAM counts as a failed check. The Voice stack row says "no-microphone NOT READY" while Auto rests. The Node.js label "LTS" can stand on a Current release. The permission guide and the Doctor can warn twice about one thing.
+- **Look.** Memory, tab Index, and some placeholders use technical words or are cut in a narrow window. The Modules list says "1 added" for FRIDAY's own Usage report. At 1440 px the buttons of a Modules or Workflows row take two lines; at 1080x680 the To settle strip pushes the first row of Tools and Plugins down. The graphic uses one-line chips at 960x600 and four columns at 1080x680.
+- **Frame rate.** What held his PC at 40 FPS on a 240 Hz panel is not known; only headless Chromium was measured, where the graphic went on while the page was blocked for 1000 ms, with only 2 to 4 frames at 1920x1080. One freeze of 250 ms or more outside a run still lowers the tier at once (blur and drift, not the graphic). A card a model fills completely can still make it stutter.
+- **HUD.** The breathing animation rests at scale 0.957, so small logo marks elsewhere look up to 4.3% smaller at the low point.
+- **Main process.** The first cold start still has single blocks: the first load of the network module (100 to 160 ms) and the chat plan (100 to 200 ms), measured on a loaded Linux machine. The capability index writes `markVerified` and its fingerprint synchronously. A stall label is the last work that marked itself and can name the wrong cause. Bursts of 175 to 605 ms at `module:finetune` were measured.
+- **Start-up.** The first start's tier comes from RAM and cores, a later one from the saved plan, so one PC can start lighter once. The splash ends after 90 s, the interface recovery's worst case is about 125 s.
+- **Doctor in the app.** The Voice stack row says "no-microphone NOT READY" while Auto rests. The Node.js label "LTS" can stand on a Current release. The permission guide and the Doctor can warn twice about one thing.
 - **Install Manager.** Category names can differ between the overview and the tables. The Noto row says 2.006 (app text, Owner). Its table offered Install on a row the fit marks unsupported. Ollama and LM Studio start through two paths (`electron/tool-services.cjs`, `electron/models.cjs`).
 - **Chat.** A repaired answer clears the first one instead of replacing it in place. Images in chat are read by the local diagram reader only. A tool that reports no trace step shows its stage name; there is no percentage for a file job. A line Auto took for room talk is only in the heard log.
-- **Text size.** How each page looks from 80 to 160 percent was not checked page by page; icon-only chat controls and the graphic have fixed sizes. The Install Manager and Models tables are not virtualised (a hitch of up to 80 ms in software drawing). Plain `<button>` handlers with `void` show no spinner.
+- **Text size.** How each page looks from 80 to 160 percent was not checked page by page; icon-only chat controls and the graphic have fixed sizes. Plain `<button>` handlers with `void` show no spinner.
 - If the `tts` folder is deleted while FRIDAY runs, one spoken line fails. A checkout that holds its own `App\FRIDAY.exe` and `database\friday.sqlite3` is taken as the FRIDAY folder when no pointer exists.
 
 ### Security, privacy and safety
@@ -533,6 +569,7 @@ Catalogue: [docs/FRIDAY_GITHUB_ACTIONS.md](docs/FRIDAY_GITHUB_ACTIONS.md).
 ### Tests, evidence and documents
 
 - `core/__tests__/tools-owner-walkthrough.test.ts` is the owner's day with the tools. It loads the real handlers of `electron/main.cjs`; a part that moves must keep the anchor lines in `PARTS` of `core/__tests__/helpers/owner-desktop.ts`. It is the slowest tool test (about 45 s).
+- `npm run voice:loop` proves the whole voice loop without a microphone, with made voices and a scripted brain. No test and no workflow runs it, because it needs the models. On a machine without a message bus the main process once ended with a trap in it; the cause is not proven.
 - Noise that is no fault: the boot self-test registers only `workspace:get`, so other calls print `No handler registered`; `taskkill` may print `process not found`; the packaged `stt-self-test` and the readiness voice row are skipped (`model-missing`), so speech is proven only by the load probe of setup.
 - The micro-benchmarks measure real time on purpose; `doctor-sources-wiring` failed once under full load with no cause found.
 - The pyright ceiling (68) holds errors that partly come from a machine's package versions, so the count may differ on Windows.
@@ -544,37 +581,42 @@ What is found and not built, by area. An entry leaves when it is built and teste
 
 ### Start here: what only the owner can unblock
 
-**Runs on his Windows PC**
+**Runs on his Windows PC**, in this order. What each run can show: Not run, therefore unverified.
 
-1. Install the new Setup, then the three commands `npm run setup`, `npm run doctor`, `npm run build:win`, then `npm run update:root` and `npm run update:app`. What each run has to show: Not run, therefore unverified.
-2. One voice session in Auto mode with a real microphone and speaker, then the Voice diagnostics export (its tts row names why speaking failed).
-3. After one start, from `<root>\logs`: `main-stalls.jsonl` (no `self:index` row proves the repair of "Not Responding"), `boot-timeline.json` and the `startup:` line of `main.log`; the size of `<root>\database\architecture-index.json`; a cold and a warm start time. `FRIDAY_PERF_PROFILE=full|balanced|lean` compares the tiers.
-4. `npm run core:bench` with the ears loaded (`--with-load stt`); FRIDAY Core becomes the default only when that A/B gate passes.
-5. Tools: press Test again on each tool he added; then Now Playing, PC search, restoring one file from the Recycle Bin, a Defender scan of one file, a work setup, a share to his phone, one tool written by FRIDAY.
-6. His own data, which nobody else can give: 20 to 30 real requests in My tasks (plain chat, whole Brain, whole Brain without memory), ten Hinglish commands, 15 minutes of labelled speech with a `text` field, his voice calm, tired and annoyed, and a wake set (3 or more speakers, near-miss words, 20 minutes of negatives).
+1. Install the new Setup, then `npm run setup`, `npm run doctor`, `npm run build:win`, then `npm run update:root` and `npm run update:app`. Setup now puts llama.cpp first and fetches the chat models of the plan (about 13 GB on his PC, less what is there).
+2. Models, Local, Engines: llama.cpp runs, and the model in memory says GPU. Then Chat: a few Hinglish and English lines, and Sunao on an answer.
+3. Settings, Voice, **Test**, three times (no microphone needed): hearing, thinking and speaking time, and the slow part with its repair.
+4. Auto mode with microphone and speaker, ten minutes: Hinglish and English, follow-ups without her name, talking over her, "ruko", "haan", silence, noise. Then the Voice diagnostics export.
+5. By ear: her default voice, the moods, speed and pitch, very short answers, the captions against the sound.
+6. By eye at 240 Hz: the graphic in Chat and Voice, in all three sizes, while a model loads and while she speaks; the FPS chip; the new arrangement at 1080x680 and 960x600.
+7. My voice: the guided recording, then "Try with somebody else", then Only answer my voice.
+8. With his own keys, if he wants the cloud: a Gemini key, voice mode Cloud, then Live talk, then Custom; a spending cap before any paid model.
+9. After one start, from `<root>\logs`: `main-stalls.jsonl` (no `self:index` row proves the repair of "Not Responding"), `boot-timeline.json` and the `startup:` line of `main.log`; the size of `<root>\database\architecture-index.json`; a cold and a warm start time. `FRIDAY_PERF_PROFILE=full|balanced|lean` compares the tiers.
+10. Tools: press Test again on each tool he added; then Now Playing, PC search, restoring one file from the Recycle Bin, a Defender scan of one file, a work setup, a share to his phone, one tool written by FRIDAY.
+11. `npm run core:bench` with the ears loaded (`--with-load stt`); FRIDAY Core becomes the default only when that A/B gate passes.
+12. His own data, which nobody else can give: 20 to 30 real requests in My tasks (plain chat, whole Brain, whole Brain without memory), ten Hinglish commands, 15 minutes of labelled speech with a `text` field, his voice calm, tired and annoyed, and a wake set (3 or more speakers, near-miss words, 20 minutes of negatives).
 
 **Runs and settings on GitHub**
 
-- PR Validation on the open pull request, then FRIDAY Test Build and Security Scan.
+- PR Validation on the work pull request, then FRIDAY Test Build and Security Scan.
 - Switch Dependency graph on (the dependency review fails without it). Immutable releases: decide after the rebuild flow is tested, because a rebuild of a published version is refused then and a deleted release retires its tag.
 
 **Visible text and controls that wait for his yes.** They are built and come out if he does not want them.
 
-- Voice: the Auto strip's named speech and voice lines with **Retry on GPU**, "Hands-free on" and "Hands-free off", "Getting the speech model ready", the quick controls, "delete heard" asking twice, "Follow latest captions", the Pause listening hint, the wake lines of Voice diagnostics, and in Settings, Voice: Brain for voice mode, Cloud voice, Live conversation, Hinglish script.
+- Voice: the Auto strip's named speech and voice lines with **Retry on GPU**, "Hands-free on" and "Hands-free off", "Getting the speech model ready", "delete heard" asking twice, "Follow latest captions", the Pause listening hint, the wake lines of Voice diagnostics.
 - Screen: the FPS tooltip, the GPU chip and its tooltip, the Hardware "Graphics cards" panel, the adapter rows of Settings, System, the window note of GpuControls, "On the graphics card now", the fine-tune line "No base chosen: ...", the refusal sentence for long paths in Updates.
 - The page order of Tools, with tabs and a side sheet.
 
 **Decisions**
 
-- The hints of the PC-playback echo option ("Experimental, off until tried on this PC.", "Experimental. Needs the desktop app.") no longer say what it does; new words are a look change.
 - **M4:** FRIDAY's Ollama settings (`OLLAMA_MAX_LOADED_MODELS`, keep-alive) on his own tray Ollama. Nothing writes them today.
-- Hinglish script Roman or Devanagari (Devanagari is the default). Whether Instant PC Search may show a model file names of the whole PC (on now).
+- With hands-free on, is a line without her name still for her after 45 quiet seconds? The user guide says yes, the code says no. Whether Instant PC Search may show a model file names of the whole PC (on now).
 - Speech CUDA from compute capability 6.1 instead of 7.5 (`CC_LIBS_MIN`), for GTX 10 cards. Check first that the current cuDNN 9 and CTranslate2 wheels still serve Pascal.
 - `build N/13` or `N/11` for a local build. The installer's display name with the tagline (locked identity).
 - The four orjson advisories on the allow list until 2027-02-01.
 - Whether `config/wheelhouse.lock.json` and the training locks stay in the repository, as generated caches.
-- Voice, first the ones that hold work up: keep Supertonic 3 as the first voice although its repository is archived and its licence limits use, which female style, and 3 or 4 steps for the first clause; `kernel/toolchain_gate.py` denies sherpa-onnx to tools she installs by herself while setup installs it (D-2), which one holds; system-wide dictation (it widens the microphone rule).
-- Voice, after the numbers: does the stop word end running tasks; restart and shutdown approval on the screen only; the tray pause as the kill switch, as built; one or two words for barge-in; other voices `score` or `hold`; browser or own gain; the battery and the glass blur; a bundled 16 kHz test clip. Licences: Supertonic (OpenRAIL-M), Nemotron (tagged NVIDIA Open Model License, upstream now OpenMDW-1.1), wake models CC-BY-NC, Ear Swift (does a share-alike duty of its training data follow the weights; until then downloaded, never bundled), gated IndicConformer and IndicF5, Indus Pocket TTS (voice of one real speaker), eSpeak NG as a GPL process, `edge-tts` (LGPL) as a floor.
+- Voice, first the ones that hold work up: `kernel/toolchain_gate.py` denies sherpa-onnx to tools she installs by herself while setup installs it (D-2), which one holds; system-wide dictation (it widens the microphone rule).
+- Voice, after the numbers: does the stop word end running tasks; restart and shutdown approval on the screen only; the barge-in ladder on after his test; the tray pause as the kill switch, as built; one or two words for barge-in; other voices `score` or `hold`; browser or own gain; the battery and the glass blur; a bundled 16 kHz test clip. Licences: Supertonic (OpenRAIL-M), Nemotron (tagged NVIDIA Open Model License, upstream now OpenMDW-1.1), wake models CC-BY-NC, Ear Swift (does a share-alike duty of its training data follow the weights; until then downloaded, never bundled), gated IndicConformer and IndicF5, Indus Pocket TTS (voice of one real speaker), eSpeak NG as a GPL process, `edge-tts` (LGPL) as a floor.
 - Six choices of Cost policy instead of four (Balanced, Quality first).
 - The speech resolver: a verified model in his folder before the packed `ggml-base`. A data folder reached through a link is skipped, not followed; how the build folder is found when the registry key is missing (today by walking up from Setup's folder).
 - Diffs of protected policy files he has to read first: new `RISK` rows, Devanagari in `action-risk.ts` and for all `isConsequential` callers, integrity labels, an action critic, a hash-chained audit log.
@@ -582,7 +624,7 @@ What is found and not built, by area. An entry leaves when it is built and teste
 ### Setup, Doctor, build and packaging
 
 - **Plan and records.** Size the second training environment's torch and the wheels known only at install time; several inventory paths for one ledger item; pass `onnxruntimeVersions`; one guard for the GPU ONNX Runtime (`electron/kernel-deps.cjs`); recorded GGUF facts used by the planner's own fit, MLA and recurrent sizes; count uv, winget, npm and Electron bytes; a Doctor plan when the PC changed; a Doctor repair that checks one row.
-- **llama.cpp and Ollama.** Prune `<tag>.prev`; prune the Install Manager's cudart zip; defer the CUDA zip on a slow line (CPU zip first); llama.cpp router mode (ADAPT, `POST /models/unload`); compare the publisher in setup's Ollama install.
+- **llama.cpp and Ollama.** Prune `<tag>.prev`; prune the Install Manager's cudart zip; leave the CUDA speech libraries out below 11 GB; compare the publisher in setup's Ollama install.
 - **GPU.** DirectML for speech on AMD and Intel; ROCm for AMD without Vulkan; `cublas64_13.dll` in `electron/hardware.cjs`; the memory bandwidth measured (`Win32_PhysicalMemory`); layer counts for `--n-cpu-moe` from a measured speed; adding several cards.
 - **Downloads.** An overlap of the setup phases (needs one connection budget); the hash while writing; DNS over HTTPS as a last road for the public tool hosts (Owner: it moves name lookups to a third party); npm's own proxy settings; a mirror retry for a Hugging Face repository; a second road for the 15 voice repositories ModelScope lacks; a Doctor row with the measured download rate; keep `node_modules` when `npm ci` fails.
 - **Doctor.** A Playwright row, the Windows Hindi speech pack as an action, a line-ending row for the scripts, `runners` rows, the bad `TESSDATA_PREFIX` as a repair instead of a blocker, a full SHA-256 pass of the models under `--verify`, an Install Manager row for a pip-pin notice.
@@ -606,27 +648,28 @@ What is found and not built, by area. An entry leaves when it is built and teste
 
 - **One registry for "is this model installed"** for setup, Doctor and the Models page, with one canonical tag and a parity test. A `bge-m3` row that says "not installed" and never fetches (`core/__tests__/doctor-no-friday-weights.test.ts` pins that setup leaves it out).
 - **Turn needs.** `hasImage` and `toolDriven` from the composers, the intent hint, the measured quality into `kernel/router.py`, a fleet digest on prompts, the hand-off of a hard task to the model that is loading, a draft-and-check second pass.
-- **Models page.** Profiles (Balanced, Private, Fast, Best), settings of one model, an editable fallback order for each job, ear and voice, a local OpenAI-compatible endpoint as an engine, the executor for majority vote, mode changes through one action everywhere, the strategy reset on leaving Multi, a budget with amounts and spend for each model, a chip for retiring models with Switch.
-- **OpenAI's retirement dates** (https://developers.openai.com/api/docs/deprecations, read 2026-12-18): `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` end on 2027-01-06 (then `gpt-realtime-2.1-mini`); `whisper-1`, `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` on 2027-02-26 (then `gpt-transcribe` or `gpt-live-transcribe`). `electron/stt-cloud-ear.cjs` still names `gpt-4o-transcribe` as the default, and stored picks need one migration.
-- **Governor.** The kernel's loads reported; LM Studio and llama.cpp models freed one by one; Ollama pulls paced; `startStandby` has no caller; the Windows low-memory signal and the commit limit as inputs; a chat-focus and a workflow-due prewarm; the cold-load median kept; a `runner:event` push to the page; an asynchronous `inventory:read`.
-- **To measure on his PC before any default changes:** Gemma 4 and Qwen3.8 against today's chat models on Hindi and Hinglish, `qwen3-embedding:0.6b`, EmbeddingGemma 2 and Harrier against `bge-m3` (a switch needs a new embedding of everything), a reranker (bge-reranker-v2-m3 or Qwen3-Reranker), `bge-m3` through llama.cpp, MTP draft files, `gpu-32` and the large CPU mixtures, a `tiny` ear on 4 GB cards (Owner).
-- **Missing runtimes.** ONNX chat models (onnxruntime-genai or Foundry Local), diffusers, Hugging Face `hf-inference` for speech and embeddings, NPU use, the picture roads of Fireworks and NVIDIA, a music or video job.
-- **Providers.** DeepSeek's prices when a table exists; a vendor-documented way to read Groq's free plan; the live checks when he gives keys; Anthropic, Mistral, Together, Fireworks, NVIDIA and Cloudflare price pages not yet researched in depth.
+- **Models page.** Profiles (Balanced, Private, Fast, Best), settings of one model, an editable fallback order for each job, ear and voice, a generic local server entry (its row belongs in `kernel/local_engines.json`), a majority vote that compares meaning, spend for each model, a chip for retiring models with Switch.
+- **OpenAI's retirement dates** (https://developers.openai.com/api/docs/deprecations, read 2026-12-26): `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` 2027-01-06; `gpt-realtime`, its mini and the gpt-4o realtime models 2027-01-20; `whisper-1` and the gpt-4o transcribe models 2027-02-26; `gpt-realtime-2` and `gpt-live-1` 2027-06-01. FRIDAY maps the old names of the ears and of realtime to their successors when they are used; a stored pick is not rewritten.
+- **Governor.** The kernel's loads reported; LM Studio models freed one by one; Ollama pulls paced; `startStandby` has no caller; the Windows low-memory signal and the commit limit as inputs; a workflow-due prewarm; the cold-load median kept; its own release of a llama.cpp server that has been idle for long.
+- **To measure on his PC:** the plan's models (Gemma 4, Qwen3.5 9B) on his Hindi and Hinglish, their speed against the estimates, Ollama against llama.cpp, a model's own draft head (off until it measures faster; on a Linux processor it was slower), turbo on the card against `small` and Parakeet on the processor. **Before any default changes:** `qwen3-embedding`, EmbeddingGemma 2 and Harrier against `bge-m3` on his own notes (the comparison stands on the Brain page; a switch needs a new embedding of everything), the reranker on or off, `gpu-32` and the large mixtures without a card.
+- **Missing runtimes.** Diffusers folders, Safetensors folders for embedding and reranking, own voice models, Foundry Local, Hugging Face `hf-inference` for speech and embeddings, NPU use, the picture roads of Fireworks and NVIDIA, a music or video job.
+- **Providers.** The live checks when he gives keys; a vendor-documented way to read a Groq or Cloudflare plan; prices for Mistral, xAI and the Hugging Face router in the form the cap can read; paid voice in the dollar sum; the price pages of Together and Fireworks; Cloudflare Whisper as an ear.
 - Drive the chat loop on Windows with a provider that fails (cut connection, 503, bad certificate) and set the time limits from real latency.
+- **The first tool turn of a talk:** keep the tools behind the fixed head, so that the whole prompt is not read again.
 
 ### Voice: listening, speaking and language
 
 Every research decision with its source stands in [docs/FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md).
 
-- **After his recordings.** Set every threshold from them (the lines of doubt too: 0.85 for the language, -0.5, -0.7 and -1.0 for the score); Ear Swift against Apex; the A/B of the clean-up (`python kernel/ears_eval.py --denoise-ab`), of the ears (`npm run voice:bench`) and of `large-v3-turbo`; read the shadow counts before the turn engine, Smart Turn (250 ms instead of 700 ms) or the barge-in detector decides anything; the 30-minute soak and the 6-hour wake soak (`scripts/wake-soak-eval.py`, 60 positives); echo loss on his speakers and a headset; then decide on instant acknowledgement, early start, live words, live wake and quicker first lines.
+- **After his recordings.** Set every threshold from them (the lines of doubt too: 0.85 for the language, -0.5, -0.7 and -1.0 for the score); Ear Swift against Apex; the A/B of the clean-up (`python kernel/ears_eval.py --denoise-ab`), of the ears (`npm run voice:bench`) and of `large-v3-turbo`; read the shadow counts before the turn engine, Smart Turn (250 ms instead of 700 ms) or the barge-in detector decides anything; the 30-minute soak and the 6-hour wake soak (`scripts/wake-soak-eval.py`, 60 positives); echo loss on his speakers and a headset; then decide on the barge-in ladder, live wake and quicker first lines.
 - **Wake.** A trained "Friday" on FRIDAY's own pipeline (`scripts/train-friday-wake.py`), not the unused `pymicro-wakeword`; switching on the second-chance window that stands ready in `src/lib/friday/wake-guard.ts` (`nearBand`, 0 today; it needs readings of the scorer); a measured speech length for the guard; Devanagari spellings of the name checked against the ear.
-- **Hearing.** Silero fed by the AudioWorklet, and the level loop from it instead of the frame (only its clock may change, never a threshold; it needs a real microphone to judge); why the level meter reads silence while the ear hears words; a check of the volume levelling (`speech-dsp.ts`, up to 8 times gain); `resampleFir` in place of `boxcarDecimate`; a second worker for long files; cancel of a raced final reading; a critical rule on memory only, so that video memory never frees the live ear; a RAM check for a bigger size; one `micHealth()` for the five fault classifiers; the label of the microphone kept, so that a changed device id is found again; a compare mode in the mic test; YAMNet room tagging; a personal VAD; PC sound as echo reference (needs a security review).
+- **Hearing.** Repeat `npm run voice:loop` with the real brain and the streaming ear forced; a voice behind a television; English words inside a Hindi line; a check of the volume levelling (`speech-dsp.ts`, up to 8 times gain); `resampleFir` in place of `boxcarDecimate`; a second worker for long files; cancel of a raced final reading; a critical rule on memory only, so that video memory never frees the live ear; a second speech thread on 4 and 6 cores without a card; a RAM check for a bigger size; one `micHealth()` for the five fault classifiers; the label of the microphone kept, so that a changed device id is found again; a compare mode in the mic test; YAMNet room tagging; a personal VAD; PC sound as echo reference (needs a security review).
 - **Ears.** A streaming English ear through sherpa-onnx (ADAPT), AlignAtt partials, an AEC3-style suppressor in place of `pyrnnoise`, the mixed-language error rate (PIER) with Fleurs Hindi as the unattended set, Hindi partial words, a Roman step for the Hindi ear and a Devanagari one for the screen (IndicXlit or a table, ADAPT), "haan" and "हाँ" as one word in the duplicate check, whisper.cpp with Vulkan for AMD and Intel, Qwen3-ASR, small and base as pack members, `hi` locked for a Hinglish choice (needs data), the kernel's `--cuda-probe` used by setup, a machine code for each idle state of the worker. `onnx-asr`, `faster-whisper` and `openwakeword` leave the requirements only after parity on his PC.
-- **Speaking.** A cheaper first clause: vocoder chunks (11% gain) and a lead fragment (9.6%) were measured and rejected against a bar of 25%; next is a cheaper flow estimator or prepared openers. Steps 3 or 4, the blend F2/F1/F4 and the int8 voice are for his ear. Pause other media while she speaks; a general quiet-hours gate; a voice pick and a working runner for Kokoro; years in English dates; a female Roman-Hinglish voice; a lexicon grown from her own replies, units (km, GB) and names; own-voice cloning only from his recordings with its own consent; no copied voice.
-- **Cloud.** A Gemini ear (REJECT 2026-12-16: the page states no free allowance and disagrees with the adapter) and Azure short audio (ADAPT) once proven; quotas for Sarvam and Azure ears in the main process; the realtime session with the Brain, tools and memory; a spoken yes for a write in Live conversation; shorter first-word limits; `gpu-smoke.json` and `pc-measure.json` taken into the installed root; one persona of bulbul v4 flash chosen by ear.
-- **Turns.** A second lane that answers a real question while a long task runs (REJECT as an always-on second model, 2026-10-26: cost and the one-turn Brain); state for each run in the Brain; speaker-aware addressing without her name; a neural speaker model (the pinned WeSpeaker ResNet34-LM file); diarisation; a spoken summary after a long break; counters for false and missed interruptions.
+- **Speaking.** The small build of her voice, the moods and their pace and pitch are for his ear, and so is a new cheerful clip. Pause other media while she speaks; a general quiet-hours gate; a voice pick and a working runner for Kokoro; years in English dates; a lexicon grown from her own replies, units (km, GB) and names. No copied voice of another person.
+- **Cloud.** One talk with his key, to learn whether the free 20 requests a day of `gemini-live-1` count talks or turns; more Gemini voices once Google's voice list can be read; an adapter for OpenAI's `gpt-live` (paid); Azure short audio (ADAPT) once proven; quotas for Sarvam and Azure ears in the main process; a spoken yes for a write in Live conversation; shorter first-word limits; `gpu-smoke.json` and `pc-measure.json` taken into the installed root; one persona of bulbul v4 flash chosen by ear.
+- **Turns.** A second lane that answers a real question while a long task runs (REJECT as an always-on second model, 2026-10-26: cost and the one-turn Brain); state for each run in the Brain; speaker-aware addressing without her name; Live talk checked against his voice; diarisation; a spoken summary after a long break; counters for false and missed interruptions.
 - **Settings and rows.** A build and provider row for ONNX Runtime, a row for raw playback, a read-back check for each speaking engine, load stages and the capture path in Voice diagnostics. System-wide dictation and a global key release need his yes: they widen the microphone rule.
-- **Learning from his voice.** A Settings control for voice tuning, a recorder for consented clips, a route that loads a tuned ear, a screen for the clone consent and for imports; resampling better than linear in the trainer, and a sweep of the merge weight.
+- **Learning from his voice.** A Settings control for voice tuning, a recorder for consented clips, a route that loads a tuned ear; resampling better than linear in the trainer, and a sweep of the merge weight.
 - Remove the Python copy of the live ladder (`live_ladder`) and the unused exports. A click path from the numbered screen targets. The measured Indian prose of dates and rupees by ear.
 
 ### Brain: memory, recall, context, agents and autonomy
@@ -653,9 +696,9 @@ The phased plan R0 to R11 with its state is [docs/FRIDAY_MASTER_ROADMAP.md](docs
 
 ### App UI, pages, settings and look
 
-- **Needs his yes (look).** Plain words for the protected labels on Memory; the HUD at 1080x680; hide or pause the standby current on battery; a "motion off by Windows" tooltip; a static glow on the wires instead of the drop shadow; Maximize and Pin buttons and the strip above the boot screen; "Show more" in the Library; an answer button on a bell row and icons without hovering; Electron's application menu removed (check copy, paste and undo first); whether the export carries the n8n address and the model choices.
-- **Smoothness.** A frame recorder for development, to find what holds his PC at 40 FPS; a selector for `src/lib/friday/use-friday-live.ts` and the kernel state, so that the circuit renders less; `displayHz` on a move to another panel; the frame cap for `NeuralCircuit` and `BootScreen`; virtual lists on Brain, Models and Install Manager; the vector index and big JSON in a worker; the long tasks of `/brain` and `/tools`.
-- **Start-up.** The voice code behind `import()` for a smaller home route; a splash for software-drawn starts; kernel import and data migrations at the same time; two start tasks at once on stronger PCs; an idle prefetch of the later chunks; a trial of the React Compiler on Auto and Chat; lazy Python imports in the kernel (measure with `-X importtime` first); the bundled Python unpacked off the main thread; fewer synchronous reads in `capability-index.cjs` and the importer; a longer splash life; `firstStartAfterUpdate` in the boot timeline; a trace on a weak and a strong PC to replace the starting values (8 ms slice, 90 s and 180 s gate, 20 s and 12 s).
+- **Needs his yes (look).** Plain words for the protected labels on Memory; a "motion off by Windows" tooltip; a static glow on the wires instead of the drop shadow; Maximize and Pin buttons and the strip above the boot screen; "Show more" in the Library; an answer button on a bell row and icons without hovering; Electron's application menu removed (check copy, paste and undo first); whether the export carries the n8n address and the model choices.
+- **Smoothness.** A frame recorder for development, to find what holds his PC at 40 FPS; the last single blocks of a cold start (Known gaps, Main process); a virtual list on Brain; the vector index and big JSON in a worker; the long tasks of `/brain` and `/tools`.
+- **Start-up.** A splash for software-drawn starts; kernel import and data migrations at the same time; two start tasks at once on stronger PCs; an idle prefetch of the later chunks; a trial of the React Compiler on Auto and Chat; lazy Python imports in the kernel (measure with `-X importtime` first); the bundled Python unpacked off the main thread; fewer synchronous reads in `capability-index.cjs` and the importer; a longer splash life; `firstStartAfterUpdate` in the boot timeline; a trace on a weak and a strong PC to replace the starting values (8 ms slice, 90 s and 180 s gate, 20 s and 12 s).
 - **Windows.** A minimum window below 960x600 after a scan at 125 to 175 percent; snap layouts; priority of the speech processes while Auto listens; background I/O for the whole kernel; a check of the static throttling switches.
 - **Recovery.** Try again, Restart and Quit inside the failure page; a Doctor row for how often the interface needed a retry; ask before software drawing is kept for days. The first aborting event in his `main.log` is the cause to read.
 - **Chat.** A repaired answer in place, a detail line for a failed turn, pictures to a vision model, progress of files.

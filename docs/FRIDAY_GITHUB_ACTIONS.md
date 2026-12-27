@@ -39,7 +39,7 @@ Every workflow under `.github/workflows` and every composite action under `.gith
 
 **What hosted runs have shown** (read from the run history on 2026-12-26; the runs themselves: [AUDIT.md](../AUDIT.md), section 4):
 
-- **PR Validation** has been green in every job of a code change, the Windows jobs included (run 676, 2026-12-25).
+- **PR Validation** has been green in every job of a code change, the Windows jobs included (run 683, 2026-12-26).
 - **FRIDAY Release** published 1.3.5.7 on 2026-12-16 with `publish`, `confirm` and `cleanup` green: draft first, eight files, read back. That run resumed a merged version, so `prepare` to `verify-main` did not run in it.
 - **FRIDAY Test Build** published a TEST prerelease the same day.
 - **Dependabot**, Maintenance Cleanup, Branch Cleanup, Main Safety Recovery, Auto Recover and Health Weekly run green. Repository Control ran `delete-branch`.
