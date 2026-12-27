@@ -162,7 +162,7 @@ What does not fit goes into **More**; on a narrow window names hide behind icons
 - **Her name** at the start of a line, alone or after hey, hi, hello, okay, suno, oye, arey, सुनो or ऐ. "Friday ko meeting hai" (the day) does not wake her.
 - **Name only:** say "Hey Friday"; your next line is the command, unless it is plainly said to somebody else ("mummy khana de do").
 - **After her answer** you can talk on for eight seconds without her name: a short line, a thank you, or a line said to "you".
-- **Hands-free** (off at first): for 45 seconds after she last woke or answered, a follow-up needs no name. After that, say her name again. Turning it off is remembered.
+- **Hands-free** (off at first): for 45 seconds after she last woke or answered, a follow-up needs no name. After that a clear request or question still needs none ("kal ka alarm laga do"); talk with somebody else and the TV get no answer. If she does not react, say her name. Turning it off is remembered.
 - **You can pause inside a sentence:** she waits for the rest. "haan" while she speaks lets her go on; "ruko", "stop" or a new sentence takes the turn.
 - **In a call** she does not listen. **Listen anyway**, or the talk key, lifts that for this call.
 - **Push to talk:** hold Ctrl+Space in this window. Ctrl+Alt+Space from anywhere toggles.

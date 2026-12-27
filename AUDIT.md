@@ -34,7 +34,7 @@ Contents: [1. How to read and update it](#1-how-to-read-and-update-it) · [2. Ch
 | Dependency advisories | `node scripts/advisory-audit.cjs` | Last read 2026-12-26 on a hosted runner (run 683, job `audit`, green): production **0** in npm and pip beyond the allow list of section 5. |
 | Pricing snapshot | `npm run pricing:status` | 2026-12-27: fresh, eleven official pages checked 2026-12-26, good until 2027-01-09. A report, not a test; the app reads the pages again at start and every 24 hours. |
 | Update of a folder without Git | `scripts/root-update-smoke.cjs` | 2026-12-26: its four cases passed with the real npm step. |
-| The whole voice loop | `npm run voice:loop` | 2026-12-27, the last complete run: **12 of 14** scenarios passed; one line with a television behind it became two turns, and her own echo was taken for him. Both causes were worked on after it, and echo, interrupting, talking over her, cold start and follow-ups passed when run again alone. The complete set has not been repeated on the final code. |
+| The whole voice loop | `npm run voice:loop` | 2026-12-27, one complete run on the final voice code: **15 of 15** scenarios passed (cold start, 48 lines, follow-up, hands-free, interrupting, talking over her, echo, silence and television, a killed ear, voice and brain, no model, full memory, a stand-in cloud, a slow brain). 31 of 38 lines at the desk and 4 of 7 in a bad room had the wanted words. |
 
 Not possible on Linux and therefore skipped by `npm run preflight -- --full`: the Windows NSIS pack, the packaged verify and the installer smoke.
 
@@ -47,7 +47,7 @@ Not possible on Linux and therefore skipped by `npm run preflight -- --full`: th
 
 **The voice loop on Linux, 2026-12-27.** The real app, ear, voice and captions on 4 cores without a card, with lines spoken by made voices, no microphone, and in the complete run a scripted brain that begins after 0.4 s. It proves the road, not his voice, a room, echo removal or his PC.
 
-- Of 38 clear lines 31 had the wanted words, of 7 lines in bad rooms 4 (word error 14 percent). From his last word to her first sound: 1.7 s typical, 3.9 s slow; the first sound can be a short hold line. A killed ear, voice or brain, no model and almost no free memory were survived.
+- Of 38 clear lines 31 had the wanted words, of 7 lines in bad rooms 4 (word error 15 percent). From his last word to her first sound: 1.9 s typical, 3.2 s slow; the first sound can be a short hold line. A killed ear, voice or brain, no model and almost no free memory were survived.
 - Captions, measured in headless Chromium with a tone in place of the voice: each word came 29 to 69 ms after its sound, none before it.
 - Her live voice alone: first sound after 96 to 153 ms, about 2.5 times as fast as real time.
 

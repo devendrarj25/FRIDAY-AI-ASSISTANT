@@ -429,7 +429,7 @@ Detail and research: [docs/FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md).
 
 - Lines still missed or misheard in the voice proof ([AUDIT.md](AUDIT.md) section 2): a voice behind a television, some English words inside Hindi, names, a number sum. The first turn or two after a start can be slow or lose words while the streaming ear is still being judged.
 - Her name rests on how the ear spells it, as long as no wake model is trained.
-- With hands-free on, a line without her name is ignored once 45 s have passed since the last talk, although the user guide says that no name is needed (Owner).
+- With hands-free on, a line without her name counts after 45 quiet seconds only when it stands as a request; a vague remark still needs her name.
 - A critical level of video memory (a big Ollama model that fills the card) still frees the live ear. A resting ear shows "listening" for a moment. The boot warm loads the Hindi ear also for somebody who chose English. With almost no free memory the Hindi ear is let go and the small Whisper hears Hindi badly.
 - A worker that dies on the card without a readable cause before its model loads (an antivirus, for example) keeps speech on the CPU until Fix voice or Retry on GPU. With only a bigger speech size than planned on disk, that size runs without a check of the RAM.
 - The final local reading of a turn that a cloud ear won is dropped, not cancelled, so the next turn can wait for it. One speech worker serves all, so a long file holds up live turns.
@@ -610,7 +610,7 @@ What is found and not built, by area. An entry leaves when it is built and teste
 **Decisions**
 
 - **M4:** FRIDAY's Ollama settings (`OLLAMA_MAX_LOADED_MODELS`, keep-alive) on his own tray Ollama. Nothing writes them today.
-- With hands-free on, is a line without her name still for her after 45 quiet seconds? The user guide says yes, the code says no. Whether Instant PC Search may show a model file names of the whole PC (on now).
+- Whether Instant PC Search may show a model file names of the whole PC (on now).
 - Speech CUDA from compute capability 6.1 instead of 7.5 (`CC_LIBS_MIN`), for GTX 10 cards. Check first that the current cuDNN 9 and CTranslate2 wheels still serve Pascal.
 - `build N/13` or `N/11` for a local build. The installer's display name with the tagline (locked identity).
 - The four orjson advisories on the allow list until 2027-02-01.
