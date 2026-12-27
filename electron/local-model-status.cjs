@@ -31,10 +31,16 @@ function describeRunner(engine, provider) {
     line = models.length
       ? `${name} is running, but no model is loaded. Load one in ${name}.`
       : `${name} is running with no models. Pull or import one.`;
+  } else if (engine.needsModel) {
+    state = "runner-stopped";
+    line = `${name} is installed but stopped. Choose the model to run, then start it.`;
   } else if (engine.canStart) {
     state = "runner-stopped";
     line = `${name} is installed but stopped. Start it to serve your downloaded models.`;
-  } else if (/not installed|not available on PATH/i.test(engine.hint || "")) {
+  } else if (
+    engine.installed === false ||
+    (engine.installed !== true && /not installed|not available on PATH/i.test(engine.hint || ""))
+  ) {
     state = "runner-not-installed";
     line = `${name} is not installed on this PC.`;
   } else if (provider?.error && !BENIGN_ERROR.test(String(provider.error))) {
@@ -42,13 +48,18 @@ function describeRunner(engine, provider) {
     line = `${name} failed: ${String(provider.error).slice(0, 160)}`;
   } else {
     state = "runner-stopped";
-    line = `${name} is stopped. ${engine.hint || "Start it yourself."}`.trim();
+    line =
+      `${name} is ${engine.installed === true ? "stopped" : "not running"}. ${engine.hint || "Start it yourself."}`.trim();
   }
   return {
     id: engine.id,
     name,
     running: Boolean(engine.running),
-    canStart: Boolean(engine.canStart) && !engine.running,
+    installed: engine.running ? true : (engine.installed ?? null),
+    canStart: Boolean(engine.canStart || engine.needsModel) && !engine.running,
+    ...(Array.isArray(engine.startModels) && engine.startModels.length > 1
+      ? { startModels: engine.startModels, needsModel: engine.needsModel === true }
+      : {}),
     servable: servable.length,
     models: models.length,
     state,

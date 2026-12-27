@@ -143,9 +143,13 @@ export class PcmPlayback {
   private disposed = false;
   private gain: GainLike | null = null;
   private duckLevel = 1;
+  private volume = 1;
   private span: ChunkSpan | null = null;
   private tail: PendingTail | null = null;
   private overlapMs = 0;
+  private placedAt = 0;
+  /** Where the current answer begins on the clock when it is one of several in a row (`beginAnswer`), else null. */
+  private answerFrom: number | null = null;
   private readonly joinSamples: number;
   private readonly fadeSamples: number;
   private readonly fadeSeconds: number;
@@ -202,9 +206,14 @@ export class PcmPlayback {
    * `gapMs` is silence wanted before this chunk (the pause between clauses): it is honoured as time on the clock and
    * never crossfaded. With `joinMs` set, a chunk that follows the last one with no gap overlaps its edges with an
    * equal-power fade instead of a hard cut; with `edgeFadeMs` set, an answer's first chunk (and one after a gap)
-   * fades in. A chunk too short for two overlaps is placed whole.
+   * fades in. A chunk too short for two overlaps is placed whole. `continues` says the chunk carries on the sound of the
+   * one before it (a clip that arrives in pieces): it is laid edge to edge, sample for sample.
    */
-  enqueue(pcm: Int16Array, generation?: number, options: { gapMs?: number } = {}): boolean {
+  enqueue(
+    pcm: Int16Array,
+    generation?: number,
+    options: { gapMs?: number; continues?: boolean } = {},
+  ): boolean {
     if (pcm.length === 0) return true;
     if (this.disposed || (generation !== undefined && generation !== this.generation)) {
       this.dropped += 1;
@@ -225,6 +234,8 @@ export class PcmPlayback {
     } else if (this.nextTime < now - 0.005 && this.sources.size === 0) {
       // Audio had started and the queue ran dry before this chunk arrived: a gap the listener hears.
       this.underruns += 1;
+      // The silence is no part of the answer: its clock stands still over it.
+      if (this.answerFrom !== null) this.answerFrom += now - this.nextTime;
       this.nextTime = now;
       fresh = true;
     }
@@ -232,13 +243,20 @@ export class PcmPlayback {
     const gap = !fresh && Number.isFinite(gapMs) && gapMs > 0 ? gapMs / 1000 : 0;
     this.overlapMs = 0;
     let when: number;
-    if (this.joinSamples === 0 && this.fadeSamples === 0) {
+    if (options.continues === true && !fresh) {
+      when = Math.max(this.nextTime, now);
+      this.place(pcm16ToFloat(pcm), when, pcm);
+      this.tail = null;
+      this.nextTime = when + ms / 1000;
+    } else if (this.joinSamples === 0 && this.fadeSamples === 0) {
       when = Math.max(this.nextTime + gap, now);
       this.place(pcm16ToFloat(pcm), when, pcm);
       this.nextTime = when + ms / 1000;
     } else {
       when = this.placeShaped(pcm16ToFloat(pcm), now, fresh, gap);
     }
+    if (this.answerFrom !== null && Number.isNaN(this.answerFrom)) this.answerFrom = when;
+    this.placedAt = when;
     const base = this.startedAt ?? when;
     this.span = { startMs: (when - base) * 1000, endMs: (this.nextTime - base) * 1000 };
     return true;
@@ -323,6 +341,11 @@ export class PcmPlayback {
     return this.overlapMs;
   }
 
+  /** The audio-clock time (seconds) the chunk that `enqueue` just scheduled starts at. */
+  lastStartsAt(): number {
+    return this.placedAt;
+  }
+
   /** Where the chunk that `enqueue` just scheduled sits on the answer clock; null before any. */
   lastSpan(): ChunkSpan | null {
     return this.span;
@@ -335,7 +358,7 @@ export class PcmPlayback {
     if (!make) return this.context.destination;
     try {
       const node = make.call(this.context);
-      node.gain.value = this.duckLevel;
+      node.gain.value = this.duckLevel * this.volume;
       node.connect(this.context.destination);
       this.gain = node;
       return node;
@@ -352,8 +375,9 @@ export class PcmPlayback {
     this.duckLevel = Math.min(1, Math.max(0, Number.isFinite(level) ? level : 1));
     if (!this.gain) return typeof this.context.createGain === "function";
     const ramp = this.gain.gain.setTargetAtTime;
-    if (ramp) ramp.call(this.gain.gain, this.duckLevel, this.context.currentTime, 0.015);
-    else this.gain.gain.value = this.duckLevel;
+    const wanted = this.duckLevel * this.volume;
+    if (ramp) ramp.call(this.gain.gain, wanted, this.context.currentTime, 0.015);
+    else this.gain.gain.value = wanted;
     return true;
   }
 
@@ -430,9 +454,33 @@ export class PcmPlayback {
     this.overlapMs = 0;
     this.nextTime = 0;
     this.startedAt = null;
+    this.answerFrom = null;
     this.span = null;
     this.generation += 1; // what was cut off cannot continue, and the next answer starts clean at once
     return Math.round(played);
+  }
+
+  /**
+   * A new answer starts behind whatever is still playing: from here `answerPlayedMs` counts only its own sound, so the
+   * silence between two answers and the end of the last one are never taken for words of this one.
+   */
+  beginAnswer(): void {
+    this.answerFrom = this.audible() ? this.nextTime : Number.NaN;
+  }
+
+  /** Milliseconds of the current answer that the speaker has really played (`playedMs` when none was begun). */
+  answerPlayedMs(): number {
+    if (this.answerFrom === null) return this.playedMs();
+    if (Number.isNaN(this.answerFrom) || this.startedAt === null) return 0;
+    const from = this.answerFrom;
+    const heard = (this.context.currentTime - from - this.latencySeconds()) * 1000;
+    return Math.min(Math.max(0, heard), Math.max(0, (this.nextTime - from) * 1000));
+  }
+
+  /** The owner's loudness for this voice (1 is as it comes), kept under the duck. */
+  setVolume(volume: number): void {
+    this.volume = Math.min(2, Math.max(0, Number.isFinite(volume) ? volume : 1));
+    this.setDuck(this.duckLevel);
   }
 
   /** End of use: stop everything audible, stop listening, and refuse every later chunk. */

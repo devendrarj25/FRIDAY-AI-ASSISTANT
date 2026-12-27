@@ -7,9 +7,11 @@ import type {
 } from "./desktop";
 import type { EchoLiveDiagnostics } from "./voice-engine/echo-live";
 import type { VoiceEarsPrefs } from "./preferences";
+import { OWN_VOICE_ENGINES } from "./voice-engine/friday-voice-profile";
 import { figureLine, LatencyMonitor, voiceLatency } from "./voice-engine/latency-monitor";
 import { echoCleanSourceLive, type EchoCleanSource } from "./voice-engine/interruption-controller";
 import type { WakeGuardSnapshot } from "./wake-guard";
+import type { LiveStatus } from "./voice-engine/live-status";
 
 /** One read-only diagnostics row in the shape the Voice diagnostics list already uses. */
 export type DiagnosticsRow = { label: string; value: string; bad?: boolean };
@@ -18,6 +20,20 @@ export type DiagnosticsRow = { label: string; value: string; bad?: boolean };
 export type VoiceSwitches = { instantAck?: boolean; eagerTurn?: boolean; echoReference?: boolean };
 
 const onOff = (value: boolean | undefined): string => (value === true ? "on" : "off");
+
+/** The Live conversation in the words the voice window shows, and when a lane that failed is asked again. */
+export function liveConversationRow(live: LiveStatus, now = Date.now()): DiagnosticsRow {
+  const again =
+    live.retryAt !== null && live.retryAt > now
+      ? ` · tried again in ${Math.ceil((live.retryAt - now) / 1000)} s`
+      : "";
+  const model = live.phase === "live" && live.model ? ` · ${live.model}` : "";
+  return {
+    label: "live talk",
+    value: `${live.line}${model}${live.resting ? " · resting until you speak" : ""}${again}`,
+    ...(live.phase === "blocked" || live.phase === "fallback" ? { bad: true } : {}),
+  };
+}
 
 /** A derived latency figure, or "not used yet" until the stages behind it were really stamped. Never a made-up number. */
 export function stampedFigure(metric: string, monitor: LatencyMonitor = voiceLatency): string {
@@ -712,7 +728,7 @@ export function bargeInRow(
 /** What the speech worker says about the own voice engine ("FRIDAY Voice"); every field is checked when it is read. */
 export type FridayVoiceStatus = {
   /** The own runner, the old package it falls back to, or none installed. */
-  engine: "friday-voice" | "supertonic-3" | "none";
+  engine: "friday-live" | "friday-voice" | "supertonic-3" | "none";
   /** True only when the own runner (not the package) is the one speaking. */
   own: boolean;
   ready: boolean;
@@ -722,6 +738,8 @@ export type FridayVoiceStatus = {
   reason: string;
   /** True when the running speech worker answered; false when only a cold read of the files did; null when unknown. */
   live: boolean | null;
+  /** Why FRIDAY Voice Live is not the voice that speaks (not downloaded, broken, too slow...); "" while it is. */
+  liveReason: string;
   /** The worker's own short state word ("ready", "failed", ...), or "" when it gave none. */
   state: string;
   /** How many syntheses failed in the running worker (0 when unknown). */
@@ -754,7 +772,11 @@ export function readFridayVoiceStatus(raw: unknown): FridayVoiceStatus | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;
   const engine =
-    row["engine"] === "friday-voice" || row["engine"] === "supertonic-3" ? row["engine"] : "none";
+    row["engine"] === "friday-live" ||
+    row["engine"] === "friday-voice" ||
+    row["engine"] === "supertonic-3"
+      ? row["engine"]
+      : "none";
   const rate = Number(row["sampleRate"]);
   const recipe = Number(row["recipeVersion"]);
   const text = (value: unknown, max: number): string =>
@@ -764,15 +786,17 @@ export function readFridayVoiceStatus(raw: unknown): FridayVoiceStatus | null {
           .trim()
           .slice(0, max)
       : "";
+  const liveVoice = row["liveVoice"] as Record<string, unknown> | null | undefined;
   return {
     engine,
-    own: engine === "friday-voice" && row["own"] === true,
+    own: OWN_VOICE_ENGINES.has(engine) && row["own"] === true,
     ready: engine !== "none" && row["ready"] !== false,
     voiceId: text(row["voiceId"], 32),
     sampleRate: Number.isFinite(rate) && rate > 0 ? Math.round(rate) : 0,
     recipeVersion: Number.isFinite(recipe) && recipe >= 0 ? Math.floor(recipe) : 0,
     reason: text(row["reason"], 200),
     live: typeof row["live"] === "boolean" ? row["live"] : null,
+    liveReason: engine === "friday-live" ? "" : text(liveVoice?.["reason"], 200),
     state: /^[a-z0-9-]{1,32}$/.test(text(row["state"], 32)) ? text(row["state"], 32) : "",
     failures:
       Number.isFinite(Number(row["failures"])) && Number(row["failures"]) > 0
@@ -804,10 +828,11 @@ export function fridayVoiceRows(status: FridayVoiceStatus | null, failure = ""):
   const why = status.reason ? ` (${status.reason})` : "";
   // A cold read only knows what is installed; it cannot say what the running worker is doing.
   const cold =
+    (status.liveReason ? ` · ${status.liveReason}` : "") +
     (status.live === false ? " · cold view: the speech worker is not running yet" : "") +
     (status.speaker ? ` · ${status.speaker}` : "");
   const engine: EarsRow =
-    status.engine === "friday-voice" && status.own && status.ready
+    OWN_VOICE_ENGINES.has(status.engine) && status.own && status.ready
       ? {
           id: engineId,
           label: engineLabel,

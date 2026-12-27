@@ -62,7 +62,7 @@ export function PrivacyFirewall() {
   const { registry } = useModelsPage();
   const prefs = usePreferences();
   const openAi = useOpenSettings("ai");
-  const openVoice = useOpenVoiceSettings();
+  const openVoice = useOpenVoiceSettings("privacy");
   const chat = chatPrivacy(registry.qualityTarget);
   const voice = voicePrivacy(prefs.voice.privacyMode === true);
   const refused = refusedByPrivacy(registry.models, registry.qualityTarget);

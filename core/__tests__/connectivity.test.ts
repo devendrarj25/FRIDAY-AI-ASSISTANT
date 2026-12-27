@@ -43,7 +43,12 @@ describe("connectivity graph", () => {
     const missing = graph.kernel.methods
       .map((m: { id: string }) => m.id)
       .filter((id: string) => !declared.has(id));
-    expect(missing).toEqual([]);
+    // Three are asked by the main process alone (what the voice brain reads ahead, where llama.cpp serves, what the
+    // paid calls used): no window may call them, and nothing else may be left out here.
+    const mainOnly = ["chat.prime", "runner.sync", "billing.uses"];
+    expect(missing.filter((id: string) => !mainOnly.includes(id))).toEqual([]);
+    const { isAllowedKernelMethod } = require_(path.join(ROOT, "electron", "kernel-methods.cjs"));
+    for (const id of mainOnly) expect(isAllowedKernelMethod(id), id).toBe(false);
   });
 
   it("reports no broken links", () => {

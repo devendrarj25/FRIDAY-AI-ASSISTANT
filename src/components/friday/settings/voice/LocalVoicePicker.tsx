@@ -1,4 +1,4 @@
-/** Which local voice speaks, with a preview of each. */
+/** The voices that come with FRIDAY, each with Preview and Use. */
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Volume2 } from "lucide-react";
@@ -7,30 +7,26 @@ import { StatusPill } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
 import { desktopApi } from "@/lib/friday/desktop";
 import {
-  type LocalVoiceStyle,
-  preferences,
-  sanitizeLocalVoiceStyle,
-} from "@/lib/friday/preferences";
-import { useAssistantMode } from "@/lib/friday/use-assistant-mode";
+  hearHerVoice,
+  herVoiceRows,
+  herVoiceValue,
+  pickHerVoice,
+  type HerVoice,
+} from "@/lib/friday/her-voice";
+import { useAssistantMode, useHearBlocked } from "@/lib/friday/use-assistant-mode";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { type FridayVoiceStatus, readFridayVoiceStatus } from "@/lib/friday/voice-diagnostics-rows";
 import {
-  LOCAL_VOICE_CHOICES,
   localVoicePickerState,
-  pickerValueFor,
   SYNTHETIC_VOICE_NOTE,
 } from "@/lib/friday/voice-engine/friday-voice-profile";
-import {
-  activeVoiceSettings,
-  neuralVoiceStatus,
-  speakSample,
-  speechBlockedReason,
-} from "@/lib/friday/voice-library";
+import { neuralVoiceStatus } from "@/lib/friday/voice-library";
 
 /**
- * Settings, Voice: which local voice speaks. FRIDAY (sweet and warm) is the default and needs nothing chosen; the
- * variants and the presets are the owner's explicit pick. Preview plays one without saving it, through the same
- * sample path as Test voice, so it needs Auto mode like every spoken line.
+ * Settings, Voice, Voices & words: the voices that come with her. FRIDAY (sweet and warm) is the default and needs
+ * nothing chosen; her sisters and the presets are the owner's explicit pick. It is a list of the one choice that stands
+ * on the Overview page. Preview plays one without saving it, through the same sample path as Test voice, so it needs Auto
+ * mode like every spoken line.
  */
 export function LocalVoicePicker() {
   const prefs = usePreferences();
@@ -59,76 +55,54 @@ export function LocalVoicePicker() {
   }, []);
 
   const state = localVoicePickerState({ loading, desktop, error, status });
-  const chosen = pickerValueFor(prefs.voice.localVoiceStyle);
-  const chosenLabel = LOCAL_VOICE_CHOICES.find((choice) => choice.id === chosen)?.label ?? "";
+  const chosen = herVoiceValue(prefs.voice);
+  const rows = herVoiceRows([], []);
   // Speech plays only in Auto mode, so the previews say so up front instead of failing after the click.
   const autoMode = useAssistantMode().mode === "auto";
-  const canPreview = state.kind === "ready" && autoMode;
+  const hearBlocked = useHearBlocked();
+  const canPreview = state.kind === "ready" && hearBlocked === "";
   const hintId = "local-voice-preview-hint";
-  const preview = (style: LocalVoiceStyle) => {
-    const blocked = speechBlockedReason();
-    if (blocked) {
-      toast.error(blocked);
-      return;
-    }
-    const tuning = activeVoiceSettings();
-    if (!speakSample("Namaste, main FRIDAY hoon.", { ...tuning, previewStyle: style })) {
-      toast.error("Speech synthesis is unavailable on this machine");
-    }
+  const preview = (row: HerVoice) => {
+    const why = hearHerVoice(row, "Namaste, main FRIDAY hoon.", "hi-IN");
+    if (why) toast.error(why);
   };
 
   return (
     <div className="sm:col-span-2" data-testid="local-voice-picker">
-      <span className="label-xs text-muted-foreground" id="local-voice-label">
-        Local voice
-      </span>
-      <div className="mt-1 flex flex-wrap items-center gap-2">
-        <select
-          aria-labelledby="local-voice-label"
-          value={chosen}
-          onChange={(e) =>
-            preferences.setVoice({ localVoiceStyle: sanitizeLocalVoiceStyle(e.target.value) })
-          }
-          className="h-8 min-w-[220px] flex-1 rounded-md border border-border bg-transparent px-2 text-meta-sm text-foreground"
-        >
-          {LOCAL_VOICE_CHOICES.map((choice) => (
-            <option key={choice.id || "default"} value={choice.id} className="bg-background">
-              {choice.label}
-            </option>
-          ))}
-        </select>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!canPreview}
-          aria-label={`Preview ${chosenLabel}`}
-          aria-describedby={state.kind === "ready" && !autoMode ? hintId : undefined}
-          onClick={() => preview(chosen)}
-        >
-          <Volume2 className="size-4" /> Preview
-        </Button>
-      </div>
-      {state.kind === "ready" && !autoMode ? (
+      {state.kind === "ready" && hearBlocked ? (
         <p id={hintId} className="mt-1 text-meta-sm text-muted-foreground">
-          Previews play in Auto mode only. Switch to Auto mode to hear a voice.
+          {autoMode
+            ? `${hearBlocked}.`
+            : "Previews play in Auto mode only. Switch to Auto mode to hear a voice."}
         </p>
       ) : null}
-      <ul className="mt-2 space-y-1">
-        {LOCAL_VOICE_CHOICES.map((choice) => (
-          <li key={choice.id || "default"} className="flex items-center gap-2">
+      <ul className="mt-2 space-y-1" aria-label="Voices that come with FRIDAY">
+        {rows.map((row) => (
+          <li key={row.value || "default"} className="flex items-center gap-2">
             <span className="min-w-0 flex-1 text-meta-sm text-muted-foreground">
-              {choice.label}: {choice.hint}
+              <span className="text-foreground">{row.label}</span>: {row.hint}
             </span>
+            {row.value === chosen ? <StatusPill label="In use" tone="accent" /> : null}
             <Button
               size="sm"
               variant="ghost"
               disabled={!canPreview}
-              aria-label={`Preview ${choice.label}`}
-              title={`Preview ${choice.label}`}
-              aria-describedby={state.kind === "ready" && !autoMode ? hintId : undefined}
-              onClick={() => preview(choice.id)}
+              aria-label={`Preview ${row.label}`}
+              title={`Preview ${row.label}`}
+              aria-describedby={state.kind === "ready" && hearBlocked ? hintId : undefined}
+              onClick={() => preview(row)}
             >
               <Volume2 className="size-4" />
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={row.value === chosen}
+              title={row.value === chosen ? "This voice speaks now" : undefined}
+              aria-label={`Use ${row.label}`}
+              onClick={() => pickHerVoice(row)}
+            >
+              Use
             </Button>
           </li>
         ))}

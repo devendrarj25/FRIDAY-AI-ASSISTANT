@@ -52,15 +52,19 @@ export const FIT_GROUPS: readonly FitGroupSpec[] = [
 export const fitTitle = (state: FitState): string =>
   FIT_GROUPS.find((group) => group.state === state)?.title ?? "Works with limits";
 
-/** The scopes the two pages ask for. */
+/** What a list may hold: the row kinds, and the engines and tools the Models page owns as one of their own. */
+export type ListKind = RowKind | "model-engine";
+
+/** The scopes the two pages ask for. The Models page lists models in Get models, so its panel holds only the engines. */
 export const INSTALLER_SCOPES = {
   installManager: ["tool", "engine", "runtime-pack"],
   models: ["voice-model", "model"],
-} as const satisfies Record<string, readonly RowKind[]>;
+  modelEngines: ["model-engine"],
+} as const satisfies Record<string, readonly ListKind[]>;
 
 export type InstallerScope = keyof typeof INSTALLER_SCOPES;
 
-const MODEL_KINDS: readonly RowKind[] = ["model", "voice-model"];
+const MODEL_KINDS: readonly ListKind[] = ["model", "voice-model"];
 
 /**
  * Whether a catalogue row belongs to a list of kinds. A model runner, an engine, a cloud model provider (the
@@ -70,14 +74,14 @@ const MODEL_KINDS: readonly RowKind[] = ["model", "voice-model"];
  */
 export function rowInKinds(
   row: Pick<InstallerCatalogRow, "id" | "kind" | "category">,
-  kinds: readonly RowKind[],
+  kinds: readonly ListKind[],
 ): boolean {
   // A model file (whisper.cpp's ggml weights, `isModelFileTool`) counts the same way: it is a model, not a tool.
   if (
     (row.kind === "tool" || row.kind === "engine") &&
     (isModelOwnedTool(row.id, row.category) || isModelFileTool(row.id))
   )
-    return kinds.some((kind) => MODEL_KINDS.includes(kind));
+    return kinds.some((kind) => kind === "model-engine" || MODEL_KINDS.includes(kind));
   return kinds.includes(row.kind);
 }
 
@@ -518,7 +522,11 @@ export function setupNoticeViews(
   catalog: InstallerCatalog,
   scope: InstallerScope,
 ): SetupNoticeView[] {
-  const kinds: readonly RowKind[] = INSTALLER_SCOPES[scope];
+  // The Models page's one panel says what setup left open for models too, whatever rows it lists.
+  const forModels = scope !== "installManager";
+  const kinds: readonly ListKind[] = forModels
+    ? [...INSTALLER_SCOPES.models, ...INSTALLER_SCOPES.modelEngines]
+    : INSTALLER_SCOPES[scope];
   const out: SetupNoticeView[] = [];
   for (const notice of catalog.setupNotices ?? []) {
     const row = notice.rowId
@@ -532,8 +540,8 @@ export function setupNoticeViews(
     const here = row
       ? rowInKinds(row, kinds)
       : doctor && isModelDoctorRow(doctor, catalog)
-        ? scope === "models"
-        : scope === "installManager";
+        ? forModels
+        : !forModels;
     if (!here) continue;
     out.push({
       id: notice.id,
@@ -686,7 +694,7 @@ export function fitKindOf(row: Pick<InstallerCatalogRow, "id" | "kind">): FitKin
  */
 export function groupRows(
   catalog: InstallerCatalog,
-  opts: { kinds?: readonly RowKind[]; query?: string; fitKind?: FitKind | "all"; now: number },
+  opts: { kinds?: readonly ListKind[]; query?: string; fitKind?: FitKind | "all"; now: number },
 ): FitGroup[] {
   const byId = new Map(catalog.rows.map((row) => [row.id, row] as const));
   const q = (opts.query ?? "").trim().toLowerCase();
@@ -723,7 +731,7 @@ export function windowRows<T>(
 }
 
 /** Rows in scope, for the "empty" state. */
-export function rowsInScope(catalog: InstallerCatalog, kinds?: readonly RowKind[]): number {
+export function rowsInScope(catalog: InstallerCatalog, kinds?: readonly ListKind[]): number {
   return kinds ? catalog.rows.filter((row) => rowInKinds(row, kinds)).length : catalog.rows.length;
 }
 

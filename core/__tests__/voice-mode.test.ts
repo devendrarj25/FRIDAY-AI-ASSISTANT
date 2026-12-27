@@ -316,18 +316,21 @@ describe("the main-process gate and the status rows", () => {
 
   it("status hides the paid and unproven lanes until paid access is on and says how many", async () => {
     const off = await makeMode(open(), false).status();
-    // Only the proven free lanes (Azure F0, both stages, and the Gemini speaker, whose billing is asked per model)
+    // Only the proven free lanes (Azure F0 and Gemini, both stages each; Gemini's billing is asked per model)
     // are listed while paid access is off; the OpenRouter ear bills per use and is hidden.
     expect(off.lanes.map((row: { id: string }) => row.id)).toEqual([
+      "gemini",
       "azure-speech",
       "azure-speech",
       "gemini",
     ]);
-    expect(off.lanes.find((row: { id: string }) => row.id === "gemini")).toMatchObject({
-      stage: "speaker",
-    });
+    expect(
+      off.lanes
+        .filter((row: { id: string }) => row.id === "gemini")
+        .map((row: { stage: string }) => row.stage),
+    ).toEqual(["ear", "speaker"]);
     expect(off.lanes.map((row: { id: string }) => row.id)).not.toContain("openrouter");
-    expect(off.hiddenLanes).toBe(modeCjs.CLOUD_LANES.length - 3);
+    expect(off.hiddenLanes).toBe(modeCjs.CLOUD_LANES.length - 4);
     const on = await makeMode(open(), true).status();
     const ears = on.lanes.filter((row: { stage: string }) => row.stage === "ear");
     expect(ears.map((row: { id: string }) => row.id)).toEqual(
@@ -657,13 +660,19 @@ describe("the page: one mode toggle, live rows, every state, same tokens", () =>
   const pickers = read("src/components/friday/settings/VoiceAudioPickers.tsx");
 
   it("has a real toggle wired to the store, with the cloud switches moved by one tested helper", () => {
-    expect(picker).toContain("<SegmentedControl");
-    expect(picker).toMatch(/earMode: next/);
-    expect(picker).toMatch(/speakerMode: next/);
-    expect(picker).toMatch(/Listening/);
-    expect(picker).toMatch(/Speaking/);
-    expect(picker).toMatch(/cloudPrefsForMode\(/);
-    expect(picker).toMatch(/ENGINE_MODE_PICKS\.map/);
+    // One control for all three parts and one row for each, the same two components as in Models.
+    expect(picker).toContain("<VoiceRunsOn");
+    expect(picker).toMatch(/VOICE_PARTS\.map\(\(part\) => \(\s*<StageModeControl/);
+    const row = read("src/components/friday/models/voice/StageModeControl.tsx");
+    expect(row).toContain("<SegmentedControl");
+    expect(row).toContain("Listening mode");
+    expect(row).toContain("Speaking mode");
+    expect(row).toContain("Brain for voice mode");
+    // Every write goes through the one setup function, which opens what a cloud choice needs and asks first.
+    expect(read("src/components/friday/models/voice/use-voice-setup.ts")).toContain(
+      "applyVoiceSetup(",
+    );
+    expect(`${picker}${row}`).not.toMatch(/earMode:|speakerMode:|cloudPrefsForMode/);
   });
 
   it("shows loading, an error with Retry, the browser-preview state and a refresh without a timer", () => {
@@ -885,7 +894,8 @@ describe("one mode per stage: the ear and the speaker", () => {
     });
   });
 
-  it("the picker offers a Listening and a Speaking choice and writes each to its own word", () => {
+  it("the picker shows one control first; the three rows open with Custom", () => {
+    // Pressed on screen in voice-overview-page.test.ts; here the first draw of a fresh install.
     const html = renderToStaticMarkup(
       createElement(VoiceModePicker, {
         state: { phase: "offline" },
@@ -893,8 +903,8 @@ describe("one mode per stage: the ear and the speaker", () => {
         onChanged: () => undefined,
       }),
     );
-    expect(html).toContain('aria-label="Listening mode"');
-    expect(html).toContain('aria-label="Speaking mode"');
+    expect(html).toContain('aria-label="Voice runs on"');
+    expect(html).not.toContain('aria-label="Listening mode"');
   });
 });
 
@@ -911,13 +921,13 @@ describe("cloud lanes: free only with proof, the rest hidden until proven and ma
     });
   const HIDDEN = ["google-chirp", "elevenlabs", "deepgram", "cloudflare"];
 
-  it("with paid access off only Azure F0 and the per-model Gemini speaker are listed; Sarvam, Groq, OpenAI, OpenRouter and the unproven four are hidden", async () => {
+  it("with paid access off only Azure F0 and the per-model Gemini lanes are listed; Sarvam, Groq, OpenAI, OpenRouter and the unproven four are hidden", async () => {
     const off = await make(false).status();
     const ids = off.lanes.map((row: { id: string }) => row.id);
     expect(new Set(ids)).toEqual(new Set(["azure-speech", "gemini"]));
     for (const id of ["sarvam", "groq", "openai", "openrouter", ...HIDDEN])
       expect(ids).not.toContain(id);
-    expect(lanesFor(off.lanes, "ear")).toEqual(["azure-speech"]);
+    expect(lanesFor(off.lanes, "ear")).toEqual(["gemini", "azure-speech"]);
     expect(lanesFor(off.lanes, "speaker")).toEqual(["azure-speech", "gemini"]);
     // Gemini is not on this allow list, so it is listed but never Ready.
     expect(off.lanes.find((row: { id: string }) => row.id === "gemini")).toMatchObject({

@@ -1,0 +1,89 @@
+{
+  "about": "FRIDAY's voices as embeddings for FRIDAY Voice Live (kernel/tts_pocket.py). Made with VoxCPM2 (Apache-2.0) from written descriptions; no recording of a real person. friday-calm and friday-cheerful are made from lines the friday voice spoke. gainDb brings a voice to the shared loudness; pitchSt is the pitch offset of the mood that the clip already carries, speed the pace the mood adds. A voice belongs to one encoder (encoderSha256): with another one friday is made again from friday.wav.",
+  "voices": [
+    {
+      "id": "friday",
+      "label": "FRIDAY",
+      "mood": "natural",
+      "gainDb": 3.2,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "d7996b70fcb2de5e7a3354f4937aa4c3ccd0aa90944154e0da3269bc1488795e",
+      "wavSha256": "ba46afd7204774bbb35dd9c7f21a89d6bb149c1da1413a3f4482b3da912f3aba",
+      "madeWith": "VoxCPM2"
+    },
+    {
+      "id": "friday-calm",
+      "label": "FRIDAY, calm",
+      "mood": "calm",
+      "gainDb": 4.8,
+      "pitchSt": -0.5,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "63854668fdca96c42a18cb264e625881b5cb11233787312cdbed67e4cfca2943",
+      "madeWith": "friday"
+    },
+    {
+      "id": "friday-cheerful",
+      "label": "FRIDAY, cheerful",
+      "mood": "cheerful",
+      "gainDb": 5.7,
+      "speed": 1.08,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "4a970333c631f3d22aa3fb83dd8e0989468e653526eb4a81631fe1db50ac4edb",
+      "madeWith": "friday"
+    },
+    {
+      "id": "sister-a",
+      "label": "Voice A",
+      "mood": "natural",
+      "gainDb": 14.2,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "a48bebfb3382b88b82c009b469110510c079a4c28f4e927f59b16a81b1bf0766",
+      "madeWith": "VoxCPM2"
+    },
+    {
+      "id": "sister-c",
+      "label": "Voice C",
+      "mood": "natural",
+      "gainDb": 3.8,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "b8e8417d8289dc072678ea8848f04dcf18e34b03673c3bcba64ca5361688dfa9",
+      "madeWith": "VoxCPM2"
+    },
+    {
+      "id": "sister-d",
+      "label": "Voice D",
+      "mood": "natural",
+      "gainDb": 5.7,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "b925cda89920e12be411d840d0b5d98812cd06099bd2755d3e4353c131efd1a9",
+      "madeWith": "VoxCPM2"
+    },
+    {
+      "id": "sister-e",
+      "label": "Voice E",
+      "mood": "natural",
+      "gainDb": -0.2,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "97ab8a7f2dda166860f6580917c70b6379d48c44769364cb78551b40ed7dcfb2",
+      "madeWith": "VoxCPM2"
+    },
+    {
+      "id": "sister-f",
+      "label": "Voice F",
+      "mood": "natural",
+      "gainDb": 10.1,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "689dc1bcab7106cf5cc4a79edf4b35c05e21b0ea377cb60a3cd2fcf925860a5d",
+      "madeWith": "VoxCPM2"
+    },
+    {
+      "id": "sister-g",
+      "label": "Voice G",
+      "mood": "natural",
+      "gainDb": 9.6,
+      "encoderSha256": "e1e8ecf4052fa1aa49a3efc3d10fa07290e04d131ce1e106a6df4751b7f99478",
+      "sha256": "90d77aa251945a9d6c54342069897d9dbc98d52dc6afa4ee65364aec6c18b76b",
+      "madeWith": "VoxCPM2"
+    }
+  ]
+}

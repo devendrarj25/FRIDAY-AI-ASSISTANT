@@ -33,7 +33,7 @@ const ENGINE_WORDS: Record<EnginePrefer, string> = {
 /**
  * The two chat engines on this PC: FRIDAY Runtime LLM (her own llama.cpp build) and the official llama.cpp, with the
  * choice (stored as `brain.engine.prefer`) and the benchmark, which only the owner starts and never runs during a
- * voice turn. It lives in Brain settings only. The state is read on the shared poller while the panel is open, and
+ * voice turn. It lives on Models > Local > Engines only. The state is read on the shared poller while the panel is open, and
  * again after every change.
  */
 export function LlmEnginePanel() {
@@ -102,6 +102,10 @@ export function LlmEnginePanel() {
           {state.rows?.status ? (
             <p className="text-data text-foreground">{state.rows.status}</p>
           ) : null}
+          <p className="text-meta-sm text-muted-foreground">
+            This choice is for FRIDAY&apos;s own trained brain. Ordinary models always run on the
+            llama.cpp above.
+          </p>
           <ul className="grid gap-1" aria-label="Engines on this PC">
             {(state.doctor ?? []).map((row) => (
               <li key={row.id} className="flex items-center justify-between gap-2 text-data">

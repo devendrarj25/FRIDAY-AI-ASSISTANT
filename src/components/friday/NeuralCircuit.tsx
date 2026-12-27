@@ -1,10 +1,19 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
+import { flushSync } from "react-dom";
 import {
   Blocks,
   Bot,
   Boxes,
   Brain,
-  CheckCircle2,
   Database,
   GitFork,
   ListTodo,
@@ -20,45 +29,62 @@ import type { LucideIcon } from "lucide-react";
 import { FridayOrb } from "@/components/friday/FridayOrb";
 import { onVisibleFrame, onVisibleSecond } from "@/lib/friday/frame-clock";
 import {
+  CARD_IDS,
+  HudParked,
   ageOf,
-  circuitReadoutLines,
+  holdLiveStore,
   rememberActive,
-  useFridayLive,
+  useAnyActive,
+  useLiveCaption,
+  useLiveCard,
+  useLiveWires,
   type ComponentId,
   type LiveComponent,
+  type LiveWire,
 } from "@/lib/friday/use-friday-live";
 import {
   noteDisplayFrame,
   noteVoiceFrame,
   resetVoiceRenderRate,
   voiceDebugOn,
-} from "@/lib/friday/voice-doctor";
+} from "@/lib/friday/voice-render-rate";
 import {
   CAPTION_TOP_CSS,
   HUD_LOGO_SCALE,
-  ORB_BOX_CSS,
-  circuitDesignSize,
-  circuitLayoutFor,
-  compactFit,
+  HUD_RINGS,
+  hudLanes,
+  hudLayout,
+  hudPlanKey,
+  hudWires,
+  type HudCardBox,
+  type HudLayout,
+  type HudVariant,
+  type WireSegment,
+} from "@/lib/friday/hud-layout";
+import {
+  STAGE_SETTLE_MS,
   createSettledSize,
-  compactCardRows,
-  largeCardRows,
-  largeCircuitDesignSize,
-  largeCircuitFitScale,
-  wireSegments,
-} from "@/lib/friday/chat-level";
-import { useKernelLive, useKernelStatus } from "@/lib/friday/use-kernel-status";
+  fitView,
+  glideHud,
+  lockHudPhase,
+  motionOff,
+  viewOf,
+  viewTransform,
+  type HudView,
+} from "@/lib/friday/hud-motion";
+import { useCoreLive } from "@/lib/friday/use-kernel-status";
 import { cn } from "@/lib/utils";
 
 /**
- * FRIDAY's live execution surface.
+ * FRIDAY's live execution surface: one graphic, the same in Chat and in Voice, that fills the box it stands in.
  *
- * The large brand mark breathes in the centre. Around it sit compact status
- * boxes for every core component, wired to the core with thin neon circuits.
- * Every wire carries a quiet standby current while the core is connected; the
- * wires of the components the CURRENT run actually uses carry a bright, fast
- * current. Offline, the traces stay still and grey. No simulated activity.
- * The current moves with transforms only, so it never waits on the main thread.
+ * The brand mark breathes in the centre. Around it stand the status cards of the core components, wired to the core
+ * with thin neon circuits. Every wire carries a quiet standby current; the wires of the components the CURRENT work
+ * really uses carry a bright, fast one. No simulated activity: use-friday-live.ts says what is real.
+ *
+ * It keeps moving while FRIDAY works: every loop is a transform or an opacity the compositor draws without the main
+ * thread, no part draws again unless its own fact changed, and a change of size or arrangement glides (hud-motion.ts)
+ * instead of rebuilding anything. hud-layout.ts decides, from the box alone, where everything stands.
  */
 
 const ICONS: Record<ComponentId, LucideIcon> = {
@@ -118,26 +144,79 @@ function AgeLabel({
   );
 }
 
-const ComponentBox = memo(function ComponentBox({
+/** How long a card's glow and a wire's bright current take to fade when their work ends (styles.css .hud-fade). */
+const FADE_MS = 300;
+
+/** Whether a thing that just ended is still on screen, fading out. While it is active it is always there. */
+function useLinger(active: boolean): boolean {
+  const [gone, setGone] = useState(!active);
+  if (active && gone) setGone(false);
+  useEffect(() => {
+    if (active) return undefined;
+    const timer = setTimeout(() => setGone(true), FADE_MS + 20);
+    return () => clearTimeout(timer);
+  }, [active]);
+  return active || !gone;
+}
+
+/** A value of a card. Other words fade in; a number that counts on does not, or a streaming answer would flicker. */
+function Said({ text }: { text: string }) {
+  return (
+    <span key={text.replace(/\d+/g, "#")} className="hud-said">
+      {text}
+    </span>
+  );
+}
+
+/** The dot of a card that works. */
+const Dot = ({ tone }: { tone: string }) => (
+  <span
+    className="size-1.5 shrink-0 rounded-full pulse-dot"
+    style={{ background: tone, color: tone }}
+  />
+);
+
+/** What each arrangement draws on a card. */
+const CARD_LOOK: Record<HudVariant, { card: string; icon: string; said: string }> = {
+  full: { card: "px-2.5 py-2", icon: "size-3.5", said: "line-clamp-2 break-words" },
+  compact: { card: "px-2 py-1.5", icon: "size-3", said: "line-clamp-2 break-words" },
+  dense: { card: "px-2 py-1.5", icon: "size-3", said: "truncate" },
+  "dense-4": { card: "px-2 py-1.5", icon: "size-3", said: "truncate" },
+  "chip-4": { card: "px-2", icon: "size-3", said: "truncate" },
+};
+
+/** One card's drawing, from its facts and its place. Pure, so a test can draw any arrangement. */
+export function HudCard({
   node,
-  large = false,
+  box,
+  variant,
+  lines,
   onSelect,
-  maxDetails = 3,
-  dense = false,
 }: {
   node: LiveComponent;
-  large?: boolean;
-  onSelect?: (node: LiveComponent) => void;
-  maxDetails?: number;
-  /** Compact cards on a short stage: a one-line summary, so seven rows never touch (chat-level.ts compactFit). */
-  dense?: boolean;
+  box: HudCardBox;
+  variant: HudVariant;
+  lines: number;
+  onSelect?: ((node: LiveComponent) => void) | undefined;
 }) {
   const Icon = ICONS[node.id];
   const { active, tone } = node;
-  const details = large ? node.details.slice(0, Math.max(0, maxDetails)) : node.details;
+  const look = CARD_LOOK[variant];
+  const right = box.side === "right";
+  const full = variant === "full";
+  const chip = variant === "chip-4";
+  const glow = useLinger(active);
+  const long = (active ? node.action : undefined) ?? node.status;
+  const details = full ? node.details.slice(0, lines) : [];
+  const said = (
+    <span className="min-w-0 truncate font-mono text-[0.75rem] leading-tight">
+      <Said text={node.short} />
+    </span>
+  );
 
   return (
     <div
+      data-hud-card={node.id}
       role={onSelect ? "button" : undefined}
       tabIndex={onSelect ? 0 : undefined}
       onClick={onSelect ? () => onSelect(node) : undefined}
@@ -149,77 +228,93 @@ const ComponentBox = memo(function ComponentBox({
           : undefined
       }
       className={cn(
-        "pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[border-color] duration-300",
-        large ? "w-[13.5rem] px-2.5 py-2" : "w-[8.6rem] px-2 py-1.5",
+        "hud-card pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[border-color] duration-300",
+        look.card,
+        chip && cn("flex items-center gap-1.5", right && "flex-row-reverse"),
         onSelect && "cursor-pointer",
-        // Only a glowing card gets its own layer: fourteen idle cards are static paint inside the stage's layer.
-        active && "node-glow gpu-layer",
       )}
+      title={chip || variant.startsWith("dense") ? `${node.label}: ${long}` : undefined}
       style={{
-        left: `${node.x}%`,
-        top: `${node.y}%`,
+        left: box.x,
+        top: box.y,
+        width: box.w,
+        ...(chip ? { height: box.h } : {}),
         borderColor: active
           ? `color-mix(in oklab, ${tone} 75%, transparent)`
           : `color-mix(in oklab, ${tone} 26%, transparent)`,
         background: active
           ? `color-mix(in oklab, ${tone} 14%, var(--color-surface))`
           : `color-mix(in oklab, ${tone} 5%, var(--color-surface))`,
-        // The glow breathes on the card's ::after layer (opacity only); the text stays at full strength.
-        ...(active ? ({ "--node-tone": tone } as CSSProperties) : {}),
       }}
     >
-      <div className={cn("flex items-center gap-1.5", node.side === "right" && "flex-row-reverse")}>
-        <Icon className={cn("shrink-0", large ? "size-3.5" : "size-3")} style={{ color: tone }} />
+      {/* The glow breathes on its own layer (opacity only) and fades out with the work: the text stays at full
+          strength, and an idle card is static paint inside the stage's layer. */}
+      {glow ? (
+        <span
+          className="node-glow hud-fade gpu-layer pointer-events-none absolute inset-0 rounded-[inherit]"
+          data-on={active ? 1 : 0}
+          style={{ "--node-tone": tone } as CSSProperties}
+          aria-hidden="true"
+        />
+      ) : null}
+      <div
+        className={cn(
+          "flex items-center gap-1.5",
+          chip ? "min-w-0 flex-1" : null,
+          right && "flex-row-reverse",
+        )}
+      >
+        <Icon className={cn("shrink-0", look.icon)} style={{ color: tone }} />
         <span
           className={cn(
-            "label-xs min-w-0 flex-1 truncate",
-            large ? "text-[0.75rem]" : "text-[0.75rem]",
-            node.side === "right" && "text-right",
+            "label-xs min-w-0 truncate text-[0.75rem]",
+            chip ? "shrink-0" : "flex-1",
+            right && "text-right",
           )}
           style={{ color: tone }}
         >
           {node.label}
         </span>
-        {active ? (
+        {chip ? (
           <span
-            className="size-1.5 shrink-0 rounded-full pulse-dot"
-            style={{ background: tone, color: tone }}
-          />
+            className={cn(
+              "flex min-w-0 flex-1",
+              right ? "justify-start" : "justify-end",
+              active ? "text-foreground/85" : "text-muted-foreground",
+            )}
+          >
+            {said}
+          </span>
         ) : null}
+        {active ? <Dot tone={tone} /> : null}
       </div>
 
-      {/* One-line live summary: what this component is doing right now. */}
-      <p
-        className={cn(
-          // A summary such as "9 installed · 6 routed" is longer than the compact card is wide: it wraps to a second
-          // line instead of ending in "6 r…". The full text stays in the tooltip.
-          // One line on a dense compact card, and on a large card that shows readout lines (chat-level.ts LARGE_CARD).
-          dense || (large && maxDetails > 0)
-            ? "line-clamp-1 break-words font-mono leading-tight"
-            : "line-clamp-2 break-words font-mono leading-tight",
-          large ? "text-[0.75rem]" : "text-[0.75rem]",
-          active ? "text-foreground/85" : "text-muted-foreground",
-          node.side === "right" && "text-right",
-        )}
-        title={active ? node.action : node.status}
-      >
-        {(active ? node.action : node.status) ?? node.status}
-      </p>
-
-      {/* Real per-component readouts — Auto Mode stage only, so Manual mode
-          keeps its exact compact layout. */}
-      {large && details.length ? (
-        <div
+      {/* One-line live summary: what this component is doing right now. The small cards take the short words, so a
+          number is never cut; the full words stand in the tooltip. */}
+      {chip ? null : (
+        <p
           className={cn(
-            "mt-1 space-y-0.5 border-t border-border/50 pt-1",
-            node.side === "right" && "text-right",
+            full && lines > 0 ? "truncate" : look.said,
+            "font-mono text-[0.75rem] leading-tight",
+            active ? "text-foreground/85" : "text-muted-foreground",
+            right && "text-right",
           )}
+          title={long}
+        >
+          <Said text={full || variant === "compact" ? long : node.short} />
+        </p>
+      )}
+
+      {/* Real readouts of this component, as many as the stage has room for. */}
+      {details.length ? (
+        <div
+          className={cn("mt-1 space-y-0.5 border-t border-border/50 pt-1", right && "text-right")}
         >
           {details.map((d) => (
             <p
               key={d.k}
-              className="flex items-baseline gap-1.5 truncate font-mono text-[0.75rem] leading-tight"
-              style={node.side === "right" ? { flexDirection: "row-reverse" } : undefined}
+              className="flex items-baseline gap-1.5 truncate font-mono text-[0.75rem] leading-tight tabular-nums"
+              style={right ? { flexDirection: "row-reverse" } : undefined}
               title={`${d.k}: ${d.v}`}
             >
               <span className="shrink-0 text-muted-foreground/70">{d.k}</span>
@@ -229,7 +324,7 @@ const ComponentBox = memo(function ComponentBox({
         </div>
       ) : null}
 
-      {large && typeof node.progress === "number" ? (
+      {full && typeof node.progress === "number" ? (
         <span className="mt-1 block h-0.5 w-full overflow-hidden rounded-full bg-border">
           <span
             className="block h-full w-full origin-left rounded-full transition-transform duration-200"
@@ -241,11 +336,11 @@ const ComponentBox = memo(function ComponentBox({
         </span>
       ) : null}
 
-      {large ? (
+      {full ? (
         <div
           className={cn(
             "mt-1 flex items-center gap-1 font-mono text-[0.75rem] uppercase tracking-wider",
-            node.side === "right" && "flex-row-reverse",
+            right && "flex-row-reverse",
           )}
         >
           <span
@@ -271,121 +366,126 @@ const ComponentBox = memo(function ComponentBox({
       ) : null}
     </div>
   );
+}
+
+/** One card on the stage: it draws only when its own facts or its own place change. */
+const LiveCard = memo(function LiveCard({
+  id,
+  ...rest
+}: {
+  id: ComponentId;
+  box: HudCardBox;
+  variant: HudVariant;
+  lines: number;
+  onSelect?: ((node: LiveComponent) => void) | undefined;
+}) {
+  return <HudCard node={useLiveCard(id)} {...rest} />;
 });
 
-export type WireNode = Pick<LiveComponent, "id" | "side" | "x" | "y" | "active" | "tone">;
+/** One straight piece of a wire: the standby current, and the bright one while (and just after) its card works. */
+function WirePiece({ seg, wire, from }: { seg: WireSegment; wire: LiveWire; from: number }) {
+  const bright = useLinger(wire.active);
+  const phase = { backgroundPosition: `${-seg.phase}px 50%` };
+  return (
+    <span
+      className="wire-seg"
+      style={
+        {
+          left: seg.left - from,
+          top: seg.top,
+          width: seg.length,
+          transform: `rotate(${seg.angle}deg)`,
+          "--wire-tone": wire.tone,
+        } as CSSProperties
+      }
+    >
+      <span className="wire-current circuit-flow" style={phase} />
+      {bright ? (
+        <span className="wire-bright hud-fade" data-on={wire.active ? 1 : 0}>
+          <span className="wire-current wire-current-live circuit-live" style={phase} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 /**
- * The electric wires: static traces in one SVG, and the current on top as HTML pieces that move with transforms
- * only. Every wire carries a quiet standby current while the core is connected; an active component's wire carries
- * the bright one. The pieces are measured once per stage size, not per frame.
+ * The electric wires: still traces in one SVG, and the current on top as HTML pieces that move with transforms only.
+ * The slanted pieces of a side share one upright clip box (.wire-lane): a clip that is itself turned would cost the
+ * compositor a surface of its own for every piece, on every frame. Offline the traces are grey and the current stands
+ * still where it was.
  */
-const sameWires = (a: readonly WireNode[], b: readonly WireNode[]) =>
-  a.length === b.length &&
-  a.every((n, i) => {
-    const m = b[i];
-    return (
-      !!m &&
-      n.id === m.id &&
-      n.side === m.side &&
-      n.x === m.x &&
-      n.y === m.y &&
-      n.active === m.active &&
-      n.tone === m.tone
-    );
-  });
-
-export const CircuitWires = memo(
-  function CircuitWires({
-    nodes,
-    width,
-    height,
-    live,
-  }: {
-    nodes: readonly WireNode[];
-    width: number;
-    height: number;
-    live: boolean;
-  }) {
-    const wires = wireSegments(nodes, width, height);
-    return (
-      <>
-        <svg
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          className="pointer-events-none absolute inset-0 size-full"
-          aria-hidden="true"
-        >
-          {nodes.map((c) => (
+export const CircuitWires = memo(function CircuitWires({
+  layout,
+  wires,
+  live,
+}: {
+  layout: HudLayout;
+  wires: readonly LiveWire[];
+  live: boolean;
+}) {
+  const drawn = useMemo(() => hudWires(layout), [layout]);
+  const lanes = hudLanes(layout);
+  const { w, h } = layout.frame;
+  const pieces = (part: 0 | 1, side?: "left" | "right") =>
+    drawn.map((line, i) => {
+      const wire = wires[i];
+      if (!wire || (side && line.side !== side)) return null;
+      const seg = line.segments[part];
+      return <WirePiece key={wire.id} seg={seg} wire={wire} from={side ? lanes[side].left : 0} />;
+    });
+  return (
+    <div data-hud-wires className="pointer-events-none absolute inset-0" aria-hidden="true">
+      <svg viewBox={`0 0 ${w} ${h}`} className="absolute inset-0 size-full">
+        {drawn.map((line, i) => {
+          const wire = wires[i];
+          return wire ? (
             <path
-              key={c.id}
-              d={`M ${c.side === "left" ? c.x + 5 : c.x - 5} ${c.y} H ${c.side === "left" ? 34 : 66} L 50 50`}
+              key={wire.id}
+              d={line.path}
               fill="none"
-              stroke={live || c.active ? c.tone : "var(--color-muted-foreground)"}
-              strokeOpacity={c.active ? 0.45 : 0.18}
+              stroke={live || wire.active ? wire.tone : "var(--color-muted-foreground)"}
+              strokeOpacity={wire.active ? 0.45 : 0.18}
               strokeWidth={1}
               vectorEffect="non-scaling-stroke"
             />
-          ))}
-        </svg>
-        <div className="circuit-current pointer-events-none absolute inset-0" aria-hidden="true">
-          {wires.map((wire, i) => {
-            const node = nodes[i] as WireNode;
-            return wire.segments.map((seg) => (
-              <span
-                key={seg.key}
-                className="wire-seg"
-                style={
-                  {
-                    left: seg.left,
-                    top: seg.top,
-                    width: seg.length,
-                    transform: `rotate(${seg.angle}deg)`,
-                    "--wire-tone": node.tone,
-                  } as CSSProperties
-                }
-              >
-                {live ? (
-                  <span
-                    className="wire-current circuit-flow"
-                    style={{ backgroundPosition: `${-seg.phase}px 50%` }}
-                  />
-                ) : null}
-                {node.active ? (
-                  <span
-                    className="wire-current wire-current-live circuit-live"
-                    style={{ backgroundPosition: `${-seg.phase}px 50%` }}
-                  />
-                ) : null}
-              </span>
-            ));
-          })}
-        </div>
-      </>
-    );
-  },
-  // Only a wire's own fields re-render the layer: a card's text or progress changing does not.
-  (a, b) =>
-    a.width === b.width &&
-    a.height === b.height &&
-    a.live === b.live &&
-    sameWires(a.nodes, b.nodes),
-);
+          ) : null;
+        })}
+      </svg>
+      <div className="circuit-current absolute inset-0">
+        {pieces(0)}
+        {(["left", "right"] as const).map((side) => (
+          <div key={side} className="wire-lane" style={lanes[side]}>
+            {pieces(1, side)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+});
+
+/** The wires with what is live, and the one clock of every loop that a change of it may have started. */
+function LiveWires({
+  layout,
+  live,
+  stage,
+}: {
+  layout: HudLayout;
+  live: boolean;
+  stage: RefObject<HTMLDivElement | null>;
+}) {
+  const wires = useLiveWires();
+  useLayoutEffect(() => {
+    if (stage.current) lockHudPhase(stage.current);
+  }, [wires, layout, stage]);
+  return <CircuitWires layout={layout} wires={wires} live={live} />;
+}
 
 /** ACTION and EMOTION under the mark: their own small render, so a line change never touches the graph. */
-const CircuitCaption = memo(function CircuitCaption({
-  big,
-  action,
-  emotion,
-  step,
-}: {
-  big: boolean;
-  action: string;
-  emotion: string;
-  step: string;
-}) {
+function CircuitCaption({ big }: { big: boolean }) {
+  const { action, emotion, step } = useLiveCaption();
   return (
-    // Just under the scaled logo's tracery, whatever the orb's size (chat-level.ts CAPTION_DROP_OF_ORB).
+    // Just under the scaled logo's tracery, whatever the orb's size (hud-layout.ts CAPTION_DROP_OF_ORB).
     <div className="absolute w-64 text-center" style={{ top: CAPTION_TOP_CSS }}>
       <p
         className={cn(
@@ -396,54 +496,196 @@ const CircuitCaption = memo(function CircuitCaption({
         FRIDAY
       </p>
       <p className="mt-0.5 truncate font-mono text-[0.75rem] text-accent">
-        <span className="text-muted-foreground">ACTION:</span> {action}
+        <span className="text-muted-foreground">ACTION:</span> <Said text={action} />
         {step}
       </p>
       <p className="truncate font-mono text-[0.75rem] text-magenta">
-        <span className="text-muted-foreground">EMOTION:</span> {emotion}
+        <span className="text-muted-foreground">EMOTION:</span> <Said text={emotion} />
       </p>
+    </div>
+  );
+}
+
+/** WORKING while anything works, else IDLE. It stands on the status row, so it can never cover a card. */
+export const HudBadge = memo(function HudBadge({ className }: { className?: string }) {
+  const working = useAnyActive();
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 font-mono text-[0.75rem]",
+        working
+          ? "border-accent/40 bg-accent/10 text-accent"
+          : "border-primary/25 bg-primary/8 text-muted-foreground",
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          "size-1.5 rounded-full",
+          working ? "bg-accent pulse-dot" : "bg-muted-foreground",
+        )}
+      />
+      {working ? "WORKING" : "IDLE"}
+    </span>
+  );
+});
+
+/** One of the three rings around the mark, by its share of the orb box. */
+const Ring = ({ of, tone, spin }: { of: number; tone: string; spin: string }) => (
+  <span
+    className={cn("absolute aspect-square rounded-full border gpu-layer", tone, spin)}
+    style={{ width: `calc(var(--hud-orb) * ${of})` }}
+  />
+);
+
+/** The FRIDAY mark: a square orb, the logo centred in it, the core glow behind and the rings around. */
+const Mark = memo(function Mark({
+  orb,
+  core,
+  caption,
+  big,
+  live,
+}: {
+  orb: number;
+  core: HudLayout["core"];
+  caption: boolean;
+  big: boolean;
+  live: boolean;
+}) {
+  return (
+    <div
+      data-hud-mark
+      className="pointer-events-none absolute grid -translate-x-1/2 -translate-y-1/2 place-items-center"
+      style={{ left: core.x, top: core.y, "--hud-orb": `${orb}px` } as CSSProperties}
+    >
+      {/* The core glow: round at any stage shape (a stretched SVG drew it as an ellipse). */}
+      <span
+        className="absolute aspect-square rounded-full"
+        style={{
+          width: `calc(var(--hud-orb) * ${HUD_RINGS.outer})`,
+          background:
+            "radial-gradient(closest-side, color-mix(in oklab, var(--color-primary) 30%, transparent), transparent)",
+        }}
+      />
+      <Ring of={HUD_RINGS.outer} tone="border-primary/15" spin="orb-spin-slow" />
+      <Ring of={1} tone="border-accent/20" spin="orb-spin-rev" />
+      <Ring of={HUD_RINGS.inner} tone="border-magenta/20" spin="orb-spin-slow" />
+      {/* The logo's ring fills HUD_RING_OF_ORB of the orb box, the box is the accent ring (hud-layout.ts). */}
+      <FridayOrb size="var(--hud-orb)" live={live} logoScale={HUD_LOGO_SCALE} />
+      {/* REAL action + emotion, directly under the logo */}
+      {caption ? <CircuitCaption big={big} /> : null}
     </div>
   );
 });
 
-/**
- * `large` only changes presentation (bigger boxes, wider spread, bigger rings
- * and mark) for the Auto Mode stage. The data, wiring and animations stay
- * identical, and Manual mode renders exactly as before.
- *
- * `fit` (Manual chat level 2, Expanded) scales the compact graphic down as one
- * piece when its stage is shorter than the graphic needs, so boxes and the
- * mark never touch. At full size it lays out exactly like Compact.
- *
- * The Auto Mode stage (`large`) fits itself: readout lines hide first, and
- * only when a box with no readout lines still cannot fit does the whole
- * graphic scale down as one piece. When that scale would make the text
- * unreadable (captions or diagnostics open on a short window), the stage uses
- * the compact presentation instead, which fits larger (circuitLayoutFor).
- */
-type NeuralCircuitProps = {
-  large?: boolean;
-  fit?: boolean;
-  onSelectNode?: (node: LiveComponent) => void;
+type StageSize = { w: number; h: number; rem: number };
+
+const rootRem = (): number => {
+  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(rem) && rem > 0 ? rem : 16;
 };
 
-type StageSize = { w: number; h: number; vh: number; rem: number };
+/**
+ * The arrangement for the box the graphic stands in, and its way from one to the next. The box is measured before the
+ * first paint, so a wrong size never flashes. A box that changes in one step (a level, a panel) is laid out at once
+ * and everything glides to its new place; a box that keeps changing (the window's edge under the mouse) carries the
+ * graphic along as one piece, without React, and is laid out once it holds still.
+ */
+function useHudStage(parked: boolean) {
+  const stage = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const probe = useRef<HTMLSpanElement>(null);
+  const shown = useRef<HudView | null>(null);
+  const still = useRef(parked);
+  const [layout, setLayout] = useState<HudLayout>(() => hudLayout(0, 0));
 
-/** Placed Auto cards by id: a card keeps its object while its source card and slot are unchanged. */
-const placedCards = new Map<ComponentId, { src: LiveComponent; node: LiveComponent }>();
+  useLayoutEffect(() => {
+    still.current = parked;
+  }, [parked]);
+
+  useLayoutEffect(() => {
+    const el = stage.current;
+    if (!el) return undefined;
+    let size: StageSize = { w: 0, h: 0, rem: 0 };
+    let last = Number.NEGATIVE_INFINITY;
+    const commit = (next: StageSize) => {
+      if (next.w === size.w && next.h === size.h && next.rem === size.rem) return;
+      const held = size.w > 0;
+      size = next;
+      setLayout((now) => hudLayout(next.w, next.h, next.rem, held ? hudPlanKey(now) : undefined));
+    };
+    const settled = createSettledSize<StageSize>(commit, {
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (h) => clearTimeout(h as number),
+    });
+    const measure = (): StageSize | null => {
+      const next = { w: el.clientWidth, h: el.clientHeight, rem: rootRem() };
+      // A box without room (a panel folded away) says nothing about the next one.
+      return next.w > 0 && next.h > 0 ? next : null;
+    };
+    const first = measure();
+    if (first) settled.push(first);
+    if (typeof ResizeObserver === "undefined") return () => settled.stop();
+    const ro = new ResizeObserver(() => {
+      const next = measure();
+      if (!next) return;
+      const at = performance.now();
+      const step = at - last > STAGE_SETTLE_MS + 20;
+      last = at;
+      const same = next.w === size.w && next.h === size.h && next.rem === size.rem;
+      if (step && !same) {
+        // A size that still waits is an old one: a busy page runs its timer late, and it would undo this one.
+        settled.stop();
+        flushSync(() => commit(next));
+        return;
+      }
+      const view = shown.current;
+      if (view && frame.current) {
+        // An edge that comes back to the size on screen puts the graphic back as it was laid out: nothing is committed.
+        shown.current = same ? viewOf(view.layout) : fitView(view.layout, next.w, next.h);
+        frame.current.style.transform = viewTransform(shown.current);
+      }
+      settled.push(next);
+    });
+    ro.observe(el);
+    // The root text size changes every card without changing the box: one rem of nothing tells of it.
+    if (probe.current) ro.observe(probe.current);
+    return () => {
+      ro.disconnect();
+      settled.stop();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const before = shown.current;
+    const now = viewOf(layout);
+    shown.current = now;
+    // Written here too: a drag moved the frame without React.
+    el.style.transform = viewTransform(now);
+    if (before && before.layout !== layout && !still.current && !motionOff())
+      glideHud(el, before, now);
+  }, [layout]);
+
+  return { stage, frame, probe, layout };
+}
+
+export type NeuralCircuitProps = {
+  /** The full chat covers the graphic: it fades, stands still and draws nothing, but stays as it is. */
+  parked?: boolean;
+  onSelectNode?: ((node: LiveComponent) => void) | undefined;
+};
 
 export const NeuralCircuit = memo(function NeuralCircuit({
-  large = false,
-  fit = false,
+  parked = false,
   onSelectNode,
 }: NeuralCircuitProps) {
-  const liveRaw = useFridayLive();
-  // The mark, its rings and the standby current move only while the core answers; before the first answer it is not
-  // called down. Offline everything stands still, so the HUD never shows activity that is not there.
-  const kernel = useKernelStatus();
-  const kernelLive = useKernelLive();
-  const coreLive = kernel.connected || kernelLive.at === null;
-  const [heldLines, setHeldLines] = useState(large ? 0 : 3);
+  // The mark, its rings and the current move while the core answers. One late answer changes nothing
+  // (use-kernel-status.ts); when the service is really down everything stands still and grey where it is.
+  const coreLive = useCoreLive();
+  const { stage, frame, probe, layout } = useHudStage(parked);
+  useEffect(holdLiveStore, []);
   useEffect(() => {
     if (voiceDebugOn()) noteVoiceFrame();
     else resetVoiceRenderRate();
@@ -452,233 +694,45 @@ export const NeuralCircuit = memo(function NeuralCircuit({
     if (!voiceDebugOn()) return;
     return onVisibleFrame((now) => noteDisplayFrame(now));
   }, []);
-  // Auto Mode slots are height-bound: measure the stage once (and on resize)
-  // and show only as many readout lines as fit without boxes ever touching.
-  // Whole pixels only, and an unchanged size is no update, so a panel that
-  // animates its height does not re-render the graph on every frame.
-  const stageRef = useRef<HTMLDivElement>(null);
-  const [stage, setStage] = useState<StageSize>({ w: 0, h: 0, vh: 0, rem: 16 });
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    // The first size lays the graph out at once; a size that keeps changing (the caption box animating its height)
-    // lays it out once, after it has settled, instead of on every frame of the transition.
-    const settled = createSettledSize<StageSize>(
-      (next) =>
-        setStage((prev) =>
-          prev.w === next.w && prev.h === next.h && prev.vh === next.vh && prev.rem === next.rem
-            ? prev
-            : next,
-        ),
-      { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as number) },
-    );
-    const ro = new ResizeObserver(([entry]) => {
-      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-      settled.push({
-        w: Math.round(entry?.contentRect.width ?? 0),
-        h: Math.round(entry?.contentRect.height ?? 0),
-        vh: typeof window === "undefined" ? 0 : window.innerHeight,
-        rem: Number.isFinite(rem) && rem > 0 ? rem : 16,
-      });
-    });
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      settled.stop();
-    };
-  }, []);
-  const { w: stageW, h: stageH, vh: viewportH, rem } = stage;
-  // Seven measured cards per column (chat-level.ts LARGE_CARD): as many readout lines as fit without two cards or a
-  // card and the stage edge ever touching.
-  const maxDetails = circuitReadoutLines(stageH, large, heldLines, rem);
-  // Auto Mode hides readout lines first; only when a bare box still cannot
-  // fit does the whole graphic scale down. Manual scales only when asked.
-  const fitted = large
-    ? maxDetails === 0
-      ? largeCircuitFitScale(stageW, stageH, viewportH, rem)
-      : 1
-    : fit
-      ? compactFit(stageW, stageH, viewportH, rem).scale
-      : 1;
-  const {
-    large: big,
-    scale,
-    dense,
-  } = circuitLayoutFor(large, fitted, stageW, stageH, viewportH, rem, fit);
-  if (maxDetails !== heldLines) setHeldLines(maxDetails);
-  // The unscaled graphic's size in px: the stage divided by the scale, or the
-  // design size before the first measurement.
-  const design = big
-    ? largeCircuitDesignSize(viewportH, rem)
-    : circuitDesignSize(viewportH, dense, rem);
-  const frameW = stageW > 0 ? Math.round(stageW / scale) : design.width;
-  const frameH = stageH > 0 ? Math.round(stageH / scale) : design.height;
-  // Rows (percent of the graphic's height) for the evenly spread columns: the large cards, and the compact ones when the
-  // graph is fitted (Expanded, or Auto's compact fallback). Compact chat keeps its fixed staggered rows.
-  // Before the first measurement a fitted compact graph draws exactly like Compact.
-  const spread = big || ((fit || large) && stageH > 0);
-  const rowsKey = big
-    ? largeCardRows(frameH, maxDetails, rem).join(",")
-    : spread
-      ? compactCardRows(frameH, dense, rem).join(",")
-      : "";
-  // Auto Mode boxes are much taller (they carry real readouts), so they are
-  // laid out as two fixed-slot columns: evenly spaced, never overlapping. A
-  // placed card keeps its object while its source card and slot are unchanged.
-  const components = useMemo(() => {
-    if (!rowsKey) return liveRaw.components;
-    const bySide = { left: [] as LiveComponent[], right: [] as LiveComponent[] };
-    for (const c of [...liveRaw.components].sort((a, b) => a.y - b.y)) bySide[c.side].push(c);
-    const slot = new Map<ComponentId, { x: number; y: number }>();
-    const rows = rowsKey.split(",").map(Number);
-    const place = (list: LiveComponent[], x: number) =>
-      list.forEach((c, i) =>
-        slot.set(c.id, {
-          x,
-          y:
-            list.length === rows.length
-              ? (rows[i] as number)
-              : list.length > 1
-                ? (rows[0] as number) + (i * (100 - 2 * (rows[0] as number))) / (list.length - 1)
-                : 50,
-        }),
-      );
-    place(bySide.left, 12);
-    place(bySide.right, 88);
-    return liveRaw.components.map((c) => {
-      const row = slot.get(c.id);
-      // Large cards sit in straight columns; compact ones keep their staggered x.
-      const at = row ? { x: big ? row.x : c.x, y: row.y } : { x: c.x, y: c.y };
-      const held = placedCards.get(c.id);
-      if (held && held.src === c && held.node.x === at.x && held.node.y === at.y) return held.node;
-      const node = { ...c, x: at.x, y: at.y };
-      placedCards.set(c.id, { src: c, node });
-      return node;
-    });
-  }, [big, rowsKey, liveRaw.components]);
-  const anyActive = components.some((c) => c.active);
-  const graphic = (
-    <>
-      {/* Neon circuit wires: a quiet standby current on every wire while the
-          core is connected, the bright current only where the current run is
-          genuinely working. */}
-      <CircuitWires nodes={components} width={frameW} height={frameH} live={coreLive} />
-
-      {/* Component boxes hugging both sides of the mark */}
-      <div className="pointer-events-none absolute inset-0">
-        {components.map((c) => (
-          <ComponentBox
-            key={c.id}
-            node={c}
-            large={big}
-            dense={dense}
-            maxDetails={maxDetails}
-            {...(onSelectNode ? { onSelect: onSelectNode } : {})}
-          />
-        ))}
-      </div>
-
-      {/* The FRIDAY mark: a square orb at any window height, the logo centred in it */}
-      <div className="pointer-events-none relative grid size-full place-items-center">
+  return (
+    <HudParked.Provider value={parked}>
+      <div
+        ref={stage}
+        className={cn(
+          "neural-circuit relative isolate size-full overflow-hidden",
+          !coreLive && "core-off",
+          parked && "hud-parked",
+        )}
+        data-hud-variant={layout.variant}
+        aria-hidden={parked ? true : undefined}
+      >
+        <span ref={probe} className="invisible absolute size-[1rem]" aria-hidden="true" />
+        <span className="panel-grid pointer-events-none absolute inset-0 rounded-lg opacity-[0.12]" />
         <div
-          className="relative grid place-items-center"
-          style={{ "--hud-orb": big ? ORB_BOX_CSS.large : ORB_BOX_CSS.compact } as CSSProperties}
+          ref={frame}
+          className="absolute left-0 top-0 origin-top-left"
+          style={{ width: layout.frame.w, height: layout.frame.h }}
         >
-          {/* The core glow: round at any stage shape (a stretched SVG drew it as an ellipse). */}
-          <span
-            className={cn(
-              "absolute aspect-square rounded-full",
-              big ? "w-[600px] max-w-[52vh]" : "w-[420px] max-w-[38vh]",
-            )}
-            style={{
-              background:
-                "radial-gradient(closest-side, color-mix(in oklab, var(--color-primary) 30%, transparent), transparent)",
-            }}
-          />
-          <span
-            className={cn(
-              "absolute aspect-square rounded-full border border-primary/15 gpu-layer",
-              coreLive && "orb-spin-slow",
-              big ? "w-[600px] max-w-[52vh]" : "w-[420px] max-w-[38vh]",
-            )}
-          />
-          <span
-            className={cn(
-              "absolute aspect-square rounded-full border border-accent/20 gpu-layer",
-              coreLive && "orb-spin-rev",
-              big ? "w-[470px] max-w-[41vh]" : "w-[330px] max-w-[30vh]",
-            )}
-          />
-          <span
-            className={cn(
-              "absolute aspect-square rounded-full border border-magenta/20 gpu-layer",
-              coreLive && "orb-spin-slow",
-              big ? "w-[340px] max-w-[30vh]" : "w-[240px] max-w-[22vh]",
-            )}
-          />
-          {/* The logo's ring fills HUD_RING_OF_ORB of the orb box, the box is the accent ring (chat-level.ts). */}
-          <FridayOrb size="var(--hud-orb)" live={coreLive} logoScale={HUD_LOGO_SCALE} />
-
-          {/* REAL action + emotion, directly under the logo */}
-          <CircuitCaption
-            big={big}
-            action={liveRaw.action}
-            emotion={liveRaw.emotion}
-            step={
-              anyActive && liveRaw.stageCount
-                ? ` · ${liveRaw.stageIndex + 1}/${liveRaw.stageCount}`
-                : ""
-            }
+          <LiveWires layout={layout} live={coreLive} stage={stage} />
+          {CARD_IDS.map((id, i) => (
+            <LiveCard
+              key={id}
+              id={id}
+              box={layout.cards[i] as HudCardBox}
+              variant={layout.variant}
+              lines={layout.lines}
+              onSelect={onSelectNode}
+            />
+          ))}
+          <Mark
+            orb={layout.orb}
+            core={layout.core}
+            caption={layout.caption}
+            big={layout.variant === "full"}
+            live={coreLive}
           />
         </div>
       </div>
-    </>
-  );
-
-  return (
-    <div
-      ref={stageRef}
-      className={cn(
-        "neural-circuit relative isolate size-full overflow-hidden rounded-lg",
-        !large && "neural-circuit-compact",
-      )}
-    >
-      <span className="panel-grid pointer-events-none absolute inset-0 opacity-[0.12]" />
-      <div
-        className="absolute left-0 top-0 origin-top-left"
-        style={
-          scale < 1
-            ? {
-                width: frameW,
-                height: frameH,
-                transform: `scale(${scale})`,
-              }
-            : { width: "100%", height: "100%" }
-        }
-      >
-        {graphic}
-      </div>
-
-      {/* Manual mode keeps the corner badge. Auto Mode parks the same badge
-          on the HUD row so it cannot sit on the Verification box. */}
-      {large ? null : (
-        <span
-          className={cn(
-            "absolute right-3 top-3 z-10 inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 font-mono text-[0.75rem]",
-            anyActive
-              ? "border-accent/40 bg-accent/10 text-accent"
-              : "border-primary/25 bg-primary/8 text-muted-foreground",
-          )}
-        >
-          <span
-            className={cn(
-              "size-1.5 rounded-full",
-              anyActive ? "bg-accent pulse-dot" : "bg-muted-foreground",
-            )}
-          />
-          {anyActive ? "WORKING" : "IDLE"}
-        </span>
-      )}
-    </div>
+    </HudParked.Provider>
   );
 });

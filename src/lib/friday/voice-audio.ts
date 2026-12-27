@@ -17,10 +17,11 @@ import { preferences } from "./preferences";
 import { audioPlan } from "./voice-engine/audio-plan-live";
 import { echoDiagnostics } from "./voice-engine/echo-live";
 import { echoReferenceRunning } from "./voice-engine/interruption-controller";
-import { streamWanted } from "./voice-engine/stream-session";
+import { streamRunning } from "./voice-engine/stream-session";
 import { watchdogDecision, type CapturePath } from "./capture-watchdog";
 import {
   captureCounters,
+  captureStamp,
   cleanedLevel,
   markWorklet,
   MUTE_GRACE_MS,
@@ -458,7 +459,7 @@ export function earsStatsNow(): EarsStats | null {
     ...(bargeSource
       ? {
           bargeSource: {
-            streaming: streamWanted(preferences.getSnapshot().voice.streamEngine),
+            streaming: streamRunning(),
             echoReference: echoReferenceRunning(echoDiagnostics()),
           },
         }
@@ -619,8 +620,10 @@ export interface VadSnapshot {
   noiseFloor: number;
   /** True while the signal is convincingly above the room noise. */
   speech: boolean;
-  /** ms since the last frame classified as speech, or null if never. */
+  /** ms of audio since the last frame classified as speech, or null if never. */
   sinceSpeech: number | null;
+  /** When the audio of this judgement was heard (`performance.now()` clock); a busy page reads it later. */
+  heardAt?: number;
   running: boolean;
   /** True while TTS is playing — VAD uses a higher bar so echo is not speech. */
   speakingGuard: boolean;
@@ -671,7 +674,43 @@ export type VadMemory = {
   sinceSpeechMs: number;
   /** A run went past the cap: the floor keeps learning it until the level falls below the floor. */
   absorbing?: boolean;
+  /** The loudness of his voice in this run, slowly forgotten, and how long the sound has stayed far below it. */
+  top?: number;
+  underMs?: number;
+  underSoundMs?: number;
+  /** The level without its single loud moments. */
+  even?: number;
+  /** The bar over what goes on behind him (a television), found when he stopped, and how long it still holds. */
+  behind?: number;
+  behindMs?: number;
+  behindAge?: number;
+  stillMs?: number;
 };
+
+/**
+ * Somebody behind him (a television, another room) holds the line open after his last word: it is speech too, so the
+ * silence that ends his turn never came and she did not answer at all. Sound that stays this far below his own voice
+ * for this long is not him. His own soft last syllable is over sooner, and a quiet room falls to its floor.
+ */
+const BEHIND_RATIO = 0.25;
+const BEHIND_MS = 600;
+/** ... and at least this share of it has to be sound, not the silence of his own pause. */
+const BEHIND_SOUND_SHARE = 0.5;
+/**
+ * The bar over it stands higher than that: its loud syllables rise over its own level, and every one of them became a
+ * clip of half a second, a few made-up words and a turn nobody took. He is heard over it, three times as soft as well.
+ */
+const BEHIND_BAR = 0.4;
+/** The bar stays while the background goes on under it, and this long after; after a minute it is found anew. */
+const BEHIND_HOLD_MS = 12_000;
+const BEHIND_MOST_MS = 60_000;
+const BEHIND_GONE_MS = 1_000;
+/** His voice of a while ago counts half after this long, so a run that grows quiet slowly stays his. */
+const TOP_HALF_MS = 3_000;
+/** A knock on the desk is loud and over: a sound counts half towards his loudness after this long. */
+const TOP_RISE_MS = 80;
+/** A silence this long is the end of what he said: the next sound is measured by itself. */
+const SAME_TURN_MS = 1_500;
 
 /** A capture worklet that has posted no frame by now is treated as silent. */
 export const WORKLET_LIVENESS_MS = 1000;
@@ -689,6 +728,31 @@ export function analyserReadDue(lastReadAt: number, now: number): boolean {
   return !(lastReadAt > 0) || now - lastReadAt >= ANALYSER_MIN_GAP_MS || now < lastReadAt;
 }
 
+/** The dictation is told about this often (in audio time) that more was judged. */
+export const VAD_TICK_MS = 80;
+/** One analyser read hears about this much sound (its 1024 samples at 48 kHz), however long ago the last read was. */
+const ANALYSER_HEARD_MS = 22;
+/** The unit the detector counts voice in: one read of a 60 Hz display, which the bars were tuned on. */
+const VAD_UNIT_MS = 1000 / 60;
+/** The voice counts on for about 100 ms after the last loud moment (the count falls twice as fast as it rises). */
+const VAD_HANG_UNITS = 12;
+/**
+ * How fast the count falls between two loud moments: twice as fast as it rises, but slower than it rises while she
+ * speaks. A word is made of syllables of 80 to 140 ms with a stop between them: at the usual pace "ruko", "stop" and
+ * even "bas, chup ho jao" never reached the bar over her voice, and she talked on.
+ */
+const VAD_FALL = 2;
+/**
+ * The bar over her voice. Her own sound out of the loudspeaker, with no echo control at all, reads 0.01 to 0.035 at the
+ * microphone and a man at a desk 0.05 to 0.15, so it stands between the two: shorter words count now, soft ones do not.
+ */
+const GUARDED_MIN_ABS = 0.026;
+const VAD_FALL_GUARDED = 0.6;
+/** While he speaks over her the room is learned this much slower: his own first word raised the bar over the second. */
+const GUARDED_LOUD_LEARN = 0.2;
+/** The worklet judges its own frames. With none for this long the analyser loop judges, so a dead worklet is not deaf. */
+const WORKLET_QUIET_MS = 250;
+
 /** The floor does not climb while speech is on, or for this long after it. */
 export const VAD_FLOOR_HOLD_MS = 500;
 /** A room floor below this is quiet hardware (the level the capture reads in a silent room). */
@@ -701,6 +765,7 @@ export const VAD_SPEECH_CAP_MS = 15_000;
 export function advanceVad(input: {
   level: number;
   noiseFloor: number;
+  /** Voice heard in a row, counted in 60 Hz reads (`VAD_UNIT_MS`) but fed by time: a 20 ms frame adds 1.2. */
   voiceFrames: number;
   speakingGuard: boolean;
   ducked: boolean;
@@ -711,6 +776,8 @@ export function advanceVad(input: {
   guardBoost?: number;
   /** Milliseconds since the previous frame (default one 60 Hz frame). */
   dtMs?: number;
+  /** Milliseconds of sound this level was measured on; a page that skipped frames has not heard the time between. */
+  heardMs?: number;
   memory?: VadMemory;
 }): {
   noiseFloor: number;
@@ -720,16 +787,24 @@ export function advanceVad(input: {
   suggestGain: number;
   quietHardware: boolean;
   memory: VadMemory;
+  /** Set on the one read that found him gone behind a background: he stopped this many milliseconds ago. */
+  endedMsAgo?: number;
 } {
   const dtMs = Math.min(Math.max(input.dtMs ?? 1000 / 60, 0), 250);
   const was = input.memory ?? { speechMs: 0, sinceSpeechMs: Number.POSITIVE_INFINITY };
   const boost = input.speakingGuard ? Math.min(3, Math.max(1, input.guardBoost ?? 1)) : 1;
-  const baseFrames = input.speakingGuard ? 8 : 3;
-  const neededFrames = boost > 1 ? Math.round(baseFrames * (1 + (boost - 1) / 2)) : baseFrames;
+  // A spoken "stop" has 140 ms of loud sound, "ruko" 160: over her voice that has to be enough. A higher bar asks for a
+  // louder voice more than for a longer one.
+  const baseFrames = input.speakingGuard ? 6 : 3;
+  const neededFrames = boost > 1 ? Math.round(baseFrames * (1 + (boost - 1) / 3)) : baseFrames;
   // The floor is the room, not the voice: while speech is on (and for a moment after) it may only fall, never
   // rise, or steady speech would pull the floor up to its own level and drop out mid-sentence. After the cap the
   // run is treated as the room (a fan, a TV) and may be learned again.
-  const speaking = input.voiceFrames >= neededFrames || was.speechMs > 0;
+  // Time, not reads: a 240 Hz display, a 60 Hz one and the 20 ms audio frames all need the same length of voice. The
+  // small slack takes the jitter of a frame that came a moment early.
+  const credit = Math.min(dtMs, input.heardMs ?? ANALYSER_HEARD_MS) / VAD_UNIT_MS;
+  const needed = neededFrames * 0.96;
+  const speaking = input.voiceFrames >= needed || was.speechMs > 0;
   const absorbing = was.absorbing === true || (speaking && was.speechMs >= VAD_SPEECH_CAP_MS);
   const frozen =
     !absorbing &&
@@ -740,28 +815,105 @@ export function advanceVad(input: {
       : input.level > input.noiseFloor
         ? frozen
           ? input.noiseFloor
-          : input.noiseFloor * 0.995 + input.level * 0.005
-        : input.noiseFloor * 0.9 + input.level * 0.1;
+          : input.level +
+            (input.noiseFloor - input.level) *
+              0.995 **
+                (input.speakingGuard && input.voiceFrames > 0
+                  ? credit * GUARDED_LOUD_LEARN
+                  : credit)
+        : input.level + (input.noiseFloor - input.level) * 0.9 ** credit;
   const floorMul = input.speakingGuard ? 4.2 * boost : 2.4;
-  const extra = input.speakingGuard ? 0.018 * boost : floor < 0.01 ? 0 : 0.006;
+  const extra = input.speakingGuard ? 0.024 * boost : floor < 0.01 ? 0 : 0.006;
   // A quiet microphone (a room floor under 0.003, as many laptop arrays read after the 48 to 16 kHz resample) gets a
   // lower absolute bar, so a soft voice a little over its room is heard instead of cut at 0.006; the relative bar
   // (2.4 times the floor, three frames in a row) still keeps its room out. While she speaks the echo guard is unchanged.
   const quietRoom = input.noiseFloor > 0 && floor > 0 && floor < QUIET_FLOOR;
-  const minAbs = input.speakingGuard ? 0.02 * boost : quietRoom ? QUIET_MIN_ABS : 0.006;
-  const threshold = Math.max(floor * floorMul, floor + extra, minAbs);
+  const minAbs = input.speakingGuard ? GUARDED_MIN_ABS * boost : quietRoom ? QUIET_MIN_ABS : 0.006;
+  const bare = Math.max(floor * floorMul, floor + extra, minAbs);
+  // The television is off (its own gaps are shorter): the bar goes with it, and a soft voice counts again.
+  // While she speaks nothing is learned of it: her bar is higher, so a television under it looked like silence, and it
+  // was a voice again the moment she had answered.
+  const hers = input.speakingGuard;
+  const stillMs = hers
+    ? (was.stillMs ?? 0)
+    : was.behindMs && input.level <= bare
+      ? (was.stillMs ?? 0) + dtMs
+      : 0;
+  const behindAge = (was.behindAge ?? 0) + dtMs;
+  const goesOn =
+    Boolean(was.behindMs) &&
+    behindAge < BEHIND_MOST_MS &&
+    input.level > bare &&
+    input.level <= (was.behind ?? 0);
+  const behindMs =
+    stillMs >= BEHIND_GONE_MS
+      ? 0
+      : goesOn
+        ? BEHIND_HOLD_MS
+        : Math.max(0, (was.behindMs ?? 0) - (hers ? 0 : dtMs));
+  const behind = behindMs > 0 ? (was.behind ?? 0) : 0;
+  const threshold = Math.max(bare, behind);
   const loud = !input.ducked && input.level > threshold;
-  const voiceFrames = loud ? input.voiceFrames + 1 : Math.max(0, input.voiceFrames - 2);
-  const needed = neededFrames;
+  // How far below his own voice the sound is, and for how long. A loud moment of the television takes a little back.
+  // The gaps between the words of a television do not end the run they stand in: his loudness is known over them.
+  const sameTurn = was.speechMs > 0 || was.sinceSpeechMs < SAME_TURN_MS;
+  const kept = (sameTurn ? (was.top ?? 0) : 0) * 0.5 ** (dtMs / TOP_HALF_MS);
+  const top =
+    input.level > kept ? input.level + (kept - input.level) * 0.5 ** (dtMs / TOP_RISE_MS) : kept;
+  const even =
+    sameTurn && was.even !== undefined
+      ? input.level + (was.even - input.level) * 0.5 ** (dtMs / TOP_RISE_MS)
+      : input.level;
+  const under = even < top * BEHIND_RATIO;
+  const underMs = sameTurn ? Math.max(0, (was.underMs ?? 0) + (under ? dtMs : -2 * dtMs)) : 0;
+  // Silence is under him as well: only sound that would have counted as speech says that somebody else goes on.
+  const soundMs = underMs > 0 ? (was.underSoundMs ?? 0) + (under && loud ? dtMs : 0) : 0;
+  if (
+    speaking &&
+    !input.speakingGuard &&
+    underMs >= BEHIND_MS &&
+    soundMs >= BEHIND_MS * BEHIND_SOUND_SHARE
+  )
+    return {
+      noiseFloor: floor,
+      voiceFrames: 0,
+      speech: false,
+      threshold,
+      suggestGain: 1,
+      quietHardware: false,
+      memory: {
+        speechMs: 0,
+        sinceSpeechMs: BEHIND_MS,
+        behind: top * BEHIND_BAR,
+        behindMs: BEHIND_HOLD_MS,
+      },
+      endedMsAgo: underMs,
+    };
+  // The count stops a little above the bar: without a ceiling a ten second sentence had to be "unheard" for seconds
+  // before the quiet after it counted, and the answer came late by as much.
+  const voiceFrames = loud
+    ? Math.min(neededFrames + VAD_HANG_UNITS, input.voiceFrames + credit)
+    : Math.max(0, input.voiceFrames - (input.speakingGuard ? VAD_FALL_GUARDED : VAD_FALL) * credit);
   const quietHardware = floor > 0 && floor < QUIET_FLOOR && !loud;
   const speech = voiceFrames >= needed;
   const stillAbsorbing = absorbing && !(input.noiseFloor !== 0 && input.level <= input.noiseFloor);
   const memory: VadMemory = speech
-    ? { speechMs: was.speechMs + dtMs, sinceSpeechMs: 0, absorbing: stillAbsorbing }
+    ? {
+        speechMs: was.speechMs + dtMs,
+        sinceSpeechMs: 0,
+        absorbing: stillAbsorbing,
+        top,
+        underMs,
+        even,
+        underSoundMs: soundMs,
+        ...(behind ? { behind, behindMs, behindAge, stillMs } : {}),
+      }
     : {
         speechMs: 0,
         sinceSpeechMs: Math.min(was.sinceSpeechMs + dtMs, VAD_FLOOR_HOLD_MS * 4),
         absorbing: stillAbsorbing,
+        ...(sameTurn ? { top, underMs, underSoundMs: soundMs, even } : {}),
+        ...(behind ? { behind, behindMs, behindAge, stillMs } : {}),
       };
   return {
     noiseFloor: floor,
@@ -774,15 +926,27 @@ export function advanceVad(input: {
   };
 }
 
+/** This much sound over the room but under the speech bar is somebody whom a low microphone level hides. */
+const SOFT_VOICE_MS = 400;
+
 /** One notice when the input stays under a usable floor and no speech arrives. */
 export function quietInputPlan(input: {
   floor: number;
   segments: number;
   quietMs: number;
   told: boolean;
+  /**
+   * Milliseconds of sound that rose over the room and still stayed under the speech bar. A room where nobody has said
+   * anything is only quiet: no level is too low before something was too soft to be heard.
+   */
+  softMs?: number;
 }): { gain: number; tellOwner: boolean; line: string } {
   const quiet =
-    input.floor > 0 && input.floor < 0.003 && input.segments === 0 && input.quietMs >= 8000;
+    input.floor > 0 &&
+    input.floor < 0.003 &&
+    input.segments === 0 &&
+    input.quietMs >= 8000 &&
+    (input.softMs ?? Number.POSITIVE_INFINITY) >= SOFT_VOICE_MS;
   if (!quiet || input.told) return { gain: 1, tellOwner: false, line: "" };
   return {
     gain: 2,
@@ -875,7 +1039,7 @@ export function contextHealAction(state: string): "resume" | "reopen" | "none" {
 /**
  * Adaptive energy VAD. It learns the room's noise floor continuously while no
  * speech is present, and only reports speech when the signal clears the floor
- * by a margin for a few consecutive frames. Steady noise (fan, AC, traffic)
+ * by a margin for about 50 ms in a row (time, not display frames). Steady noise (fan, AC, traffic)
  * raises the floor and is therefore rejected; a voice is transient and clears it.
  */
 export class VoiceGate {
@@ -892,6 +1056,12 @@ export class VoiceGate {
   private lastVadAt = 0;
   private lastAnalyserAt = 0;
   private lastSpeechAt = 0;
+  /** The same moment on the audio clock (`performance.now()` of the frame), for the quiet since. */
+  private lastSpeechMono = 0;
+  /** When the worklet last delivered a frame (0 = never in this open). */
+  private workletAt = 0;
+  private tickListeners = new Set<(s: VadSnapshot) => void>();
+  private tickMs = 0;
   /** Hard mute — leftover API. Auto Mode uses speakingGuard during TTS instead. */
   private ducked = false;
   /**
@@ -932,6 +1102,8 @@ export class VoiceGate {
   private quietSince = 0;
   private quietTold = false;
   private quietLine = "";
+  /** Sound over the room and under the speech bar since the microphone opened (`quietInputPlan`). */
+  private softMs = 0;
   /** The Bluetooth call-profile warning for the open microphone, and the label it was already told for. */
   private btLine = "";
   private btTold = "";
@@ -1063,10 +1235,16 @@ export class VoiceGate {
     this.softwareGain = value > 1 ? 2 : 1;
   }
 
+  /**
+   * Learn the room again. A floor of quiet hardware is right as it is, and a voice that is on is never dropped: the
+   * floor is read from the next frame, and when that frame was the first word, the whole sentence counted as the room.
+   */
   recalibrate(): void {
-    this.voiceFrames = 0;
+    const { noiseFloor, speech } = this.snapshot;
     this.resetQuiet();
-    this.snapshot = { ...this.snapshot, noiseFloor: 0, speech: false, quietNotice: "" };
+    const kept = speech || this.voiceFrames > 0 || noiseFloor < QUIET_FLOOR;
+    if (!kept) this.voiceFrames = 0;
+    this.snapshot = { ...this.snapshot, noiseFloor: kept ? noiseFloor : 0, quietNotice: "" };
     this.emit();
   }
 
@@ -1077,6 +1255,7 @@ export class VoiceGate {
     this.quietTold = false;
     this.quietLine = "";
     this.loudSince = 0;
+    this.softMs = 0;
   }
 
   async resumeAudio(): Promise<void> {
@@ -1228,11 +1407,25 @@ export class VoiceGate {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Called every `VAD_TICK_MS` of judged audio, also while the window draws nothing and once for each step of audio that
+   * waited behind a busy page: the dictation closes its segments on this, not on a timer.
+   */
+  subscribeTicks(listener: (s: VadSnapshot) => void): () => void {
+    this.tickListeners.add(listener);
+    return () => void this.tickListeners.delete(listener);
+  }
+
   /** True when speech was detected within the given window. */
   heardSpeechWithin(ms: number): boolean {
     if (!this.snapshot.running) return true; // no gate → never block the recogniser
     if (this.snapshot.speech) return true;
     return this.lastSpeechAt > 0 && Date.now() - this.lastSpeechAt <= ms;
+  }
+
+  /** The same for a decision that waits for him: with no gate nothing is known of him, and nobody waits. */
+  spokeWithin(ms: number): boolean {
+    return this.snapshot.running && this.heardSpeechWithin(ms);
   }
 
   duck(on: boolean) {
@@ -1460,6 +1653,9 @@ export class VoiceGate {
     this.voiceFrames = 0;
     this.vadMemory = undefined;
     this.lastVadAt = 0;
+    this.lastSpeechMono = 0;
+    this.workletAt = 0;
+    this.tickMs = 0;
     this.lastAnalyserAt = 0;
     this.speakingGuard = false;
     this.ducked = false;
@@ -1650,7 +1846,11 @@ export class VoiceGate {
         }
         // The quiet-microphone gain is applied here too, so the ring (and the ear behind it) hears what the meter sees.
         const frame = applyInputGain(event.data as Float32Array, this.softwareGain);
-        noteCaptureFrame(frame, performance.now(), ctx.sampleRate || 48000, Date.now());
+        const rate = ctx.sampleRate || 48000;
+        const arrived = performance.now();
+        const heardAt = captureStamp(frame.length, rate, arrived);
+        noteCaptureFrame(frame, heardAt, rate, Date.now(), arrived);
+        if (this.ctx === ctx) this.judgeWorkletFrame(frame, rate, heardAt, arrived);
       };
       // A node that errors (the processor threw, or the audio thread dropped it) goes to the watchdog at once.
       node.onprocessorerror = () => {
@@ -1746,6 +1946,33 @@ export class VoiceGate {
       .catch(() => undefined);
   }
 
+  /** Loudness and peak of one stretch of the capture. */
+  private measure(samples: Float32Array): { level: number; peak: number } {
+    let sum = 0;
+    let peak = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const v = samples[i] ?? 0;
+      sum += v * v;
+      const magnitude = v < 0 ? -v : v;
+      if (magnitude > peak) peak = magnitude;
+    }
+    return { level: Math.sqrt(sum / Math.max(1, samples.length)), peak };
+  }
+
+  /**
+   * The speech detector runs on the audio itself: every 20 ms frame of the worklet is judged once, in order, also the
+   * ones that waited behind a busy page. It never depends on the window drawing anything.
+   */
+  private judgeWorkletFrame(frame: Float32Array, rate: number, heardAt: number, arrived: number) {
+    if (!frame.length) return;
+    this.workletAt = arrived;
+    const frameMs = (frame.length / rate) * 1000;
+    const raw = this.measure(frame);
+    this.watchSignal(raw.level, raw.peak);
+    const cleaned = cleanedLevel(heardAt, 120, Math.round(frameMs * 16));
+    this.judge(cleaned === null ? raw.level : cleaned, heardAt, frameMs, frameMs);
+  }
+
   /** The analyser loop's one frame request (every path of the loop goes through here). */
   private nextFrame = () => {
     this.raf = requestAnimationFrame(this.loop);
@@ -1767,6 +1994,11 @@ export class VoiceGate {
       return;
     }
     this.lastAnalyserAt = readAt;
+    // The worklet judges its own frames (`judgeWorkletFrame`); this loop then only keeps the watchdogs above.
+    if (this.workletAt > 0 && performance.now() - this.workletAt < WORKLET_QUIET_MS) {
+      this.nextFrame();
+      return;
+    }
     try {
       analyser.getFloatTimeDomainData(this.buffer as Float32Array<ArrayBuffer>);
     } catch {
@@ -1779,15 +2011,7 @@ export class VoiceGate {
       }
     }
     applyInputGain(this.buffer, this.softwareGain);
-    let sum = 0;
-    let peak = 0;
-    for (let i = 0; i < this.buffer.length; i += 1) {
-      const v = this.buffer[i] ?? 0;
-      sum += v * v;
-      const magnitude = v < 0 ? -v : v;
-      if (magnitude > peak) peak = magnitude;
-    }
-    const analyserLevel = Math.sqrt(sum / this.buffer.length);
+    const { level: analyserLevel, peak } = this.measure(this.buffer);
     this.watchSignal(analyserLevel, peak);
     // While the live echo reference cleans the frames, the level is the cleaned one, so her own voice does not
     // count as speech; otherwise (setting off, nothing played, any error) it is the analyser's, as before. The
@@ -1797,10 +2021,20 @@ export class VoiceGate {
     if (!workletCapturing()) {
       noteCaptureFrame(this.buffer, performance.now(), this.ctx?.sampleRate || 48000, Date.now());
     }
-    const prev = this.snapshot;
     const frameAt = performance.now();
-    const frameGap = this.lastVadAt ? frameAt - this.lastVadAt : undefined;
-    this.lastVadAt = frameAt;
+    this.judge(
+      level,
+      frameAt,
+      this.lastVadAt ? frameAt - this.lastVadAt : undefined,
+      Math.min(ANALYSER_HEARD_MS, (this.buffer.length / (this.ctx?.sampleRate || 48000)) * 1000),
+    );
+    this.nextFrame();
+  };
+
+  /** One step of the detector for a stretch of audio heard at `heardAt` (`performance.now()` clock). */
+  private judge(level: number, heardAt: number, frameGap: number | undefined, heardMs: number) {
+    const prev = this.snapshot;
+    this.lastVadAt = heardAt;
     const step = advanceVad({
       level,
       noiseFloor: prev.noiseFloor,
@@ -1808,6 +2042,7 @@ export class VoiceGate {
       speakingGuard: this.speakingGuard,
       ducked: this.ducked,
       guardBoost: audioPlan.guardBoost(),
+      heardMs,
       ...(frameGap !== undefined ? { dtMs: frameGap } : {}),
       ...(this.vadMemory ? { memory: this.vadMemory } : {}),
     });
@@ -1815,22 +2050,31 @@ export class VoiceGate {
     this.voiceFrames = step.voiceFrames;
     const speech = step.speech;
     this.wake.observe({
-      nowMs: performance.now(),
+      nowMs: heardAt,
       level,
       speech,
       speaking: this.speakingGuard,
     });
+    // The wall-clock moment the frame was heard: a frame that waited is as old as it is.
+    const now = Date.now() - Math.max(0, Math.round(performance.now() - heardAt));
+    if (step.endedMsAgo) {
+      this.lastSpeechAt = now - Math.round(step.endedMsAgo);
+      this.lastSpeechMono = heardAt - step.endedMsAgo;
+    }
     if (speech) {
-      this.lastSpeechAt = Date.now();
+      this.lastSpeechAt = now;
+      this.lastSpeechMono = heardAt;
       this.quietSince = 0;
     }
-    const now = Date.now();
     if (!speech && step.noiseFloor > 0 && step.noiseFloor < 0.003) {
       if (!this.quietSince) this.quietSince = now;
     } else if (speech) {
       this.quietSince = 0;
     }
+    if (!speech && level > step.noiseFloor * 2.4 && level <= step.threshold)
+      this.softMs += frameGap ?? heardMs;
     const quiet = quietInputPlan({
+      softMs: this.softMs,
       floor: step.noiseFloor,
       segments: this.lastSpeechAt ? 1 : 0,
       quietMs: this.quietSince ? now - this.quietSince : 0,
@@ -1861,7 +2105,12 @@ export class VoiceGate {
       level,
       noiseFloor: step.noiseFloor,
       speech,
-      sinceSpeech: this.lastSpeechAt ? Date.now() - this.lastSpeechAt : null,
+      sinceSpeech: this.lastSpeechAt
+        ? this.lastSpeechMono
+          ? Math.max(0, heardAt - this.lastSpeechMono)
+          : now - this.lastSpeechAt
+        : null,
+      heardAt,
       running: true,
       speakingGuard: this.speakingGuard,
       softwareGain: this.softwareGain,
@@ -1880,14 +2129,22 @@ export class VoiceGate {
       this.lastEmitAt = now;
       this.emit();
     }
-    this.nextFrame();
-  };
+    this.tickMs += frameGap ?? heardMs;
+    if (this.tickMs >= VAD_TICK_MS) {
+      this.tickMs = 0;
+      this.tell(this.tickListeners);
+    }
+  }
 
   private emit() {
     // One listener that throws must not stop the others, and above all must not stop the loop that calls this:
     // the analyser loop schedules its next frame after publishing, so a throwing listener used to end speech
     // detection for good (hands-free went deaf with nothing shown).
-    for (const fn of [...this.listeners]) {
+    this.tell(this.listeners);
+  }
+
+  private tell(listeners: ReadonlySet<(s: VadSnapshot) => void>) {
+    for (const fn of [...listeners]) {
       try {
         fn(this.snapshot);
       } catch (error) {

@@ -14,10 +14,23 @@
  * conditions that allow it (paid access, a saved key, privacy mode off, this session's consent) are re-checked in
  * `main.cjs` before this file is called.
  */
-const { createGeminiAdapter, renewalAfterMs } = require("./realtime-adapters.cjs");
+const {
+  createGeminiAdapter,
+  createGeminiTranscribeAdapter,
+  renewalAfterMs,
+  MAX_QUEUED_AUDIO,
+} = require("./realtime-adapters.cjs");
 
 /** A Gemini resumption handle is kept this long after a connection closes, so a renewal resumes the same talk. */
 const RESUME_KEEP_MS = 10 * 60_000;
+/** gemini-live-1 keeps a session without a client for an hour (its model page, 2026-12-26); a little less is trusted. */
+const RESUME_KEEP_LONG_MS = 55 * 60_000;
+const resumeKeepMs = (model) =>
+  /^gemini-live-1(-|$)/i.test(String(model || "")) ? RESUME_KEEP_LONG_MS : RESUME_KEEP_MS;
+/** A socket that reported an error and never its close is counted as closed after this long. */
+const ERROR_CLOSE_MS = 500;
+/** The most of a provider's own close text that is passed on. */
+const CLOSE_TEXT_MAX = 200;
 
 const LOOPBACK = /^wss?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
 const MAX_MESSAGE = 4 * 1024 * 1024;
@@ -67,18 +80,26 @@ CLOUD_REALTIME.gemini = {
   adapter: (model, resumeHandle = "") => createGeminiAdapter({ model, resumeHandle }),
 };
 
+/** The streaming ear of the same service and key (electron/gemini-ear.cjs): not a talk, so it is a table of its own. */
+const GEMINI_EAR = {
+  ...CLOUD_REALTIME.gemini,
+  label: "Google Gemini live transcription",
+  adapter: (model) => createGeminiTranscribeAdapter({ model }),
+};
+
 /** Live models this pipe can open (a plain Live session, not the duplex, translate or transcribe-only ones). */
 const GEMINI_LIVE_MODEL = /^gemini-[a-z0-9.-]*(live|native-audio)[a-z0-9.-]*$/;
 const NOT_A_TALK = /(duplex|translate|transcribe)/;
 
 /**
- * The default Gemini Live model: the newest one the provider's own list names that the billing firewall calls free
- * (`isFree`, electron/model-access.cjs per model), a released one before a preview, the highest version first. Read at
- * run time, never pinned; null when the list names none (the owner then names one).
+ * The Gemini Live models that may be used, best first: those the provider's own list names and the billing firewall
+ * calls free (`isFree`, electron/model-access.cjs per model), a released one before a preview, the highest version
+ * first. Read at run time, never pinned. The second one is what a used-up free limit of the first falls back to.
  * @param {Array<{ name?: unknown, id?: unknown, supportedGenerationMethods?: unknown }>} rows
  * @param {(model: string) => boolean} isFree
+ * @returns {string[]}
  */
-function pickLiveModel(rows, isFree = () => false) {
+function pickLiveModels(rows, isFree = () => false) {
   const ids = (Array.isArray(rows) ? rows : [])
     .filter((row) => {
       const methods = row?.supportedGenerationMethods;
@@ -97,7 +118,6 @@ function pickLiveModel(rows, isFree = () => false) {
         return false;
       }
     });
-  if (!ids.length) return null;
   // "gemini-live-1" and "gemini-4-live" carry the version in a different place than "gemini-3.8-live".
   const version = (id) =>
     Number(/^gemini-live-(\d+(?:\.\d+)?)/.exec(id)?.[1]) * 10 ||
@@ -109,7 +129,76 @@ function pickLiveModel(rows, isFree = () => false) {
       version(b) - version(a) ||
       a.localeCompare(b),
   );
-  return ids[0];
+  return [...new Set(ids)];
+}
+
+/** The first of `pickLiveModels`, or null when the list names none (the owner then names one). */
+const pickLiveModel = (rows, isFree) => pickLiveModels(rows, isFree)[0] || null;
+
+/** The newest streaming ear the list names that is proven free (`gemini-transcribe-live-…`), or null. */
+function pickLiveEar(rows, isFree = () => false) {
+  const ids = (Array.isArray(rows) ? rows : [])
+    .map((row) =>
+      String(row?.name || row?.id || "")
+        .replace(/^models\//, "")
+        .toLowerCase(),
+    )
+    .filter((id) => /^gemini-[a-z0-9.-]+$/.test(id) && /transcribe/.test(id) && /live/.test(id))
+    .filter((id) => {
+      try {
+        return isFree(id) === true;
+      } catch {
+        return false;
+      }
+    });
+  // "gemini-transcribe-live-1" follows "gemini-3.5-transcribe-live": the family that is named first is the newer one.
+  const rank = (id) =>
+    Number(/^gemini-transcribe-live-(\d+(?:\.\d+)?)/.exec(id)?.[1]) * 10 ||
+    Number(/^gemini-(\d+(?:\.\d+)?)/.exec(id)?.[1]) ||
+    0;
+  ids.sort(
+    (a, b) =>
+      Number(/preview/.test(a)) - Number(/preview/.test(b)) ||
+      rank(b) - rank(a) ||
+      a.localeCompare(b),
+  );
+  return ids[0] || null;
+}
+
+/**
+ * What a provider's close (code and its own text) says about the model it was asked for: `quota` and `model` mean the
+ * next model may still answer, anything else has nothing to do with the model. The renderer's fuller reading of the same
+ * text is `classifyLiveFailure` (src/lib/friday/voice-engine/live-status.ts).
+ * @returns {"quota" | "model" | ""}
+ */
+function closedForModel(info) {
+  const text = String(info?.reason || "").toLowerCase();
+  if (/api key|api_key|permission|unregistered/.test(text)) return "";
+  if (/quota|rate.?limit|resource.?exhausted|too many requests|\b429\b/.test(text)) return "quota";
+  if (/not found|not supported|unsupported|not available|no longer|invalid argument/.test(text))
+    return "model";
+  return "";
+}
+
+/**
+ * Models that just refused for a used-up limit or because they are gone: skipped for a while (1, 2, 4 ... 60 min for a
+ * limit, a day for a model that is gone), so the next start takes the next one at once instead of the same refusal.
+ */
+function createModelRest({ now = Date.now } = {}) {
+  /** @type {Map<string, { until: number, fails: number }>} */
+  const rows = new Map();
+  return {
+    note(model, kind) {
+      if (kind !== "quota" && kind !== "model") return;
+      const fails = (rows.get(model)?.fails || 0) + 1;
+      const wait =
+        kind === "model" ? 24 * 60 * 60_000 : Math.min(60 * 60_000, 60_000 * 2 ** (fails - 1));
+      rows.set(model, { until: now() + wait, fails });
+    },
+    worked: (model) => void rows.delete(model),
+    resting: (model) => (rows.get(model)?.until || 0) > now(),
+    clear: () => rows.clear(),
+  };
 }
 
 const scrub = (text, key) => {
@@ -117,7 +206,11 @@ const scrub = (text, key) => {
   return key ? raw.split(key).join("[key]") : raw;
 };
 
-function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
+function createRealtimeSessions({
+  WebSocketImpl = globalThis.WebSocket,
+  providers = CLOUD_REALTIME,
+  now = Date.now,
+} = {}) {
   /** @type {Map<string, any>} */
   const open = new Map();
   /** @type {Map<string, any>} */
@@ -128,17 +221,25 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
   const providerOf = new Map();
   /** Sessions FRIDAY closed itself: their close is never mistaken for a refused header and retried. */
   const closedByOwner = new Set();
-  const now = () => Date.now();
+  /** The model of each open cloud session: a resumption handle belongs to the model that gave it. */
+  const modelOf = new Map();
+  /**
+   * What was sent while the socket was still connecting: the newest settings and the newest audio, sent in order the
+   * moment it opens. Without it the first message of every session, its setup, would be lost.
+   * @type {Map<string, { setup: any, rest: any[] }>}
+   */
+  const waiting = new Map();
   const keepHandle = (id) => {
     const adapter = adapters.get(id);
     const provider = providerOf.get(id);
     const handle = adapter?.resumeHandle?.();
-    if (provider && handle) resume.set(provider, { handle, at: now() });
+    if (provider && handle)
+      resume.set(provider, { handle, at: now(), model: modelOf.get(id) || "" });
   };
-  const freshHandle = (provider) => {
+  const freshHandle = (provider, model) => {
     const row = resume.get(provider);
-    if (!row) return "";
-    if (now() - row.at > RESUME_KEEP_MS) {
+    if (!row || row.model !== model) return "";
+    if (now() - row.at > resumeKeepMs(model)) {
       resume.delete(provider);
       return "";
     }
@@ -158,7 +259,14 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
     open.set(id, socket);
     if (adapter) adapters.set(id, adapter);
     let chain = Promise.resolve();
-    socket.addEventListener("open", () => handlers.onOpen?.());
+    socket.addEventListener("open", () => {
+      if (open.get(id) !== socket) return;
+      const held = waiting.get(id);
+      waiting.delete(id);
+      if (held?.setup) deliver(id, held.setup);
+      for (const event of held?.rest || []) deliver(id, event);
+      handlers.onOpen?.();
+    });
     socket.addEventListener("message", (event) => {
       chain = chain
         .then(async () => {
@@ -179,18 +287,46 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
         })
         .catch(() => undefined);
     });
-    socket.addEventListener("close", () => {
+    let ended = false;
+    let failed = null;
+    const end = (event) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(failed);
       // A socket that was replaced (the header try that fell back to the query) says nothing more.
       if (open.has(id) && open.get(id) !== socket) return;
       if (open.get(id) === socket) keepHandle(id);
       open.delete(id);
       adapters.delete(id);
       providerOf.delete(id);
-      handlers.onClose?.("closed");
-    });
+      const code = Number(event?.code) || 0;
+      const reason = String(event?.reason || "").slice(0, 1000);
+      handlers.onClose?.(failed ? "error" : "closed", { code, reason });
+      if (!open.has(id)) {
+        waiting.delete(id);
+        modelOf.delete(id);
+      }
+    };
+    socket.addEventListener("close", end);
+    // An error is followed by the close that carries the provider's code and words; the timer is for one that is not.
     socket.addEventListener("error", () => {
-      if (open.get(id) === socket) handlers.onClose?.("error");
+      if (open.get(id) !== socket || failed) return;
+      failed = setTimeout(() => end(null), ERROR_CLOSE_MS);
+      failed.unref?.();
     });
+  }
+
+  /** Translate one event for the session's provider and write it to its open socket. */
+  function deliver(id, event) {
+    const socket = open.get(id);
+    const adapter = adapters.get(id);
+    const messages = adapter ? adapter.encode(event) : [event];
+    for (const message of messages) {
+      const text = JSON.stringify(message);
+      if (text.length > MAX_MESSAGE) return { ok: false, error: "that message is too large" };
+      socket.send(text);
+    }
+    return { ok: true };
   }
 
   function start(id, url, handlers) {
@@ -217,7 +353,7 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
   function startCloud(id, providerId, model, apiKey, handlers) {
     if (typeof WebSocketImpl !== "function")
       return { ok: false, error: "this runtime has no WebSocket client" };
-    const provider = Object.hasOwn(CLOUD_REALTIME, providerId) ? CLOUD_REALTIME[providerId] : null;
+    const provider = Object.hasOwn(providers, providerId) ? providers[providerId] : null;
     if (!provider) return { ok: false, error: "that provider has no realtime connection here" };
     if (!MODEL_ID.test(String(model || "")))
       return { ok: false, error: "name the realtime model to use (letters, digits, . _ : -)" };
@@ -225,8 +361,18 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
       return { ok: false, error: "no provider key is saved" };
     if (open.size >= 1) return { ok: false, error: "a realtime session is already open" };
     closedByOwner.delete(id);
+    // The provider's own close text can repeat what it was sent: the key is taken out before anyone sees it.
+    const outer = handlers;
+    handlers = {
+      ...outer,
+      onClose: (reason, info) =>
+        outer.onClose?.(reason, {
+          code: info?.code || 0,
+          reason: scrub(info?.reason, apiKey).slice(0, CLOSE_TEXT_MAX),
+        }),
+    };
     const adapterFor = () =>
-      provider.adapter ? provider.adapter(model, freshHandle(providerId)) : null;
+      provider.adapter ? provider.adapter(model, freshHandle(providerId, model)) : null;
     let socket;
     try {
       socket = new WebSocketImpl(provider.url(model, apiKey), {
@@ -238,6 +384,7 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
         error: `could not open the connection (${scrub(error?.message || error, apiKey)})`,
       };
     }
+    modelOf.set(id, model);
     if (!provider.queryUrl) {
       attach(id, socket, handlers, adapterFor());
       providerOf.set(id, providerId);
@@ -245,6 +392,7 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
         ok: true,
         provider: providerId,
         host: provider.host,
+        model,
         renewAfterMs: renewalAfterMs(providerId, model),
       };
     }
@@ -257,16 +405,19 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
         opened = true;
         handlers.onOpen?.();
       },
-      onClose: (reason) => {
+      onClose: (reason, info) => {
         // Only a socket that never opened, was not closed by FRIDAY and was not tried twice falls back once.
-        if (opened || retried || closedByOwner.has(id)) return handlers.onClose?.(reason);
+        if (opened || retried || closedByOwner.has(id)) return handlers.onClose?.(reason, info);
         retried = true;
         const first = socket;
         let again;
         try {
           again = new WebSocketImpl(provider.queryUrl(model, apiKey), { headers: {} });
         } catch (error) {
-          return handlers.onClose?.(`error: ${scrub(error?.message || error, apiKey)}`);
+          return handlers.onClose?.("error", {
+            code: 0,
+            reason: String(error?.message || error),
+          });
         }
         socket = again;
         attach(id, again, handlers, adapterFor());
@@ -284,21 +435,27 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
       ok: true,
       provider: providerId,
       host: provider.host,
+      model,
       renewAfterMs: renewalAfterMs(providerId, model),
     };
   }
 
+  /** Send one event. While the socket is still connecting it is held (`queued: true`) and sent when it opens. */
   function send(id, event) {
     const socket = open.get(id);
-    if (!socket || socket.readyState !== 1) return { ok: false, error: "the session is not open" };
-    const adapter = adapters.get(id);
-    const messages = adapter ? adapter.encode(event) : [event];
-    for (const message of messages) {
-      const text = JSON.stringify(message);
-      if (text.length > MAX_MESSAGE) return { ok: false, error: "that message is too large" };
-      socket.send(text);
+    if (!socket) return { ok: false, error: "the session is not open" };
+    if (socket.readyState === 0) {
+      const held = waiting.get(id) || { setup: null, rest: [] };
+      waiting.set(id, held);
+      if (event?.type === "session.update") held.setup = event;
+      else {
+        held.rest.push(event);
+        if (held.rest.length > MAX_QUEUED_AUDIO) held.rest.shift();
+      }
+      return { ok: true, queued: true };
     }
-    return { ok: true };
+    if (socket.readyState !== 1) return { ok: false, error: "the session is not open" };
+    return deliver(id, event);
   }
 
   /**
@@ -318,6 +475,8 @@ function createRealtimeSessions({ WebSocketImpl = globalThis.WebSocket } = {}) {
     open.delete(id);
     adapters.delete(id);
     providerOf.delete(id);
+    modelOf.delete(id);
+    waiting.delete(id);
     try {
       socket.close();
     } catch {
@@ -376,7 +535,12 @@ module.exports = {
   cloudOpenGate,
   LOOPBACK,
   CLOUD_REALTIME,
+  GEMINI_EAR,
   pickLiveModel,
+  pickLiveModels,
+  pickLiveEar,
+  closedForModel,
+  createModelRest,
   renewalAfterMs,
   RESUME_KEEP_MS,
 };

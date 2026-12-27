@@ -2,29 +2,33 @@ import { Button } from "@/components/ui/button";
 import { HudPanel, StatusPill } from "@/components/friday/ui";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { usePreferences } from "@/lib/friday/use-preferences";
+import { models } from "@/lib/friday/models-engine";
 import { roleEngines, wakeSpeakerView } from "@/lib/friday/models-voice";
+import { useVoiceProfile } from "@/lib/friday/use-voice-profile";
+import { refreshVoiceProfile } from "@/lib/friday/voice-profile";
 import { ModelChipPill } from "./ModelChipPill";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
-import { useVoiceprint } from "./voice/use-voiceprint";
 
 /**
- * Voice > Wake word and speaker: what is listening for the wake word and whether a voiceprint is saved,
- * read-only. The wake word, the voiceprint and the speaker match switch are Settings > Voice's. A speaker match only
+ * Voice > Wake word and speaker: what is listening for the wake word, which check knows the owner's voice and the
+ * download of its model. Read-only otherwise. The wake word, the voiceprint and the speaker match switch are Settings > Voice's. A speaker match only
  * adds care and never approves an action.
  */
 export function WakeWordSpeaker() {
   const { facts, refresh } = useVoiceFacts();
   const voice = usePreferences().voice;
   const wake = useAssistantSlice((s) => s.wakeEngine);
-  const print = useVoiceprint();
-  const openSettings = useOpenVoiceSettings();
+  const profile = useVoiceProfile();
+  const modelThere = profile?.speakerModel ?? null;
+  const openSettings = useOpenVoiceSettings("hearing");
   const view = wakeSpeakerView({
     wakeWord: voice.wakeWord,
     wake,
-    enrolled: print.enrolled,
+    enrolled: profile ? profile.profile.built : null,
     recogniseMyVoice: voice.recogniseMyVoice,
-    otherVoice: "",
+    check: profile?.profile.check ?? "",
+    model: modelThere,
   });
   const groups = [
     { label: "Wake word engines", engines: roleEngines("wake", facts) },
@@ -64,6 +68,17 @@ export function WakeWordSpeaker() {
             />
           </li>
         </ul>
+        {modelThere === false ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 text-meta-sm text-muted-foreground">
+              FRIDAY Speaker (25 MB) makes the owner check strong. A voice you recorded is built
+              again with it by itself.
+            </span>
+            <Button size="sm" variant="outline" onClick={() => models.install("speaker-wespeaker")}>
+              Download FRIDAY Speaker
+            </Button>
+          </div>
+        ) : null}
         {groups.map((group) => (
           <section key={group.label} aria-label={group.label} className="space-y-1">
             <p className="label-xs text-muted-foreground">{group.label}</p>
@@ -98,7 +113,7 @@ export function WakeWordSpeaker() {
             variant="ghost"
             aria-label="Re-read the voiceprint"
             onClick={() => {
-              print.refresh();
+              void refreshVoiceProfile();
               refresh();
             }}
           >

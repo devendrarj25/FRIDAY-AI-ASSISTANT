@@ -286,7 +286,11 @@ describe("voice-mode block wiring", () => {
   it("is added to a spoken turn only, and describes the tags", () => {
     // one helper builds the block, and only for a spoken surface
     expect(brain).toMatch(
-      /options\.voice \? voiceModeBlock\(\{ deliveryTags: options\.deliveryTags \}\) : ""/,
+      /voiceBlock: options\.voice \? spokenBlock\(options\.deliveryTags\) : ""/,
+    );
+    // It is the same text in every turn: the length he set, never what one line asked for, and no tags on a slow PC.
+    expect(brain).toMatch(
+      /voiceModeBlock\(\{\s*brief: true,\s*deliveryTags: deliveryTags && !pcModelPlan\.slowVoice\(\),\s*length: standingLength\(\),/,
     );
     // the full turn asks for the tags only on the voice surface; the quick lane never (its reply is stripped)
     expect(brain).toMatch(

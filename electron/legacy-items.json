@@ -1108,7 +1108,7 @@
       "ffmpeg-transcode": "~bb6e782c098f5dd2",
       "image-studio": "~a6f332a040d8b6de ~0e43567136b2ca7a ~11fe61eecbb66704 ~b25c0f24329c079d",
       "media-control": "~1d8c16c8b8734c76 ~410d498cc57e7761 ~cc7e8a247eceb443",
-      "media-studio": "~e4ec51653341b195 ~6dd16c759a4335f5 ~881ba924fcdc25c0",
+      "media-studio": "~e4ec51653341b195 ~6dd16c759a4335f5 ~881ba924fcdc25c0 ~6e6529368f9a3548",
       "radio": "~b76bf01ee18f1180 ~57221cc0a40eeed0 ~fa91d2b5bcf11fbf",
       "screen-capture": "~347a30e44daf68e6",
       "screen-recorder": "~7f3d5c6f083e8aa4 ~2156872349ab65a0 ~c7c2ebd180ca239a",

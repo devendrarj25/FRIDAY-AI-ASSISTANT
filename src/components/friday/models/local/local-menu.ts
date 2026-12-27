@@ -1,11 +1,14 @@
 import { modelsPrefs } from "@/lib/friday/models-prefs";
 import type { ModelSpec } from "@/lib/friday/model-catalog";
+import type { RunnerModel } from "@/lib/friday/desktop";
 import type { PlannedMenuItem, PlannedPrimary } from "@/lib/friday/models-local";
 import type { RowMenuItem, RowPrimary } from "../ModelRow";
 import {
   benchmarkModel,
+  changeRunner,
   deleteModel,
   loadModel,
+  retryRunner,
   testModel,
   unloadModel,
   updateModel,
@@ -20,6 +23,8 @@ export type LocalHandlers = {
   /** The id Hide writes (the router's row id when there is one, else the catalogue id). */
   prefsId: string;
   hidden: boolean;
+  /** The model as its runner reports it, for the runner items. */
+  served?: RunnerModel | null;
 };
 
 export function toRowPrimary(
@@ -61,6 +66,7 @@ export function toRowMenu(
       ...(item.reason ? { reason: item.reason } : {}),
       ...(item.label ? { label: item.label } : {}),
       ...(item.checked !== undefined ? { checked: item.checked } : {}),
+      ...(item.ask ? { ask: item.ask } : {}),
     };
     switch (item.id) {
       case "test":
@@ -71,6 +77,10 @@ export function toRowMenu(
         return { ...base, onSelect: () => unloadModel(spec) };
       case "keep-loaded":
         return { ...base, onSelect: () => void handlers.toggleKeep?.() };
+      case "runner":
+        return { ...base, onSelect: () => (handlers.served ? changeRunner(handlers.served) : "") };
+      case "retry-runner":
+        return { ...base, onSelect: () => (handlers.served ? retryRunner(handlers.served) : "") };
       case "benchmark":
         return { ...base, onSelect: () => benchmarkModel(spec) };
       case "official-source":

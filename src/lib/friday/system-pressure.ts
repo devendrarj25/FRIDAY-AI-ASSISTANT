@@ -1,9 +1,10 @@
 /**
  * What the PC is doing right now, as the main process reads it (electron/system-health.cjs): free memory,
  * FRIDAY's own memory and CPU, and whether the PC is on battery. When it is short of memory or on battery the
- * interface drops its decoration: looping animations stop, the circuit lines hide and glass blur goes, so the work
- * FRIDAY is doing gets the machine. Nothing here changes what a click does. The "Lighten effects" setting turns the
- * whole thing off.
+ * interface drops what holds graphics memory: the glass blur and the ambient drift. The HUD keeps moving: its layers
+ * are drawn already, and stopping them exactly while a model loads would give nothing back; on battery it is only
+ * drawn fewer times a second (perf-governor.ts). Nothing here changes what a click does. The "Lighten effects" setting
+ * turns the whole thing off.
  *
  * The same push carries the hardware profile again when the display or the power source changes (see frame-budget.ts);
  * the page takes it as it comes and an absent one changes nothing.
@@ -11,7 +12,7 @@
 import { toast } from "sonner";
 import { flushPendingState } from "./persist";
 import { desktopApi } from "./desktop";
-import { setHardwareProfile, type HardwareProfile } from "./frame-budget";
+import { setHardwareProfile, setOnBattery, type HardwareProfile } from "./frame-budget";
 import { preferences } from "./preferences";
 
 export type SystemPressure = {
@@ -51,6 +52,7 @@ function apply() {
 function set(next: SystemPressure | null) {
   current = next;
   setHardwareProfile(next?.profile);
+  setOnBattery(next?.onBattery === true);
   apply();
   listeners.forEach((listener) => listener());
 }
@@ -76,5 +78,6 @@ export function startSystemPressure(): () => void {
   return () => {
     for (const stop of stops) stop();
     document.documentElement.classList.remove("friday-lite");
+    setOnBattery(false);
   };
 }

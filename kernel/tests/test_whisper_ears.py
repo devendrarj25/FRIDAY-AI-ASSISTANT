@@ -276,6 +276,7 @@ def test_the_request_handler_forwards_the_options(monkeypatch, tmp_path):
         "ear_pick": "",
         "no_online_speech": False,
         "denoise": None,
+        "stream_text": "",
     }
     seen.clear()
     stt.handle_request({"op": "transcribe", "audio": str(wav), "denoise": "gtcrn"})

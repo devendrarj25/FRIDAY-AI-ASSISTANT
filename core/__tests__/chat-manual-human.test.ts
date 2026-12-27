@@ -24,11 +24,19 @@ describe("typed chat language", () => {
 
   it("matches the last message only while reply language follows the user", () => {
     expect(manualChatGuide("kya hai ye", "follow-user")).toContain("Hinglish");
-    expect(manualChatGuide("क्या समय है", "follow-user")).toContain("Reply in Hindi");
-    expect(manualChatGuide("What time is it?", "follow-user")).toContain("Reply in English");
+    // Hinglish first, in the letters he types, also when he wrote Devanagari.
+    for (const line of ["kya hai ye", "क्या समय है", "theek hai"])
+      expect(manualChatGuide(line, "follow-user")).toContain("Hinglish, only in Latin letters");
+    expect(manualChatGuide("What time is it?", "follow-user")).toContain(
+      "Reply language for this turn: English.",
+    );
+    // Two English words prove nothing: the talk goes on as it was. His own ask for Hindi letters is never overruled.
+    expect(manualChatGuide("open chrome", "follow-user")).toContain("language of the talk so far");
+    for (const line of ["ye line hindi me likho", "translate this to Hindi", "देवनागरी में लिखो"])
+      expect(manualChatGuide(line, "follow-user")).not.toContain("only in Latin letters");
     const pinned = manualChatGuide("kya hai ye", "english");
     expect(pinned).toContain("language setting already chosen");
-    expect(pinned).not.toContain("Reply in that mix");
+    expect(pinned).not.toContain("Reply language for this turn");
   });
 
   it("keeps a typed turn silent and refuses invented tool facts", () => {

@@ -19,8 +19,11 @@ in one folder, plus ``vocab.json``, ``languages.json`` and ``config.json``) one 
 * The language is a one-hot ``language_mask`` over the prompt slots of ``languages.json`` (en-US 0, hi-IN 6, ...).
   For locale ``auto`` the first ``LANG_ID_FRAMES`` (15) encoder frames, 1.2 s, run in the auto slot; at the first chunk
   boundary at or after that, with at least ``LANG_ID_MIN_WORDS`` words heard, ``identify_language`` reads the partial
-  (Devanagari, or a Hindi share of 0.3 in the lexicon, is ``hi``, else ``en``) and the slot is locked for the rest of
-  the turn: ``lang``, ``lang_conf`` and ``lang_locked`` report it, and only ``reset()`` or ``configure()`` clear it.
+  (Devanagari, or a Hindi share of 0.3 in the lexicon, is ``hi``, else ``en``). Hindi locks the slot for the rest of the
+  turn (English words inside it are still heard); only ``reset()`` or ``configure()`` clear it. English is reported and
+  read again with every new text but never locks: the English slot drops a Hindi half that follows an English start
+  ("Good news, aaj ka kaam ho gaya"), and the auto slot hears plain English just as well (both measured with the real
+  model, 2026-12-26). ``lang``, ``lang_conf`` and ``lang_locked`` report all of it.
 * The decoder state moves only on a non-blank token; at most 10 symbols per frame (3 with hotwords, beam search).
   ``hotwords`` are tokenised with the vocabulary pieces and boosted with ``hotword_trie`` inside the beam.
 
@@ -579,14 +582,15 @@ class NemotronStream:
 
     @property
     def lang(self) -> str:
-        """``auto`` until the slot is locked, then ``hi`` or ``en``; a fixed locale reports its own base language."""
+        """``auto`` until enough was heard, then ``hi`` (locked) or ``en`` (as read so far); a fixed locale reports its
+        own base language."""
         if self._auto or not self.is_open:
             return self._lang
         return self.locale.strip().replace("_", "-").split("-")[0].lower()
 
     @property
     def lang_conf(self) -> float:
-        """0 to 1: how sure the lock is (0 before it); 1 for a language the owner declared."""
+        """0 to 1: how sure the reading of the language is (0 before it); 1 for a language the owner declared."""
         return self._lang_conf if self._auto or not self.is_open else 1.0
 
     @property
@@ -595,13 +599,17 @@ class NemotronStream:
         return self._lang_locked if self._auto or not self.is_open else True
 
     def _maybe_lock(self, text: str) -> None:
-        """Lock the language slot once, at the first chunk boundary after ``LANG_ID_FRAMES`` frames with enough words.
-        No lock is ever undone inside a turn; a model without the ``hi`` or ``en`` slot stays on auto."""
+        """Read the turn's language at the chunk boundaries after ``LANG_ID_FRAMES`` frames with enough words: Hindi
+        locks its slot, English leaves the turn in the auto slot (a Hindi half may follow) and is read again next time.
+        No lock is ever undone inside a turn; a model without the ``hi`` slot stays on auto."""
         c = self.contract
         if not self._auto or self._lang_locked or c is None or self._frames < LANG_ID_FRAMES:
             return
         lang, conf = identify_language(text)
         if lang == "auto":
+            return
+        if lang == "en":
+            self._lang, self._lang_conf = lang, conf
             return
         try:
             mask = self._slot_mask(c, language_slot(lang, self._slots, self._auto_slot))

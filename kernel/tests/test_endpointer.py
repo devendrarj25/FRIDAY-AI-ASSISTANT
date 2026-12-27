@@ -151,6 +151,23 @@ def test_a_late_score_is_never_waited_for():
     assert late[-1][0] - 800 == 420  # the rules ended it before the score arrived
 
 
+def test_a_pause_before_the_first_word_was_written_is_no_end_until_a_score_says_so():
+    cfg = EndpointConfig(wordless_extra_ms=480)
+
+    def end_at(text: str, score: float | None) -> int:
+        ep = Endpointer(cfg)
+        ep.step(Observation(vad_probability=0.9, trailing_silence_ms=0))
+        for quiet in range(20, 3000, 20):
+            obs = Observation(vad_probability=0.0, trailing_silence_ms=quiet, text=text, turn_probability=score)
+            if ep.step(obs).event is EndpointEvent.END_OF_TURN:
+                return quiet
+        return -1
+
+    assert end_at("", None) == 420 + 480
+    assert end_at("", 0.9) == 280  # Smart Turn heard the end
+    assert end_at("open chrome", None) == 420
+
+
 def test_the_hard_cap_wins_over_text_entity_score_and_a_moving_recogniser():
     text = "mera number 98765 aur"
     events = run(

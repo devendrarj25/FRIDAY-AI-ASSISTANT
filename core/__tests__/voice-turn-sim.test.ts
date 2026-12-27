@@ -1178,7 +1178,7 @@ describe("turn simulator: guards", () => {
     const body = source.slice(start, start + 1800);
     expect(body).toMatch(/if \(this\.speculativeKind === "brain"\) this\.discardEager\(\)/);
     expect(body).toMatch(
-      /if \(this\.state\.speaking\) \{\s*if \(this\.gateEnabled\(\)\) this\.beginInterruptCandidate\(\);\s*else \{[\s\S]*?this\.holdForInterruption\(\);/,
+      /if \(this\.replyInPlay\(\)\) \{\s*if \(this\.gateEnabled\(\)\) this\.beginInterruptCandidate\(\);\s*else \{[\s\S]*?this\.holdForInterruption\(\);/,
     );
   });
 });

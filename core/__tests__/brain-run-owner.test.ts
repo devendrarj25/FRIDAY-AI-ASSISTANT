@@ -174,6 +174,7 @@ describe("askBrain finds its run by id, not by the prompt", () => {
   it("two equal prompts: the run the send returned is the one answered", async () => {
     await expect(askBrain("same words", { brain: fakeBrain("mine") })).resolves.toEqual({
       answer: "RIGHT ANSWER",
+      runId: "mine",
       verified: true,
     });
   });
@@ -181,6 +182,7 @@ describe("askBrain finds its run by id, not by the prompt", () => {
   it("a brain that returns no run id still resolves by the prompt, as before", async () => {
     await expect(askBrain("same words", { brain: fakeBrain(undefined) })).resolves.toEqual({
       answer: "WRONG ANSWER",
+      runId: "other",
       verified: true,
     });
   });

@@ -471,7 +471,9 @@ describe("the wiring", () => {
   it("main serves one scrubbed inventory read, preload and the desktop type expose it", () => {
     const main = read("electron/main.cjs");
     expect(main).toContain('ipcMain.handle("inventory:read"');
-    expect(main).toContain("installInventory.readIndex(root");
+    // Several who ask at once share one read of the disk; a forced one never takes an older answer.
+    expect(main).toContain("if (!force && inventoryReading) return inventoryReading;");
+    expect(main).toContain("await installInventory.readIndexAsync(root");
     expect(main).toContain("installInventory.scrubbedIndex(");
     expect(read("electron/preload.cjs")).toContain('ipcRenderer.invoke("inventory:read"');
     expect(read("src/lib/friday/desktop.ts")).toContain("inventoryRead?:");

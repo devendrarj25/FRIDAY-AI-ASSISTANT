@@ -663,6 +663,8 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
       label: "GPU / VRAM",
       group: "Hardware",
       status: hw.plan.backend === "gpu" ? "Ready" : hw.gpus.length ? "Warning" : "Missing",
+      // A PC without a card is a PC she fully works on, not one with something broken.
+      optional: !hw.gpus.length,
       detail: hw.gpus.length
         ? hw.gpus
             .map((gpu, index) => {

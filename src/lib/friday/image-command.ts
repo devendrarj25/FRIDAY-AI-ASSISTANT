@@ -5,6 +5,7 @@
  * a chat turn, and is shown in the chat and kept in the FRIDAY folder.
  */
 import { desktopApi } from "./desktop";
+import { models } from "./models-engine";
 import { showRealImage } from "./stage";
 
 const VERB = String.raw`(?:generate|create|make|draw|paint|render|design|produce|banao|bana\s*do|bnao|banana|draw\s*kar)`;
@@ -49,7 +50,12 @@ export async function runImageRequest(request: { prompt: string }): Promise<stri
   const api = desktopApi();
   if (!api?.generateImage) return "Drawing pictures needs the desktop app.";
   try {
-    const result = await api.generateImage({ prompt: request.prompt });
+    // The Image job of the Models page: a ComfyUI checkpoint on this PC. Anything else leaves the choice to the router.
+    const own = models.getSnapshot().routing.image ?? "";
+    const result = await api.generateImage({
+      prompt: request.prompt,
+      ...(own.startsWith("comfyui:") ? { modelId: own } : {}),
+    });
     if (!result.ok) return `I could not draw that — ${result.error}`;
     showRealImage({
       title: request.prompt.slice(0, 60),

@@ -121,6 +121,36 @@ def test_hinglish_goes_to_an_ear_that_hears_both_not_a_hindi_only_one(registry, 
     assert choose_tier("hindi-only", "hi-en").reason == "locale-unsupported"
 
 
+def test_a_slow_reading_is_tried_again_after_a_day_and_a_good_one_is_kept(registry, tmp_path):
+    now = [1_000_000.0]
+    path = tmp_path / "rtf.json"
+    stream_ear.register_engine(_spec("ear", tmp_path, 1))
+    ledger = RtfLedger(path, clock=lambda: now[0])
+    ledger.record("ear", "mid", RTF_LIMIT + 1.0)
+    assert choose_tier("auto", "", tier="mid", ledger=ledger).reason == "too-slow"
+    now[0] += stream_ear.RTF_SLOW_TTL_S - 5
+    assert RtfLedger(path, clock=lambda: now[0]).get("ear", "mid") == pytest.approx(RTF_LIMIT + 1.0)
+    now[0] += 10
+    assert choose_tier("auto", "", tier="mid", ledger=ledger).engine == "ear"
+    ledger.record("ear", "mid", 0.2)  # the old slow figure does not weigh on the new one
+    now[0] += 30 * stream_ear.RTF_SLOW_TTL_S
+    assert ledger.get("ear", "mid") == 0.2
+
+
+def test_a_slow_reading_without_a_date_counts_as_old(tmp_path):
+    path = tmp_path / "rtf.json"
+    path.write_text(json.dumps({"ear": {"mid": 0.9, "gpu": 0.1}}), encoding="utf-8")
+    assert RtfLedger(path).get("ear", "mid") is None
+    assert RtfLedger(path).get("ear", "gpu") == 0.1
+
+
+def test_nothing_chosen_never_reaches_an_ear_of_one_language(registry, tmp_path):
+    stream_ear.register_engine(_spec("hindi-only", tmp_path, 1, languages=("hi",)))
+    assert choose_tier("auto", "").reason == "locale-unsupported"
+    stream_ear.register_engine(_spec("open-ear", tmp_path, 2, languages=("hi", "en", "auto")))
+    assert choose_tier("auto", "").engine == "open-ear"
+
+
 def _pcm(seconds):
     return base64.b64encode(b"\x00\x00" * int(16000 * seconds)).decode()
 

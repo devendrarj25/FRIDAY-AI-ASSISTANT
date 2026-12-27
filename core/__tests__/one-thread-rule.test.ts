@@ -78,6 +78,33 @@ describe("one thread rule", () => {
     ).toBe(4);
   });
 
+  it("with the model on the graphics card its idle cores go to the ear and the voice, one stays for the window", () => {
+    const on = (cores: number) =>
+      topo.recommendThreads({ physicalCores: cores }, { role: "all", llmOn: "gpu" }).split;
+    // The owner's PC: 8 cores, the brain on the card.
+    expect(on(8)).toMatchObject({ ui: 1, voice: 6, llm: 1, voiceBurst: 7 });
+    expect(on(4)).toMatchObject({ ui: 1, voice: 2, llm: 1 });
+    for (let cores = 1; cores <= 64; cores += 1) {
+      const split = on(cores);
+      expect(split.voice).toBeGreaterThanOrEqual(1);
+      expect(split.voice).toBeLessThanOrEqual(6);
+      if (cores >= 2) expect(split.ui + split.voice + split.llm).toBeLessThanOrEqual(cores);
+      // The share is never smaller than with a brain on the processor.
+      const cpu = topo.recommendThreads({ physicalCores: cores }, { role: "all" }).split;
+      expect(split.voice, `${cores} cores`).toBeGreaterThanOrEqual(cpu.voice);
+    }
+    const env = topo.coreEnv({ physicalCores: 8 }, { llmOn: "gpu" }, {});
+    expect(env).toMatchObject({ FRIDAY_VOICE_CORES: "6", FRIDAY_VOICE_BURST_CORES: "7" });
+  });
+
+  it("from 8 cores the speech stack has three cores even beside a brain on the processor", () => {
+    expect(topo.recommendThreads({ physicalCores: 8 }, { role: "all" }).split).toMatchObject({
+      ui: 1,
+      voice: 3,
+      llm: 4,
+    });
+  });
+
   it("coreEnv exports the steady share and the final reader's burst", () => {
     const env = topo.coreEnv({ physicalCores: 4, logicalThreads: 8 }, {}, {});
     expect(env.FRIDAY_VOICE_CORES).toBe("1");
@@ -107,6 +134,56 @@ describe("one thread rule", () => {
     );
     expect(split.ui).toBe(0);
     expect(split.voice + split.llm).toBeLessThanOrEqual(6);
+  });
+
+  it("the ear is normal while a voice session listens and below normal outside it; other helpers never move", () => {
+    const calls: Array<[number, number]> = [];
+    const osModule = {
+      constants: { priority: { PRIORITY_BELOW_NORMAL: 10, PRIORITY_NORMAL: 0 } },
+      setPriority: (pid: number, level: number) => calls.push([pid, level]),
+    };
+    const p = prio.createPriorityManager({ osModule, env: {}, platform: "win32" });
+    expect(p.trackEar(11, "stt")).toBe(true);
+    expect(p.trackEar(12, "sandbox")).toBe(false);
+    expect(calls).toEqual([[11, 10]]);
+    expect(p.setVoiceLive(true)).toEqual([11]);
+    expect(p.setVoiceLive(true)).toEqual([]); // the same state again does nothing
+    p.trackEar(13, "wake"); // a worker that starts during the session is live from the first moment
+    expect(p.setVoiceLive(false)).toEqual([11, 13]);
+    expect(calls).toEqual([
+      [11, 10],
+      [11, 0],
+      [13, 0],
+      [11, 10],
+      [13, 10],
+    ]);
+    p.untrackEar(11);
+    expect(p.setVoiceLive(true)).toEqual([13]);
+  });
+
+  it("dropped frames and tight memory never lower a live ear, and lift one that was lowered before", () => {
+    const calls: Array<[number, number]> = [];
+    const y = topo.createInferenceYield({
+      env: {},
+      osModule: {
+        constants: { priority: { PRIORITY_LOW: 19, PRIORITY_BELOW_NORMAL: 10 } },
+        setPriority: (pid: number, level: number) => calls.push([pid, level]),
+      },
+    });
+    y.track(1, "background"); // the ear
+    y.track(2, "background"); // the brain
+    y.update({ frameDrop: true });
+    expect(calls).toEqual([
+      [1, 19],
+      [2, 19],
+    ]);
+    y.setRole(1, "foreground"); // Auto starts to listen
+    expect(calls.at(-1)).toEqual([1, 10]);
+    y.update({ pressure: "critical" });
+    expect(calls).toHaveLength(3);
+    y.setRole(1, "background"); // Auto ends while the PC is still under load
+    expect(calls.at(-1)).toEqual([1, 19]);
+    expect(y.setRole(99, "foreground")).toBe(false);
   });
 
   it("workers drop to below-normal on Windows and the window is never touched", () => {

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { desktopApi, isDesktopApp, type LocalModelStatus } from "@/lib/friday/desktop";
 import { livePoller } from "@/lib/friday/live-poll";
+import { mainRunnerLive } from "@/lib/friday/runners-view";
+import { useRunners } from "@/lib/friday/use-runners";
 
 /**
  * The status of the local engines (Ollama, LM Studio, llama.cpp ...) as the desktop reads it, shared by the engine chips
  * in Live Runtime and the launcher tiles in Engines and launchers: one read, one poll, so the two never disagree. It is
  * read on the shared poller while a block that shows it is mounted, and again right after an install or a start.
+ * llama.cpp, the main runner, has a live state of its own (`runners:state`), and its row here is made from that one.
  */
 export type RunnerStatusSnapshot = {
   phase: "offline" | "loading" | "ready" | "error";
@@ -70,7 +73,20 @@ export function useRunnerStatus(): RunnerStatusSnapshot & { refresh: () => Promi
     void refreshRunnerStatus();
     return livePoller().subscribe(POLL_KEY, refreshRunnerStatus, EVERY_MS, undefined, false);
   }, []);
-  return useMemo(() => ({ ...view, refresh: refreshRunnerStatus }), [view]);
+  const main = useRunners().state;
+  return useMemo(() => {
+    const status =
+      view.status && main
+        ? {
+            ...view.status,
+            runners: [
+              mainRunnerLive(main),
+              ...view.status.runners.filter((row) => row.id !== "llamacpp"),
+            ],
+          }
+        : view.status;
+    return { ...view, status, refresh: refreshRunnerStatus };
+  }, [view, main]);
 }
 
 export function resetRunnerStatusForTest(): void {

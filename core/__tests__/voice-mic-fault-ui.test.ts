@@ -171,7 +171,9 @@ describe("source pins", () => {
   });
   it("the panel is mounted in Auto mode and Retry runs Fix voice", () => {
     expect(auto).toMatch(/<MicFaultPanel onRetry=\{\(\) => assistantMode\.fixVoice\(\)\} \/>/);
-    expect((auto.match(/\{micPanel\}/g) ?? []).length).toBe(2);
+    // Once, first in the one notice row of the bar, at every level.
+    expect(auto.match(/<MicFaultPanel /g)).toHaveLength(1);
+    expect(auto).toMatch(/<NoticeRow>\s*<MicFaultPanel /);
   });
   it("one polite live region, 24 px targets and a visible focus ring", () => {
     expect(bar).toMatch(/aria-live="polite"/);

@@ -21,38 +21,25 @@ import { preferences, DEFAULT_PREFERENCES } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { useModels } from "@/lib/friday/use-models";
 import {
-  modelRegistry,
-  QUALITY_TARGETS,
   QUALITY_TARGET_LABELS,
-  ROUTE_MODES,
   ROUTE_MODE_LABELS,
-  ROUTE_MODE_HINTS,
-  ROUTE_STRATEGIES,
   ROUTE_STRATEGY_LABELS,
-  type RouteStrategy,
+  type UsagePolicy,
 } from "@/lib/friday/model-registry";
+import type { ModelsLink } from "@/lib/friday/model-sections";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
-import { modelById, type RoutingTask } from "@/lib/friday/model-catalog";
+import { specById, type RoutingTask } from "@/lib/friday/model-catalog";
 import { Field, EditField, SelectField } from "@/components/friday/settings/fields";
 import { SettingLinks } from "@/components/friday/settings/SettingLinks";
 import { DEVICES_ADDRESS } from "@/lib/friday/devices-sections";
 import type { AiTab } from "@/lib/friday/settings-sections";
 import { toast } from "sonner";
 
-/** One plain line per shape: what runs, and in what order, for a chat or a spoken turn. */
-const ROUTE_STRATEGY_HINTS: Record<RouteStrategy, string> = {
-  auto: "FRIDAY picks the shape for the task.",
-  single: "One model answers.",
-  fallback: "The best model answers; the next one steps in if it fails.",
-  parallel: "Picked models answer together, one result is kept.",
-  race: "Picked models start together and the first good answer wins.",
-  hedge: "A backup starts only if the first model is slow to begin.",
-  cascade: "A quick local model first, a stronger or cloud one if the answer is weak.",
-  "cascade-down": "Cloud first, a local model if the cloud is slow, offline or fails.",
-  pipeline: "One model drafts, the next refines.",
-  "primary-critic": "One model answers, another reviews it.",
-  "primary-verifier": "One model answers, another verifies it.",
-  "candidate-judge": "Several answer, one model judges.",
+const POLICY_WORDS: Record<UsagePolicy, string> = {
+  "free-only": "Free only",
+  "free-preferred": "Free preferred",
+  "allow-paid": "Allow paid",
+  "paid-only": "Paid only",
 };
 
 /** A choice of a few words, all in sight, with what the chosen one does under it. */
@@ -380,12 +367,13 @@ function RoutingTab() {
   const brainState = useBrain();
   const modelsState = useModels();
   const registry = useModelRegistry();
+  const open = (search: ModelsLink) => void navigate({ to: "/models", search: search as never });
   const routedLabel = (task: RoutingTask) => {
     const id = modelsState.routing[task];
     if (!id) return task === "speech" ? "auto" : "not routed";
-    return modelById.get(id)?.name ?? id;
+    return specById(id)?.name ?? id;
   };
-  const brainModel = modelById.get(modelsState.routing.brain ?? "");
+  const brainModel = specById(modelsState.routing.brain ?? "");
   const contextLabel = brainModel
     ? `${brainModel.name} · ${brainModel.ctxK}k context`
     : "no brain model routed";
@@ -410,53 +398,48 @@ function RoutingTab() {
           <Field label="Routed brain context" value={contextLabel} />
         </div>
       </HudPanel>
-      <HudPanel title="Routing" hint="chat and voice follow the same choice">
-        <div className="space-y-4">
-          <ChoiceBlock
-            label="Routing mode"
-            value={registry.routeMode}
-            options={ROUTE_MODES.map((id) => ({ id, label: ROUTE_MODE_LABELS[id] }))}
-            onChange={(mode) => modelRegistry.setRouteMode(mode)}
+      <HudPanel
+        title="Routing"
+        hint="set on the Models page"
+        actions={
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => open({ section: "chat", open: "now" })}
           >
-            {ROUTE_MODE_HINTS[registry.routeMode]}
-          </ChoiceBlock>
-          <ChoiceBlock
-            label="Quality target"
-            value={registry.qualityTarget}
-            options={QUALITY_TARGETS.map((id) => ({ id, label: QUALITY_TARGET_LABELS[id] }))}
-            onChange={(target) => modelRegistry.setQualityTarget(target)}
-          >
-            Balanced keeps today's order. Private keeps the prompt on this PC.
-          </ChoiceBlock>
-          <ToggleRow
+            Change in Models
+          </Button>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Routing mode" value={ROUTE_MODE_LABELS[registry.routeMode]} />
+          <Field label="Quality target" value={QUALITY_TARGET_LABELS[registry.qualityTarget]} />
+          <Field label="Multi strategy" value={ROUTE_STRATEGY_LABELS[registry.strategy]} />
+          <Field
             label="Answer with multiple models and reconcile"
-            on={brainState.settings.multiModel}
-            onToggle={() => brainStore.toggleSetting("multiModel")}
+            value={brainState.settings.multiModel ? "On" : "Off"}
           />
-          <ChoiceBlock
-            label="Multi strategy"
-            value={registry.strategy}
-            options={ROUTE_STRATEGIES.map((id) => ({ id, label: ROUTE_STRATEGY_LABELS[id] }))}
-            onChange={(strategy) => modelRegistry.setStrategy(strategy)}
+          <Field label="Free API connections" value={POLICY_WORDS[registry.policy]} />
+        </div>
+        <p className="mt-3 text-note text-muted-foreground">
+          {registry.models.filter((m) => m.eligible).length} of {registry.models.length} detected
+          models are eligible under this policy. Paid models stay blocked until paid access is on.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => open({ section: "chat", open: "modes" })}
           >
-            Auto keeps one answer, and a second-opinion run stays parallel until you pick another
-            shape. {ROUTE_STRATEGY_HINTS[registry.strategy]}
-          </ChoiceBlock>
-          <ChoiceBlock
-            label="Free API connections"
-            value={registry.policy}
-            options={[
-              { id: "free-only", label: "Free only" },
-              { id: "free-preferred", label: "Free preferred" },
-              { id: "allow-paid", label: "Allow paid" },
-              { id: "paid-only", label: "Paid only" },
-            ]}
-            onChange={(policy) => modelRegistry.setPolicy(policy)}
+            Quality and strategy
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => open({ section: "limits", open: "cost" })}
           >
-            {registry.models.filter((m) => m.eligible).length} of {registry.models.length} detected
-            models are eligible under this policy. Paid models stay blocked unless “Allow paid” or
-            “Paid only” is selected. “Paid only” never uses free or local models.
-          </ChoiceBlock>
+            Cost policy
+          </Button>
         </div>
       </HudPanel>
     </>

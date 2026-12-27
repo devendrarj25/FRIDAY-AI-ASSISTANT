@@ -266,13 +266,16 @@ describe("renderer helpers", () => {
 
 describe("the screens", () => {
   const brain = read("src/components/friday/settings/BrainSettings.tsx");
+  const local = read("src/components/friday/models/LocalSection.tsx");
   const learn = read("src/components/friday/settings/LearnSettings.tsx");
   const panel = read("src/components/friday/LlmEnginePanel.tsx");
   const tune = read("src/components/friday/FinetunePanel.tsx");
   const manager = installPageSource();
 
-  it("Brain settings holds the engine panel and the Learn panel", () => {
-    expect(brain).toContain("<LlmEnginePanel");
+  it("the Models page holds the engine panel, and Brain settings reads the choice out beside the Learn panel", () => {
+    expect(local).toContain("<LlmEnginePanel />");
+    expect(brain).not.toContain("<LlmEnginePanel");
+    expect(brain).toContain("engineLabel(enginePreferOf(");
     expect(brain).toContain("<LearnSettings");
   });
 
@@ -286,15 +289,14 @@ describe("the screens", () => {
     expect(panel).not.toMatch(/setInterval/);
   });
 
-  it("the Install Manager leaves the chat engines to Brain settings and links there", () => {
+  it("the Install Manager leaves the chat engines to the Models page and links there", () => {
     // Models, runners and chat engines live outside the Install Manager (owner's request): the read-only copy went,
-    // the full panel stays in Brain settings, and the Install Manager's link card opens it.
+    // the full panel stands on Models > Local > Engines, and the Install Manager's link card opens it.
     expect(manager).not.toContain("<LlmEnginePanel");
     expect(manager).toContain("<ModelsLinkCard />");
     const card = read("src/components/friday/install/ModelsLinkCard.tsx");
-    expect(card).toContain('to: "/settings", search: { section: "brain" }');
+    expect(card).toContain('search: { section: "local", open: "engines" }');
     expect(card).toContain("Chat engine");
-    expect(brain).toContain("<LlmEnginePanel />");
     // One copy, always with the choice and the bench: the read-only variant the Install Manager used is gone.
     expect(panel).toContain("export function LlmEnginePanel() {");
     expect(panel).not.toMatch(/\bcontrols\b/);

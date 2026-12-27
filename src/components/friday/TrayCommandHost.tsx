@@ -5,9 +5,6 @@ import { desktopApi } from "@/lib/friday/desktop";
 import { runTrayCommand } from "@/lib/friday/tray-commands";
 import { usePreferences } from "@/lib/friday/use-preferences";
 
-/** A Live caption is written once the words stop changing for this long (the provider streams them). */
-const LIVE_CAPTION_SETTLE_MS = 1_200;
-
 /**
  * Carries the tray menu's voice requests (Mute, Stop speaking, Open voice settings) into the Auto session and the
  * router. It renders nothing and lives in the shell, so the tray works whatever page is open. Mounted lazily by the
@@ -36,29 +33,15 @@ export default function TrayCommandHost() {
     if (!liveOn || !desktopApi()) return;
     let detach: (() => void) | null = null;
     let gone = false;
-    let settle: ReturnType<typeof setTimeout> | null = null;
-    let shown = "";
     void import("@/lib/friday/voice-engine/live-conversation-glue").then(
       ({ createLiveConversationSource }) => {
         if (gone) return;
-        const source = createLiveConversationSource({
-          // Final words only: a caption is written when the streamed text has settled, once per change.
-          onText: (assistant, heard) => {
-            if (settle) clearTimeout(settle);
-            settle = setTimeout(() => {
-              const key = `${heard}\u0000${assistant}`;
-              if (key === shown) return;
-              shown = key;
-              assistantMode.noteLiveText(assistant, heard);
-            }, LIVE_CAPTION_SETTLE_MS);
-          },
-        });
+        const source = createLiveConversationSource();
         detach = assistantMode.attachLiveConversation(source);
       },
     );
     return () => {
       gone = true;
-      if (settle) clearTimeout(settle);
       detach?.();
     };
   }, [liveOn]);

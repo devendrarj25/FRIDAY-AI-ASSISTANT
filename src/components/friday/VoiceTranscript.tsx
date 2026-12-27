@@ -7,8 +7,11 @@ import {
   type PendingConfirm,
 } from "@/lib/friday/assistant-mode";
 import { copyText } from "@/lib/friday/clipboard";
+import { AnswerText, Line } from "@/components/friday/ChatMessages";
 import { CorrectHeard } from "@/components/friday/CorrectHeard";
+import { SunaoButton, SunaoNote } from "@/components/friday/SunaoButton";
 import { formatOwnerDate } from "@/lib/friday/settings-runtime";
+import { useCaptionText } from "@/lib/friday/use-caption-text";
 import { useListening } from "@/lib/friday/use-listening";
 import { cn } from "@/lib/utils";
 import { captionMetaWords } from "@/lib/friday/voice-engine/voice-caption";
@@ -64,7 +67,9 @@ export function DisplayPanel({ display }: { display: PanelDisplay }) {
           {display.items.map((item, i) => (
             <li key={`${i}-${item.slice(0, 12)}`} className="flex gap-2">
               <span className="text-primary">›</span>
-              <span className="min-w-0">{item}</span>
+              <span className="min-w-0">
+                <Line text={item} />
+              </span>
             </li>
           ))}
         </ul>
@@ -202,6 +207,26 @@ function CaptionMeta({ caption }: { caption: Caption }) {
   );
 }
 
+/** Marks of a written answer (a list, a heading, bold, code, a link); a plain sentence stays one plain line. */
+const FORMATTED = /```|`[^`]+`|\*\*|^\s*(?:[-*•#>|]|\d+[.)])\s|\]\(/m;
+
+/**
+ * The words of a caption. While she speaks they come one at a time: a screen reader hears the finished line once
+ * instead of every word. An answer that stands there whole is drawn like one in the chat.
+ */
+function CaptionWords({ caption, className }: { caption: Caption; className: string }) {
+  const text = useCaptionText(caption.text);
+  if (caption.live || (caption.partial && caption.who === "friday"))
+    return (
+      <span aria-live="off" aria-busy="true" data-caption-live className={className}>
+        {text}
+      </span>
+    );
+  if (caption.who === "friday" && FORMATTED.test(text))
+    return <AnswerText text={text} className={cn("whitespace-pre-wrap break-words", className)} />;
+  return <span className={className}>{text}</span>;
+}
+
 /**
  * One caption. Memoised on the caption object: the store replaces only the
  * line that changed, so a streaming line re-renders itself and nothing else.
@@ -216,9 +241,12 @@ export const CaptionRow = memo(function CaptionRow({
   showTime: boolean;
 }) {
   const who = caption.who === "user" ? "you" : "friday";
+  const shown = useCaptionText(caption.text);
+  const reads =
+    caption.who === "friday" && !caption.live && !caption.partial && Boolean(caption.text.trim());
   if (layout === "line") {
     return (
-      <div className="flex gap-2 text-sm">
+      <div className={cn(reads && "group", "flex gap-2 text-sm")}>
         <span
           className={cn(
             "shrink-0 text-meta-sm uppercase",
@@ -227,10 +255,19 @@ export const CaptionRow = memo(function CaptionRow({
         >
           {who}
         </span>
-        <span className="min-w-0 text-foreground/90">
-          {caption.text}
+        <div className="min-w-0 text-foreground/90">
+          <CaptionWords caption={caption} className="" />
           <CaptionMeta caption={caption} />
-        </span>
+          {reads ? <SunaoNote id={caption.id} /> : null}
+        </div>
+        {reads ? (
+          <SunaoButton
+            id={caption.id}
+            text={caption.written ?? caption.text}
+            privateAnswer={caption.private === true}
+            className="ml-auto mt-0.5"
+          />
+        ) : null}
       </div>
     );
   }
@@ -253,17 +290,25 @@ export const CaptionRow = memo(function CaptionRow({
           {showTime ? (
             <span className="normal-case text-muted-foreground">{formatOwnerDate(caption.at)}</span>
           ) : null}
-          <CopyLine text={caption.text} />
+          <CopyLine text={shown} />
+          {reads ? (
+            <SunaoButton
+              id={caption.id}
+              text={caption.written ?? caption.text}
+              privateAnswer={caption.private === true}
+            />
+          ) : null}
         </div>
-        <p
+        <div
           className={cn(
             "whitespace-pre-wrap text-sm leading-relaxed text-foreground/90",
             user && "text-right",
           )}
         >
-          {caption.text}
+          <CaptionWords caption={caption} className="" />
           <CaptionMeta caption={caption} />
-        </p>
+        </div>
+        {reads ? <SunaoNote id={caption.id} /> : null}
         <CorrectHeard caption={caption} />
       </div>
     </div>
@@ -271,7 +316,8 @@ export const CaptionRow = memo(function CaptionRow({
 });
 
 /** Speech still being recognised: italic and dimmed, at every level. */
-export function InterimLine({ text, layout }: { text: string; layout: CaptionLayout }) {
+export function InterimLine({ text: heard, layout }: { text: string; layout: CaptionLayout }) {
+  const text = useCaptionText(heard);
   if (layout === "line") {
     return (
       <div className="flex gap-2 text-sm opacity-70">
@@ -292,7 +338,7 @@ export function InterimLine({ text, layout }: { text: string; layout: CaptionLay
 /**
  * The conversation inside the caption scroller. Compact shows the last two
  * captions; Expanded and Transcript show all of them. Transcript centres the
- * column and also carries the confirmation card inline.
+ * column. A command that waits for yes or no stands inline at every level.
  */
 export function VoiceTranscript({
   captions,
@@ -347,7 +393,7 @@ export function VoiceTranscript({
       {/* Live speech streams inside this same box */}
       {interim ? <InterimLine text={interim} layout={layout} /> : null}
       {display ? <DisplayPanel display={display} /> : null}
-      {layout === "bubble" && pending ? (
+      {pending ? (
         <ConfirmationCard pending={pending} {...(confirmTtlMs ? { ttlMs: confirmTtlMs } : {})} />
       ) : null}
     </>

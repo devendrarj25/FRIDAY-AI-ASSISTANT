@@ -1060,3 +1060,54 @@ describe("the process list for the QoS opt-out reuses the governor window's metr
     expect(code).not.toContain("getAppMetrics(");
   });
 });
+
+describe("the version checks of the start are not one stop of the window", () => {
+  it("looks names up on PATH without a program, and starts one version check in a turn of the loop", async () => {
+    const processes = require_("node:child_process") as { execFile: unknown };
+    const real = processes.execFile;
+    const started: { program: string; turn: number }[] = [];
+    let turn = 0;
+    let counting = true;
+    const count = () => {
+      turn += 1;
+      if (counting) setImmediate(count);
+    };
+    setImmediate(count);
+    processes.execFile = (
+      program: string,
+      _args: string[],
+      _options: unknown,
+      done: (error: null, out: string) => void,
+    ) => {
+      started.push({ program, turn });
+      setTimeout(() => done(null, "1.2.3"), 5);
+    };
+    const bin = temp();
+    const names = ["node", "npm", "git", "cmake", "ffmpeg"];
+    const ends = process.platform === "win32" ? ".exe" : "";
+    for (const name of names) fs.writeFileSync(path.join(bin, name + ends), "");
+    const file = require_.resolve("../../electron/providers.cjs");
+    const before = process.env["PATH"];
+    process.env["PATH"] = bin;
+    delete require_.cache[file];
+    try {
+      const { detectComponents } = require_(file) as {
+        detectComponents: () => Promise<{ id: string; installed: boolean; version: string }[]>;
+      };
+      const found = await detectComponents();
+      for (const name of names)
+        expect(found.find((row) => row.id === name)).toMatchObject({
+          installed: true,
+          version: "1.2.3",
+        });
+      const programs = started.filter((row) => row.program !== "reg");
+      expect(programs.map((row) => row.program).sort()).toEqual([...names].sort());
+      expect(new Set(programs.map((row) => row.turn)).size).toBe(names.length);
+    } finally {
+      counting = false;
+      process.env["PATH"] = before;
+      processes.execFile = real;
+      delete require_.cache[file];
+    }
+  });
+});

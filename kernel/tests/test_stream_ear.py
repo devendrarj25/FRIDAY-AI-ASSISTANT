@@ -165,6 +165,38 @@ def test_a_missing_runtime_or_an_unheard_locale_degrades_with_a_reason(tmp_path)
     assert runtime_ready(stream_ear.engine_spec(ENGINE_NAME)) is True  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("op", ["stream-open", "stream-warm"])
+@pytest.mark.parametrize("locale", ["", "auto", "hi-en", "hinglish", "mixed"])
+def test_an_open_or_hinglish_turn_is_heard_in_the_automatic_slot_never_in_english(host, op, locale):
+    """With nothing chosen the ear once opened as en-US, and a Hinglish sentence came back as invented English."""
+    seen = []
+    real = TransducerEngine.open
+
+    def spy(self, model_dir, **options):
+        seen.append(options["locale"])
+        return real(self, model_dir, **options)
+
+    TransducerEngine.open = spy  # type: ignore[method-assign]
+    try:
+        req = {"op": op, "streamEngine": "auto", "locale": locale}
+        reply = host.handle(req) if op == "stream-open" else host.warm(req)
+    finally:
+        TransducerEngine.open = real  # type: ignore[method-assign]
+    assert reply["ok"] is True, reply
+    assert seen == ["auto"]
+
+
+def test_the_final_of_an_automatic_turn_says_which_language_the_ear_read(host):
+    host.handle({"op": "stream-open", "streamEngine": "auto", "locale": ""})
+    host.handle({"op": "stream-feed", "pcm": b64(SPEECH)})
+    closed = host.handle({"op": "stream-close"})
+    assert closed["locale"] == "auto"
+    assert set(closed) >= {"lang", "langConf", "langLocked"}
+    host.handle({"op": "stream-open", "streamEngine": "auto", "locale": "en-US"})
+    host.handle({"op": "stream-feed", "pcm": b64(SPEECH)})
+    assert "lang" not in host.handle({"op": "stream-close"})  # a declared language adds nothing
+
+
 def test_auto_goes_through_the_registry_in_priority_order(tmp_path, monkeypatch):
     monkeypatch.setattr(stream_ear, "_REGISTRY", dict(stream_ear._REGISTRY))
     folder = tmp_path / "models" / "other"

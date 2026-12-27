@@ -17,6 +17,7 @@ import { opensWithQuestion } from "./lexicon";
 import { estimateConfidence } from "./confidence";
 import { findRecentSubTask } from "../self/task-ledger";
 import { looksLikeCorrection } from "./intent-engine";
+import { SPOKEN_LIMITS, type ReplyLength } from "../voice-engine/spoken-manner";
 import { ENGINE_MODE_PICKS, stageMode, type EngineMode } from "../voice-engine/voice-mode";
 
 export type CognitiveClass =
@@ -197,10 +198,10 @@ export function capReasoningEffort(
   return "none";
 }
 
-/** The most sentences a voice turn says aloud; the caption and the chat keep the whole reply. */
-export const VOICE_SPOKEN_MAX_SENTENCES = 3;
-/** The most characters a voice turn says aloud (about 400); the first sentence is always said. */
-export const VOICE_SPOKEN_MAX_CHARS = 400;
+/** The most sentences a voice turn says aloud as shipped (Short); the caption and the chat keep the whole reply. */
+export const VOICE_SPOKEN_MAX_SENTENCES = SPOKEN_LIMITS.short.sentences;
+/** The most characters it says aloud; the first sentence is always said. */
+export const VOICE_SPOKEN_MAX_CHARS = SPOKEN_LIMITS.short.chars;
 
 export type SpokenCap = { sentences: number; chars: number; capped: boolean };
 
@@ -216,13 +217,16 @@ export function freshSpokenCap(): SpokenCap {
 export function spokenCapStep(
   cap: SpokenCap,
   sentence: string,
+  /** The owner's Spoken answers setting (spoken-manner.ts). */
+  allowed: ReplyLength = "short",
 ): { say: boolean; tail: boolean; cap: SpokenCap } {
   const length = String(sentence || "").trim().length;
   if (!length) return { say: false, tail: false, cap };
   if (cap.capped) return { say: false, tail: false, cap };
   const fits =
     cap.sentences === 0 ||
-    (cap.sentences < VOICE_SPOKEN_MAX_SENTENCES && cap.chars + length <= VOICE_SPOKEN_MAX_CHARS);
+    (cap.sentences < SPOKEN_LIMITS[allowed].sentences &&
+      cap.chars + length <= SPOKEN_LIMITS[allowed].chars);
   if (fits)
     return {
       say: true,
@@ -243,14 +247,18 @@ export function spokenTailLine(language: string): string {
  * A whole line held to the spoken cap: the sentences that fit, said as one line, then the tail line when any were
  * left out. A fixed or quick answer is capped the same way as a streamed reply; the caption keeps the whole text.
  */
-export function cappedSpokenLines(text: string, language: string): string[] {
+export function cappedSpokenLines(
+  text: string,
+  language: string,
+  allowed: ReplyLength = "short",
+): string[] {
   const sentences = String(text || "").match(/[^.!?\u0964]+(?:[.!?\u0964]+|$)\s*/g) ?? [];
   let cap = freshSpokenCap();
   const said: string[] = [];
   let tail = false;
   for (const raw of sentences) {
     const sentence = raw.trim();
-    const step = spokenCapStep(cap, sentence);
+    const step = spokenCapStep(cap, sentence, allowed);
     cap = step.cap;
     if (step.say) said.push(sentence);
     if (step.tail) tail = true;
@@ -261,10 +269,11 @@ export function cappedSpokenLines(text: string, language: string): string[] {
 }
 
 /**
- * The voice brain's route for this turn. The voice mode only ever narrows: Local (the brain stage set to local, or
- * listening and speaking both Local when no brain stage is stored) keeps the spoken turn on this PC's engines, so the
- * Local mode's "everything stays on this PC" is true. Cloud, Hybrid and Auto leave the owner's chat route as it is.
- * The privacy and billing firewalls still run before and after this, and a sensitive turn is private whatever it says.
+ * The voice brain's route for this turn, from the voice mode: Local keeps it on this PC's engines, Cloud answers in the
+ * cloud, Hybrid here first with the cloud behind it, so the word he picked is true of the brain too. The stored brain
+ * part decides (Custom sets it alone); without one, listening and speaking that agree do. Auto leaves the owner's own
+ * route. "Keep speech on this PC" beats all of it, and the privacy and billing firewalls still run before and after:
+ * a sensitive turn is private whatever this says. electron/model-router.cjs `voiceStageMode` is pinned equal to this.
  */
 export function voiceBrainRouteMode(
   voice:
@@ -273,11 +282,12 @@ export function voiceBrainRouteMode(
         speakerMode?: unknown;
         engineMode?: unknown;
         stageModes?: unknown;
+        privacyMode?: unknown;
       }
     | null
     | undefined,
   surface: "voice" | "chat" | "phone" | undefined,
-): "local-only" | undefined {
+): "local-only" | "cloud-only" | "hybrid" | undefined {
   if (surface !== "voice" || !voice) return undefined;
   const stored =
     voice.stageModes && typeof voice.stageModes === "object"
@@ -285,8 +295,10 @@ export function voiceBrainRouteMode(
       : undefined;
   const brain: EngineMode = (ENGINE_MODE_PICKS as readonly unknown[]).includes(stored)
     ? (stored as EngineMode)
-    : stageMode(voice, "ear") === "local" && stageMode(voice, "speaker") === "local"
-      ? "local"
+    : stageMode(voice, "ear") === stageMode(voice, "speaker")
+      ? stageMode(voice, "ear")
       : "auto";
-  return brain === "local" ? "local-only" : undefined;
+  if (brain === "auto") return undefined;
+  if (brain === "local" || voice.privacyMode === true) return "local-only";
+  return brain === "cloud" ? "cloud-only" : "hybrid";
 }

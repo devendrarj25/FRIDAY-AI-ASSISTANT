@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { presentDesktopKernelStatus } from "../../src/lib/friday/use-kernel-status";
+import {
+  CORE_MISSES,
+  createCoreLive,
+  presentDesktopKernelStatus,
+} from "../../src/lib/friday/use-kernel-status";
 import { kernelStatus as previewStatus } from "../../src/lib/friday/mock";
 
 describe("desktop kernel status is never sample data", () => {
@@ -44,5 +48,28 @@ describe("desktop kernel status is never sample data", () => {
     expect(view.connected).toBe(false);
     expect(view.host).toBe("not connected");
     expect(view.version).toBe("not connected");
+  });
+});
+
+describe("the graphic's own idea of the core", () => {
+  it("does not go grey for one late answer, and does after several in a row", () => {
+    const core = createCoreLive();
+    expect(core.live()).toBe(true);
+    for (let i = 1; i < CORE_MISSES; i += 1) expect(core.note("miss")).toBe(true);
+    expect(core.unsure()).toBe(true);
+    expect(core.note("answer")).toBe(true);
+    expect(core.unsure()).toBe(false);
+    for (let i = 1; i < CORE_MISSES; i += 1) core.note("miss");
+    expect(core.note("miss")).toBe(false);
+    expect(core.unsure()).toBe(false);
+    expect(core.note("answer")).toBe(true);
+  });
+
+  it("goes grey at once when the service says so or has ended", () => {
+    const core = createCoreLive();
+    expect(core.note("down")).toBe(false);
+    // A missing answer after that is no way back.
+    expect(core.note("miss")).toBe(false);
+    expect(core.note("answer")).toBe(true);
   });
 });

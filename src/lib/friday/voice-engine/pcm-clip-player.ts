@@ -15,6 +15,7 @@ import {
   REALTIME_RATE,
   samplesToMs,
   StreamResampler,
+  StreamSincResampler,
 } from "./audio-format";
 import { finishSamples, type FinishRequest } from "./voice-finish";
 import {
@@ -85,6 +86,34 @@ export type PcmClip = {
    * behind the queue plus the output latency the audio context reports. The real first sound, not "clip in hand".
    */
   firstSampleInMs: number;
+};
+
+/** How much sound of a stream is in hand before it starts, and again after it ran dry. */
+export const STREAM_HOLD_MS = 160;
+
+/**
+ * A clip that is still being made: `push` its samples as they arrive, `end` when the last one is in. It is heard while
+ * it arrives. `durationMs` grows until the end; `playedMs` is the clip's own time, whatever happened on the way (a
+ * speaker that ran dry is a pause, not speech), so word times on the clip's clock can be read against it.
+ */
+export type PcmStream = Omit<PcmClip, "firstSampleInMs" | "span" | "overlapMs"> & {
+  push: (pcm: Int16Array) => void;
+  end: () => void;
+  /** Everything has been handed over (`end` was called). */
+  readonly closed: boolean;
+  /** Milliseconds until the last sample handed over so far has played. */
+  remainingMs: () => number;
+  /** Times the speaker ran dry in the middle of the clip. */
+  readonly dry: number;
+};
+
+export type PcmStreamOptions = {
+  /** Silence wanted before the clip (the pause after the clause before it). */
+  gapMs?: number;
+  /** Sound in hand before it starts (`STREAM_HOLD_MS`). */
+  holdMs?: number;
+  /** The first sample was scheduled: it is audible in this many milliseconds. */
+  onFirst?: (inMs: number) => void;
 };
 
 export class PcmClipPlayer {
@@ -280,6 +309,140 @@ export class PcmClipPlayer {
       playedMs,
       span: span ? { startMs: span.startMs, endMs: span.endMs } : null,
       firstSampleInMs: Math.max(0, Math.round(startWaitMs + latencyMs())),
+    };
+  }
+
+  /** Seconds the speaker is behind the audio clock, as the browser reports it. */
+  private latencySeconds(): number {
+    const out = Number(this.context.outputLatency);
+    if (Number.isFinite(out) && out > 0) return out;
+    const base = Number(this.context.baseLatency);
+    return Number.isFinite(base) && base > 0 ? base : 0;
+  }
+
+  /**
+   * Open a clip that is heard while it is made. One band-limited resampler runs through the whole clip and its pieces
+   * are laid edge to edge, so no seam is heard. Throws like `start` for a rate that is none.
+   */
+  openStream(sourceRate: number, volume = 1, options: PcmStreamOptions = {}): PcmStream {
+    if (!(sourceRate > 0)) throw new Error("the clip has no sample rate");
+    const rate = this.rate;
+    const gain = Math.min(1, Math.max(0, Number.isFinite(volume) ? volume : 1));
+    const resampler = sourceRate === rate ? null : new StreamSincResampler(sourceRate, rate);
+    const holdMs = Math.max(0, options.holdMs ?? STREAM_HOLD_MS);
+    const generation = this.playback.currentGeneration;
+    const latency = () => this.latencySeconds();
+    /** Where each scheduled piece sits: its place in the clip, and on the audio clock. */
+    const pieces: Array<{ clipMs: number; at: number; ms: number }> = [];
+    const levels: number[] = [];
+    let waiting: Int16Array[] = [];
+    let waitingMs = 0;
+    let holding = true;
+    let laidMs = 0;
+    let closed = false;
+    let done = false;
+    let dry = 0;
+    let endTimer: unknown = null;
+    let levelTimer: unknown = null;
+    let release: () => void = () => undefined;
+    const ended = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const finish = () => {
+      if (done) return;
+      done = true;
+      waiting = [];
+      this.settle.delete(finish);
+      if (endTimer !== null) this.timers.clearTimeout(endTimer);
+      if (levelTimer !== null) this.timers.clearInterval(levelTimer);
+      this.options.onLevel?.(0);
+      release();
+    };
+    this.settle.add(finish);
+    const playedMs = (): number => {
+      const now = this.context.currentTime - latency();
+      for (let i = pieces.length - 1; i >= 0; i -= 1) {
+        const piece = pieces[i]!;
+        if (piece.at <= now) return piece.clipMs + Math.min(piece.ms, (now - piece.at) * 1000);
+      }
+      return 0;
+    };
+    const lay = (out: Int16Array): void => {
+      const first = pieces.length === 0;
+      const gapMs = first ? Math.max(0, Number(options.gapMs) || 0) : 0;
+      const taken = this.playback.enqueue(
+        out,
+        generation,
+        first ? (gapMs > 0 ? { gapMs } : {}) : { continues: true },
+      );
+      if (!taken) throw new Error("the playback queue refused the clip");
+      const ms = samplesToMs(out.length, rate);
+      pieces.push({ clipMs: laidMs, at: this.playback.lastStartsAt(), ms });
+      if (this.options.onLevel) levels.push(...windowLevels(out, rate, PCM_LEVEL_EVERY_MS));
+      laidMs += ms;
+      if (first) {
+        const inMs = (this.playback.lastStartsAt() - this.context.currentTime + latency()) * 1000;
+        options.onFirst?.(Math.max(0, Math.round(inMs)));
+        if (this.options.onLevel)
+          levelTimer = this.timers.setInterval(() => {
+            const level = levels[Math.floor(playedMs() / PCM_LEVEL_EVERY_MS)];
+            if (level !== undefined && playedMs() > 0) this.options.onLevel?.(level);
+          }, PCM_LEVEL_EVERY_MS);
+      }
+    };
+    const settleEnd = () => {
+      if (!closed || done) return;
+      if (endTimer !== null) this.timers.clearTimeout(endTimer);
+      endTimer = this.timers.setTimeout(finish, pieces.length ? this.playback.queuedMs() : 0);
+    };
+    const drain = () => {
+      if (!holding && pieces.length > 0 && this.playback.queuedMs() <= 0 && !closed) {
+        // The speaker ran dry before this piece came: gather a little again, so it does not stutter on.
+        dry += 1;
+        holding = true;
+      }
+      if (holding && waitingMs < holdMs && !closed) return;
+      holding = false;
+      const ready = waiting;
+      waiting = [];
+      waitingMs = 0;
+      for (const piece of ready) lay(piece);
+    };
+    const take = (samples: Float32Array) => {
+      if (samples.length === 0) return;
+      if (gain !== 1)
+        for (let i = 0; i < samples.length; i += 1) samples[i] = (samples[i] ?? 0) * gain;
+      const out = floatToPcm16(samples);
+      waiting.push(out);
+      waitingMs += samplesToMs(out.length, rate);
+    };
+    return {
+      ended,
+      get durationMs() {
+        return laidMs + waitingMs;
+      },
+      get closed() {
+        return closed;
+      },
+      get dry() {
+        return dry;
+      },
+      push: (pcm) => {
+        if (done || closed || pcm.length === 0) return;
+        const samples = pcm16ToFloat(pcm);
+        take(resampler ? resampler.push(samples) : samples);
+        drain();
+      },
+      end: () => {
+        if (done || closed) return;
+        if (resampler) take(resampler.flush());
+        closed = true;
+        drain();
+        settleEnd();
+      },
+      playedMs,
+      remainingMs: () => (done ? 0 : this.playback.queuedMs() + waitingMs),
+      stop: () => this.stop(),
     };
   }
 

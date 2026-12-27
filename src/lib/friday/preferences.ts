@@ -8,7 +8,7 @@
  *
  * Writes are merged and debounced: flipping ten toggles costs one disk write.
  */
-import { upgradeVoiceDefaults } from "./voice-presets";
+import { upgradeVoiceDefaults, VOICE_PRESET_VERSION } from "./voice-presets";
 import {
   DEFAULT_VOICE_CLOUD_PREFS,
   type VoiceCloudPrefs,
@@ -44,6 +44,12 @@ import {
   type SpeakingPick,
   type VoiceMood,
 } from "./voice-engine/identity-prefs";
+import { cleanReplyLength, type ReplyLength } from "./voice-engine/spoken-manner";
+import {
+  CAPTION_SCRIPT_DEFAULT,
+  cleanCaptionScript,
+  type CaptionScript,
+} from "./voice-engine/roman-caption";
 
 /** How the voice task desk behaves while the owner keeps talking. Read by the voice conductor; stored in `voice.tasks`. */
 export type VoiceTaskPrefs = {
@@ -88,7 +94,7 @@ export function sanitizeConfirmLevel(value: unknown): VoiceConfirmLevel {
 
 /**
  * The local voice styles the speech worker understands: "" and "friday" are FRIDAY's own default voice (sweet and
- * warm), "friday-bright" and "friday-calm" are its two variants, F1 to F5 and M1, M2 are the bundled presets.
+ * warm), "friday-bright" and "friday-calm" are its two variants, "sister-…" are six other voices of FRIDAY Voice Live, F1 to F5 and M1, M2 are the bundled presets.
  * An id outside this list (an old, odd or hand-edited stored value) is never sent to the engine.
  */
 export const LOCAL_VOICE_STYLES = [
@@ -96,6 +102,12 @@ export const LOCAL_VOICE_STYLES = [
   "friday",
   "friday-bright",
   "friday-calm",
+  "sister-a",
+  "sister-c",
+  "sister-d",
+  "sister-e",
+  "sister-f",
+  "sister-g",
   "F1",
   "F2",
   "F3",
@@ -188,14 +200,20 @@ export function sanitizeSttSize(value: unknown): SttSizePick {
 }
 
 /**
- * FRIDAY's own streaming ear. `auto` (the shipped default) lets this PC decide: on only with at least 12 GB of RAM,
- * 4 cores and a first-run speed check that passes (electron/stt.cjs createStreamAuto, rule in
+ * FRIDAY's own streaming ear. `auto` (the shipped default) lets this PC decide: on only with at least 4 cores
+ * and a speed check that passes (electron/stt.cjs createStreamAuto, rule in
  * electron/voice-weights.cjs STREAM_AUTO), otherwise the ordinary listening path with the reason in the status. A
  * named engine is the owner's "on" and `off` is the owner's "off": both always win over the hardware check. The
  * same words are electron/stt.cjs STREAM_ENGINES and kernel/stream_ear.py SETTING_WORDS.
  */
 export const STREAM_ENGINE_PICKS = ["off", "auto", "nemotron", "stream-ear-nemotron"] as const;
 export type StreamEnginePick = (typeof STREAM_ENGINE_PICKS)[number];
+
+/**
+ * Counts the times a shipped voice default went from off to on. Revision 2 (2026-12-26): the instant acknowledgement, the
+ * early draft and the live words, after the live ear, the echo guard and the end of a turn were made safe for them.
+ */
+export const VOICE_DEFAULTS_REV = 2;
 
 /** The shipped default of `voice.streamEngine`. */
 export const STREAM_ENGINE_DEFAULT: StreamEnginePick = "auto";
@@ -316,6 +334,11 @@ export const EAR_PICK_LANGS = ["hi", "en", "hinglish"] as const;
 export type EarEnginePicks = Partial<Record<(typeof EAR_PICK_LANGS)[number], string>>;
 
 /** A stored per-language ear pick: only the three languages, only an id shaped like a registry id; "auto" is not stored. */
+export function sanitizeOwnEar(value: unknown): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  return /^[a-z0-9_][\w.-]{0,79}$/.test(name) ? name : "";
+}
+
 export function sanitizeEarEngines(value: unknown): EarEnginePicks {
   const out: EarEnginePicks = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return out;
@@ -387,7 +410,7 @@ export const DEFAULT_VOICE_EARS: VoiceEarsPrefs = {
   minSpeechMs: 120,
   preRollMs: 500,
   eagerness: "normal",
-  eagerTurn: false,
+  eagerTurn: true,
   denoise: "off",
   scene: "score",
   otherVoice: "score",
@@ -424,7 +447,7 @@ export function sanitizeVoiceEars(input: unknown): VoiceEarsPrefs {
     minSpeechMs: wholeIn(src.minSpeechMs, 60, 400, d.minSpeechMs),
     preRollMs: wholeIn(src.preRollMs, 200, 1000, d.preRollMs),
     eagerness: pick(EARS_EAGERNESS_PICKS, src.eagerness, d.eagerness),
-    eagerTurn: src.eagerTurn === true,
+    eagerTurn: src.eagerTurn === undefined ? d.eagerTurn : src.eagerTurn === true,
     denoise: pick(EARS_DENOISE_PICKS, src.denoise === "rnnoise" ? "gtcrn" : src.denoise, d.denoise),
     scene: pick(EARS_SCENE_PICKS, src.scene, d.scene),
     otherVoice: pick(EARS_OTHER_VOICE_PICKS, src.otherVoice, d.otherVoice),
@@ -456,11 +479,13 @@ export type VoiceModel = {
   id: string;
   label: string;
   /**
-   * "system" = installed OS/browser voice, "file" = imported voice model,
+   * "system" = installed OS/browser voice, "file" = a voice made from the owner's recording (`style`),
    * "neural" = free edge-tts neural voice (natural Hindi / Indian English).
    */
   kind: "system" | "file" | "neural";
   voiceName: string;
+  /** `own:<id>`: the voice FRIDAY made from the recording (own-voices.ts). An old entry without it cannot speak. */
+  style?: string;
   /** Absolute path of the imported file inside the workspace (file voices). */
   filePath?: string;
   sizeBytes?: number;
@@ -470,6 +495,9 @@ export type VoiceModel = {
   volume: number;
   addedAt: number;
 };
+
+/** What somebody else hears while FRIDAY answers only her owner. */
+export type StrangerReply = "silent" | "polite";
 
 export type VoicePreferences = {
   /** Word that wakes FRIDAY up in auto mode. */
@@ -531,9 +559,14 @@ export type VoicePreferences = {
   pttKey: PttKeyId;
   /** Hands-free wake gates: cooldown, speech before a wake, follow-up window, room-noise raise. Each value is bounded. */
   wake: WakeGuardConfig;
-  /** Opt-in: a short acknowledgement is said while a task works. Off until tried on this PC. */
+  /**
+   * The shipped defaults this install has taken over (`VOICE_DEFAULTS_REV`): new ones are switched on once, and what the
+   * owner chooses after that is his.
+   */
+  defaultsRev: number;
+  /** A short acknowledgement when the answer will take a moment (only then, once a turn, from a clip made in advance). */
   instantAck: boolean;
-  /** Opt-in, experimental: start thinking before the owner finishes speaking. Off until tried on this PC. */
+  /** Start thinking when the ear thinks he is done, before the pause is over: a text-only draft, thrown away if he goes on. */
   eagerTurn: boolean;
   /** Opt-in, experimental: her own voice is cancelled from the microphone. Off until tried on this PC. */
   echoReference: boolean;
@@ -564,7 +597,7 @@ export type VoicePreferences = {
   utteranceWavDays: number;
   /** Clean the words shown for what the owner said (fillers, spoken punctuation, corrections); what the brain gets is unchanged. */
   tidyDictation: boolean;
-  /** Show the words while the owner is still speaking (a recognition every second or so: uses more CPU). */
+  /** Show the words while the owner is still speaking: the live ear's own, or short extra readings where this PC is quick. */
   liveWords: boolean;
   /** The streaming ear (partial words while she listens): off, auto (the default: this PC decides), or a named engine. Local only. */
   streamEngine: StreamEnginePick;
@@ -583,8 +616,14 @@ export type VoicePreferences = {
   liveWake: boolean;
   /** A saved voice may block a sensitive command from a voice that does not match it. It never approves anything. */
   recogniseMyVoice: boolean;
-  /** Ignore what clearly is not the owner's saved voice (a stop is always heard). Off by default. */
+  /** Answer only the owner's saved voice; a stop from anybody is always obeyed. Off by default. */
   ownerVoiceOnly: boolean;
+  /** What another voice hears while only the owner's is answered: nothing (default), or one polite line a minute. */
+  strangerReply: StrangerReply;
+  /** Add clearly-his turns to the saved voice (numbers only, no audio). Off by default. */
+  learnOwnerVoice: boolean;
+  /** How much of an answer is spoken: short (one or two sentences, default), normal or long. */
+  replyLength: ReplyLength;
   /** The owner's own "Friday" recordings may wake her when the transcript missed the word. */
   personalWake: boolean;
   /** Names and words FRIDAY should expect to hear (kept on this PC, used as a hint when listening). */
@@ -593,7 +632,7 @@ export type VoicePreferences = {
   hindiVoice: string;
   /** FRIDAY's own English voice (an online neural voice id). Empty uses the default, Neerja. */
   englishVoice: string;
-  /** The delivery preset the sliders were last set from ("custom" once moved). Display only. */
+  /** What the sliders were last set from: a mood, "auto", or "custom" once moved. Display only. */
   voicePreset: string;
   /** Which shipped voice numbers this install was moved to (0 = the first ones). */
   voicePresetVersion: number;
@@ -609,6 +648,8 @@ export type VoicePreferences = {
   hinglishEar: HinglishEarPick;
   /** The script of a Hinglish line: Devanagari (default) or Roman letters (the ear never reads Roman Hindi as Devanagari). */
   hinglishScript: HinglishScript;
+  /** The letters of her spoken Hindi on the screen: Roman, the way the owner types (default), or Devanagari. Display only. */
+  captionScript: CaptionScript;
   /** The voice brain's mode (Local keeps a spoken turn's brain on this PC; the firewalls still run first). */
   stageModes: VoiceStageModes;
   /** The owner's cloud voice per provider; an empty entry uses FRIDAY's fixed default for that provider. */
@@ -634,7 +675,7 @@ export type VoicePreferences = {
   allowAmbientCloud: boolean;
   /** The voice of each speaking engine and language: `{ [engine]: { hi?: id, en?: id } }`. Empty uses each engine's default. */
   engineVoices: EngineVoiceMap;
-  /** How FRIDAY sounds on every engine: natural, warm, bright or calm. Empty reads the local voice style. */
+  /** How FRIDAY sounds and words her answers: playful, cheerful, gentle, calm or natural. Empty is Auto: it follows the talk. */
   voiceMood: VoiceMood | "";
   /** The owner's loudness trim on top of the shared finishing step, in dB (-6 to +6). */
   loudnessTrimDb: number;
@@ -642,6 +683,8 @@ export type VoicePreferences = {
   speakingEngine: SpeakingPick;
   /** The listening ear picked by hand for each language (`hi`, `en`, `hinglish`): an ear id of the engine registry. Missing means auto (this PC and the language decide). */
   earEngines: EarEnginePicks;
+  /** The owner's own Whisper folder that hears every turn (its folder name under models/imported); "" is FRIDAY's own ears. */
+  ownEar: string;
   /** Auto mode ends by itself after this many idle seconds (0 = never, the default). It never opens a microphone. */
   idleAutoEndSec: number;
   /** Pause the media another app plays while FRIDAY speaks. Off; it can only be switched on where the desktop app can do it. */
@@ -730,6 +773,8 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     autoBuild: false,
     /** FRIDAY Core (the local llama.cpp brain) starts only when the owner turns it on; off until the A/B gate on this PC. */
     brainCoreEnabled: false,
+    /** llama.cpp serves the models it can run; the other runners take the rest. Off starts the order at Ollama. */
+    llamaRunnerEnabled: true,
     /** On-device learning (an adapter on top of the base model) is opt-in. Nothing trains until this is on. */
     brainLearnAdapters: false,
     /** Words from lines the owner corrected become hints for the ears. Local and reversible. */
@@ -895,13 +940,14 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     pttTailMs: PTT_TAIL_DEFAULT_MS,
     pttKey: PTT_KEY_DEFAULT,
     wake: { ...WAKE_GUARD_DEFAULTS },
-    instantAck: false,
-    eagerTurn: false,
+    defaultsRev: VOICE_DEFAULTS_REV,
+    instantAck: true,
+    eagerTurn: true,
     echoReference: false,
     cloudVoice: { ...DEFAULT_VOICE_CLOUD_PREFS },
     pronunciations: {},
     tidyDictation: true,
-    liveWords: false,
+    liveWords: true,
     streamEngine: STREAM_ENGINE_DEFAULT,
     ears: { ...DEFAULT_VOICE_EARS },
     audioPins: { ...DEFAULT_AUDIO_PINS },
@@ -910,12 +956,15 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     liveWake: false,
     recogniseMyVoice: true,
     ownerVoiceOnly: false,
+    strangerReply: "silent",
+    learnOwnerVoice: false,
+    replyLength: "short",
     personalWake: true,
     vocabulary: "",
     hindiVoice: "hi-IN-SwaraNeural",
     englishVoice: "en-IN-NeerjaNeural",
-    voicePreset: "natural",
-    voicePresetVersion: 1,
+    voicePreset: "auto",
+    voicePresetVersion: VOICE_PRESET_VERSION,
     notesRetentionDays: 30,
     expressiveSpeech: true,
     speechPrep: true,
@@ -928,6 +977,7 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     sttMultilingual: false,
     hinglishEar: "off",
     hinglishScript: "devanagari",
+    captionScript: CAPTION_SCRIPT_DEFAULT,
     stageModes: { brain: ENGINE_MODE_DEFAULT },
     cloudVoiceByProvider: {},
     liveConversation: false,
@@ -943,6 +993,7 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     loudnessTrimDb: 0,
     speakingEngine: "auto",
     earEngines: {},
+    ownEar: "",
     idleAutoEndSec: 0,
     pauseMediaWhileSpeaking: false,
     models: [],
@@ -1016,6 +1067,10 @@ function merge(
       ),
       engineVoices: sanitizeEngineVoices(patch.voice?.engineVoices ?? base.voice.engineVoices),
       voiceMood: cleanMood(patch.voice?.voiceMood ?? base.voice.voiceMood),
+      replyLength: cleanReplyLength(patch.voice?.replyLength ?? base.voice.replyLength),
+      strangerReply:
+        (patch.voice?.strangerReply ?? base.voice.strangerReply) === "polite" ? "polite" : "silent",
+      learnOwnerVoice: (patch.voice?.learnOwnerVoice ?? base.voice.learnOwnerVoice) === true,
       loudnessTrimDb: sanitizeLoudnessTrim(
         patch.voice?.loudnessTrimDb ?? base.voice.loudnessTrimDb,
       ),
@@ -1023,6 +1078,7 @@ function merge(
         patch.voice?.speakingEngine ?? base.voice.speakingEngine,
       ),
       earEngines: sanitizeEarEngines(patch.voice?.earEngines ?? base.voice.earEngines),
+      ownEar: sanitizeOwnEar(patch.voice?.ownEar ?? base.voice.ownEar),
       idleAutoEndSec: sanitizeIdleAutoEndSec(
         patch.voice?.idleAutoEndSec ?? base.voice.idleAutoEndSec,
       ),
@@ -1031,6 +1087,12 @@ function merge(
       pttTailMs: normalizePttTailMs(patch.voice?.pttTailMs ?? base.voice.pttTailMs),
       pttKey: sanitizePttKey(patch.voice?.pttKey ?? base.voice.pttKey),
       wake: normalizeWakeGuardConfig({ ...base.voice.wake, ...(patch.voice?.wake ?? {}) }),
+      defaultsRev: wholeIn(
+        patch.voice?.defaultsRev ?? base.voice.defaultsRev,
+        0,
+        999,
+        VOICE_DEFAULTS_REV,
+      ),
       instantAck: (patch.voice?.instantAck ?? base.voice.instantAck) === true,
       eagerTurn: (patch.voice?.eagerTurn ?? base.voice.eagerTurn) === true,
       echoReference: (patch.voice?.echoReference ?? base.voice.echoReference) === true,
@@ -1052,6 +1114,7 @@ function merge(
       hinglishScript: sanitizeHinglishScript(
         patch.voice?.hinglishScript ?? base.voice.hinglishScript,
       ),
+      captionScript: cleanCaptionScript(patch.voice?.captionScript ?? base.voice.captionScript),
       stageModes: sanitizeVoiceStageModes({
         ...base.voice.stageModes,
         ...(patch.voice?.stageModes && typeof patch.voice.stageModes === "object"
@@ -1178,6 +1241,25 @@ class PreferencesStore {
         this.state = merge(this.state, { voice: upgraded.voice as VoicePreferences });
         this.schedule();
       }
+    }
+    // Features that are finished now and were off in this install: switched on once. A later "off" of his is kept.
+    const rev = Number((stored?.voice as { defaultsRev?: unknown } | undefined)?.defaultsRev) || 0;
+    if (stored?.voice && rev < VOICE_DEFAULTS_REV) {
+      // Before revision 2 the brain's Cloud and Hybrid only followed the chat route. Now they send spoken words out, so
+      // an update never does that by itself; a Live talk he had already agreed to stays as it was.
+      const placed = this.state.voice.stageModes.brain;
+      const follows =
+        (placed === "cloud" || placed === "hybrid") && !this.state.voice.liveConversation;
+      this.state = merge(this.state, {
+        voice: {
+          ...(follows ? { stageModes: { brain: ENGINE_MODE_DEFAULT } } : {}),
+          instantAck: true,
+          liveWords: true,
+          ...eagerTurnPatch(true, this.state.voice.ears),
+          defaultsRev: VOICE_DEFAULTS_REV,
+        } as unknown as VoicePreferences,
+      });
+      this.schedule();
     }
     // The two stored copies of the early-draft switch are made one, keeping the owner's "on".
     const eager = collapseEagerTurn(this.state.voice);

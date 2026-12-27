@@ -432,17 +432,14 @@
     transform: scale(1.12);
   }
 }
+/* The sweep turns with friday-spin; its light comes up in the first fifth of a turn and goes until the end (the easing
+   below says when), so one stretch from nothing to the peak is all the keyframes there are. */
 @keyframes friday-sweep {
-  0% {
-    transform: rotate(0deg);
+  from {
     opacity: 0;
   }
-  20% {
+  to {
     opacity: 0.9;
-  }
-  100% {
-    transform: rotate(360deg);
-    opacity: 0;
   }
 }
 @keyframes friday-pulse-dot {
@@ -457,8 +454,10 @@
   }
 }
 
+/* The HUD's loops. Every period fits whole frames at 30 and at 15 a second, so a PC that must save draws them stepped
+   (html[data-hud-rate], further down) without any of them falling between the others' frames. */
 @utility orb-breathe {
-  animation: friday-breathe 4.2s ease-in-out infinite;
+  animation: friday-breathe calc(64s / 15) ease-in-out infinite;
   will-change: transform, opacity;
   contain: layout style;
 }
@@ -471,12 +470,14 @@
   will-change: transform;
 }
 @utility orb-halo {
-  animation: friday-halo 4.2s ease-in-out infinite;
+  animation: friday-halo calc(64s / 15) ease-in-out infinite;
   will-change: transform, opacity;
   contain: layout style;
 }
 @utility orb-sweep {
-  animation: friday-sweep 3.4s linear infinite;
+  animation:
+    friday-spin 3.4s linear infinite,
+    friday-sweep 3.4s linear(0, 1 20%, 0) infinite;
   will-change: transform, opacity;
   contain: layout style;
 }
@@ -525,6 +526,22 @@
     opacity: 0;
   }
 }
+/* What ends (a wire's bright current, a card's glow) fades out before it leaves (NeuralCircuit.tsx useLinger). */
+.hud-fade {
+  transition: opacity 300ms ease-out;
+}
+.hud-fade[data-on="0"] {
+  opacity: 0;
+}
+/* Other words on a card fade in. */
+@keyframes hud-said {
+  from {
+    opacity: 0.2;
+  }
+}
+.hud-said {
+  animation: hud-said 150ms ease-out;
+}
 @keyframes friday-flicker {
   0%,
   100% {
@@ -554,6 +571,20 @@
   overflow: hidden;
   transform-origin: 0 50%;
   pointer-events: none;
+}
+/* One upright clip for all slanted pieces of a side: a turned clip would cost a surface per piece and frame. */
+.wire-lane {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+.wire-lane .wire-seg {
+  overflow: visible;
+}
+.wire-bright {
+  position: absolute;
+  inset: 0;
 }
 .wire-current {
   position: absolute;
@@ -590,14 +621,19 @@
     );
   opacity: 1;
 }
-/* Standby current: decoration (keeps running in the balanced tier, stops in lean, hidden on battery). */
+/* Standby current: ten strokes of 1.6 s in one loop of 16 s, the same motion with a tenth of the loop events. */
 @utility circuit-flow {
-  animation: friday-current 1.6s linear infinite;
+  animation: friday-current 16s
+    linear(
+      0, 1 10%, 0 10%, 1 20%, 0 20%, 1 30%, 0 30%, 1 40%, 0 40%, 1 50%, 0 50%, 1 60%, 0 60%, 1 70%, 0 70%, 1 80%,
+      0 80%, 1 90%, 0 90%, 1
+    )
+    infinite;
 }
-/* Live current: status, like the pulse dots, so it keeps running in the balanced and lite tiers. */
+/* Live current: the wire of a component the work is using. */
 @utility circuit-live {
   animation:
-    friday-current 0.45s linear infinite,
+    friday-current calc(7s / 15) linear infinite,
     friday-current-in 300ms ease-out;
 }
 @utility circuit-flicker {
@@ -719,8 +755,13 @@ a,
   .circuit-live,
   .circuit-flicker,
   .node-glow,
-  .node-glow::after {
+  .node-glow::after,
+  .hud-said {
     animation: none;
+  }
+  .hud-fade,
+  .neural-circuit {
+    transition: none;
   }
 }
 
@@ -782,29 +823,70 @@ html.friday-hidden .orb-halo,
 html.friday-hidden .orb-sweep {
   animation-play-state: paused;
 }
-/* Lite: on battery or short of memory (lib/friday/system-pressure.ts). The decoration stops so the work gets the
-   machine; the live-status dots keep pulsing because they carry meaning. */
-html.friday-lite .orb-breathe,
-html.friday-lite .orb-spin-slow,
-html.friday-lite .orb-spin-rev,
-html.friday-lite .orb-halo,
-html.friday-lite .orb-sweep {
-  animation-play-state: paused;
-}
-html.friday-lite .circuit-flow {
-  display: none !important;
-}
+/* Lite: on battery or short of memory (lib/friday/system-pressure.ts). The glass blur and the ambient drift go, because
+   they hold graphics memory and re-blur every panel. The HUD keeps moving: its layers are drawn already, and stopping
+   them would give no memory back. On battery it is stepped (html[data-hud-rate]). */
 html.friday-lite body::before {
   animation: none;
 }
 .neural-circuit {
   contain: layout paint;
+  transition:
+    opacity 120ms linear,
+    visibility 0s,
+    content-visibility 0s allow-discrete;
+}
+/* The full chat covers the HUD (NeuralCircuit parked): it fades, then holds still and is not drawn at all, but stays as
+   it is, so it comes back in the same frame of its motion. */
+.neural-circuit.hud-parked {
+  opacity: 0;
+  visibility: hidden;
+  content-visibility: hidden;
+  transition-delay: 0s, 120ms, 120ms;
+}
+/* Parked, or the service is really down: every loop waits where it is and goes on from there. */
+.hud-parked *,
+.hud-parked *::after,
+.core-off *:not(.hud-said),
+.core-off *::after {
+  animation-play-state: paused !important;
+}
+.core-off .hud-card {
+  opacity: 0.6;
+}
+.core-off .orb-glow {
+  opacity: 0.5;
+}
+/* A window that is visible but not in use, or a PC on battery, draws the HUD 30 times a second; a window drawn by the
+   processor 15 times (perf-governor.ts sets the attribute). Only the timing is stepped: the loops keep their clock, so
+   nothing jumps when the rate changes. All of them step together, or the one smooth loop would draw every frame. The
+   eased loops take a staircase of their own curve (hud-motion.ts easeStairs), set beside the attribute. */
+html[data-hud-rate="30"] {
+  .orb-spin-slow { animation-timing-function: steps(720); }
+  .orb-spin-rev { animation-timing-function: steps(480); }
+  .orb-sweep { animation-timing-function: steps(102), var(--hud-ease-sweep); }
+  .circuit-flow { animation-timing-function: steps(48); }
+  .circuit-live { animation-timing-function: steps(14), ease-out; }
+}
+html[data-hud-rate="15"] {
+  .orb-spin-slow { animation-timing-function: steps(360); }
+  .orb-spin-rev { animation-timing-function: steps(240); }
+  .orb-sweep { animation-timing-function: steps(51), var(--hud-ease-sweep); }
+  .circuit-flow { animation-timing-function: steps(24); }
+  .circuit-live { animation-timing-function: steps(7), ease-out; }
+}
+html[data-hud-rate] {
+  .circuit-flow { animation-duration: 1.6s; }
+  .orb-breathe, .orb-halo { animation-timing-function: var(--hud-ease-breathe); }
+  .node-glow::after { animation-timing-function: var(--hud-ease-glow); }
+  .pulse-dot { animation-timing-function: var(--hud-ease-dot); }
 }
 html.no-circuit .circuit-flow { display: none !important; }
 html.no-circuit .neural-circuit .circuit-current { display: none; }
 html.no-circuit .neural-circuit svg { visibility: hidden; }
 html.no-circuit .neural-circuit .panel-grid { display: none; }
-html.no-gpu * {
+/* The halo behind the logo keeps its blur: it is drawn once on a still layer, and without it the soft light is a disc. */
+html.no-gpu *:not(.orb-glow) {
   filter: none !important;
   backdrop-filter: none !important;
 }
@@ -1027,7 +1109,7 @@ html.no-motion .flow-stage .react-flow__edge.animated .react-flow__edge-path {
 .chat-level-switch button {
   cursor: pointer;
 }
-.neural-circuit-compact {
+.neural-circuit {
   cursor: default;
   user-select: none;
 }
@@ -1047,6 +1129,28 @@ html.no-motion .flow-stage .react-flow__edge.animated .react-flow__edge-path {
   }
 }
 
+/* The main window (MainWindow.tsx): the graphic, and the chat or caption box under it. The parts stand by numbers and
+   move by transforms, so what one of them does is never laid out again in another. While the box glides over the
+   graphic it is opaque, and nothing reaches out of the window. */
+.main-dock,
+.hud-viewport,
+.hud-status {
+  contain: layout style;
+}
+.main-layer[data-gliding] {
+  overflow: hidden;
+}
+html .main-layer[data-gliding] .main-dock .hud-panel {
+  background: var(--color-card);
+}
+html .main-layer[data-gliding] :is(.friday-chat-full, .voice-glass) {
+  backdrop-filter: none;
+}
+/* The answer being written, and every other one, is laid out inside its own bubble. */
+.chat-answer {
+  contain: layout style;
+}
+
 /* Auto (voice) window: levels, grouped control bar, cursor and glass.
    Voice window only; built from the existing tokens. */
 .voice-bar {
@@ -1055,8 +1159,10 @@ html.no-motion .flow-stage .react-flow__edge.animated .react-flow__edge-path {
 
 /* A narrow bar keeps every icon. The label text stays in the DOM right after
    its icon (screen readers and tests read it); it is only hidden here and
-   slides out, overlaid, on hover or keyboard focus. Width and opacity only. */
-@container voice-bar (max-width: 48rem) {
+   slides out, overlaid, on hover or keyboard focus. Width and opacity only.
+   The bar sets the attribute itself (VoiceControlBar.tsx): it knows whether the
+   controls that never leave the row fit with their labels. */
+.voice-bar[data-icons] {
   .voice-btn {
     position: relative;
     gap: 0;
@@ -1098,12 +1204,27 @@ html.no-motion .flow-stage .react-flow__edge.animated .react-flow__edge-path {
   }
 }
 
+/* The smallest window with large text: the voice mode is its icon too, and says its name on hover. */
+@container voice-bar (max-width: 54rem) {
+  [data-voice-mode] > span {
+    display: none;
+  }
+}
+
+/* The names of the autonomy levels need the most room of the one-row bar: they hide first, behind their icons. */
+@container voice-bar (max-width: 90rem) {
+  [aria-label="Autonomy"] .voice-btn {
+    gap: 0;
+    font-size: 0;
+  }
+}
+
 /* The caption strip keeps every icon on a narrow window; the words come back
    as the window widens, so nothing overlaps and nothing is cut off. */
 .voice-strip {
   container: voice-strip / inline-size;
 }
-@container voice-strip (max-width: 40rem) {
+@container voice-strip (max-width: 82rem) {
   .voice-strip .strip-label {
     display: none;
   }
@@ -1112,11 +1233,6 @@ html.no-motion .flow-stage .react-flow__edge.animated .react-flow__edge-path {
 /* Cursor: a pointer on every control and the size switch, not-allowed on a
    disabled control, a text cursor over selectable captions, and never a
    caret or move cursor over the graphic. */
-/* The height the Auto stage keeps when captions or a side pane open (AutoMode.tsx, CaptionBox): the captions give
-   way to it and scroll, so the graph never shrinks to an unreadable size. */
-.friday-voice {
-  --friday-voice-stage-min: clamp(17rem, 55vh, 30rem);
-}
 .friday-voice button:disabled {
   pointer-events: auto;
   cursor: not-allowed;
@@ -1134,7 +1250,7 @@ html.no-motion .flow-stage .react-flow__edge.animated .react-flow__edge-path {
   cursor: pointer;
   user-select: none;
 }
-.friday-voice .neural-circuit {
+.hud-viewport .neural-circuit {
   cursor: default;
   user-select: none;
 }
@@ -1786,20 +1902,13 @@ html.friday-hidden body::before {
 html.friday-busy body::before {
   animation-play-state: paused !important;
 }
-/* Another window is in use (a game, another app): only the loops that never end hold still. One-shot reveals keep
-   running, so content that arrives on a second monitor is never left half-drawn at its first frame. */
+/* Another window is in use (a game, another app, the program FRIDAY just opened): the loops that never end hold still,
+   except the HUD. FRIDAY may be working in full view on the second screen, so her graphic keeps moving there, stepped
+   to 30 frames a second (html[data-hud-rate]). One-shot reveals keep running, so content that arrives is never left
+   half-drawn at its first frame. */
 html.friday-unfocused body::before,
-html.friday-unfocused .orb-breathe,
-html.friday-unfocused .orb-spin-slow,
-html.friday-unfocused .orb-spin-rev,
-html.friday-unfocused .orb-halo,
-html.friday-unfocused .orb-sweep,
-html.friday-unfocused .pulse-dot,
 html.friday-unfocused .friday-boot-indeterminate,
-html.friday-unfocused .circuit-flow,
-html.friday-unfocused .circuit-live,
 html.friday-unfocused .circuit-flicker,
-html.friday-unfocused .node-glow,
 html.friday-unfocused .typing-dot,
 html.friday-unfocused .flow-stage .react-flow__edge.animated .react-flow__edge-path,
 html.friday-unfocused .animate-spin,
@@ -1828,29 +1937,37 @@ html.friday-booting :is(
   animation-play-state: paused;
 }
 /* Adaptive quality (perf-governor.ts): only after the page measured itself missing frames, and only until it has been
-   smooth for a while. The owner's settings are not changed; the costly decoration (the blurred halo, the sweep, the
-   ambient light) is held where it is, never removed, so it resumes from the same frame instead of jumping. The
-   breathing mark, the turning rings, both currents (standby and live) and an active card's glow are transform or
-   opacity layers and keep moving: the HUD runs continuously here. The standby current still stops for reduced motion,
-   on battery (friday-lite), while hidden or unfocused, and in the lean tier. */
+   smooth for a while. The owner's settings are not changed; the ambient light, which re-blurs every glass panel on
+   each of its frames, is held where it is, never removed, so it resumes from the same frame instead of jumping. No tier
+   stops a loop of the HUD: they are transform and opacity layers the compositor draws without the page, so a slow page
+   gains nothing from it. */
 html.friday-perf-balanced body::before,
-html.friday-perf-balanced .orb-halo,
-html.friday-perf-balanced .orb-sweep,
-html.friday-perf-balanced .circuit-flicker,
 html.friday-perf-balanced .flow-stage .react-flow__edge.animated .react-flow__edge-path {
   animation-play-state: paused !important;
   will-change: auto !important;
 }
-/* Lean stops every loop except the ones that carry status: a spinner, the live current on a wire the run is using,
-   an active card's glow and the status dots. They are transform or opacity layers, and without them a working FRIDAY
-   would look idle. */
-html.friday-perf-lean *:not(.animate-spin, .circuit-live, .node-glow, .pulse-dot),
+/* Lean stops every endless loop but a spinner, the status dots and the HUD, which is stepped to 30 frames a second here
+   (15 where the processor draws the window). */
+html.friday-perf-lean
+  *:not(
+    .animate-spin,
+    .pulse-dot,
+    .orb-breathe,
+    .orb-spin-slow,
+    .orb-spin-rev,
+    .orb-halo,
+    .orb-sweep,
+    .circuit-flow,
+    .circuit-live,
+    .node-glow,
+    .hud-said
+  ),
 html.friday-perf-lean *:not(.animate-spin)::before,
 html.friday-perf-lean *:not(.animate-spin, .node-glow)::after {
   animation: none !important;
 }
 html.friday-perf-lean [class*="backdrop-blur"],
-html.friday-perf-lean .blur-xl {
+html.friday-perf-lean .blur-xl:not(.orb-glow) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   filter: none !important;

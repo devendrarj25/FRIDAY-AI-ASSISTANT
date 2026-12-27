@@ -564,7 +564,6 @@ describe("voiceprint and voice profile storage", () => {
     expect(Object.keys(raw)).toEqual(["enc"]);
     expect(fileText(file())).not.toContain("0.1");
     expect(await voiceprint.load()).toEqual(vector);
-    expect((await voiceprint.enrol(vector)).ok).toBe(true);
   });
 
   it("a failed save keeps the earlier voiceprint file", async () => {
@@ -576,11 +575,11 @@ describe("voiceprint and voice profile storage", () => {
     expect(leftovers(file())).toEqual([]);
   });
 
-  it("refuses a short or non-numeric embedding, and forget removes the file", async () => {
+  it("refuses a short or non-numeric embedding, and clear removes the file", async () => {
     expect((await voiceprint.save([1, 2])).ok).toBe(false);
     expect((await voiceprint.save(["a", 2, 3, 4, 5, 6, 7, 8])).ok).toBe(false);
     await voiceprint.save(vector);
-    expect(voiceprint.forget().enrolled).toBe(false);
+    expect(voiceprint.clear().enrolled).toBe(false);
     expect(fs.existsSync(file())).toBe(false);
     expect(await voiceprint.load()).toBeNull();
   });

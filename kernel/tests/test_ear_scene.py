@@ -177,7 +177,7 @@ def test_a_failing_reading_never_reaches_the_audio_path(monkeypatch):
 
 def test_every_threshold_is_listed_as_a_lead():
     leads = ear_scene.leads()
-    assert leads["ownerAt"] == 0.5 and leads["otherBelow"] == 0.25 and leads["gateStartRaised"] == 0.6
+    assert leads["ownerAt"] == 0.45 and leads["otherBelow"] == 0.3 and leads["gateStartRaised"] == 0.6
     assert leads["minWordsRaised"] == 2 and leads["tvRunS"] == 12.0
 
 
@@ -191,9 +191,9 @@ def unit(*values: float) -> list[float]:
 
 
 def test_the_tags_follow_the_leads_and_missing_scores_are_unknown():
-    assert tag_for(0.5) == "owner" and tag_for(0.9) == "owner"
-    assert tag_for(0.2499) == "other" and tag_for(-0.3) == "other"
-    assert tag_for(0.25) == "unknown" and tag_for(0.49) == "unknown"
+    assert tag_for(0.45) == "owner" and tag_for(0.9) == "owner"
+    assert tag_for(0.2999) == "other" and tag_for(-0.3) == "other"
+    assert tag_for(0.3) == "unknown" and tag_for(0.449) == "unknown"
     assert tag_for(None) == "unknown" and tag_for(float("nan")) == "unknown"
 
 

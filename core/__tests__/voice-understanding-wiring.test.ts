@@ -141,7 +141,8 @@ beforeEach(() => {
 
 describe("1. the turn record v2 into the intake, and the turn's language into the reply and the voice", () => {
   it("is wired: the intake prefers the ear's lock and hands the canonical line on", () => {
-    const accept = method("acceptFinalUtterance");
+    expect(method("acceptFinalUtterance")).toContain("this.takeUtterance(utterance, whole, meta)");
+    const accept = method("takeUtterance");
     expect(accept).toMatch(
       /preferStreamLang\(record\.lang, record\.streamLang, STREAM_LANG_MIN_CONF\)/,
     );
@@ -153,11 +154,13 @@ describe("1. the turn record v2 into the intake, and the turn's language into th
     expect(modeSource).toMatch(/this\.turnSpeaksHindi\(\) \? "hi-IN"/);
   });
 
-  it("a Hindi-locked turn gets the Hindi reply hint and the Hindi voice, even with English chosen", () => {
+  it("a Hindi-locked turn gets the Hinglish reply hint and the Hindi voice, even with English chosen", () => {
     earTurn({ lang: "hi", langConf: 0.9, langLocked: true });
     drive.acceptFinalUtterance({ text: "Friday what is the weather today", source: "local" });
     expect(drive.lastTurn()?.lang).toBe("hi");
-    expect(drive.sideQuestionContext()).toContain("Reply language for this turn: Hindi");
+    expect(drive.sideQuestionContext()).toContain(
+      "Reply language for this turn: Hinglish, Hindi words in Devanagari",
+    );
     expect(drive.speakPlan("आज मौसम साफ़ है").argTuning.lang).toBe("hi-IN");
   });
 

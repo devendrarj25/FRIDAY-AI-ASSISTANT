@@ -175,22 +175,10 @@ class VoiceRuntimeTests(unittest.TestCase):
                     os.environ.pop("FRIDAY_ROOT", None)
                 else:
                     os.environ["FRIDAY_ROOT"] = previous
-        ordinary = voice_runtime.speaker_decision(None, False, False)
-        self.assertTrue(ordinary["allow"])
-        self.assertFalse(ordinary["execute"])
-        blocked = voice_runtime.speaker_decision(0.2, True, True)
-        self.assertFalse(blocked["allow"])
-        self.assertFalse(blocked["execute"])
-        missing_model = voice_runtime.score_speaker([1.0, 0.0], [1.0, 0.0], 0.75, False)
-        self.assertFalse(missing_model["match"])
-        self.assertFalse(missing_model["execute"])
-        self.assertEqual(missing_model["reason"], "model-not-on-disk")
-        self.assertEqual(missing_model["license"], "CC-BY-4.0")
-        matched = voice_runtime.score_speaker([1.0, 0.0], [1.0, 0.0], 0.75, True)
-        self.assertTrue(matched["match"])
-        self.assertFalse(matched["execute"])
-        other = voice_runtime.score_speaker([1.0, 0.0], [0.0, 1.0], 0.75, True)
-        self.assertFalse(other["match"])
+        # One scorer only: whose voice it is comes from voice_enroll, and nothing here answers it a second way.
+        self.assertFalse(hasattr(voice_runtime, "score_speaker") or hasattr(voice_runtime, "speaker_decision"))
+        self.assertFalse(voice_runtime.speaker_status()["gate"])
+        self.assertEqual(voice_runtime.speaker_status()["license"], "CC-BY-4.0")
         self.assertEqual(voice_runtime.session_providers(False), ["CPUExecutionProvider"])
         self.assertEqual(
             voice_runtime.session_providers(True),

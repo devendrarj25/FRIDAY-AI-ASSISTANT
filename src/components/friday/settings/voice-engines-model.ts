@@ -936,13 +936,30 @@ export const MANUAL_ROW_IDS: readonly ManualRowId[] = [
   "route-speaker",
 ];
 
-/** The one voice patch that puts every row back on Auto (the picks are cleared; nothing else is touched). */
+/**
+ * Rows that stand on another tab, where their setting has its place: the Engines tab links there instead of showing a
+ * second control for the same value.
+ */
+export const ROWS_ELSEWHERE: Partial<Record<ManualRowId, { label: string; tab: string }>> = {
+  "stream-ear": { label: "Streaming ear", tab: "hearing" },
+  echo: { label: "Echo and noise", tab: "microphone" },
+  noise: { label: "Echo and noise", tab: "microphone" },
+  turn: { label: "Speech detector", tab: "cleanup" },
+  "route-ear": { label: "Where speech runs", tab: "overview" },
+  "route-speaker": { label: "Where speech runs", tab: "overview" },
+};
+export const ENGINE_TAB_ROWS: readonly ManualRowId[] = MANUAL_ROW_IDS.filter(
+  (id) => !ROWS_ELSEWHERE[id],
+);
+
+/** The one voice patch that puts these rows back on Auto (the picks are cleared; nothing else is touched). */
 export function manualAutoPatch(
   voice: ManualVoice & { cloudVoice?: unknown },
+  ids: readonly ManualRowId[] = MANUAL_ROW_IDS,
 ): Partial<VoicePreferences> {
   let working = { ...voice };
   const merged: Record<string, unknown> = {};
-  for (const id of MANUAL_ROW_IDS) {
+  for (const id of ids) {
     const patch = manualPatch(id, "auto", working) as Record<string, unknown>;
     Object.assign(merged, patch);
     working = { ...working, ...patch } as typeof working;

@@ -13,6 +13,7 @@ import {
   kernelCall,
   desktopApi,
   onKernelExit,
+  onKernelRecover,
   type DetectedHardware,
 } from "./desktop";
 import { livePoller } from "./live-poll";
@@ -100,7 +101,37 @@ function publish(patch: Partial<KernelState>): void {
   for (const l of listeners) l();
 }
 
+/** This many answers in a row must be missing before the core counts as down (an exit counts at once). */
+export const CORE_MISSES = 3;
+/** After a missing answer the next question comes this soon, so a service that is really down is known in seconds. */
+const ASK_AGAIN_MS = 4000;
+
+/**
+ * Whether the core is alive, for the graphic. A card or a processor busy with a model makes an answer late, not the
+ * service dead: one missing answer changes nothing. Down is what the service says itself, its exit, or CORE_MISSES
+ * questions in a row without any answer. The badges keep the plain last answer. Pure.
+ */
+export function createCoreLive() {
+  let live = true;
+  let misses = 0;
+  return {
+    live: () => live,
+    /** Whether another question soon would settle it. */
+    unsure: () => live && misses > 0,
+    note(event: "answer" | "down" | "miss"): boolean {
+      misses = event === "miss" ? misses + 1 : 0;
+      if (event === "answer") live = true;
+      else if (event === "down" || misses >= CORE_MISSES) live = false;
+      return live;
+    },
+  };
+}
+const core = createCoreLive();
+let askAgain: ReturnType<typeof setTimeout> | null = null;
+
 async function loadKernel(): Promise<void> {
+  if (askAgain !== null) clearTimeout(askAgain);
+  askAgain = null;
   // The kernel answers `kernel.status` when it is up; a failure simply
   // means "not connected", reported honestly rather than faked.
   const [reported, paths] = await Promise.all([
@@ -108,6 +139,9 @@ async function loadKernel(): Promise<void> {
     desktopApi()?.paths?.() ?? Promise.resolve(null),
   ]);
   const connected = reported?.connected === true;
+  core.note(connected ? "answer" : reported ? "down" : "miss");
+  if (core.unsure() && listeners.size > 0)
+    askAgain = setTimeout(() => void loadKernel().catch(() => undefined), ASK_AGAIN_MS);
   publish({
     info: reported ?? null,
     startedAt: connected ? (state.startedAt ?? Date.now()) : null,
@@ -121,7 +155,15 @@ async function loadKernel(): Promise<void> {
 
 function begin(): void {
   if (!isDesktopApp()) return;
-  const offExit = onKernelExit(() => void livePoller().refresh("kernel.status"));
+  const offExit = onKernelExit(() => {
+    core.note("down");
+    publish({});
+    void livePoller().refresh("kernel.status");
+  });
+  // The service is back: known at once, not at the next poll, which backs off while it is down.
+  const offRecover = onKernelRecover((event) => {
+    if (event.phase === "recovered") void livePoller().refresh("kernel.status");
+  });
   const offPoll = livePoller().subscribe("kernel.status", loadKernel, POLL_MS);
   if (!hardwareAsked) {
     hardwareAsked = true;
@@ -134,7 +176,10 @@ function begin(): void {
   }
   stop = () => {
     offExit();
+    offRecover();
     offPoll();
+    if (askAgain !== null) clearTimeout(askAgain);
+    askAgain = null;
   };
 }
 
@@ -163,6 +208,13 @@ function snapshot(): KernelStatus {
 
 export function useKernelStatus(): KernelStatus {
   return useSyncExternalStore(subscribe, snapshot, () => previewStatus);
+}
+
+const coreSnapshot = (): boolean => (isDesktopApp() ? core.live() : previewStatus.connected);
+
+/** True while the core is alive (createCoreLive). A boolean, so a status poll never re-renders its reader. */
+export function useCoreLive(): boolean {
+  return useSyncExternalStore(subscribe, coreSnapshot, coreSnapshot);
 }
 
 /** When the kernel last answered and the last failure, for Live badges. */

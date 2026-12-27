@@ -106,6 +106,19 @@
       "registryPrefix": false
     },
     {
+      "id": "onnx",
+      "name": "ONNX runner",
+      "wire": "openai",
+      "endpoint": "http://127.0.0.1:8084",
+      "apiPath": "/v1",
+      "modelsPath": "/v1/models",
+      "healthPath": "/health",
+      "needsLoad": false,
+      "keepAlive": false,
+      "offloadHint": false,
+      "registryPrefix": true
+    },
+    {
       "id": "gpt4all",
       "name": "GPT4All",
       "wire": "openai",

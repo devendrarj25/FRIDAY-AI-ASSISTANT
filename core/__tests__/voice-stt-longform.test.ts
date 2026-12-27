@@ -33,7 +33,7 @@ describe("long-form segment rules", () => {
     expect(LONGFORM_MAX_UTTERANCE_MS).toBeGreaterThanOrEqual(120_000);
     const source = readFileSync("src/lib/friday/voice-stt.ts", "utf8");
     expect(source).not.toMatch(/maxUtteranceMs \?\? 20_000/);
-    expect(source.match(/maxUtteranceMs \?\? LONGFORM_MAX_UTTERANCE_MS/g)?.length).toBe(5);
+    expect(source.match(/maxUtteranceMs \?\? LONGFORM_MAX_UTTERANCE_MS/g)?.length).toBe(6);
   });
 
   it("moves audio out of the ring at a pause, or by force before the ring would drop it", () => {

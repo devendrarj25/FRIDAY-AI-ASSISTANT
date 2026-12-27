@@ -51,7 +51,7 @@ describe("model access classification", () => {
     expect(groqOther.billingMode).toBe("UNKNOWN");
     expect(groqFreePlan.billingMode).toBe("PAID");
     expect(groqFreePlan.eligibility).toBe("ELIGIBLE");
-    expect(groqFreePlan.pricing.input).toBe(0.075);
+    expect(groqFreePlan.pricing.input).toBe(0.17);
     expect(groqFreePlan.evidence.source).toBe("provider_pricing");
     expect(access.coarseAccess(groqFreePlan)).toBe("paid");
     expect(access.isFreeCandidate(groqFreePlan)).toBe(false);
@@ -173,14 +173,14 @@ describe("model access classification", () => {
   it("I. Gemini Free Tier is model-specific and project-tier-specific", () => {
     const flash = access.classifyModel({
       providerId: "gemini",
-      modelId: "gemini-2.5-flash",
+      modelId: "gemini-3.5-flash-lite",
     });
     expect(flash.billingMode).toBe("FREE_QUOTA");
     expect(flash.eligibility).toBe("ELIGIBLE");
     expect(access.isFreeCandidate(flash)).toBe(true);
     const freeProject = access.classifyModel({
       providerId: "gemini",
-      modelId: "gemini-2.5-flash",
+      modelId: "gemini-3.5-flash-lite",
       account: { projectTier: "free" },
     });
     expect(freeProject.eligibility).toBe("ELIGIBLE");
@@ -196,7 +196,7 @@ describe("model access classification", () => {
     expect(access.isFreeOnlyEligible(usableButUnproven)).toBe(true);
     const paidProject = access.classifyModel({
       providerId: "gemini",
-      modelId: "gemini-2.5-flash",
+      modelId: "gemini-3.5-flash-lite",
       declaredAccess: "paid",
       account: { projectTier: "paid" },
     });
@@ -206,12 +206,12 @@ describe("model access classification", () => {
       router.selectEligible(
         [
           {
-            id: "gemini:gemini-2.5-flash",
+            id: "gemini:gemini-3.5-flash-lite",
             contextK: 1000,
             meta: {
               providerId: "gemini",
               kind: "cloud",
-              modelName: "gemini-2.5-flash",
+              modelName: "gemini-3.5-flash-lite",
               accessRecord: paidProject,
             },
             accessRecord: paidProject,
@@ -682,27 +682,28 @@ describe("model access classification", () => {
     });
     expect(staged.ok).toBe(true);
     expect(staged.staged.checkedAt).toBe(Date.parse("2026-10-07T00:00:00Z"));
-    const early = Date.parse("2026-10-01T00:00:00Z");
+    const day = 24 * 60 * 60 * 1000;
+    const early = access.KNOWLEDGE_CHECKED_AT + day / 2;
     expect(access.planKnowledgeRefresh(early)).toEqual([]);
-    const near = Date.parse("2026-10-19T00:00:00Z");
+    const near = access.KNOWLEDGE_CHECKED_AT + 13 * day;
     const due = access.planKnowledgeRefresh(near) as Array<{
       id: string;
       due: boolean;
       expired: boolean;
     }>;
     expect(due.some((row) => row.id === "deepseek" && row.due && !row.expired)).toBe(true);
-    expect(due.some((row) => row.id === "groq")).toBe(false);
-    const later = Date.parse("2026-11-03T00:00:00Z");
+    expect(due.length).toBe(access.knowledgeCatalogue(near).length);
+    const later = access.KNOWLEDGE_CHECKED_AT + 15 * day;
     const laterDue = access.planKnowledgeRefresh(later) as Array<{
       id: string;
       due: boolean;
       expired: boolean;
     }>;
-    expect(laterDue.some((row) => row.id === "groq" && row.due && !row.expired)).toBe(true);
+    expect(laterDue.some((row) => row.id === "groq" && row.due && row.expired)).toBe(true);
   });
 
   it("keeps a stale pricing snapshot unknown and names it", () => {
-    const later = Date.parse("2026-12-01T00:00:00Z");
+    const later = access.KNOWLEDGE_CHECKED_AT + 60 * 24 * 60 * 60 * 1000;
     const record = access.classifyModel({ providerId: "openai", modelId: "gpt-4o" }, later);
     expect(record.billingMode).toBe("UNKNOWN");
     expect(record.failureReason).toBe("pricing_stale");
@@ -710,7 +711,7 @@ describe("model access classification", () => {
   });
 
   it("changes a price only when the page parses", () => {
-    const now = Date.parse("2026-10-22T00:00:00Z");
+    const now = access.KNOWLEDGE_CHECKED_AT + 24 * 60 * 60 * 1000;
     const before = (
       access.knowledgeCatalogue(now) as Array<{ id: string; checkedAt: number }>
     ).find((row) => row.id === "groq");

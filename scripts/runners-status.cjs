@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// FRIDAY - where do the local runners (Ollama, llama.cpp, ...) stand against the newest official release?
+// FRIDAY - where do the local runners (llama.cpp, the main one, then Ollama, ...) stand against the newest official release?
 //
 // config/local-runners.json keeps the CHOICE of each runner and a `source` (where its newest release is read from).
 // Nothing is pinned: the official source is asked (electron/pin-resolver.cjs through electron/engine-install.cjs
@@ -570,6 +570,7 @@ function defaultSteps({
   install = null,
   check = null,
   demote = null,
+  serveSeveral = (bin) => require("./llama-proof.cjs").canServeSeveral(bin),
   pause = sleep,
   fs: fsApi = require("node:fs"),
 } = {}) {
@@ -750,7 +751,11 @@ function defaultSteps({
         const found = detectNow();
         if (!found.installed)
           return { ok: false, reason: "no llama-server was found after the update" };
-        return starts(found.path);
+        const started = await starts(found.path);
+        // The main runner holds several models at once: a build that lost that is rolled back like one that does not start.
+        return started.ok && serveSeveral(found.path) === false
+          ? { ok: false, reason: "this build cannot serve several models" }
+          : started;
       }
       for (let i = 0; i < 20; i += 1) {
         try {

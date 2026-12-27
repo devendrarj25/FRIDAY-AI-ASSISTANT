@@ -1,7 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { EmptyState, HudPanel, LoadingState } from "@/components/friday/ui";
-import { ErrorState } from "@/components/friday/PageStates";
+import { EmptyState, HudPanel } from "@/components/friday/ui";
 import { Input } from "@/components/ui/input";
 import { CLOUD_KINDS, cloudKindOf, countKinds, selectCloud } from "@/lib/friday/model-sections";
 import type { RegistryModel } from "@/lib/friday/model-registry";
@@ -11,6 +10,7 @@ import { paidView } from "@/lib/friday/models-limits";
 import { useBilling } from "@/lib/friday/use-billing";
 import { useModelRegistry } from "@/lib/friday/use-model-registry";
 import { AllowRow } from "./cloud/AllowRow";
+import { CloudModelsSummary } from "./CloudModelsSummary";
 import { useClock } from "./limits/use-clock";
 import { allowlistStore, useAllowlist } from "./cloud/allowlist-store";
 import { SELECT_CLASS } from "./chat/chat-bits";
@@ -35,6 +35,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
   const [kind, setKind] = useState("all");
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(PAGE);
+  const search = useRef<HTMLInputElement>(null);
   const [note, setNote] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
   const cloud = useMemo(() => cloudRows(models), [models]);
@@ -102,7 +103,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
         text: result.cleared
           ? "Nothing selected, so no restriction is saved: every connected model your cost policy allows can be used."
           : paidOn
-            ? "Saved. A paid model in the list still waits for paid access and a budget."
+            ? "Saved. A paid model in the list still waits for paid access, and your spending cap still applies."
             : "Saved. Only the selected models are ever used.",
       });
     } else {
@@ -120,20 +121,14 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
   return (
     <HudPanel title="Cloud models allowlist" hint="selected models are the allowlist">
       <div className="space-y-3" data-cloud-allowlist="">
-        <p className="text-note text-muted-foreground" data-allow-note="">
+        <CloudModelsSummary onEdit={() => search.current?.focus()} />
+        <p
+          className="border-t border-border pt-3 text-note text-muted-foreground"
+          data-allow-note=""
+        >
           {summary}
         </p>
 
-        {allow.phase === "loading" ? (
-          <LoadingState label="Reading your allowlist..." rows={2} />
-        ) : null}
-        {allow.phase === "error" ? (
-          <ErrorState
-            title="The saved allowlist could not be read"
-            error={allow.error ?? "Unknown error"}
-            onRetry={() => void allowlistStore.load()}
-          />
-        ) : null}
         {allow.phase === "offline" ? (
           <p role="status" className="text-meta text-muted-foreground">
             Preview mode: the allowlist is saved by the FRIDAY desktop app, so Save selection is off
@@ -162,6 +157,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
             ))}
           </select>
           <Input
+            ref={search}
             aria-label="Search cloud models"
             placeholder="Search cloud models"
             className="h-8 max-w-60"
@@ -195,7 +191,7 @@ export function CloudSelection({ models }: { models: readonly RegistryModel[] })
                 tone: "info",
                 text: paidOn
                   ? "Paid models in the list are no longer confirmed."
-                  : "Paid is confirmed for the models you select. Paid access (Limits tab) and a budget still apply.",
+                  : "Paid is confirmed for the models you select. Paid access and your spending cap (Limits tab) still apply.",
               });
             }}
           >

@@ -498,7 +498,7 @@ export const FLOW_CHART: FlowLayer[] = [
         "router.availability",
         "Availability",
         "src/lib/friday/models-engine.ts",
-        "Local (Ollama etc.), free cloud and connected paid models with live health.",
+        "Local (llama.cpp, Ollama), free cloud and connected paid models with live health.",
         () => models.getSnapshot().installed,
       ),
     ],

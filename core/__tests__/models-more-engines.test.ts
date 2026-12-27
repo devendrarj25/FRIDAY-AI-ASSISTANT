@@ -25,6 +25,7 @@ import {
   moreEngineRows,
   runnerPackage,
 } from "../../src/lib/friday/model-sections";
+import { TILE_OF_ITS_OWN } from "../../src/lib/friday/runners-view";
 import { MoreEngines } from "../../src/components/friday/models/local/MoreEngines";
 import { LocalRunners } from "../../src/components/friday/models/LocalRunners";
 import { resetRunnerStatusForTest } from "../../src/components/friday/models/local/runner-flow-status";
@@ -66,7 +67,11 @@ describe("engine id -> installer package", () => {
     for (const id of ENGINE_IDS) {
       const pkg = runnerPackage(id);
       expect(entryOf(pkg), `${id} -> ${pkg}`).toBeDefined();
-      expect(TILE_IDS.includes(id) || control.has(id), `${id} is a tile or an engine`).toBe(true);
+      // The ONNX runner is started by FRIDAY with the model that needs it; its tile stands among the runners.
+      expect(
+        TILE_IDS.includes(id) || control.has(id) || id === TILE_OF_ITS_OWN,
+        `${id} is a tile or an engine`,
+      ).toBe(true);
       expect(engineOfPackage(pkg)).toBe(id);
     }
   });
@@ -307,8 +312,7 @@ describe("Runner tiles (mounted)", () => {
         models: [],
       })),
     };
-    // The tiles without the ComfyUI panel: a plain wrapper, as the Models page mounts them with `comfy`.
-    view = await mount(createElement(() => LocalRunners({ comfy: false })));
+    view = await mount(createElement(LocalRunners));
     await settle(8);
     const root = view.container;
     // Jan reads as not installed: Install only, never Update beside it.

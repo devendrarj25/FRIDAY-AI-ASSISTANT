@@ -9,8 +9,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { VoiceModePicker } from "../../src/components/friday/settings/VoiceModePicker";
-import { VOICE_SECONDARY_WIDTHS, voiceBarFit } from "../../src/lib/friday/chat-level";
+import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
 import { ENGINE_MODE_PICKS } from "../../src/lib/friday/voice-engine/voice-mode";
+import { applyVoiceSetup } from "../../src/lib/friday/voice-engine/voice-setup";
 
 const read = (file: string) =>
   fs.readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -20,19 +21,32 @@ const render = (state: Parameters<typeof VoiceModePicker>[0]["state"]) =>
   renderToStaticMarkup(createElement(VoiceModePicker, { state, onRetry: noop, onChanged: noop }));
 
 describe("the mode toggle", () => {
-  it("offers exactly Auto, Local, Cloud and Hybrid with an accessible group name", () => {
+  it("offers Auto, Local, Cloud, Hybrid and Custom with an accessible group name", () => {
     expect([...ENGINE_MODE_PICKS].sort()).toEqual(["auto", "cloud", "hybrid", "local"]);
     const html = render({ phase: "offline" });
-    for (const label of ["Auto", "Local", "Cloud", "Hybrid"]) expect(html).toContain(label);
+    for (const label of ["Auto", "Local", "Cloud", "Hybrid", "Custom"])
+      expect(html).toContain(label);
     expect(html).toContain('aria-label="Voice mode"');
   });
 
   it("writes the stored mode and keeps the cloud switches in step", () => {
     const src = read("src/components/friday/settings/VoiceModePicker.tsx");
-    expect(src).toContain("preferences.setVoice({");
-    expect(src).toContain("earMode: next");
-    expect(src).toContain("speakerMode: next");
-    expect(src).toContain("cloudPrefsForMode(");
+    // The mode is written by one function for every page (voice-setup.ts), and never by hand here.
+    expect(src).toContain("<VoiceRunsOn");
+    expect(src).not.toMatch(/earMode:|speakerMode:/);
+    const made = applyVoiceSetup(
+      DEFAULT_PREFERENCES.voice,
+      { mode: "cloud" },
+      { consent: true, keys: { gemini: true } },
+    );
+    expect(made).toMatchObject({
+      ok: true,
+      patch: { earMode: "cloud", speakerMode: "cloud", stageModes: { brain: "cloud" } },
+    });
+    expect(made.ok && made.patch.cloudVoice).toMatchObject({
+      cloudEnabled: true,
+      allowedProviders: ["gemini"],
+    });
   });
 
   it("renders loading, offline and error-with-Retry states and never invents rows", () => {
@@ -49,11 +63,11 @@ describe("the Voice engine panel in the Auto window", () => {
   const panel = read("src/components/friday/VoiceEnginePanel.tsx");
 
   it("opens from the strip and from the HUD tools, closed by default, with stable names", () => {
-    expect(auto).toContain('| "engine"');
+    expect(read("src/components/friday/main-frame.tsx")).toContain('| "engine"');
     expect(auto).toContain("<VoiceEnginePanel />");
     expect(auto).toContain('"Open the voice engine"');
     expect(auto).toContain('"Close the voice engine"');
-    expect(auto).toContain('id: "engine"');
+    expect(auto).toContain('<BarItem id="engine"');
   });
 
   it("reuses the Settings pickers, so the panel and the page cannot disagree", () => {
@@ -74,11 +88,16 @@ describe("the Voice engine panel in the Auto window", () => {
     }
   });
 
-  it("the bar knows every secondary tool, so none is dropped from More", () => {
-    expect(VOICE_SECONDARY_WIDTHS.labelled).toHaveLength(5);
-    expect(VOICE_SECONDARY_WIDTHS.iconOnly).toHaveLength(5);
-    expect(voiceBarFit(1200, 5)).toBe(5);
-    expect(voiceBarFit(300, 5)).toBe(0);
+  it("every control of the bar is an item of its one row, so none is lost when the row is narrow", () => {
+    const names = [...auto.matchAll(/<BarItem id="([a-z-]+)" rank=\{(\d+)\}/g)].map((m) => m[1]);
+    for (const id of ["flow", "settings", "diagnostics", "pipeline", "engine", "reset", "history"])
+      expect(names, id).toContain(id);
+    expect(new Set(names).size).toBe(names.length - 1); // Stop is one place with two faces
+    // The microphone, the phase, Pause, Stop, Mute, the dial with Stop everything and the size switch never leave it.
+    const fixed = [...auto.matchAll(/<BarItem id="([a-z-]+)" rank=\{0\}/g)].map((m) => m[1]);
+    expect(fixed.sort()).toEqual(
+      ["mic", "phase", "pause", "stop", "stop", "mute", "safety", "size"].sort(),
+    );
   });
 });
 

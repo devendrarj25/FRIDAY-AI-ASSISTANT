@@ -3,8 +3,8 @@
  *
  * The owner presses Record in Settings → Voice. This joins the ONE shared microphone capture (voiceGate, the only
  * file that opens an audio stream) as its own named holder, listens to the frames it already produces, and gives
- * the sample back as a 16 kHz mono WAV. It records only between Record and Stop (or the hard cap), shows a level,
- * and lets go of the microphone at once: when Auto mode holds it, Auto mode carries on; when nothing else does,
+ * the sample back as a 16 kHz mono WAV. It records only between Record and Stop (or the hard cap, or the pause after
+ * his sentence when the guided recorder asks for that), shows a level, and lets go of the microphone at once: when Auto mode holds it, Auto mode carries on; when nothing else does,
  * the microphone closes.
  */
 import { encodeWav, preRollFrom, subscribeCaptureFrames } from "./pcm-capture";
@@ -15,6 +15,44 @@ import { readVoiceSurface } from "./voice-session";
 const HOLDER = "voice-enrollment";
 /** Longest sample. The kernel refuses longer ones, and a sentence is never this long. */
 export const MAX_SAMPLE_MS = 12_000;
+/** The guided recorder ends a sentence after this much quiet, and gives up when nobody spoke for this long. */
+export const END_SILENCE_MS = 1200;
+export const NOBODY_SPOKE_MS = 7000;
+/** A level (0..1, four times the RMS) that is a voice: over a small floor and well over the room's own level. */
+const VOICE_LEVEL = 0.05;
+const OVER_ROOM = 3;
+const MIN_SPOKEN_MS = 250;
+
+/**
+ * When did he finish? Fed the level of each piece of sound with its time; answers "done" once, after a sentence and a
+ * pause, "nobody" once when no voice came at all, else null. Pure, so it is tested without a microphone.
+ */
+export function createSentenceEnd(startedAt: number) {
+  let room = Number.POSITIVE_INFINITY;
+  let spokenMs = 0;
+  let lastVoiceAt = 0;
+  let lastAt = startedAt;
+  let over = false;
+  return (level: number, at: number): "done" | "nobody" | null => {
+    if (over) return null;
+    const step = Math.max(0, at - lastAt);
+    lastAt = at;
+    const voice = level >= Math.max(VOICE_LEVEL, Number.isFinite(room) ? room * OVER_ROOM : 0);
+    if (voice) {
+      spokenMs += step;
+      lastVoiceAt = at;
+    } else room = Math.min(room, Math.max(level, 0.002)) * 0.95 + level * 0.05;
+    if (spokenMs >= MIN_SPOKEN_MS && at - lastVoiceAt >= END_SILENCE_MS) {
+      over = true;
+      return "done";
+    }
+    if (spokenMs < MIN_SPOKEN_MS && at - startedAt >= NOBODY_SPOKE_MS) {
+      over = true;
+      return "nobody";
+    }
+    return null;
+  };
+}
 
 export type EnrollRecording = {
   wavBytes: Uint8Array;
@@ -45,8 +83,12 @@ export async function startEnrollRecording(options: {
   deviceId?: string | null;
   /** Called about ten times a second with the current level (0..1). */
   onLevel?: (level: number) => void;
-  /** Called when the hard cap stopped the recording, with the finished sample. */
+  /** Called when the recording stopped by itself (the hard cap, or the pause after the sentence), with the sample. */
   onAutoStop?: (recording: EnrollRecording) => void;
+  /** Stop by itself when the sentence is over. */
+  endOnSilence?: boolean;
+  /** With `endOnSilence`: nobody spoke, and the microphone was let go. */
+  onNobody?: () => void;
   now?: () => number;
 }): Promise<StartResult> {
   const now = options.now ?? (() => performance.now());
@@ -63,6 +105,7 @@ export async function startEnrollRecording(options: {
     };
   }
   const startedAt = now();
+  const ended = options.endOnSilence ? createSentenceEnd(startedAt) : null;
   let peak = 0;
   let lastReport = 0;
   let finished: EnrollRecording | null = null;
@@ -76,6 +119,9 @@ export async function startEnrollRecording(options: {
     const level = Math.min(1, Math.sqrt(sum / Math.max(1, samples.length)) * 4);
     if (level > peak) peak = level;
     const t = now();
+    const over = ended?.(level, t) ?? null;
+    // Outside this callback: stopping lets go of the capture that is calling it.
+    if (over) queueMicrotask(() => endedByItself(over));
     if (t - lastReport >= 100) {
       lastReport = t;
       options.onLevel?.(level);
@@ -101,6 +147,13 @@ export async function startEnrollRecording(options: {
       peakLevel: peak,
     };
     return finished;
+  };
+
+  const endedByItself = (how: "done" | "nobody") => {
+    if (finished) return;
+    const recording = finish();
+    if (how === "nobody") options.onNobody?.();
+    else options.onAutoStop?.(recording);
   };
 
   timer = setTimeout(() => {

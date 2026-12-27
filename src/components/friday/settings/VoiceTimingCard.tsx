@@ -42,6 +42,56 @@ const LEXICON_LABEL: Record<(typeof VOICE_LEXICON_FIX_PICKS)[number], string> = 
   apply: "Apply: the words are rewritten",
 };
 
+/** Settings > Voice > Hearing: how easily the wake word wakes her, and a try-out that opens no microphone. */
+export function WakeWordRows() {
+  const voice = usePreferences().voice;
+  const [wakeLine, setWakeLine] = useState("");
+  const sensitivity = wakeSensitivityOf(voice.wake);
+  const testSensitivity: WakeSensitivity = sensitivity === "custom" ? "normal" : sensitivity;
+  const wakeResult = wakeLine.trim()
+    ? testWakeLine(wakeLine, voice.wakeWord, testSensitivity)
+    : null;
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="block">
+        <span className="label-xs text-muted-foreground">Wake sensitivity</span>
+        <select
+          value={sensitivity === "custom" ? "normal" : sensitivity}
+          onChange={(event) =>
+            preferences.setVoice({
+              wake: wakeSensitivityPatch(event.target.value as WakeSensitivity, voice.wake),
+            })
+          }
+          className={SELECT_CLASS}
+        >
+          {WAKE_SENSITIVITIES.map((row) => (
+            <option key={row.id} value={row.id} className="bg-background">
+              {row.label}
+            </option>
+          ))}
+        </select>
+        <span className="mt-1 block text-meta-sm text-muted-foreground">
+          {sensitivity === "custom"
+            ? "The wake gates were tuned by hand; picking one here replaces them."
+            : WAKE_SENSITIVITIES.find((row) => row.id === sensitivity)?.hint}
+        </span>
+      </label>
+      <div>
+        <EditField
+          label="Try the wake word (what the ear might write)"
+          value={wakeLine}
+          onChange={setWakeLine}
+        />
+        <p role="status" className="mt-1 text-meta-sm text-muted-foreground">
+          {wakeResult
+            ? wakeResult.line
+            : "This tests the transcript matcher only. It does not open the microphone."}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Settings > Voice > Timing and listening. Every row writes a key that already exists or one declared for this page;
  * Off is a real choice for the follow-up window, the idle end and quiet hours. Nothing here opens the microphone.
@@ -49,14 +99,8 @@ const LEXICON_LABEL: Record<(typeof VOICE_LEXICON_FIX_PICKS)[number], string> = 
 export function VoiceTimingCard() {
   const prefs = usePreferences();
   const voice = prefs.voice;
-  const [wakeLine, setWakeLine] = useState("");
   // The quiet-hours line is read when the page opens; changing the schedule re-reads it.
   const [openedAt] = useState(() => Date.now());
-  const sensitivity = wakeSensitivityOf(voice.wake);
-  const testSensitivity: WakeSensitivity = sensitivity === "custom" ? "normal" : sensitivity;
-  const wakeResult = wakeLine.trim()
-    ? testWakeLine(wakeLine, voice.wakeWord, testSensitivity)
-    : null;
   const quietOn = prefs.toggles["quietHours"] === true;
   const quiet = quietHoursAt(
     {
@@ -74,44 +118,9 @@ export function VoiceTimingCard() {
   const idleKnown = IDLE_AUTO_END_OPTIONS.some((row) => row.sec === idle);
 
   return (
-    <HudPanel title="Listening and timing" icon={Clock} hint="wake, follow-ups, pauses">
+    <HudPanel title="Listening and timing" icon={Clock} hint="follow-ups, pauses, other sound">
       <div className="space-y-3" data-testid="voice-timing-card">
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block">
-            <span className="label-xs text-muted-foreground">Wake sensitivity</span>
-            <select
-              value={sensitivity === "custom" ? "normal" : sensitivity}
-              onChange={(event) =>
-                preferences.setVoice({
-                  wake: wakeSensitivityPatch(event.target.value as WakeSensitivity, voice.wake),
-                })
-              }
-              className={SELECT_CLASS}
-            >
-              {WAKE_SENSITIVITIES.map((row) => (
-                <option key={row.id} value={row.id} className="bg-background">
-                  {row.label}
-                </option>
-              ))}
-            </select>
-            <span className="mt-1 block text-meta-sm text-muted-foreground">
-              {sensitivity === "custom"
-                ? "The wake gates were tuned by hand; picking one here replaces them."
-                : WAKE_SENSITIVITIES.find((row) => row.id === sensitivity)?.hint}
-            </span>
-          </label>
-          <div>
-            <EditField
-              label="Try the wake word (what the ear might write)"
-              value={wakeLine}
-              onChange={setWakeLine}
-            />
-            <p role="status" className="mt-1 text-meta-sm text-muted-foreground">
-              {wakeResult
-                ? wakeResult.line
-                : "This tests the transcript matcher only. It does not open the microphone."}
-            </p>
-          </div>
           <label className="block">
             <span className="label-xs text-muted-foreground">
               Follow-up window after she answers

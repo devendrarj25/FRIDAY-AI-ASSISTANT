@@ -35,6 +35,7 @@ function setup(
     rpc: [] as Array<{ method: string; params: Record<string, unknown> }>,
     draw: [] as Array<Record<string, unknown>>,
     authorise: [] as string[],
+    counted: [] as string[],
   };
   const models = options.models ?? [cloud("img-a"), cloud("img-b")];
   const images = {
@@ -65,6 +66,7 @@ function setup(
     "voicePrivacyOn",
     "modelRouteMode",
     "authoriseProviderRequest",
+    "countDirectCall",
     `${source}; return generateImageRouted;`,
   )(
     () => images,
@@ -82,6 +84,7 @@ function setup(
       if (options.refuse?.includes(model.id)) return { allowed: false, message: "refused here" };
       return options.auth ?? { allowed: true };
     },
+    (_auth: unknown, id: string) => calls.counted.push(id),
   ) as (payload: Record<string, unknown>) => Promise<Result>;
   return { run, calls };
 }
@@ -156,6 +159,8 @@ describe("a picture is drawn only with the model the router picked", () => {
     expect(result).toMatchObject({ ok: true, model: "img-c" });
     expect(calls.authorise).toEqual(["img-a", "img-b", "img-c"]);
     expect(calls.draw.map((d) => d["model"])).toEqual(["img-b-provider", "img-c-provider"]);
+    // The owner's spending record hears of the picture that was drawn, not of the refused and the failed ones.
+    expect(calls.counted).toEqual(["img-c"]);
   });
 
   it("stops at the first success and tries at most three candidates", async () => {

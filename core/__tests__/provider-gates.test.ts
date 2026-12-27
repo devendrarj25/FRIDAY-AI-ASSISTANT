@@ -339,7 +339,7 @@ describe("probe funnel", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ models: [{ name: "models/gemini-2.5-flash" }] }),
+          json: async () => ({ models: [{ name: "models/gemini-3.5-flash-lite" }] }),
           text: async () => "",
         };
       }
@@ -353,7 +353,7 @@ describe("probe funnel", () => {
       apiKey: "gemini-test-token",
       fetchImpl,
       policy: "free-preferred",
-      modelId: "gemini-2.5-flash",
+      modelId: "gemini-3.5-flash-lite",
     });
     expect(["ok", "not-usable", "http", "auth", "empty", "list"].includes(probe.category)).toBe(
       true,

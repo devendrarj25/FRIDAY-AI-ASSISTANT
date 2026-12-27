@@ -127,7 +127,7 @@ const SAMPLE = {
 
 /** Hear one voice of one engine through the normal speaker pipeline. Nothing is saved. */
 export async function hearVoice(
-  engine: SpeakingEngineId,
+  engine: SpeakingEngineId | "gemini",
   voiceId: string,
   language: "hi" | "en" = "en",
   text?: string,
@@ -136,13 +136,17 @@ export async function hearVoice(
   if (blocked) return { ok: false, reason: blocked };
   const line = text?.trim() || SAMPLE[language];
   const voice = preferences.getSnapshot().voice;
-  if (engine === "sarvam" || engine === "azure-speech") {
+  if (engine === "sarvam" || engine === "azure-speech" || engine === "gemini") {
     const api = desktopApi();
     const cloud = sanitizeCloudPrefs(voice.cloudVoice);
     const keys = (await api?.voiceCloudKeyStatus?.().catch(() => null)) ?? {};
     const store = typeof localStorage === "undefined" ? null : localStorage;
     const ledger = loadLedger(store);
-    const identity = identityFor(engine, language, DEFAULT_IDENTITY_SETTINGS);
+    const identity = identityFor(
+      engine === "gemini" ? "azure-speech" : engine,
+      language,
+      DEFAULT_IDENTITY_SETTINGS,
+    );
     const out = await speakWithCloud(
       engine,
       {
@@ -155,7 +159,11 @@ export async function hearVoice(
         privacyMode: voice.privacyMode === true,
         online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
         billingAllowsPaid: billingAllowsPaidNow(),
-        identity: { voice: voiceId, pitchSt: identity.pitchSt, speakingStyle: identity.style },
+        identity: {
+          voice: voiceId,
+          pitchSt: identity.pitchSt,
+          speakingStyle: engine === "gemini" ? "" : identity.style,
+        },
       },
       { ledger, persistLedger: () => saveLedger(store, ledger) },
     );

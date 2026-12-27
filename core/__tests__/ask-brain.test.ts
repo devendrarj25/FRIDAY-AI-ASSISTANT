@@ -42,7 +42,26 @@ describe("asking the whole Brain", () => {
     await expect(askBrain("capital of India?", { brain })).resolves.toEqual({
       answer: "Delhi",
       verified: true,
+      runId: "r1",
     });
+  });
+
+  it("says once that the turn waits for the owner's yes, and goes on when it came", async () => {
+    let asked = 0;
+    const brain = fakeBrain((state, emit, prompt) => {
+      state.runs = [run({ prompt, state: "awaiting-approval" })];
+      state.activeRunId = "r1";
+      setTimeout(() => {
+        emit();
+        emit();
+        state.runs = [run({ prompt, answer: "Ho gaya", state: "done" })];
+        state.activeRunId = null;
+        emit();
+      }, 5);
+    });
+    const out = await askBrain("file bana do", { brain, onApproval: () => (asked += 1) });
+    expect(asked).toBe(1);
+    expect(out.answer).toBe("Ho gaya");
   });
 
   it("rejects a turn that failed with no answer, and one that never finishes", async () => {

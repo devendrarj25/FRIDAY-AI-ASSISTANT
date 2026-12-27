@@ -180,7 +180,7 @@ describe("the Models page", () => {
 describe("adding your own model", () => {
   it("asks before it takes an imported model off the list, and keeps it on No", async () => {
     const before = models.state.imported;
-    const remove = vi.spyOn(models, "removeImport").mockReturnValue(undefined);
+    const remove = vi.spyOn(models, "removeImport").mockResolvedValue(true);
     const leave = ownerQuestions.attach();
     try {
       await open("/models?section=local&open=import");
@@ -211,7 +211,7 @@ describe("adding your own model", () => {
         (ownerQuestions.get() as { answer: (yes: boolean) => void }).answer(true),
       );
       await settle(2);
-      expect(remove).toHaveBeenCalledWith("m1");
+      expect(remove).toHaveBeenCalledWith("m1", { deleteCopy: false });
     } finally {
       models.state.imported = before;
       leave();

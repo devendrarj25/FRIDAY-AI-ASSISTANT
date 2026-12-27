@@ -1,7 +1,6 @@
-/** Settings > Voice > Speaking: her voice, how she sounds and how much she says. */
+/** Settings > Voice > Speaking: her language and tone, and how a line is prepared. Her voice and mood stand on Overview. */
 import { Speech } from "lucide-react";
-import { FridayVoice } from "@/components/friday/settings/FridayVoice";
-import { VoiceAudioPickers } from "@/components/friday/settings/VoiceAudioPickers";
+import { SettingLinks } from "@/components/friday/settings/SettingLinks";
 import { VoiceIdentityCard } from "@/components/friday/settings/VoiceIdentityCard";
 import { EditField } from "@/components/friday/settings/fields";
 import { HudPanel, ToggleRow } from "@/components/friday/ui";
@@ -12,8 +11,12 @@ export function VoiceSpeakingTab() {
   const prefs = usePreferences();
   return (
     <>
-      <FridayVoice />
-      <HudPanel title="How she speaks" icon={Speech} hint="language, tone and length">
+      <VoiceIdentityCard />
+      <HudPanel
+        title="How she speaks"
+        icon={Speech}
+        hint="tone and the words before they are spoken"
+      >
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block">
             <span className="label-xs text-muted-foreground">Talkativeness</span>
@@ -56,7 +59,6 @@ export function VoiceSpeakingTab() {
             value={prefs.voice.addressName || ""}
             onChange={(v) => preferences.setVoice({ addressName: v })}
           />
-          <VoiceAudioPickers part="voice" />
         </div>
         <div className="mt-3 space-y-3">
           <ToggleRow
@@ -93,8 +95,18 @@ export function VoiceSpeakingTab() {
             }
           />
         </div>
+        <SettingLinks
+          lead="Also:"
+          items={[
+            {
+              label: "Her voice, mood, speed and answer length",
+              section: "voice",
+              tab: "overview",
+            },
+            { label: "Which engine speaks", section: "voice", tab: "engines" },
+          ]}
+        />
       </HudPanel>
-      <VoiceIdentityCard />
     </>
   );
 }

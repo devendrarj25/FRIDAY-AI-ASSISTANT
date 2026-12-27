@@ -1,5 +1,6 @@
 """FRIDAY Ears: language id for the automatic locale. The first 15 encoder frames (1.2 s) decode in the auto slot, then
-the slot is locked for the rest of the turn. Fake sessions only: exact, no model file, no clock, no network."""
+a Hindi turn locks its slot and an English one stays in the auto slot (a Hindi half may follow). Fake sessions only:
+exact, no model file, no clock, no network."""
 
 from __future__ import annotations
 
@@ -82,14 +83,12 @@ def test_roman_hindi_locks_hi_at_frame_15(tmp_path):
     assert stream.text() == "mujhe file kholo"  # the words decoded in the auto slot are kept
 
 
-def test_english_locks_en_at_frame_15(tmp_path):
+def test_english_is_reported_but_the_turn_stays_in_the_auto_slot(tmp_path):
     stream, model = opened(tmp_path, OPEN_THE_FILE)
     seen = drive(stream, model)
-    assert first_locked(seen) == LOCK_CALL
-    assert stream.lang == "en" and stream.lang_locked
-    assert 0.5 < stream.lang_conf <= 1.0
-    ran = slots(model)
-    assert ran[:LOCK_CALL] == [AUTO] * LOCK_CALL and set(ran[LOCK_CALL:]) == {EN}
+    assert not any(locked for _calls, locked in seen)
+    assert stream.lang == "en" and 0.5 < stream.lang_conf <= 1.0
+    assert set(slots(model)) == {AUTO}
 
 
 def test_devanagari_in_the_partial_locks_hi(tmp_path):
@@ -109,21 +108,31 @@ def test_fewer_than_three_words_stays_auto(tmp_path):
 
 
 def test_a_late_third_word_locks_once_it_arrives(tmp_path):
-    stream, model = opened(tmp_path, [(2, 4), (5, 5), (21, 2)])  # the third word lands at frame 21
+    stream, model = opened(tmp_path, [(2, 1), (5, 2), (21, 3)])  # the third word lands at frame 21
     seen = drive(stream, model)
-    assert stream.lang == "en" and stream.lang_locked
+    assert stream.lang == "hi" and stream.lang_locked
     assert first_locked(seen) == 11  # frame 21 is in chunk 11 (frames 20 and 21)
-    assert set(slots(model)[:11]) == {AUTO} and set(slots(model)[11:]) == {EN}
+    assert set(slots(model)[:11]) == {AUTO} and set(slots(model)[11:]) == {HI}
 
 
-def test_no_relock_inside_a_turn(tmp_path):
-    # English first, then a run of Hindi words: the slot and the label stay English for the rest of the turn.
+def test_a_hindi_half_after_an_english_start_is_never_heard_in_the_english_slot(tmp_path):
+    # "Good news, aaj ...": an English lock at 1.2 s made the real model drop the whole Hindi half.
     script = [*OPEN_THE_FILE, (20, 6), (22, 7), (24, 8), (26, 9), (28, 1), (30, 3)]
     stream, model = opened(tmp_path, script)
     drive(stream, model, 4.0)
-    assert "आज" in stream.text() and "mujhe" in stream.text()  # Hindi is heard after the lock
-    assert stream.lang == "en" and stream.lang_locked
-    assert set(slots(model)[LOCK_CALL:]) == {EN}
+    assert "आज" in stream.text() and "mujhe" in stream.text()
+    assert EN not in slots(model)
+    assert stream.lang == "hi" and stream.lang_locked
+
+
+def test_no_relock_inside_a_turn(tmp_path):
+    # Hindi first, then a run of English words: the slot and the label stay Hindi for the rest of the turn.
+    script = [*MUJHE_FILE_KHOLO, (20, 4), (22, 5), (24, 2), (26, 4), (28, 5), (30, 2)]
+    stream, model = opened(tmp_path, script)
+    drive(stream, model, 4.0)
+    assert "open the file" in stream.text()
+    assert stream.lang == "hi" and stream.lang_locked
+    assert set(slots(model)[LOCK_CALL:]) == {HI}
 
 
 def test_a_turn_reset_clears_the_lock(tmp_path):
@@ -139,7 +148,7 @@ def test_a_turn_reset_clears_the_lock(tmp_path):
 
 
 def test_configure_clears_the_lock_too(tmp_path):
-    stream, model = opened(tmp_path, OPEN_THE_FILE)
+    stream, model = opened(tmp_path, MUJHE_FILE_KHOLO)
     drive(stream, model)
     assert stream.lang_locked
     stream.configure("auto")

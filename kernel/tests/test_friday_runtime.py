@@ -364,3 +364,39 @@ def test_runtime_info_names_the_own_build_only_on_a_match(monkeypatch):
     assert fr.runtime_info()["name"] == "FRIDAY Runtime (own build)"
     monkeypatch.setattr(fr, "own_engine", lambda *a, **k: False)
     assert fr.runtime_info()["name"] == "FRIDAY Runtime"
+
+
+# ---- extra outputs --------------------------------------------------------------------------------------------------
+
+
+def test_an_extra_output_is_appended_and_the_file_bytes_stay_as_they_were():
+    raw = b"\x08\x07model"
+    made = fr.with_outputs(raw, ["abc"])
+    # field 7 (graph) holding field 12 (output) holding field 1 (name)
+    assert made == raw + b"\x3a\x07" + b"\x62\x05" + b"\x0a\x03abc"
+    long = "x" * 200
+    assert long.encode() in fr.with_outputs(raw, [long]) and b"\xc8\x01" in fr.with_outputs(raw, [long])
+    assert fr.with_outputs(raw, []) == raw
+
+
+def test_a_session_with_extra_outputs_opens_from_the_changed_bytes_and_leaves_the_file_alone(tmp_path):
+    seen = []
+
+    class Ort:
+        class SessionOptions:
+            def add_session_config_entry(self, *_):
+                pass
+
+        @staticmethod
+        def InferenceSession(source, *_args, **_kwargs):  # noqa: N802
+            seen.append(source)
+            return "session"
+
+    graph = tmp_path / "g.onnx"
+    graph.write_bytes(b"graph")
+    assert fr.open_session(graph, "tts", ort_module=Ort, extra_outputs=("node",)) == "session"
+    assert fr.open_session(graph, "tts", ort_module=Ort) == "session"
+    assert seen == [fr.with_outputs(b"graph", ("node",)), str(graph)]
+    assert graph.read_bytes() == b"graph"
+    with pytest.raises(fr.FridayRuntimeError):
+        fr.open_session(tmp_path / "none.onnx", "tts", ort_module=Ort, extra_outputs=("node",))

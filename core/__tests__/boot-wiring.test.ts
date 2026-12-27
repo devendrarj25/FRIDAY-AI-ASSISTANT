@@ -163,9 +163,9 @@ describe("post-update model check", () => {
   it("is a startup task and also asked after the inventory is recorded", () => {
     expect(main).toMatch(/id: "post-update-model-check",\s*phase: "idle"/);
     const record = functionSource("recordInventory");
-    expect(record.indexOf("installInventory.writeInventory(")).toBeGreaterThanOrEqual(0);
+    expect(record.indexOf("installInventory.writeInventoryAsync(")).toBeGreaterThanOrEqual(0);
     expect(record.indexOf("runPostUpdateModelCheck()")).toBeGreaterThan(
-      record.indexOf("installInventory.writeInventory("),
+      record.indexOf("installInventory.writeInventoryAsync("),
     );
   });
 

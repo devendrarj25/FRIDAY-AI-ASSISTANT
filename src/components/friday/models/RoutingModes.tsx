@@ -15,19 +15,20 @@ import {
   strategyChoices,
   strategyScopeNote,
 } from "@/lib/friday/models-chat";
-import { SELECT_CLASS, SameSetting } from "./chat/chat-bits";
+import { SELECT_CLASS } from "./chat/chat-bits";
 import { useModelsJump } from "./use-models-jump";
 import { useModelsPage } from "./use-models-page";
 
 /**
  * Block "modes" (Chat). The two settings that shape how the router scores and runs models, the cost policy as
- * a read-only line (Limits owns it) and the order the rules apply in. Quality target and Multi strategy are the very
- * values Settings > AI writes: this block is another way to set them, not a copy.
+ * a read-only line (Limits owns it) and the order the rules apply in. Quality target and Multi strategy are edited here
+ * and nowhere else; Settings > AI reads them out.
  */
 export function RoutingModes() {
   const { registry, summary } = useModelsPage();
   const jump = useModelsJump();
-  const choices = strategyChoices(null);
+  // In Multi only what the picked models can really run is offered; elsewhere every wired shape.
+  const choices = strategyChoices(registry.routeMode === "multi" ? registry.selected.length : null);
   const current = STRATEGY_CAPABILITIES[registry.strategy];
   const scope = strategyScopeNote(registry.routeMode, registry.strategy);
   return (
@@ -50,7 +51,6 @@ export function RoutingModes() {
                 </option>
               ))}
             </select>
-            <SameSetting where="Settings > AI" />
           </label>
           <p className="pl-0 text-meta text-muted-foreground @md:pl-[8.75rem]">
             {QUALITY_TARGET_HINTS[registry.qualityTarget]} It only adjusts the score between models
@@ -70,7 +70,11 @@ export function RoutingModes() {
               className={SELECT_CLASS}
             >
               {choices.map((c) => (
-                <option key={c.id} value={c.id} disabled={!c.wired && c.id !== registry.strategy}>
+                <option
+                  key={c.id}
+                  value={c.id}
+                  disabled={!c.selectable && c.id !== registry.strategy}
+                >
                   {ROUTE_STRATEGY_LABELS[c.id]}
                   {c.wired
                     ? c.minModels > 1
@@ -80,7 +84,6 @@ export function RoutingModes() {
                 </option>
               ))}
             </select>
-            <SameSetting where="Settings > AI" />
           </label>
           <p className="text-meta text-muted-foreground @md:pl-[8.75rem]">
             {current.description}

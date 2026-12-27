@@ -8,6 +8,9 @@
  *  - the local AI service (the Python kernel and what it starts) runs at BELOW_NORMAL. It still uses every core that
  *    nothing else wants, so a model is as fast as before on an idle PC, and it steps aside for the window, for a game
  *    and for everything else the owner is doing.
+ *  - the live ear and the wake listener (the speech worker) are normal while a voice session listens and step aside like
+ *    the rest outside it: FRIDAY must hear the owner exactly while the brain computes. Her voice is always normal, or a
+ *    reply would break up between two sentences. Neither ever goes to the lowest class under load.
  *  - FRIDAY's window processes (main, renderer, GPU) run at ABOVE_NORMAL while the window is the one in use and go
  *    back to NORMAL when it is not, so FRIDAY never competes with a game that has the screen.
  *
@@ -57,10 +60,16 @@ const BACKGROUND_ROLES = new Set([
   "wake",
   "sandbox",
   "plugin",
+  "plugin-worker",
+  "installer",
+  "mcp",
   "runner",
   "engine",
   "worker",
 ]);
+
+/** The workers of the ear: they serve the owner live while a voice session listens, and are background work otherwise. */
+const EAR_ROLES = new Set(["stt", "wake"]);
 
 /** The processes that draw FRIDAY's window: the main process, the GPU process and the renderers. */
 function uiPids(metrics, ownPid = process.pid) {
@@ -98,8 +107,37 @@ function createPriorityManager({
   let pidsAt = 0;
   /** What was last applied to `pids` (true raised, false normal), or null when nothing has been. */
   let applied = null;
+  /** The ear workers FRIDAY started (pid to role), and whether a voice session listens now. */
+  const ears = new Map();
+  let voiceLive = false;
   return {
     enabled: on,
+    /**
+     * An ear worker started: normal while a voice session listens, below normal otherwise. Returns true when it is one
+     * of the ears (the caller then keeps it out of the background yield while `voiceLive`).
+     */
+    trackEar(pid, role) {
+      if (!EAR_ROLES.has(role) || !Number.isInteger(pid) || pid <= 0) return false;
+      ears.set(pid, role);
+      if (on) setOne(pid, voiceLive ? level.normal : level.below, { osModule, log });
+      return true;
+    },
+    untrackEar(pid) {
+      ears.delete(pid);
+    },
+    /** A voice session starts or stops listening: every ear worker moves with it. Returns the pids that were moved. */
+    setVoiceLive(live) {
+      const next = Boolean(live);
+      if (next === voiceLive) return [];
+      voiceLive = next;
+      const moved = [...ears.keys()];
+      if (on)
+        for (const pid of moved)
+          setOne(pid, voiceLive ? level.normal : level.below, { osModule, log });
+      if (moved.length) log(`the ear runs at ${voiceLive ? "normal" : "below-normal"} priority`);
+      return moved;
+    },
+    isVoiceLive: () => voiceLive,
     /** The local AI service steps aside for the window and for everything else. */
     lowerKernel(pid) {
       return this.lowerChild(pid, "AI service");
@@ -154,6 +192,7 @@ function createPriorityManager({
 
 module.exports = {
   BACKGROUND_ROLES,
+  EAR_ROLES,
   PID_TTL_MS,
   createPriorityManager,
   uiPids,

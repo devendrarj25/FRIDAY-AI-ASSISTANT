@@ -394,6 +394,12 @@ describe("the pipeline", () => {
     expect(card.name).toBe("Reading...");
     expect(card.chips[0]!.label).toBe("Not read yet");
   });
+  it("the voice card is not called unset while it is only being read", () => {
+    const phase = (statusPhase: "loading" | "error") => voiceCard(facts({ statusPhase }));
+    expect(phase("loading")).toMatchObject({ name: "Reading..." });
+    expect(phase("error")).toMatchObject({ name: "Not read yet" });
+    expect(phase("error").chips[0]!.label).toBe("Not read yet");
+  });
   it("the voice card follows the live chain and lists the rungs after it", () => {
     const f = facts({ status: status(), statusPhase: "ready" });
     expect(autoVoice(f)?.ladderId ?? autoVoice(f)?.id).toMatch(/supertonic/);
@@ -642,7 +648,8 @@ describe("helpers and wake read-outs", () => {
       wake: { engine: "transcript", ready: false, model: null, reason: "no model installed" },
       enrolled: null,
       recogniseMyVoice: true,
-      otherVoice: "",
+      check: "",
+      model: null,
     });
     expect(view.wake.line).toMatch(/friday/);
     expect(view.speaker.line).toMatch(/not read yet/);
@@ -651,8 +658,18 @@ describe("helpers and wake read-outs", () => {
       wake: { engine: "openwakeword", ready: true, model: "friday", reason: null },
       enrolled: true,
       recogniseMyVoice: true,
-      otherVoice: "",
+      check: "neural",
+      model: true,
     });
-    expect(enrolled.speaker.line).toMatch(/never approves an action/);
+    expect(enrolled.speaker.line).toMatch(/FRIDAY Speaker \(neural\).*never approves an action/);
+    const basic = wakeSpeakerView({
+      wakeWord: "friday",
+      wake: { engine: "openwakeword", ready: true, model: "friday", reason: null },
+      enrolled: true,
+      recogniseMyVoice: true,
+      check: "basic",
+      model: false,
+    });
+    expect(basic.speaker.line).toMatch(/basic check, the speaker model is missing.*never approves/);
   });
 });

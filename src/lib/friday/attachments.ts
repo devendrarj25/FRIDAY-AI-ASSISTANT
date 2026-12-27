@@ -18,6 +18,7 @@ import {
   isAudioName,
   isVideoName,
   LIBRARY_UPLOAD_CAP,
+  type LibraryRecord,
 } from "./library-logic";
 
 export type AttachmentKind = "text" | "image" | "binary" | "archive";
@@ -256,6 +257,28 @@ export async function readAttachment(file: File): Promise<Attachment> {
   } catch (error) {
     return { ...base, error: (error as Error)?.message ?? "could not read this file" };
   }
+}
+
+/** A file of the Library as an attachment of the next message: the text that was read when it came in, capped the same way. */
+export function libraryAttachment(item: LibraryRecord): Attachment {
+  const base: Attachment = {
+    id: nextId(),
+    name: item.name,
+    kind: item.type === "image" ? "image" : item.type === "zip" ? "archive" : "binary",
+    size: item.size,
+    mime: item.mime || "application/octet-stream",
+    libraryId: item.id,
+    ...(item.extractNote ? { extractNote: item.extractNote } : {}),
+  };
+  if (!item.text) return { ...base, ...(item.error ? { error: item.error } : {}) };
+  const capped = capPromptText(item.text, MAX_TEXT);
+  return {
+    ...base,
+    kind: "text",
+    text: capped.text,
+    truncated: capped.truncated || Boolean(item.truncated),
+    totalChars: capped.totalChars,
+  };
 }
 
 /** Files attached to one turn at most. */

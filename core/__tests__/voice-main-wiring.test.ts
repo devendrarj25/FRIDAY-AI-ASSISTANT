@@ -35,7 +35,7 @@ describe("voice wiring in the main process", () => {
 
   it("a prefetch warm can be pre-empted by a voice load (unload with keep_alive 0)", () => {
     expect(main).toMatch(
-      /runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\), \{[\s\S]{0,200}cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
+      /runLoad\("prefetch", \(\) => warmAndPrime\(tag(?:, trigger)?\), \{[\s\S]{0,200}cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
     );
   });
 

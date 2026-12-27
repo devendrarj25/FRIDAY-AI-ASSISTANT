@@ -148,18 +148,18 @@ describe("chooseRunner", () => {
   const pick = (request: Obj, facts: Obj, state: Obj = all()) =>
     rm.chooseRunner(matrix, request, facts, state);
 
-  it("gives a CPU-only 8 GB PC the cheapest resident server and no offload", () => {
+  it("gives a CPU-only 8 GB PC the main runner and no offload", () => {
     const r = pick({ task: "chat", model: gguf() }, CPU);
     expect(r.ok).toBe(true);
-    expect(r.runner).toBe("ollama");
+    expect(r.order.slice(0, 2)).toEqual(["llamacpp", "ollama"]);
     expect(r.pcClass).toBe("cpu-only");
     expect(r.hints).toMatchObject({ offload: "none", device: "cpu", resource: "ram" });
-    expect(r.reason).toMatch(/cheapest resident server/);
+    expect(r.reason).toMatch(/on the processor/);
   });
 
-  it("gives a big CUDA card the own llama.cpp build first, and a hybrid PC llama.cpp with a partial offload", () => {
+  it("gives every card llama.cpp first and Ollama next, a hybrid PC with a partial offload", () => {
     const big = pick({ task: "chat", model: gguf() }, CUDA24);
-    expect(big.order.slice(0, 2)).toEqual(["friday-core", "llamacpp"]);
+    expect(big.order.slice(0, 3)).toEqual(["llamacpp", "ollama", "friday-core"]);
     expect(big.hints).toMatchObject({ offload: "full", device: "cuda", resource: "gpu" });
     const hybrid = pick({ task: "chat", model: gguf("big", 20 * GB) }, CUDA8);
     expect(hybrid.pcClass).toBe("hybrid");
@@ -183,7 +183,10 @@ describe("chooseRunner", () => {
         { ...CUDA24, platform: "win32" },
       ).runner,
     ).toBe("transformers");
-    expect(pick({ task: "vision", model: gguf("llava:7b") }, CPU).runner).toBe("ollama");
+    expect(pick({ task: "vision", model: gguf("llava:7b") }, CPU).order.slice(0, 2)).toEqual([
+      "llamacpp",
+      "ollama",
+    ]);
   });
 
   it("keeps the broad row as the fallback of the narrow one", () => {
@@ -248,14 +251,14 @@ describe("chooseRunner", () => {
     const state = (coldMs: number) => ({
       ...all(),
       resident: (id: string) => id === "ollama",
-      coldMs: (id: string) => (id === "friday-core" ? coldMs : null),
+      coldMs: (id: string) => (id === "llamacpp" ? coldMs : null),
     });
     const slow = pick({ task: "chat", model: gguf() }, CUDA24, state(9000));
     expect(slow.order[0]).toBe("ollama");
-    expect(slow.progressive).toMatchObject({ answerWith: "ollama", warm: "friday-core" });
+    expect(slow.progressive).toMatchObject({ answerWith: "ollama", warm: "llamacpp" });
     const quick = pick({ task: "chat", model: gguf() }, CUDA24, state(500));
     expect(quick.progressive).toBeNull();
-    expect(quick.order[0]).toBe("friday-core");
+    expect(quick.order[0]).toBe("llamacpp");
     const voice = pick({ task: "chat", model: gguf(), voice: true }, CUDA24, state(500));
     expect(voice.progressive?.answerWith).toBe("ollama");
   });
@@ -265,6 +268,8 @@ describe("manager lifecycle and fallback", () => {
   it("starts a cold runner through the capability host and stops it after its idle time, never an engine the owner started", async () => {
     const { manager, adapters, advance } = build({ facts: () => CUDA24 });
     const seen: string[] = [];
+    // Only the switched-on Core is there: the two servers before it stay up by design and are never stopped for idling.
+    for (const id of ["llamacpp", "ollama"]) manager.setEnabled(id, false);
     const out = await manager.run(
       { task: "chat", model: gguf() },
       async ({ runner }: { runner: string }) => {
@@ -281,25 +286,25 @@ describe("manager lifecycle and fallback", () => {
 
     // An engine that was already up is leased and left alone.
     const b = build({ facts: () => CPU });
-    b.adapters.ollama.setUp(true);
+    b.adapters.llamacpp.setUp(true);
     await b.manager.run({ task: "chat", model: gguf() }, async () => 1);
     b.advance(24 * 60 * 60_000);
     await b.manager.sweep();
-    expect(b.adapters.ollama.stop).not.toHaveBeenCalled();
-    expect(b.adapters.ollama.start).not.toHaveBeenCalled();
+    expect(b.adapters.llamacpp.stop).not.toHaveBeenCalled();
+    expect(b.adapters.llamacpp.start).not.toHaveBeenCalled();
   });
 
   it("falls back to the next runner when one fails to start, and counts the failure", async () => {
     const { manager, adapters } = build({ facts: () => CPU });
-    adapters.ollama.start = vi.fn(async () => ({ ok: false, error: "port busy" }));
+    adapters.llamacpp.start = vi.fn(async () => ({ ok: false, error: "port busy" }));
     const out = await manager.run(
       { task: "chat", model: gguf() },
       async ({ runner }: { runner: string }) => runner,
     );
     expect(out.ok).toBe(true);
-    expect(out.runner).not.toBe("ollama");
-    expect(out.tried[0]).toMatchObject({ id: "ollama", code: "START_FAILED" });
-    expect(manager.status().runners.find((r: Obj) => r.id === "ollama").lastError).toMatch(
+    expect(out.runner).toBe("ollama");
+    expect(out.tried[0]).toMatchObject({ id: "llamacpp", code: "START_FAILED" });
+    expect(manager.status().runners.find((r: Obj) => r.id === "llamacpp").lastError).toMatch(
       /port busy/,
     );
   });
@@ -337,7 +342,9 @@ describe("manager lifecycle and fallback", () => {
   });
 
   it("runs the progressive answer on the resident runner and warms the slow one in the background", async () => {
-    const { manager, adapters } = build({ facts: () => CUDA24 });
+    const slow = JSON.parse(JSON.stringify(matrix));
+    slow.runners.llamacpp.coldMs = 9000;
+    const { manager, adapters } = build({ facts: () => CUDA24, matrix: slow });
     adapters.ollama.setUp(true);
     await manager.refresh();
     const lease = await manager.ensureRunner("ollama");
@@ -347,9 +354,9 @@ describe("manager lifecycle and fallback", () => {
       async ({ runner }: { runner: string }) => runner,
     );
     expect(out.runner).toBe("ollama");
-    expect(out.progressive).toMatchObject({ warm: "friday-core" });
+    expect(out.progressive).toMatchObject({ warm: "llamacpp" });
     await new Promise((r) => setTimeout(r, 10));
-    expect(adapters["friday-core"].start).toHaveBeenCalled();
+    expect(adapters.llamacpp.start).toHaveBeenCalled();
   });
 });
 
@@ -429,15 +436,15 @@ describe("loads: one at a time per heavy resource", () => {
 describe("kill switch", () => {
   it("cancels loads in flight, stops what FRIDAY started, refuses new work until resume", async () => {
     const { manager, adapters } = build({ facts: () => CPU });
-    adapters.llamacpp.setUp(false);
-    const lease = await manager.ensureRunner("llamacpp");
+    adapters.lmstudio.setUp(false);
+    const lease = await manager.ensureRunner("lmstudio");
     lease.release();
-    adapters.ollama.loadModel = vi.fn(() => new Promise(() => undefined));
+    adapters.llamacpp.loadModel = vi.fn(() => new Promise(() => undefined));
     const pending = manager.run({ task: "chat", model: gguf() }, async () => "x");
     await new Promise((r) => setTimeout(r, 5));
     const done = await manager.halt("stop-everything");
     expect(done.ok).toBe(true);
-    expect(adapters.llamacpp.stop).toHaveBeenCalled();
+    expect(adapters.lmstudio.stop).toHaveBeenCalled();
     expect(await pending).toMatchObject({ ok: false });
     expect(manager.isHalted()).toBe(true);
     expect(manager.choose({ task: "chat", model: gguf() })).toMatchObject({
@@ -453,17 +460,17 @@ describe("kill switch", () => {
 describe("status, events and Doctor rows", () => {
   it("lists a state per runner with residents, last error and the route reason", async () => {
     const { manager, adapters, events } = build({ facts: () => CPU });
-    adapters.ollama.loadModel = vi.fn(async () => ({ ok: true }));
+    adapters.llamacpp.loadModel = vi.fn(async () => ({ ok: true }));
     await manager.run({ task: "chat", model: gguf() }, async () => 1);
     const s = manager.status();
     expect(s.runners).toHaveLength(Object.keys(matrix.runners).length);
-    expect(s.runners.find((r: Obj) => r.id === "ollama")).toMatchObject({
+    expect(s.runners.find((r: Obj) => r.id === "llamacpp")).toMatchObject({
       state: "idle",
       running: true,
       breaker: "closed",
     });
-    expect(s.resident[0]).toMatchObject({ runner: "ollama", id: "qwen3:4b", state: "ready" });
-    expect(s.route).toMatchObject({ runner: "ollama", task: "chat", ok: true });
+    expect(s.resident[0]).toMatchObject({ runner: "llamacpp", id: "qwen3:4b", state: "ready" });
+    expect(s.route).toMatchObject({ runner: "llamacpp", task: "chat", ok: true });
     expect(events.some((e) => e.type === "runner-state" && e.state === "warming")).toBe(true);
   });
 

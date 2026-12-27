@@ -151,7 +151,8 @@ def test_the_cancel_does_not_look_like_a_fault_to_the_ladder(monkeypatch, tmp_pa
     monkeypatch.setattr(stt, "get_model", lambda *a, **k: object())
     monkeypatch.setattr(stt, "_consume_whisper", fake_consume)
     monkeypatch.setattr(stt, "transcribe_windows", lambda audio: pytest.fail("windows recogniser must not run"))
-    result = stt.handle_request(_request(tmp_path, utteranceId="u-5", language=""))
+    # (English chosen and read poorly: the later pass is the Hindi read of the same clip.)
+    result = stt.handle_request(_request(tmp_path, utteranceId="u-5", language="en"))
     assert result["reason"] == "cancelled"
     assert len(calls) == 2
 

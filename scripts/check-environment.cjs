@@ -1079,32 +1079,37 @@ let setupPlanData = null;
   // install is not on the PATH of a shell opened before it was installed.
   const installedOllama = require("../electron/local-library.cjs").findInstalledOllama();
   const ollama = installedOllama ? installedOllama.version || "installed" : null;
-  add({
-    name: "Ollama (local models)",
-    required: toolsRequired,
-    // The id the model step records for the same item (prefetch-models: runtime:ollama).
-    noticeId: "ollama",
-    group: "local-models",
-    hosts: jobHostsOf("ollama-setup"),
-    ok: !!ollama,
-    found: ollama ? (/^\d/.test(ollama) ? `v${ollama}` : ollama) : "not installed",
-    want: toolsRequired
-      ? "the local chat engine the build installs (npm run setup:python)"
-      : "only for local LLMs",
-    fix: toolsRequired
-      ? "node scripts/setup-python.cjs --phase engines"
-      : "winget install -e --id Ollama.Ollama",
-    url: "https://ollama.com/download",
-  });
-  // Installed but not running: nothing answers on 127.0.0.1:11434, so no local model can load (the fix engine starts it).
-  {
-    const service = probes.ollamaServiceRow({
-      installed: Boolean(ollama),
-      answers: ollama ? probes.localAnswersSync(11434, { urlPath: "/api/version" }) : false,
-      required: toolsRequired,
+  // llama.cpp is the main runner and Ollama the second one: its rows come after the main runner's, and with a working main
+  // runner (`mainRunner`) they are a recommendation, never an open requirement.
+  let mainRunner = false;
+  const addOllamaRows = () => {
+    const weight = probes.secondRunnerWeight({ toolsRequired, mainRunner });
+    add({
+      name: "Ollama (local models)",
+      ...weight,
+      // The id the model step records for the same item (prefetch-models: runtime:ollama).
+      noticeId: "ollama",
+      group: "local-models",
+      hosts: jobHostsOf("ollama-setup"),
+      ok: !!ollama,
+      found: ollama ? (/^\d/.test(ollama) ? `v${ollama}` : ollama) : "not installed",
+      want: toolsRequired
+        ? "the second runner, for models llama.cpp cannot run (npm run setup:python)"
+        : "only for local LLMs",
+      fix: toolsRequired
+        ? "node scripts/setup-python.cjs --phase engines"
+        : "winget install -e --id Ollama.Ollama",
+      url: "https://ollama.com/download",
     });
-    if (service) add(service);
-  }
+    // Installed but not running: nothing answers on 127.0.0.1:11434, so no local model can load (the fix engine starts it).
+    {
+      const service = probes.ollamaServiceRow({
+        installed: Boolean(ollama),
+        answers: ollama ? probes.localAnswersSync(11434, { urlPath: "/api/version" }) : false,
+      });
+      if (service) add({ ...service, ...weight });
+    }
+  };
   // The speech, voice and chat weights that make FRIDAY listen, talk and answer. Doctor used to pass without
   // looking at them, so a setup that lost its network halfway still ended "ready" and the first launch then
   // downloaded gigabytes. One row each; `--fix` runs setup-python, which fetches what is missing.
@@ -1117,9 +1122,31 @@ let setupPlanData = null;
     const shown = new Set();
     // llama-server is judged by `llama-server --version` alone (never by its size), run once per path in this check.
     const llamaProblems = new Map();
+    const llamaRuntime = require("../electron/llama-runtime.cjs");
+    const llamaHere = (() => {
+      try {
+        return llamaRuntime.readBackend(pickedRoot);
+      } catch {
+        return null;
+      }
+    })();
     const llamaProblemOf = (server) => {
       if (!llamaProblems.has(server)) llamaProblems.set(server, probes.llamaServerProblem(server));
       return llamaProblems.get(server);
+    };
+    // The build here, and whether it can hold several models (asked of the program itself, once).
+    const llamaSays = llamaHere?.server
+      ? probes.llamaFound(llamaHere, require("./llama-proof.cjs").canServeSeveral(llamaHere.server))
+      : null;
+    mainRunner = Boolean(llamaSays?.ok) && !llamaProblemOf(llamaHere.server);
+    // Where a chat tag lies as a file llama.cpp opens (electron/chat-files.cjs), or null.
+    const chatFileOf = (tag) => {
+      if (!mainRunner) return null;
+      try {
+        return require("../electron/chat-files.cjs").find(tag, { root: pickedRoot });
+      } catch {
+        return null;
+      }
     };
     // Size of an installed piece against its pin (existence alone passed a cut-off download). Read-only, never hashes.
     const sizeProblemOf = (job) => {
@@ -1252,7 +1279,8 @@ let setupPlanData = null;
         // A folder with a wrong-sized file is not "already there", so its size is read whether or not `present` says yes.
         const sizeText = sizeProblemOf(job);
         const wrongSize = present || /wrong size/.test(sizeText) ? sizeText : "";
-        const here = present && !wrongSize;
+        const isLlama = job.id === "llamacpp-runtime";
+        const here = present && !wrongSize && !(isLlama && llamaSays && !llamaSays.ok);
         if (!planned && reason) {
           add({
             name: labels[job.id],
@@ -1279,15 +1307,18 @@ let setupPlanData = null;
           hosts: probes.jobHosts(job),
           // A piece setup fetches that this PC's plan does not need is an extra: never a failure.
           ok: planned ? here : true,
-          found: here
-            ? "on disk"
-            : wrongSize
-              ? wrongSizeFound(wrongSize)
-              : planned && job.optional && job.fallback
-                ? `missing; ${job.fallback} stay in use until it is fetched`.slice(0, 160)
-                : planned
-                  ? "missing"
-                  : "not on disk (the Models page adds it)",
+          found:
+            isLlama && llamaSays && !wrongSize
+              ? llamaSays.found
+              : here
+                ? "on disk"
+                : wrongSize
+                  ? wrongSizeFound(wrongSize)
+                  : planned && job.optional && job.fallback
+                    ? `missing; ${job.fallback} stay in use until it is fetched`.slice(0, 160)
+                    : planned
+                      ? "missing"
+                      : "not on disk (the Models page adds it)",
           want: job.id === "llamacpp-runtime" ? probes.ENGINE_WANT : VOICE_WANT,
           fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: probes.jobSourceUrl(job.id),
@@ -1351,7 +1382,8 @@ let setupPlanData = null;
         // A folder with a wrong-sized file is not "already there", so its size is read whether or not `present` says yes.
         const sizeText = sizeProblemOf(job);
         const wrongSize = present || /wrong size/.test(sizeText) ? sizeText : "";
-        const here = present && !wrongSize;
+        const isLlama = job.id === "llamacpp-runtime";
+        const here = present && !wrongSize && !(isLlama && llamaSays && !llamaSays.ok);
         // Without a readable plan the live voice plan (and the job's own skip reason) still says what this PC leaves out.
         const leftOut =
           planSkips.get(job.id) || planSkips.get(job.id.replace(/^stt-/, "")) || job.skipReason;
@@ -1380,7 +1412,14 @@ let setupPlanData = null;
           group: "local-models",
           hosts: probes.jobHosts(job),
           ok: here,
-          found: here ? "on disk" : wrongSize ? wrongSizeFound(wrongSize) : "missing",
+          found:
+            isLlama && llamaSays && !wrongSize
+              ? llamaSays.found
+              : here
+                ? "on disk"
+                : wrongSize
+                  ? wrongSizeFound(wrongSize)
+                  : "missing",
           want: job.id === "llamacpp-runtime" ? probes.ENGINE_WANT : VOICE_WANT,
           fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: probes.jobSourceUrl(job.id),
@@ -1454,13 +1493,7 @@ let setupPlanData = null;
     // The llama.cpp build the plan chose against the one installed ("planned X, installed Y"). Not installed is a missing
     // item with a real repair (shown once: the engine's own job row above already says it when the plan fetches it).
     const llamaPlanRow = setupPlanData?.required.find((row) => row.id === "llama.cpp");
-    const backend = (() => {
-      try {
-        return require("../electron/llama-runtime.cjs").readBackend(pickedRoot);
-      } catch {
-        return null;
-      }
-    })();
+    const backend = llamaHere;
     const llamaRow = probes.llamaBackendRow(llamaPlanRow, backend);
     const serverProblem = backend?.server ? llamaProblemOf(backend.server) : "";
     if (llamaRow?.missing) {
@@ -1524,22 +1557,49 @@ let setupPlanData = null;
         fix: "npm run setup (plans again for this PC)",
         url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
       });
-    if (win && installedOllama) {
-      const listed = capture(installedOllama.exe || "ollama", ["list"]) || "";
-      const holds = (tag) => probes.ollamaHolds(listed, tag);
+    // The thorough check (FRIDAY_DOCTOR_FULL=1, `npm run doctor -- --force`) lets the main runner answer once, for real.
+    if (
+      llamaHere?.server &&
+      ["FRIDAY_DOCTOR_FULL", "FRIDAY_FORCE"].some((key) => String(process.env[key] ?? "") === "1")
+    ) {
+      const proof = probes.llamaProofRow(require("./llama-proof.cjs").proveRunnerSync());
+      if (proof) add(proof);
+    }
+    if (win && (installedOllama || mainRunner)) {
+      const listed = installedOllama
+        ? capture(installedOllama.exe || "ollama", ["list"]) || ""
+        : "";
+      const listedHere = (tag) => Boolean(installedOllama) && probes.ollamaHolds(listed, tag);
+      const holds = (tag) => Boolean(chatFileOf(tag)) || listedHere(tag);
+      const placeOf = (tag) => {
+        const file = chatFileOf(tag);
+        return file
+          ? file.source === "friday"
+            ? "in the FRIDAY folder"
+            : "in Ollama's store, opened there by llama.cpp"
+          : listedHere(tag)
+            ? "in Ollama"
+            : "";
+      };
       const chat = planData?.required.find((row) => row.kind === "chat-model");
       if (planData && chat) {
         // The tier model for this PC (or the installed model that stays in use), and the fast model the voice lane uses
         // when the plan pulls both (`fastModel` beside `bestModel`; the plan's one chat row names the best). The light Qwen
         // registered from its file when the registry could not be reached also answers.
         const light = prefetchModels.OLLAMA_MODELS[0]?.tag;
-        const { pulls: models, listed: fastRows } = probes.chatModelRows(planData, chat, holds);
+        const { pulls: models, listed: fastRows } = probes.chatModelRows(
+          planData,
+          chat,
+          holds,
+          placeOf,
+        );
         // The fast model is named even when the plan pulls nothing now: pulled, or a planned skip.
         for (const row of fastRows) add(row);
         for (const model of models) {
           const has = holds(model.id);
           // `ollama show` reads the manifest and fails on a missing blob: a model that is listed but cannot be opened.
-          const opens = has ? probes.ollamaShowProblem(model.id) : "";
+          // A file llama.cpp opens was checked against its record or its manifest, so Ollama is not asked about it.
+          const opens = has && !chatFileOf(model.id) ? probes.ollamaShowProblem(model.id) : "";
           if (has && opens)
             add({
               name: `Chat model opens in Ollama: ${model.id}`,
@@ -1556,16 +1616,16 @@ let setupPlanData = null;
           const fallback = !has && chat.action === "pull" && light && holds(light);
           const waiting = !has && !fallback && chat.action === "defer";
           add({
-            name: `Chat model in Ollama: ${model.id}`,
+            name: `Chat model: ${model.id}`,
             required: toolsRequired && !waiting,
             group: "local-models",
             ok: has || fallback || waiting,
             found: has
               ? chat.action === "keep" || chat.action === "offer-upgrade"
-                ? "installed and in use (kept, never replaced)"
+                ? `${placeOf(model.id)}, in use (kept, never replaced)`
                 : model.fast
-                  ? "pulled (the fast model for quick replies)"
-                  : "pulled (this PC's tier)"
+                  ? `${placeOf(model.id)} (the fast model for quick replies)`
+                  : `${placeOf(model.id)} (this PC's tier)`
               : fallback
                 ? `${light} is in use; the ${model.fast ? "fast" : "tier"} model ${model.id} was not pulled`
                 : waiting
@@ -1584,11 +1644,11 @@ let setupPlanData = null;
           if (model.minRamGb && ramGb < model.minRamGb) continue;
           const has = holds(model.tag);
           add({
-            name: `Chat model in Ollama: ${model.tag}`,
+            name: `Chat model: ${model.tag}`,
             required: toolsRequired && !model.optional,
             group: "local-models",
             ok: has,
-            found: has ? "pulled" : "not pulled",
+            found: has ? placeOf(model.tag) : "not pulled",
             want: model.role || "a local chat model",
             fix: "npm run doctor",
             url: "https://ollama.com/library",
@@ -1609,6 +1669,7 @@ let setupPlanData = null;
       url: "https://huggingface.co",
     });
   }
+  addOllamaRows();
   const ffmpeg = capture("ffmpeg", ["-version"]);
   add({
     name: "FFmpeg",
@@ -2426,8 +2487,8 @@ const verdict = inSetup
   : probes.environmentExitCode(checks, { strict, noticesFail });
 /** The Install Manager row that finishes an item, when its id is certain. */
 const installManagerIdOf = (c) =>
-  c.group === "local-models" && String(c.name).startsWith("Chat model in Ollama: ")
-    ? `model:ollama:${String(c.name).slice("Chat model in Ollama: ".length)}`
+  c.group === "local-models" && String(c.name).startsWith("Chat model: ")
+    ? `model:ollama:${String(c.name).slice("Chat model: ".length)}`
     : c.name.startsWith("CUDA 12 libraries")
       ? "cuda-libs"
       : "";

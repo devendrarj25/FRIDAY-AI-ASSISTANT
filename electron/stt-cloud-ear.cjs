@@ -169,7 +169,8 @@ function pickTranscribeModel(provider, rows, exclude = []) {
 /**
  * The cloud ears that upload a clip to an OpenAI-compatible `/audio/transcriptions` with a key from the Models store,
  * in the order they are tried, each with its conservative default (used only until the provider's own list is read).
- *   · openai      gpt-4o-transcribe
+ *   · openai      gpt-transcribe (gpt-4o-transcribe, its mini and whisper-1 end on 2027-02-26: OpenAI's deprecations
+ *                 page, read 2026-12-26)
  *   · groq        whisper-large-v3-turbo (the fast one; the resolver still reads the newest listed id at run time)
  *   · openrouter  an OpenAI-compatible `/api/v1/audio/transcriptions` (openrouter.ai/docs/features/multimodal/audio,
  *                 read 2026-12-20) with its own list at `/api/v1/audio/transcriptions/models`; the default id is
@@ -177,9 +178,9 @@ function pickTranscribeModel(provider, rows, exclude = []) {
  * electron/stt.cjs keeps its `CLOUD_STT` literal in step with this table (a test reads both).
  */
 const CLOUD_EAR_LANES = Object.freeze([
-  Object.freeze({ id: "openai", model: "gpt-4o-transcribe" }),
+  Object.freeze({ id: "openai", model: "gpt-transcribe" }),
   Object.freeze({ id: "groq", model: "whisper-large-v3-turbo" }),
-  Object.freeze({ id: "openrouter", model: "openai/whisper-1" }),
+  Object.freeze({ id: "openrouter", model: "openai/gpt-transcribe" }),
 ]);
 
 /** The model-list address of one ear lane: OpenRouter lists its transcription models apart from its chat models. */

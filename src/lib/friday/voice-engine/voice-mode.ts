@@ -148,7 +148,7 @@ export function autoCloudFill(localEar: Partial<LocalEarFacts> | null | undefine
  * run time (unverified). The owner's pick per provider is `voice.cloudVoiceByProvider`.
  */
 export const DEFAULT_CLOUD_VOICE_BY_PROVIDER: Readonly<Record<string, string>> = Object.freeze({
-  gemini: "Kore",
+  gemini: "Laomedeia",
   openai: "marin",
   "azure-speech": "hi-IN-SwaraNeural",
   "edge-tts": "hi-IN-SwaraNeural",

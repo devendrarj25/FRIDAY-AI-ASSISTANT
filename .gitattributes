@@ -32,6 +32,7 @@
 *.otf  binary
 *.mp3  binary
 *.wav  binary
+*.npy  binary
 *.mp4  binary
 *.pdf  binary
 *.node binary

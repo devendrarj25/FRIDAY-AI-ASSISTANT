@@ -101,6 +101,8 @@ const VOICE_IMPORTS_NOT_INSTALLED_BY_SETUP = {
   peft: "only the voice fine-tuning kit uses it",
   torch: "only the voice fine-tuning kit uses it",
   transformers: "only the voice fine-tuning kit uses it",
+  voxcpm:
+    "only the optional FRIDAY Voice Designer uses it, installed on demand in its own environment",
 };
 
 if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {

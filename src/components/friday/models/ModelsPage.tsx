@@ -39,7 +39,7 @@ export function ModelsPage() {
   const go = (to: ModelsLink) =>
     void navigate({
       to: "/models",
-      search: { section: to.section, view: to.view, open: to.open } as never,
+      search: { section: to.section, view: to.view, open: to.open, kind: to.kind } as never,
       resetScroll: false,
     });
   return (

@@ -223,7 +223,14 @@ describe("voice:stt-stream-warm: one warm-up, its own 120 s limit, a miss is onl
   });
 });
 
-describe("a cold stream-open warms first, with the same providers", () => {
+describe("a cold stream-open warms beside the turn, with the same providers", () => {
+  /** The first ask of a cold ear is answered at once; the load it started is over when this one answers. */
+  async function openWarm(body: Record<string, unknown>) {
+    expect(await stt.streamOpen(body)).toMatchObject({ ok: false, reason: "warming" });
+    await stt.streamWarm(body);
+    return stt.streamOpen(body);
+  }
+
   async function ready(r: ReturnType<typeof installFakeWorker>) {
     r.control.respond = healthy;
     await stt.transcribe({ audioBytes: WAV, localOnly: true });
@@ -232,7 +239,7 @@ describe("a cold stream-open warms first, with the same providers", () => {
   it("the worker sees stream-warm then stream-open, carrying equal providers", async () => {
     const r = installFakeWorker(stt);
     await ready(r);
-    const out = await stt.streamOpen({ ...OPEN, providers: ["CPUExecutionProvider"] });
+    const out = await openWarm({ ...OPEN, providers: ["CPUExecutionProvider"] });
     expect(out).toMatchObject({ ok: true, streamId: "s1" });
     const ops = r.children[0]!.seen.map((m) => m.op).filter((op) => /^stream-/.test(String(op)));
     expect(ops).toEqual(["stream-warm", "stream-open"]);
@@ -245,7 +252,7 @@ describe("a cold stream-open warms first, with the same providers", () => {
   it("without providers neither call carries the field", async () => {
     const r = installFakeWorker(stt);
     await ready(r);
-    await stt.streamOpen(OPEN);
+    await openWarm(OPEN);
     expect(r.sent("stream-warm")[0]).not.toHaveProperty("providers");
     expect(r.sent("stream-open")[0]).not.toHaveProperty("providers");
   });
@@ -264,6 +271,8 @@ describe("a cold stream-open warms first, with the same providers", () => {
     });
     expect(r.sent("stream-open")).toHaveLength(0);
     r.control.respond = healthy;
+    await stt.streamWarm(OPEN); // the kernel is done
+    await stt.streamWarm(OPEN);
     expect(await stt.streamOpen({ ...OPEN, streamId: "s2" })).toMatchObject({ ok: true });
   });
 

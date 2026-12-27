@@ -3,8 +3,8 @@
  *
  * One canonical place for the voices FRIDAY can speak with:
  *   - "system" voices installed in Windows / the browser (SpeechSynthesis)
- *   - "file"  voices imported by the user (a local voice-model file that is
- *             copied into <workspace>/resources/voices and remembered)
+ *   - "file"  voices FRIDAY made from a recording the owner gave her
+ *             (own-voices.ts; the voice itself lies in <workspace>/voices/library)
  *
  * Every entry carries its own tuning (language, rate, pitch, volume), so each
  * voice keeps the customisation it was saved with. The list lives inside the
@@ -15,6 +15,7 @@ import { applyExpression, expressionFor, pauseAfter } from "./voice-engine/expre
 import { runSpeechPipeline } from "./voice-engine/speech-pipeline";
 import { splitSpokenSentences } from "./voice-engine/language-segmenter";
 import {
+  estimateClipMs,
   estimateWordTimes,
   PlayedTextTracker,
   type PlayedCut,
@@ -67,6 +68,7 @@ import {
   identityFor,
   identityLanguage,
   identityVersionOf,
+  moodOf,
   pitchWithExpression,
   prepareTextForEngine,
   type Identity,
@@ -80,9 +82,18 @@ import {
 import { resolveSpeakingPick } from "./voice-engine/speaking-engines";
 import { speakingNow, type SpeakingNow } from "./voice-engine/speaking-now";
 import { ReplyEngineLock, retryOnce } from "./voice-engine/reply-engine";
-import { rememberCloudIdentity } from "./voice-engine/voice-cloud-client";
+import { GEMINI_MOOD_STYLE, rememberCloudIdentity } from "./voice-engine/voice-cloud-client";
 import { finishWavBase64 } from "./voice-engine/pcm-clip-player";
 import type { SpeakingEngineId } from "./tts-ladder";
+import { captionWords, spokenCaptions, type ClauseCaption } from "./voice-engine/spoken-captions";
+import type { PcmStream } from "./voice-engine/pcm-clip-player";
+import {
+  cleanOwnStyle,
+  makeOwnVoice,
+  removeOwnVoice,
+  type OwnVoice,
+  type OwnVoiceConsent,
+} from "./own-voices";
 
 export type { VoiceModel };
 
@@ -163,6 +174,25 @@ type VoiceBridge = {
     /** The silence the voice really left after the clause (milliseconds); absent when it left none. */
     pausedMs?: number;
   }>;
+  /**
+   * The same clause heard while it is made: frames come through `onNeuralPcmFrame` with the `stream` name given here,
+   * the promise is the end of the stream. `text` is what is shown; `i` in a frame counts its words.
+   */
+  speakNeuralStream?: (payload: {
+    stream: string;
+    text: string;
+    rate: number;
+    lang?: string;
+    style?: string;
+    seq?: number;
+    utt?: string;
+    trusted?: boolean;
+    first?: boolean;
+    pauseMs?: number;
+    pitchSt?: number;
+    gainDb?: number;
+  }) => Promise<StreamEnd>;
+  onNeuralPcmFrame?: (listener: (frame: StreamFrame) => void) => () => void;
   /** Drop one utterance in the local voice (barge-in or stop). The worker keeps running. */
   cancelNeuralPcm?: (payload: { utt: string }) => Promise<{ ok: boolean; reason?: string }>;
   duckAudio?: (payload: {
@@ -174,6 +204,34 @@ type VoiceBridge = {
   }) => Promise<{ path: string; name: string; size: number }>;
   removeVoiceModel?: (filePath: string) => Promise<boolean>;
   listVoiceModels?: () => Promise<Array<{ path: string; name: string; size: number }>>;
+};
+
+type StreamFrame = {
+  stream?: string;
+  n?: number;
+  pcm?: ArrayLike<number> & { length: number };
+  sampleRate?: number;
+  /** The voice that makes it, in the first frame. */
+  engine?: string;
+  words?: ReadonlyArray<{ i: number; startMs: number; said?: string }>;
+};
+
+type StreamEnd = {
+  ok: boolean;
+  reason?: string;
+  cancelled?: boolean;
+  engine?: string;
+  voiceId?: string;
+  fallback?: string;
+  /** How many frames were sent. */
+  frames?: number;
+  /** Seconds of work per second of speech: under 0.5 the voice is well ahead of the speaker. */
+  rtf?: number;
+  pausedMs?: number;
+  durMs?: number;
+  /** The voice measured the word times itself; otherwise they are spread by weight. */
+  measuredTimes?: boolean;
+  wordTimes?: ReadonlyArray<{ word?: unknown; startMs?: unknown; endMs?: unknown; said?: unknown }>;
 };
 
 const bridge = (): VoiceBridge | null =>
@@ -239,31 +297,37 @@ export function addSystemVoice(voiceName: string, lang: string): VoiceModel {
 }
 
 /**
- * Import a local voice-model file. In the desktop app the bytes are copied
- * into the workspace so the voice is still there after a reinstall; in the
- * browser preview the entry is remembered by name only.
+ * Make a voice from a sound file and speak with it from now on. The recording is checked and the voice is made on this
+ * PC; a file that cannot make one is refused with the reason (thrown) and the voice in use stays as it is. `consent`
+ * says it is the owner's own voice or that he has the person's permission: without it nothing is made.
  */
-export async function importVoiceFile(file: File): Promise<VoiceModel> {
-  const api = bridge();
-  let filePath: string | undefined;
-  if (api?.importVoiceModel) {
-    const buffer = await file.arrayBuffer();
-    let binary = "";
-    const bytes = new Uint8Array(buffer);
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    }
-    const saved = await api.importVoiceModel({ name: file.name, dataBase64: btoa(binary) });
-    filePath = saved.path;
+export async function importVoiceFile(file: File, consent: OwnVoiceConsent): Promise<VoiceModel> {
+  const made = await makeOwnVoice({ file, label: file.name.replace(/\.[^.]+$/, ""), consent });
+  if (!made.ok) throw new Error(made.reason);
+  return adoptOwnVoice(made.voice, file.size);
+}
+
+/** One of the owner's own voices as a voice of the library, made the active one. Asked twice it stays one entry. */
+export function adoptOwnVoice(
+  voice: Pick<OwnVoice, "id" | "style" | "label">,
+  sizeBytes = 0,
+): VoiceModel {
+  const held = currentModels().find((m) => m.style === voice.style);
+  if (held) {
+    writeModels(
+      currentModels().map((m) => (m.id === held.id ? { ...m, label: voice.label } : m)),
+      held.id,
+    );
+    return { ...held, label: voice.label };
   }
   const base = preferences.getSnapshot().voice;
   const model: VoiceModel = {
     id: uid(),
-    label: file.name.replace(/\.[^.]+$/, ""),
+    label: voice.label,
     kind: "file",
-    voiceName: file.name.replace(/\.[^.]+$/, ""),
-    ...(filePath ? { filePath } : {}),
-    sizeBytes: file.size,
+    voiceName: voice.label,
+    style: voice.style,
+    ...(sizeBytes ? { sizeBytes } : {}),
     lang: base.speechLang,
     rate: base.rate,
     pitch: base.pitch,
@@ -272,6 +336,36 @@ export async function importVoiceFile(file: File): Promise<VoiceModel> {
   };
   writeModels([...currentModels(), model], model.id);
   return model;
+}
+
+/** An own voice was removed: its library entry goes with it, and FRIDAY's own voice speaks again. */
+export function dropOwnVoice(style: string): void {
+  const gone = currentModels().filter((m) => m.style === style);
+  if (!gone.length) return;
+  const wasActive = gone.some((m) => m.id === preferences.getSnapshot().voice.activeId);
+  writeModels(
+    currentModels().filter((m) => m.style !== style),
+    wasActive ? "" : undefined,
+  );
+}
+
+/**
+ * The style of the own voice in use, or "". A voice file saved before FRIDAY could speak with one has no style: it is
+ * not a voice she can use, so her own voice speaks and `oldVoiceFileNote` says what to do.
+ */
+function activeOwnStyle(): string {
+  const voice = preferences.getSnapshot().voice;
+  const active = (voice.models ?? []).find((m) => m.id === voice.activeId);
+  return active?.kind === "file" ? cleanOwnStyle(active.style) : "";
+}
+
+/** One line when the voice in use is an old file FRIDAY cannot speak with; empty otherwise. */
+export function oldVoiceFileNote(): string {
+  const voice = preferences.getSnapshot().voice;
+  const active = (voice.models ?? []).find((m) => m.id === voice.activeId);
+  return active?.kind === "file" && !cleanOwnStyle(active.style)
+    ? `"${active.label}" was saved before FRIDAY could speak with a voice file. Import it again to use it; her own voice speaks now.`
+    : "";
 }
 
 /** Save the tuning of one voice (language, rate, pitch, volume, label). */
@@ -291,8 +385,8 @@ export function setVoiceDelivery(patch: { rate?: number; pitch?: number; volume?
   if (voice.activeId) updateVoiceModel(voice.activeId, patch);
 }
 
-/** Apply a delivery preset (natural, warm, bright, calm) to the preferences and to the active library voice. */
-export function applyVoicePreset(id: VoicePresetId) {
+/** Set her mood ("" is Auto) and put the sliders back to neutral, for the preferences and the active library voice. */
+export function applyVoicePreset(id: VoicePresetId | "") {
   const fields = presetFields(id);
   preferences.setVoice(fields);
   const voice = preferences.getSnapshot().voice;
@@ -305,9 +399,17 @@ export function applyVoicePreset(id: VoicePresetId) {
   }
 }
 
-/** Reset FRIDAY's voice to the best-known one: Swara and Neerja, the natural preset. The owner's library is kept. */
+/** Back to FRIDAY's own voice on Auto mood with neutral sliders. The owner's library and his other engine picks are kept. */
 export function resetToBestVoice() {
-  preferences.setVoice({ ...bestVoiceFields(), activeId: "", voiceName: "", speechLang: "hi-IN" });
+  const { supertonic: _picked, ...engineVoices } =
+    preferences.getSnapshot().voice.engineVoices ?? {};
+  preferences.setVoice({
+    ...bestVoiceFields(),
+    engineVoices,
+    activeId: "",
+    voiceName: "",
+    speechLang: "hi-IN",
+  });
 }
 
 export function selectVoiceModel(id: string) {
@@ -324,19 +426,33 @@ export function selectVoiceModel(id: string) {
   void preferences.flush();
 }
 
-/** Remove a voice; imported files are deleted from the workspace too. */
-export async function removeVoiceModel(id: string) {
+/**
+ * Remove a voice; imported files are deleted from the workspace too. One of his own voices leaves the list only when it
+ * is really gone from the disk: the answer is the reason when it is not, else "".
+ */
+export async function removeVoiceModel(id: string): Promise<string> {
   const model = currentModels().find((m) => m.id === id);
+  const style = model?.kind === "file" ? cleanOwnStyle(model.style) : "";
+  if (style) {
+    const gone = await removeOwnVoice(style.slice("own:".length)).catch((error: unknown) => ({
+      ok: false,
+      code: "failed",
+      reason: String((error as Error)?.message ?? error),
+    }));
+    // "gone": its folder was deleted by hand, so only the entry is left to take away.
+    if (!gone.ok && gone.code !== "gone") return gone.reason || "The voice could not be removed";
+  }
   const next = currentModels().filter((m) => m.id !== id);
   const activeId = preferences.getSnapshot().voice.activeId === id ? "" : undefined;
   writeModels(next, activeId);
-  if (model?.kind === "file" && model.filePath) {
+  if (!style && model?.kind === "file" && model.filePath) {
     try {
       await bridge()?.removeVoiceModel?.(model.filePath);
     } catch {
       /* file already gone — the entry is removed either way */
     }
   }
+  return "";
 }
 
 /* --------------------------------------------------------- neural voices */
@@ -578,16 +694,37 @@ function applyHinglishWords(clause: string): string {
   return clause.replace(/[A-Za-z]+/g, (word) => HINGLISH_WORDS[word.toLowerCase()] ?? word);
 }
 
+/** Text with no mark for longer than a clause may be, cut between two words (nothing of it is ever left unsaid). */
+function cutUnbroken(clause: string): string[] {
+  if (clause.length <= CLAUSE_JOIN_CHARS) return [clause];
+  const out: string[] = [];
+  let line = "";
+  for (const word of clause.split(/\s+/)) {
+    if (line && line.length + word.length + 1 > CLAUSE_JOIN_CHARS) {
+      out.push(line);
+      line = "";
+    }
+    line = line ? `${line} ${word}` : word;
+  }
+  return line ? [...out, line] : out;
+}
+
+/** The voice takes 500 characters a clause (the kernel's cap); a joined clause stays well under it. */
+const CLAUSE_JOIN_CHARS = 320;
+
 /**
- * What is sent to the speaker. The screen keeps the original text.
+ * What is sent to the speaker. The screen keeps the original text (`shown`, word for word the same words).
  * Roman Hinglish words become Devanagari so Swara does not read them with an
  * English accent. Emails, URLs, code spans, paths, numbers, and unknown names
  * stay as written. A real English clause stays on the English voice.
  */
-export function spokenClauses(text: string): Array<{ text: string; lang: string }> {
+export function spokenClauses(text: string): Array<{ text: string; lang: string; shown: string }> {
   const masked = maskSpoken(text);
-  const clauses = masked.text.split(/(?<=[।.!?,;])\s+/).filter((part) => part.trim());
-  const out: Array<{ text: string; lang: string }> = [];
+  const clauses = masked.text
+    .split(/(?<=[।.!?,;])\s+/)
+    .filter((part) => part.trim())
+    .flatMap(cutUnbroken);
+  const out: Array<{ text: string; lang: string; shown: string }> = [];
   // A clause of delivery tags only (`[pause:300]`) has no words to say: it leads the next clause instead.
   let lead = "";
   for (const clause of clauses.length ? clauses : [masked.text]) {
@@ -595,20 +732,29 @@ export function spokenClauses(text: string): Array<{ text: string; lang: string 
     const spoken = hindi ? applyHinglishWords(clause) : clause;
     const lang = hindi ? "hi-IN" : "en-IN";
     const found = unmaskSpoken(spoken, masked.holes).trim();
+    const written = unmaskSpoken(clause, masked.holes).trim();
     if (!found) continue;
     if (!stripDeliveryTags(found).trim()) {
       lead = lead ? `${lead} ${found}` : found;
       continue;
     }
     const restored = lead ? `${lead} ${found}` : found;
+    const shown = lead ? `${lead} ${written}` : written;
     lead = "";
     const last = out[out.length - 1];
-    if (last && last.lang === lang) last.text = `${last.text} ${restored}`;
-    else out.push({ text: restored, lang });
+    // A run of one language is one clause, up to what the voice takes in one go: a long answer is cut at its sentences.
+    const full = last !== undefined && last.shown.length + shown.length > CLAUSE_JOIN_CHARS;
+    if (last && last.lang === lang && !full) {
+      last.text = `${last.text} ${restored}`;
+      last.shown = `${last.shown} ${shown}`;
+    } else out.push({ text: restored, lang, shown });
   }
   const tail = out[out.length - 1];
-  if (lead && tail) tail.text = `${tail.text} ${lead}`;
-  return out.length ? out : [{ text: text.trim(), lang: "en-IN" }];
+  if (lead && tail) {
+    tail.text = `${tail.text} ${lead}`;
+    tail.shown = `${tail.shown} ${lead}`;
+  }
+  return out.length ? out : [{ text: text.trim(), lang: "en-IN", shown: text.trim() }];
 }
 
 export type SpeechRoute = {
@@ -653,8 +799,9 @@ export const NO_INDIAN_VOICE =
 export function statusWithVoice(label: string): string {
   const route = lastSpeechRoute();
   if (route.note) return route.note;
-  if (route.voiceId && !route.cloud) return `${label} · ${route.voiceId}`;
-  return label;
+  const named = ` · ${route.voiceId}`;
+  // Every clause of a reply asks again with the line that is on screen: the voice is named once.
+  return route.voiceId && !route.cloud && !label.endsWith(named) ? `${label}${named}` : label;
 }
 
 /** Female Indian names first. A male or non-Indian voice is not a silent pick. */
@@ -750,6 +897,65 @@ function cancellable<T>(body: (settle: (value: T) => void) => () => void, onCanc
  */
 const playedTracker = new PlayedTextTracker();
 
+type ClipProbe = () => { elapsedMs: number; durMs?: number; open?: boolean } | null;
+
+/**
+ * One clause starts to play: the record of what was heard and the live caption (`spokenCaptions`) both read the same
+ * player clock and the same word times, so sound, caption and memory agree on every word. `times` is one entry per
+ * shown word when the voice gave them (`exact`); without them the words are spread over the clip by weight.
+ */
+function trackClause(
+  shown: string,
+  durMs: number,
+  probe: ClipProbe,
+  options: {
+    span?: { startMs: number; endMs: number } | null;
+    times?: readonly WordTime[] | null;
+    exact?: boolean;
+  } = {},
+): {
+  end: () => void;
+  drop: () => void;
+  /** The voice broke off after this many words: they are what was heard of it. */
+  keep: (count: number) => void;
+  caption: ClauseCaption;
+} {
+  const heard = playedTracker.startClip(
+    shown,
+    durMs,
+    probe,
+    undefined,
+    options.span ?? null,
+    options.times ?? null,
+    options.exact === true,
+  );
+  const words = captionWords(shown);
+  const given =
+    options.exact !== true && options.times?.length === words.length ? options.times : null;
+  const caption = spokenCaptions.open({
+    words,
+    clock: () => probe()?.elapsedMs ?? 0,
+    ...(given ? { times: given } : {}),
+    // Without times of their own the words are spread over the clip, once its length is known.
+    ...(given || options.exact ? {} : { length: () => probe()?.durMs ?? durMs }),
+  });
+  return {
+    end: () => {
+      heard.end();
+      caption.end();
+    },
+    drop: () => {
+      heard.drop();
+      caption.drop();
+    },
+    keep: (count) => {
+      heard.keep(count);
+      caption.keep(count);
+    },
+    caption,
+  };
+}
+
 /**
  * What was heard of the reply, cut at the last clause boundary by the milliseconds the speaker really played (the
  * sample player's clock minus its output buffer). Null when the last clause did not go through the sample player:
@@ -801,6 +1007,7 @@ export function duckSpeech(on: boolean, level = 0.3): void {
 /** A reply of this run is about to be spoken: forget the clauses of an earlier one (`force` also for the same run). */
 export function beginPlayedReply(runId: string, force = false): void {
   playedTracker.begin(runId, force);
+  spokenCaptions.begin(runId, force);
 }
 
 /** The part of the current reply that was heard so far. Changes nothing. */
@@ -816,6 +1023,7 @@ export function stopSpeaking() {
   if (dead) cancelPcmUtterance(dead);
   // Before anything is paused: the clock and the audio element's position are still the moment of the stop.
   playedTracker.stop();
+  spokenCaptions.stop();
   // What follows starts at its own loudness, never at a lowered one left from a hold.
   duckSpeech(false);
   try {
@@ -933,7 +1141,7 @@ function playBase64(
   attachSpeechAudio(audio);
   // The element's own position says how much of the clause was heard when a stop comes.
   const heard = heardText
-    ? playedTracker.startClip(heardText, 0, () => ({
+    ? trackClause(heardText, 0, () => ({
         elapsedMs: (Number(audio.currentTime) || 0) * 1000,
         ...(Number.isFinite(audio.duration) && audio.duration > 0
           ? { durMs: audio.duration * 1000 }
@@ -1316,6 +1524,315 @@ async function makePcmClip(plan: SegmentPlan, api: VoiceBridge): Promise<SpeechC
   };
 }
 
+/** A clip that is being made: its frames as they came, and a way to hear of the next one. */
+type LiveClip = {
+  rate: number;
+  /** Everything that arrived so far, in order. */
+  frames: Array<{ samples: Int16Array; words: NonNullable<StreamFrame["words"]> }>;
+  /** The end of the stream, or null while it runs. */
+  ended: StreamEnd | null;
+  onChange: (() => void) | null;
+  /** Shown words that were not said because the voice broke off; "" when it said them all. */
+  unsaid: string;
+  release: () => void;
+};
+
+/** Seconds of work per second of speech of the last streamed clause: a voice well ahead of the speaker starts sooner. */
+let streamRtf = 1;
+const LATE_FRAMES_MS = 400;
+const STREAM_FAST_RTF = 0.5;
+const STREAM_FAST_HOLD_MS = 80;
+
+/** A cloud voice can be heard while it is made: raw samples may be played and frames reach this window. */
+function cloudStreamWanted(api: VoiceBridge): boolean {
+  return (
+    preferences.getSnapshot().voice.pcmPlayback === true &&
+    !pcmCoolingDown() &&
+    typeof api.onNeuralPcmFrame === "function" &&
+    audioContextCtor() !== null
+  );
+}
+
+/** Her local voice can be heard while it is made: the bridge has the stream and raw samples may be played. */
+function streamWanted(plan: SegmentPlan, tuning: SpeechTuning, api: VoiceBridge | null): boolean {
+  return (
+    preferences.getSnapshot().voice.pcmPlayback === true &&
+    !pcmCoolingDown() &&
+    tuning.kind !== "system" &&
+    !plan.forceSystem &&
+    plan.engine === "" &&
+    plan.cloudVoice === "" &&
+    typeof api?.speakNeuralStream === "function" &&
+    typeof api.onNeuralPcmFrame === "function" &&
+    audioContextCtor() !== null
+  );
+}
+
+/**
+ * Ask for one clause as a stream. Resolves with a playable clip at its first frame, so the first word is heard long
+ * before the clause is finished; null when no frame came (the caller makes the clause the older way).
+ */
+function makeStreamClip(plan: SegmentPlan, api: VoiceBridge): Promise<SpeechClip | null> {
+  const utt = utteranceId();
+  pcmUttAsked = utt;
+  const identity = clauseIdentity(plan, "supertonic");
+  const style = styleFor(identity);
+  return listenToStream(
+    api,
+    { engine: "friday-live", voiceId: style, lang: plan.lang, cloud: false, note: "" },
+    (stream, seq) =>
+      api.speakNeuralStream?.({
+        stream,
+        // The words as they are shown: the voice reads Roman Hindi and numbers itself and says when each word begins.
+        text: plan.trusted ? plan.source : plan.shown,
+        rate: identity.rate,
+        lang: plan.lang,
+        style,
+        seq,
+        utt,
+        ...(identity.pitchSt ? { pitchSt: identity.pitchSt } : {}),
+        ...(identity.gainDb ? { gainDb: identity.gainDb } : {}),
+        ...(plan.trusted ? { trusted: true } : {}),
+        ...(plan.first ? { first: true } : {}),
+      }) ?? Promise.resolve(null),
+  );
+}
+
+/**
+ * One clause that is heard while it is made, by whichever voice sends frames under a stream's name (the voice of this PC,
+ * or a cloud voice through the main process). `ask` starts it and settles with its end. `wordsFor` gives the words of
+ * the first frame a schedule when the voice names no word times itself.
+ */
+function listenToStream(
+  api: VoiceBridge,
+  route: SpeechRoute,
+  ask: (stream: string, seq: number) => Promise<StreamEnd | null>,
+  wordsFor?: () => NonNullable<StreamFrame["words"]>,
+): Promise<SpeechClip | null> {
+  pcmSeq += 1;
+  const seq = pcmSeq;
+  const stream = `${PAGE_TAG}-s${seq}`;
+  return new Promise<SpeechClip | null>((resolve) => {
+    const live: LiveClip = {
+      rate: 0,
+      frames: [],
+      ended: null,
+      onChange: null,
+      unsaid: "",
+      release: () => {
+        off();
+        live.onChange = null;
+        live.frames = [];
+      },
+    };
+    const off =
+      api.onNeuralPcmFrame?.((frame) => {
+        if (frame?.stream !== stream || !frame.pcm) return;
+        if (Number(frame.sampleRate) > 0) live.rate = Number(frame.sampleRate);
+        if (!(live.rate > 0)) return;
+        if (frame.engine) route.engine = frame.engine;
+        live.frames.push({
+          samples: bytesToPcm16(frame.pcm),
+          words: frame.words ?? (live.frames.length === 0 ? (wordsFor?.() ?? []) : []),
+        });
+        if (live.frames.length === 1)
+          resolve({ audioBase64: "", mime: "audio/wav", live, route, release: live.release });
+        live.onChange?.();
+        if (waiting && live.frames.length >= waiting.count) waiting.settle();
+      }) ?? (() => undefined);
+    /** The answer overtook its last frames on the way here: they are waited for, a moment at most. */
+    let waiting: { count: number; settle: () => void } | null = null;
+    const over = (end: StreamEnd) => {
+      const count = Number(end.frames) || 0;
+      if (end.ok && live.frames.length < count) {
+        const settle = () => {
+          clearTimeout(timer);
+          waiting = null;
+          closed(end);
+        };
+        const timer = setTimeout(settle, LATE_FRAMES_MS);
+        waiting = { count, settle };
+        return;
+      }
+      closed(end);
+    };
+    const closed = (end: StreamEnd) => {
+      off();
+      if (end.ok) {
+        if (Number(end.rtf) > 0) streamRtf = Number(end.rtf);
+        route.engine = String(end.engine || route.engine);
+        route.voiceId = String(end.voiceId || route.voiceId);
+      } else if (!end.cancelled && end.reason !== "cancelled" && live.frames.length) {
+        route.note = `Her voice stopped in the middle of a line (${end.reason || "no reason"}).`;
+      }
+      live.ended = end;
+      if (!live.frames.length) resolve(null);
+      live.onChange?.();
+    };
+    ask(stream, seq).then(
+      (end) => over(end ?? { ok: false, reason: "no answer" }),
+      (error: unknown) => over({ ok: false, reason: String((error as Error)?.message || error) }),
+    );
+  });
+}
+
+/** The same sound through the page audio element, once it is made: for a window whose sample player cannot start. */
+async function liveAsWav(
+  live: LiveClip,
+  volume: number,
+  stale: () => boolean,
+  shown: string,
+  events: ClipEvents,
+): Promise<boolean> {
+  if (!live.ended)
+    await cancellable<void>((finish) => {
+      live.onChange = () => {
+        if (live.ended) finish();
+      };
+      return () => {
+        live.onChange = null;
+      };
+    }, undefined);
+  if (stale()) return true;
+  const total = live.frames.reduce((sum, frame) => sum + frame.samples.length, 0);
+  const all = new Int16Array(total);
+  let at = 0;
+  for (const frame of live.frames) {
+    all.set(frame.samples, at);
+    at += frame.samples.length;
+  }
+  return playBase64(
+    pcm16ToWavBase64(all, live.rate),
+    "audio/wav",
+    volume,
+    undefined,
+    live.release,
+    shown,
+    { onDecoded: events.onDecoded, onFirstSample: events.onFirstSample },
+  );
+}
+
+/**
+ * Play a clip that is still being made. Word times arrive with the sound and go straight to the caption and to the
+ * record of what was heard. False when it never sounded, so the clause is said again by the next voice.
+ */
+async function playLiveClip(
+  live: LiveClip,
+  volume: number,
+  stale: () => boolean,
+  shown: string,
+  options: { gapMs?: number; early?: boolean } & ClipEvents = {},
+): Promise<boolean> {
+  let playing: PcmStream;
+  try {
+    const player = getPcmPlayer();
+    await player.ready();
+    if (stale()) return true;
+    const onFirstSample = options.onFirstSample;
+    playing = player.openStream(live.rate, volume, {
+      gapMs: Math.max(0, Math.round(options.gapMs ?? 0)),
+      ...(streamRtf < STREAM_FAST_RTF ? { holdMs: STREAM_FAST_HOLD_MS } : {}),
+      onFirst: (inMs) => {
+        options.onDecoded?.();
+        if (onFirstSample) setTimeout(() => onFirstSample(), inMs);
+      },
+    });
+  } catch (error) {
+    pcmFailed(`playback: ${String((error as Error)?.message || error)}`);
+    pcmPlayedLast = false;
+    return stale() ? true : liveAsWav(live, volume, stale, shown, options);
+  }
+  pcmPlayedLast = true;
+  pcmStrikes = 0;
+  pcmOffReason = "";
+  const words = captionWords(shown);
+  const times: WordTime[] = [];
+  const track = trackClause(
+    shown,
+    0,
+    () => ({ elapsedMs: playing.playedMs(), durMs: playing.durationMs, open: !playing.closed }),
+    { times, exact: true },
+  );
+  const begins = (i: number, startMs: number, said?: string) => {
+    if (i < times.length || i >= words.length) return;
+    // A word ends where the next one begins; one the voice ran over begins with its neighbour.
+    const last = times[times.length - 1];
+    if (last) last.endMs = startMs;
+    while (times.length <= i)
+      times.push({
+        word: words[times.length]!,
+        startMs,
+        endMs: times.length < i ? startMs : Infinity,
+      });
+    track.caption.begins(i, startMs, said);
+  };
+  return cancellable<boolean>((finish) => {
+    let taken = 0;
+    let natural = false;
+    let handedOver = false;
+    let lead: ReturnType<typeof setTimeout> | null = null;
+    const feed = () => {
+      if (stale()) return;
+      try {
+        while (taken < live.frames.length) {
+          const frame = live.frames[taken]!;
+          taken += 1;
+          for (const word of frame.words) begins(word.i, word.startMs, word.said);
+          playing.push(frame.samples);
+        }
+        if (!live.ended || playing.closed) return;
+        const rows = live.ended.wordTimes;
+        if (live.ended.ok && rows?.length === words.length) {
+          const clean = rows.map((row) => ({
+            startMs: Number(row.startMs) || 0,
+            endMs: Number(row.endMs) || 0,
+            said: typeof row.said === "string" ? row.said : "",
+          }));
+          times.splice(0, times.length, ...clean.map((row, k) => ({ ...row, word: words[k]! })));
+          track.caption.times(clean);
+        } else {
+          // The voice broke off: the word it was at is said again by the clause that follows, so it is not kept here.
+          const said = live.ended.ok ? words.length : Math.max(0, times.length - 1);
+          const last = times[times.length - 1];
+          if (last) last.endMs = playing.durationMs;
+          if (said < words.length) {
+            times.length = Math.min(times.length, said);
+            track.keep(said);
+            live.unsaid = words.slice(said).join(" ");
+          }
+        }
+        playing.end();
+        // With another clause waiting, hand over just before this one ends, so the next is laid right behind it.
+        if (options.early && live.ended.ok)
+          lead = setTimeout(
+            () => {
+              handedOver = true;
+              finish(true);
+            },
+            Math.max(0, playing.remainingMs() - PCM_HANDOVER_LEAD_MS),
+          );
+      } catch (error) {
+        pcmFailed(`playback: ${String((error as Error)?.message || error)}`);
+        track.drop();
+        finish(false);
+      }
+    };
+    void playing.ended.then(() => {
+      natural = true;
+      if (!stale()) track.end();
+      finish(true);
+    });
+    live.onChange = feed;
+    feed();
+    return () => {
+      live.onChange = null;
+      if (lead !== null) clearTimeout(lead);
+      if (!natural && !handedOver) playing.stop();
+      if (natural || !handedOver) live.release();
+    };
+  }, true);
+}
+
 /**
  * Play a raw-sample clip through the gapless scheduler. If the player cannot start (no audio context, a refused
  * clip) this clause is played from the same samples through the audio element, and PCM playback stays off.
@@ -1366,13 +1883,11 @@ async function playPcmClip(
   // (the pause the voice left after the clause is not speech).
   const speechMs = Math.max(0, playing.durationMs - (pcm.paddedMs ?? 0));
   const heard = heardText
-    ? playedTracker.startClip(
+    ? trackClause(
         heardText,
         playing.durationMs,
         () => ({ elapsedMs: playing.playedMs(), durMs: playing.durationMs }),
-        undefined,
-        playing.span,
-        pcm.wordTimes ?? estimateWordTimes(heardText, speechMs),
+        { span: playing.span, times: pcm.wordTimes ?? estimateWordTimes(heardText, speechMs) },
       )
     : null;
   return cancellable<boolean>((finish) => {
@@ -1480,7 +1995,7 @@ function identitySettingsNow(tuning?: { rate: number; pitch: number }): Identity
 }
 
 /** The style a clause is asked for: a Settings preview's, else the identity's (the mood's recipe or the preset). */
-const styleFor = (identity: Identity): string => previewStyle || identity.style;
+const styleFor = (identity: Identity): string => previewStyle || activeOwnStyle() || identity.style;
 
 /** The manual engine pick in force: a preview's, else the stored one ("auto" keeps the ladder). */
 function manualPick(): SpeakingPick {
@@ -1528,8 +2043,9 @@ const KOKORO_INFO: TtsProviderInfo = {
 
 function pinnedEngine(tuning: SpeechTuning, pick: { cloud: boolean }): SpeechTuning {
   if (pick.cloud || !tuning.cloudClip) return tuning;
-  const { cloudClip: _dropped, ...rest } = tuning;
+  const { cloudClip: _dropped, cloudProvider: _with, ...rest } = tuning;
   void _dropped;
+  void _with;
   return rest;
 }
 
@@ -1555,15 +2071,19 @@ type SpeechTuning = {
    * voice. Absent or false: every tag is removed before anything is made, whatever the text says.
    */
   deliveryTags?: boolean;
+  /** Which provider `cloudClip` speaks with (voice-setup.ts `cloudSpeakerFor`); absent reads the stored pick. */
+  cloudProvider?: "gemini" | "sarvam" | "azure-speech";
   /**
-   * An owner-chosen cloud speech provider (a Sarvam or Azure female Indian voice). Asked first for each clause;
+   * An owner-chosen cloud speech provider (a Gemini, Sarvam or Azure voice). Asked first for each clause;
    * null means "not this time" and the normal ladder takes over.
    */
   cloudClip?: (
     text: string,
     lang: string,
-    tone: { rate: number; pitch: number; volume: number },
+    /** `stream`: a name under which the sound may be sent while it is made (the answer is then `streamed`). */
+    tone: { rate: number; pitch: number; volume: number; stream?: string },
   ) => Promise<{
+    streamed?: { ok: boolean; durMs: number; reason?: string };
     audioBase64: string;
     mime: string;
     engine: string;
@@ -1583,6 +2103,8 @@ type SpeechClip = {
   slot?: string;
   audio?: unknown;
   release?: () => void;
+  /** The local voice still being made: played while it arrives. */
+  live?: LiveClip;
   /** Raw samples from the local voice (setting `voice.pcmPlayback`); played by the scheduler, not the audio element. */
   pcm?: {
     samples: Int16Array;
@@ -1597,8 +2119,12 @@ type SpeechClip = {
 type SegmentPlan = {
   /** What the voice is asked to say. Holds delivery tags only for FRIDAY's own words (`trusted`). */
   text: string;
-  /** The same words with every delivery tag removed: what is heard, shown, sent to a cloud voice or checked. */
+  /** The same words with every delivery tag removed: what is heard, sent to a cloud voice or checked. */
   plain: string;
+  /** The words as the page shows them (Roman Hindi stays Roman), one for one the words of `plain`. */
+  shown: string;
+  /** `shown` with its delivery tags, for the voice that reads the shown words itself. */
+  source: string;
   /** `text` carries delivery tags the voice may act on. */
   trusted: boolean;
   /** The first clause of a reply: the voice takes the quickest route to its first sound. */
@@ -1643,7 +2169,7 @@ const round2 = (value: number): number => Math.round(value * 100) / 100;
 
 /** What each clause of a reply will sound like: its language, its voice and its small expression. */
 function planSegments(
-  segments: Array<{ text: string; lang: string }>,
+  segments: Array<{ text: string; lang: string; shown: string }>,
   tuning: SpeechTuning,
   allowCloud: boolean,
   firstClause = false,
@@ -1686,6 +2212,8 @@ function planSegments(
     return {
       text: trusted ? clause.text : plain,
       plain,
+      shown: stripDeliveryTags(clause.shown),
+      source: clause.shown,
       trusted,
       first: firstClause && index === 0,
       pauseMs: index < segments.length - 1 ? expression.pauseAfterMs : 0,
@@ -1723,6 +2251,8 @@ function planSegments(
  */
 function localStyle(): string {
   if (previewStyle) return previewStyle;
+  const own = activeOwnStyle();
+  if (own) return own;
   const voice = preferences.getSnapshot().voice;
   // The identity names the local voice: the owner's preset, else the mood's recipe (FRIDAY's own voice by default).
   return (
@@ -1744,6 +2274,7 @@ let previewStyle = "";
 /** A previewed style id as the engine gets it: a listed id ("" is the FRIDAY voice), or "" for no override. */
 export function previewStyleToken(asked: unknown): string {
   if (typeof asked !== "string") return "";
+  if (cleanOwnStyle(asked)) return cleanOwnStyle(asked);
   const known = (LOCAL_VOICE_STYLES as readonly string[]).includes(asked);
   return known ? asked || DEFAULT_LOCAL_STYLE : "";
 }
@@ -1751,34 +2282,63 @@ export function previewStyleToken(asked: unknown): string {
 /** The cloud voice the owner picked, for one clause; null when it gave nothing. */
 async function cloudClipOf(plan: SegmentPlan, tuning: SpeechTuning): Promise<SpeechClip | null> {
   if (!tuning.cloudClip) return null;
-  let provider: "sarvam" | "azure-speech" | "" = "";
+  let provider: "gemini" | "sarvam" | "azure-speech" | "" = "";
   let streaming = false;
   try {
     const prefs = sanitizeCloudPrefs(preferences.getSnapshot().voice.cloudVoice);
-    provider = prefs.speakWith;
-    streaming = prefs.streaming;
+    provider = tuning.cloudProvider ?? prefs.speakWith;
+    streaming = prefs.streaming && provider !== "gemini";
   } catch {
     /* the cloud choice is read by the clip maker itself too */
   }
   // The identity of this keyed voice: its pace, pitch, voice id and style, with `[pause:N]` left for the main
   // process to turn into a break (a streamed clause gets plain text, so no tag can ever be read aloud there).
-  const engine: SpeakingEngineId = provider === "azure-speech" ? "azure-speech" : "sarvam";
+  const engine: SpeakingEngineId =
+    provider === "azure-speech" || provider === "gemini" ? "azure-speech" : "sarvam";
   const identity = clauseIdentity(plan, engine);
   const text = streaming
     ? plan.plain
     : prepareTextForEngine(plan.text, engine, { trusted: plan.trusted });
   if (provider) {
     rememberCloudIdentity(provider, text, {
-      voice: identity.voiceId,
+      // Gemini has voices and moods of its own: the main process reads the owner's pick, the mood goes as words.
+      voice: provider === "gemini" ? "" : identity.voiceId,
       pitchSt: pitchWithExpression(identity, plan.exprPitch),
-      speakingStyle: identity.style,
+      speakingStyle:
+        provider === "gemini" ? GEMINI_MOOD_STYLE[moodOf(plan.settings)] : identity.style,
       trimDb: identity.gainDb,
       targetLufs: identity.finish.targetLufs,
     });
   }
-  const cloud = await tuning
-    .cloudClip(text, plan.lang, { rate: identity.rate, pitch: plan.pitch, volume: plan.volume })
-    .catch(() => null);
+  const tone = { rate: identity.rate, pitch: plan.pitch, volume: plan.volume };
+  const api = bridge();
+  const got: { clip: Awaited<ReturnType<NonNullable<SpeechTuning["cloudClip"]>>> } = { clip: null };
+  if (provider === "gemini" && api && cloudStreamWanted(api)) {
+    const heard = await listenToStream(
+      api,
+      { engine: provider, voiceId: "", lang: plan.lang, cloud: true, note: "" },
+      async (stream) => {
+        got.clip = await tuning.cloudClip!(text, plan.lang, { ...tone, stream }).catch(() => null);
+        const end = got.clip?.streamed;
+        if (!end) return { ok: false, reason: "not streamed" };
+        const durMs = end.durMs;
+        return {
+          ok: end.ok,
+          durMs,
+          ...(end.reason ? { reason: end.reason } : {}),
+          ...(end.ok ? { wordTimes: estimateWordTimes(plan.shown, durMs) } : {}),
+        };
+      },
+      () =>
+        estimateWordTimes(plan.shown, estimateClipMs(plan.shown)).map(({ startMs }, i) => ({
+          i,
+          startMs,
+        })),
+    );
+    // With no frame at all the provider made the whole line instead (or refused it): the clip below.
+    if (heard) return heard;
+  } else got.clip = await tuning.cloudClip(text, plan.lang, tone).catch(() => null);
+  const cloud = got.clip;
   if (!cloud?.audioBase64 && !cloud?.audio) return null;
   return {
     audioBase64: cloud.audioBase64,
@@ -1801,6 +2361,12 @@ async function localClipOf(
   tuning: SpeechTuning,
   api: VoiceBridge | null,
 ): Promise<SpeechClip | null> {
+  if (api && streamWanted(plan, tuning, api)) {
+    const utterance = utteranceId();
+    const live = await makeStreamClip(plan, api);
+    if (live) return live;
+    if (utterance !== utteranceId()) return null;
+  }
   if (api && pcmWanted(plan, tuning, api)) {
     const utterance = utteranceId();
     const raw = await makePcmClip(plan, api);
@@ -1899,10 +2465,14 @@ export function billingAllowsPaidNow(): boolean {
  * while paid access is off. With no known provider the row keeps the generic label; the real gate is then inside
  * the clip maker itself.
  */
-export function cloudClipGate(): { info: TtsProviderInfo; billingAllowsPaid: boolean } {
+export function cloudClipGate(speaksWith?: string): {
+  info: TtsProviderInfo;
+  billingAllowsPaid: boolean;
+} {
   let cost = CLOUD_CLIP_INFO.cost;
   try {
-    const picked = sanitizeCloudPrefs(preferences.getSnapshot().voice.cloudVoice).speakWith;
+    const picked =
+      speaksWith ?? sanitizeCloudPrefs(preferences.getSnapshot().voice.cloudVoice).speakWith;
     const row = picked ? cloudTtsInfos().find((i) => i.id === picked) : undefined;
     if (row) cost = row.cost;
   } catch {
@@ -1930,7 +2500,7 @@ async function makeClip(
       : plan.engine === "kokoro"
         ? "kokoro"
         : "supertonic";
-  const gate = cloudClipGate();
+  const gate = cloudClipGate(tuning.cloudProvider);
   const localInfo = localId === "kokoro" ? KOKORO_INFO : TTS_INFO[localId];
   // Hybrid speaks on this PC first and asks the cloud voice only when the local one could not; every other mode
   // keeps the order it always had (the owner's cloud voice first).
@@ -2050,7 +2620,7 @@ export function prefetchSpeech(text: string, tuning: SpeechTuning): void {
   const spoken = text.trim();
   const api = bridge();
   const pick = ttsPlanNow();
-  if (!spoken || !api?.speakNeural || tuning.kind === "file" || !pick.neural) return;
+  if (!spoken || !api?.speakNeural || !pick.neural) return;
   tuning = pinnedEngine(tuning, pick);
   const plans = planSegments(
     spokenClauses(spoken),
@@ -2124,7 +2694,8 @@ export async function speakText(
   };
   const pick = ttsPlanNow();
   tuning = pinnedEngine(tuning, pick);
-  const neuralAllowed = tuning.kind !== "file" && pick.neural;
+  // A voice file is spoken by the local voice like every other one: the Windows voice is only the last resort.
+  const neuralAllowed = pick.neural;
   const allowCloud = tuning.allowCloud !== false && pick.cloud;
   const segments = spokenClauses(spoken);
   try {
@@ -2141,15 +2712,46 @@ export async function speakText(
       // Later clips are skipped, and the rest of the reply goes to the system voice like a clip that was not made.
       const unheard: { at: number | null } = { at: null };
       /** Play one made clip to its end; false when it never sounded. */
-      const playClip = async (clip: SpeechClip, plan: SegmentPlan, index: number) => {
+      const playClip = async (
+        clip: SpeechClip,
+        plan: SegmentPlan,
+        index: number,
+        again = false,
+      ): Promise<boolean> => {
         const owed = gapOwed.get(index) ?? 0;
+        if (clip.live) {
+          viaPcm.add(index);
+          const more = index < plans.length - 1;
+          if (more) gapOwed.set(index + 1, plan.pauseAfterMs);
+          const sounded = await playLiveClip(clip.live, plan.volume, stale, plan.shown, {
+            gapMs: owed,
+            early: more,
+            ...clipEvents,
+          });
+          rememberSpeechRoute(clip.route); // the end of the stream says which voice really spoke
+          const rest = clip.live.unsaid;
+          if (!sounded || !rest || again || stale()) return sounded;
+          // The voice process broke off in the middle of the line: what is left is made once more and said.
+          const left = {
+            ...plan,
+            text: rest,
+            plain: rest,
+            shown: rest,
+            source: rest,
+            trusted: false,
+          };
+          const next = await makeClip(left, tuning, api, replyLock);
+          if (!next) return sounded;
+          routes.push(next.route);
+          return playClip(next, left, index, true);
+        }
         if (clip.pcm) {
           viaPcm.add(index);
           const more = index < plans.length - 1;
           // What the voice already left in the clip is not asked of the scheduler a second time.
           if (more)
             gapOwed.set(index + 1, Math.max(0, plan.pauseAfterMs - (clip.pcm.paddedMs ?? 0)));
-          return playPcmClip(clip, plan.volume, stale, plan.plain, {
+          return playPcmClip(clip, plan.volume, stale, plan.shown, {
             gapMs: owed,
             early: more,
             ...clipEvents,
@@ -2157,7 +2759,7 @@ export async function speakText(
         }
         if (owed > 0) await pauseSpeech(owed);
         if (stale()) return true;
-        return playWavClip(clip, plan.volume, plan.plain, clipEvents);
+        return playWavClip(clip, plan.volume, plan.shown, clipEvents);
       };
       const outcome = await runSpeechPipeline<SegmentPlan, SpeechClip>({
         items: plans,
@@ -2333,10 +2935,18 @@ function speakWithSystemVoice(
       }
       started = true;
       noteSound();
-      heard = playedTracker.startClip(spoken, 0, () => ({
-        elapsedMs: atChar,
-        durMs: spoken.length,
+      // Its clock is the character it says: a word begins at its first character.
+      const times = [...spoken.matchAll(/\S+/g)].map((word) => ({
+        word: word[0],
+        startMs: word.index + 1,
+        endMs: word.index + word[0].length + 1,
       }));
+      heard = trackClause(
+        spoken,
+        spoken.length + 1,
+        () => ({ elapsedMs: atChar + 1, durMs: spoken.length + 1 }),
+        { times },
+      );
       hooks.onStart?.();
     };
     // The system voice exposes no audio stream, so real word boundaries drive
@@ -2400,7 +3010,8 @@ export function activeVoiceSettings() {
   return {
     kind: active?.kind,
     voiceName: active?.voiceName ?? voice.voiceName,
-    lang: active?.lang ?? voice.speechLang,
+    // A voice made from a recording speaks every language she does: the reply language stays the one he set.
+    lang: (active?.kind === "file" ? undefined : active?.lang) ?? voice.speechLang,
     rate: active?.rate ?? voice.rate,
     pitch: active?.pitch ?? voice.pitch,
     volume: active?.volume ?? voice.volume,

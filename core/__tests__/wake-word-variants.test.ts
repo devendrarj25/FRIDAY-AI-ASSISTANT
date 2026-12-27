@@ -74,6 +74,25 @@ describe("her own voice coming back through the microphone, in either script", (
     ).toBe(true);
   });
 
+  it("her voice from the loudspeaker, written down wrong, is still hers while she speaks", () => {
+    const hers = "Har raat woh chhat par jaati aur unhe ginti thi.";
+    for (const heard of ["Harat", "हा रात वह छत आरो जाती", "हर रात वो छत पर"]) {
+      expect(isSelfEchoTranscript(heard, hers, { speaking: true }), heard).toBe(true);
+      if (heard === "Harat")
+        expect(isSelfEchoTranscript(heard, hers, { speaking: false })).toBe(false);
+    }
+    for (const his of [
+      "भारत की राजधानी क्या है",
+      "stop",
+      "ruko",
+      "haan",
+      "open the calculator",
+      "नोटपैड खोल दो",
+      "मुझे कुछ और बताओ",
+    ])
+      expect(isSelfEchoTranscript(his, hers, { speaking: true }), his).toBe(false);
+  });
+
   it("the owner's different words in the other script are not an echo", () => {
     expect(
       isSelfEchoTranscript("मुझे संगीत बजाओ", "theek hai main abhi karti hoon", { speaking: true }),
@@ -86,4 +105,34 @@ describe("her own voice coming back through the microphone, in either script", (
       isSelfEchoTranscript("open it", "Do you want me to open it now?", { speaking: false }),
     ).toBe(false);
   });
+});
+
+describe("the slips of the Hindi ear on her name", () => {
+  it.each(["फ्रादे", "फ्राडे", "फ्रईदे", "फ़्रिदय", "फ्राईद", "फ्राइदए", "फ्राइडए", "फ्रायद्य"])(
+    "%s wakes her",
+    (word) => {
+      expect(matchWakeWord(`${word} अभी टाइम क्या हुआ है`)).toMatchObject({
+        matched: true,
+        command: "अभी टाइम क्या हुआ है",
+      });
+    },
+  );
+  it.each(["फ्रा नहीं", "फ्र नहीं", "फ्राई नई"])("and split in two: %s", (words) => {
+    expect(matchWakeWord(`${words} कल का मौसम कैसा रहेगा`).command).toBe("कल का मौसम कैसा रहेगा");
+    expect(matchWakeWord(`आज ${words} बनाओ`).matched).toBe(false);
+  });
+  it("and with only its first half, at the head of a real line", () => {
+    expect(matchWakeWord("फ्रई अभी टाइम क्या हुआ है").command).toBe("अभी टाइम क्या हुआ है");
+    for (const line of [
+      "फ्रई करो",
+      "फ्री में क्या क्या मिलता है",
+      "फ्राई पैन गरम कर दो ज़रा",
+      "अभी फ्रई टाइम क्या हुआ",
+    ])
+      expect(matchWakeWord(line).matched, line).toBe(false);
+  });
+  it.each(["फ्राइड राइस बनाओ", "फ्री में दे दो", "फायदा क्या है", "प्राइवेट फाइल खोलो"])(
+    "%s does not",
+    (line) => expect(matchWakeWord(line).matched).toBe(false),
+  );
 });

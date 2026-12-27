@@ -186,6 +186,7 @@ def test_no_model_folder_is_a_refusal(engine, monkeypatch, tmp_path):
         "ok": False,
         "reason": voice_runtime.LOCAL_TTS_REASON,
         "tried": [
+            {"engine": "friday-live", "why": "live-missing-data"},
             {"engine": "supertonic-3", "why": "supertonic-missing-data"},
             {"engine": "kokoro", "why": "kokoro-missing-data"},
         ],

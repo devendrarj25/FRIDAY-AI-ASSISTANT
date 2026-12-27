@@ -1,5 +1,5 @@
 /** The rows of Detailed Status, from what each owner reported. No number is made up: nothing installed says so. */
-import type { useCapabilities } from "@/lib/friday/capability-trees";
+import type { useCapabilityCards } from "@/lib/friday/capability-trees";
 import type { StartupState } from "@/lib/friday/startup";
 import {
   brainCoreStatus,
@@ -19,7 +19,7 @@ export type StatusRow = {
 };
 
 type Caps = Pick<
-  ReturnType<typeof useCapabilities>,
+  ReturnType<typeof useCapabilityCards>,
   "counts" | "supported" | "items" | "scannedAt"
 >;
 

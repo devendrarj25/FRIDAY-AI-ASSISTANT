@@ -213,6 +213,8 @@ describe("noLiveModelLine: one line in the owner's language", () => {
     for (const reason of reasons) {
       expect(noLiveModelLine("यह क्या है?", reason)).toMatch(/\p{Script=Devanagari}/u);
       const hinglish = noLiveModelLine("mujhe batao yaar kya hai", reason);
+      // On the screen a Hindi question gets the Roman line too.
+      expect(noLiveModelLine("यह क्या है?", reason, "chat")).toBe(hinglish);
       expect(hinglish).not.toMatch(/\p{Script=Devanagari}/u);
       expect(hinglish).toMatch(/\b(nahi|hai|abhi|mera|model)\b/i);
       expect(hinglish).not.toBe(noLiveModelLine("what is a prime number?", reason));
@@ -343,9 +345,16 @@ describe("the Brain turns no-live-model into a clear line, on chat and on voice 
   }
 
   it("answers in Hindi and in Hinglish when the owner wrote that", async () => {
-    brain.send("बताओ ट्रांसफॉर्मर कैसे काम करता है, विस्तार से समझाओ");
+    const hindi = "बताओ ट्रांसफॉर्मर कैसे काम करता है, विस्तार से समझाओ";
+    // The voice reads Hindi from Devanagari; on the screen every Hindi answer stands in Roman letters.
+    brain.send(hindi, { routingSurface: "voice" });
     await settle();
     expect(lastFriday()).toMatch(/\p{Script=Devanagari}/u);
+    brain.stop("all");
+    brain.send(hindi);
+    await settle();
+    expect(lastFriday()).not.toMatch(/\p{Script=Devanagari}/u);
+    expect(lastFriday()).toMatch(/Models mein/);
     brain.stop("all");
     brain.send("mujhe batao yaar transformer attention kaise kaam karta hai detail mein samjhao");
     await settle();

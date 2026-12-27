@@ -684,7 +684,7 @@ function fridayTessdataLangs(
 /**
  * The llama.cpp engine setup's engines phase installs (runtime/engines/llama.cpp/<tag>), read from its folder marker
  * (electron/llama-runtime.cjs installedBuild): version is the build tag, `backend` cuda / vulkan / cpu, health ready,
- * broken (an unverified build) or missing. Repaired by the same engines phase as Ollama.
+ * broken (an unverified build) or missing. The main runner; repaired by the same engines phase as Ollama.
  */
 function probeLlamaCpp(dataRoot = pickedRoot(), { needed = false, llama } = {}) {
   let build = null;
@@ -699,7 +699,7 @@ function probeLlamaCpp(dataRoot = pickedRoot(), { needed = false, llama } = {}) 
   }
   const tag = marker && typeof marker.tag === "string" ? marker.tag : null;
   return record("llama.cpp", {
-    label: "llama.cpp (local GGUF engine)",
+    label: "llama.cpp (main runner)",
     kind: "model-runtime",
     version: tag,
     path: build?.server || null,
@@ -810,7 +810,11 @@ function probeModelRuntimes() {
   // The setup installs Ollama on a Windows PC that builds FRIDAY, so there it is needed, not optional.
   const needed =
     win && require("./prefetch-toolkit.cjs").skipReason(process.env, process.platform) === "";
+  // llama.cpp is the main runner: with it in place a missing Ollama, the second one, holds nothing up.
+  const main = probeLlamaCpp(pickedRoot(), { needed });
+  const ollamaNeeded = needed && main.health !== "ready";
   const entries = [
+    main,
     record("ollama", {
       label: "Ollama (local models)",
       kind: "model-runtime",
@@ -824,9 +828,8 @@ function probeModelRuntimes() {
         : needed
           ? "installed by setup - run npm run doctor"
           : "not installed on this run; cloud models still work, and npm run setup installs it on your PC",
-      optional: !needed,
+      optional: !ollamaNeeded,
     }),
-    probeLlamaCpp(pickedRoot(), { needed }),
     ...probeIndexed(pickedRoot()),
   ];
   return entries;
@@ -975,6 +978,7 @@ function repairAll(options = {}) {
     "python",
     "python-venv",
     "python-deps",
+    "llama.cpp",
     "ollama",
     "database",
     "renderer",
@@ -985,8 +989,8 @@ function repairAll(options = {}) {
     if (skip.has(id)) continue;
     const component = registry.components.find((c) => c.id === id);
     if (!component || component.health === "ready") continue;
-    // Ollama is repaired only where the setup installs it (not on hosted CI or when switched off).
-    if (id === "ollama" && component.optional) continue;
+    // A runner is repaired only where the setup installs it (not on hosted CI or when switched off).
+    if ((id === "ollama" || id === "llama.cpp") && component.optional) continue;
     results.push(repairComponent(id, options));
     registry = readRegistry();
   }

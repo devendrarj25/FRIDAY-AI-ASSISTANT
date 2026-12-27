@@ -112,7 +112,9 @@ it("removes a server only after the yes", async () => {
   await click(answer("Cancel"));
   await wait();
   expect(removeMcpServer).not.toHaveBeenCalled();
-  expect(document.activeElement).toBe(byLabel(document.body, "Remove Notes"));
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(byLabel(document.body, "Remove Notes")),
+  );
   await press("Remove Notes");
   await click(answer("Remove"));
   await wait();
@@ -138,8 +140,11 @@ it("shows only the row that works as working, then moves on to the next waiting 
   await wait();
   expect(pressed?.isConnected).toBe(false);
   expect(document.querySelector(".animate-spin")).toBeNull();
-  expect(document.activeElement).toBe(
-    byLabel(document.body, "Approve write_file of Project files"),
+  // The focus moves in a timer of its own, a moment after the row is gone.
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      byLabel(document.body, "Approve write_file of Project files"),
+    ),
   );
   await view.unmount();
 });

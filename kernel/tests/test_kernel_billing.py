@@ -191,6 +191,7 @@ class LocalModelsAreNeverBlocked(unittest.TestCase):
             "transformers",
             "gpt4all",
             "mlx",
+            "onnx",
         ):
             model = {"id": f"{kind}/any", "type": kind}
             self.assertEqual(billing.billing_class(model), "free", kind)

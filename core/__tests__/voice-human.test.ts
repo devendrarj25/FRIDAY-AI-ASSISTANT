@@ -121,20 +121,18 @@ describe("listening and speaking policy", () => {
     expect(shouldDuck({ enabled: true, speaking: true, quiet: true })).toBe(false);
     expect(shouldDuck({ enabled: false, speaking: true, quiet: false })).toBe(false);
     expect(shouldDuck({ enabled: true, speaking: false, quiet: false })).toBe(false);
-    expect(speakerDecision({ similarity: null, enrolled: false, sensitive: false })).toEqual({
+    expect(speakerDecision({ verdict: null, enrolled: false, sensitive: false })).toEqual({
       allow: true,
       execute: false,
       reason: "ordinary",
     });
-    expect(speakerDecision({ similarity: null, enrolled: false, sensitive: true }).allow).toBe(
-      true,
-    );
-    expect(speakerDecision({ similarity: 0.2, enrolled: true, sensitive: true })).toEqual({
+    expect(speakerDecision({ verdict: null, enrolled: false, sensitive: true }).allow).toBe(true);
+    expect(speakerDecision({ verdict: "other", enrolled: true, sensitive: true })).toEqual({
       allow: false,
       execute: false,
       reason: "speaker-mismatch",
     });
-    expect(speakerDecision({ similarity: 0.9, enrolled: true, sensitive: true }).execute).toBe(
+    expect(speakerDecision({ verdict: "owner", enrolled: true, sensitive: true }).execute).toBe(
       false,
     );
     const duck = source("electron/audio-duck.cjs");

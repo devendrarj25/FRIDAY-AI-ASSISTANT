@@ -22,6 +22,7 @@ import {
   superviseVoice,
   type SupervisorInput,
 } from "../../src/lib/friday/voice-supervisor";
+import { SpeechArbiter } from "../../src/lib/friday/voice-engine/speech-arbiter";
 import type { VoiceState } from "../../src/lib/friday/voice-state";
 
 const base: SupervisorInput = {
@@ -292,6 +293,41 @@ describe("the real controller pulls itself out of a stuck state", () => {
     }
     expect(drive.interventionCount()).toBe(4);
     expect(drive.reportedStuck).toBe(true);
+  });
+
+  it("lets her ready line go when he speaks before it has sounded, and only then", () => {
+    const real = assistantMode as unknown as {
+      arbiter: SpeechArbiter;
+      readyItem: string;
+      playingItem: unknown;
+      replyStartedAt: number | null;
+      dropSilentReady: () => void;
+    };
+    const before = real.arbiter;
+    real.arbiter = new SpeechArbiter({ now: () => Date.now() });
+    try {
+      const queue = (text: string) => real.arbiter.enqueue({ text, priority: "direct" }).id;
+      real.readyItem = queue("Main sun rahi hoon.");
+      real.dropSilentReady();
+      expect(real.arbiter.size()).toBe(0);
+      // The voice is still making it (a cold start): it is let go as well, and his words are no interruption.
+      real.readyItem = "line-1";
+      real.playingItem = { id: "line-1", priority: "direct" };
+      real.dropSilentReady();
+      expect(real.playingItem).toBeNull();
+      real.readyItem = queue("Main sun rahi hoon.");
+      drive.state.speaking = true;
+      real.replyStartedAt = Date.now() - 2000;
+      real.dropSilentReady();
+      expect(real.arbiter.size()).toBe(1);
+      drive.state.speaking = false;
+      // Another line of hers is not the ready line.
+      real.dropSilentReady();
+      expect(real.arbiter.size()).toBe(1);
+    } finally {
+      real.arbiter = before;
+      drive.state.speaking = false;
+    }
   });
 
   it("says she is ready once per session, only when the engine is ready and she is not muted", () => {

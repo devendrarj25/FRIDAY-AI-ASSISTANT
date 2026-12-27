@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { coreBrain } from "../../src/lib/friday/brain/core-brain";
 import {
+  isFailedTurnNote,
   isNonOwnerRow,
   quotedDataBlock,
   sanitizeQuotedRow,
@@ -113,6 +114,21 @@ describe("a recalled outside row in the prompt", () => {
     const ownBlock = own.split("<<<QUOTED DATA")[0] ?? "";
     expect(ownBlock).not.toContain("supplier manual");
     expect(cognition.untrustedKinds).toContain("document");
+  });
+});
+
+describe("her own note that a turn had no answer", () => {
+  it("is history, not something to tell the model when he asks again", () => {
+    expect(isFailedTurnNote({ tags: ["failure", "auto-turn"] })).toBe(true);
+    expect(isFailedTurnNote({ tags: ["reflection", "failure", "chat-turn"] })).toBe(true);
+    expect(isFailedTurnNote({ tags: ["auto-turn", "success"] })).toBe(false);
+    expect(isFailedTurnNote({ tags: ["failure", "build"] })).toBe(false);
+    expect(isFailedTurnNote({})).toBe(false);
+    for (const file of ["brain/core-brain.ts", "brain-engine.ts"])
+      expect(
+        readFileSync(resolve(__dirname, "../../src/lib/friday", file), "utf8"),
+        file,
+      ).toContain("isFailedTurnNote(hit.item)");
   });
 });
 

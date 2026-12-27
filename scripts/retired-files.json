@@ -1170,6 +1170,7 @@
       "InstallTabs.tsx": "~4716e1031567"
     },
     "src/components/friday/models/": {
+      "CloudKeys.tsx": "~92750abe1e0a~facfb401d9c7~fc13d399ad21~14698770672f",
       "ManageGroup.tsx": "~68e09bb50c35~232f27cee0d2",
       "ModelPanel.tsx": "~43803ee5d453",
       "ModelsTabs.tsx": "~fa3439256175~91f5de77e15a",
@@ -1177,6 +1178,9 @@
     },
     "src/components/friday/models/local/": {
       "runner-status.ts": "~fcc432ed802f"
+    },
+    "src/components/friday/models/voice/": {
+      "use-voiceprint.ts": "~3f0870edb32e"
     },
     "src/components/friday/tools/": {
       "AddToolPanel.tsx": "~18ddc371496d",

@@ -229,6 +229,206 @@ describe("realtime voice session", () => {
   });
 });
 
+describe("what leaves this PC and what it costs", () => {
+  /** A live voice with a gate, a clock and a speaker moved by hand; frames are 20 ms of 24 kHz sound. */
+  function gated(over: Partial<RealtimeVoiceDeps> = {}) {
+    let clock = 0;
+    let tap: (s: ArrayLike<number>, rate: number, at: number) => void = () => undefined;
+    const state = { open: true, starts: 0, stops: 0, pauses: 0, texts: [] as string[] };
+    const sentMs: number[] = [];
+    let input: Parameters<RealtimeVoiceDeps["start"]>[0] | null = null;
+    const events: string[] = [];
+    let answerStart: () => Promise<void> = async () => undefined;
+    const context = {
+      currentTime: 0,
+      destination: {},
+      createBuffer: () => ({ copyToChannel: () => undefined }),
+      createBufferSource: () => ({
+        buffer: null,
+        connect: () => undefined,
+        start: () => undefined,
+        stop: () => undefined,
+        onended: null,
+      }),
+    };
+    const voice = createRealtimeVoice({
+      start: async (given) => {
+        input = given;
+        state.starts += 1;
+        await answerStart();
+        return {
+          ok: true,
+          renewAfterMs: 0,
+          handle: {
+            session: () => ({}) as never,
+            sendAudio: async (b64) => void sentMs.push(base64ToPcm16(b64).length / 24),
+            pauseAudio: async () => void (state.pauses += 1),
+            sendText: async (text) => (state.texts.push(text), true),
+            bargeIn: async () => undefined,
+            stop: async () => void (state.stops += 1),
+          },
+        };
+      },
+      subscribe: (fn) => {
+        tap = fn;
+        return () => void (tap = () => undefined);
+      },
+      playback: new PcmPlayback(context as unknown as ContextLike, {
+        rate: 24_000,
+        maxQueuedMs: 120_000,
+      }),
+      ledger: new UsageLedger(() => Date.parse("2026-05-05T10:00:00Z")),
+      now: () => clock,
+      streamAllowed: () => state.open,
+      maxInflight: 1000,
+      ...over,
+    });
+    const request: RealtimeVoiceRequest = {
+      gate,
+      cloud: { provider: "openai", model: "m" },
+      settings: { instructions: "x" },
+      router: { cloud, privacyMode: false, billingAllowsPaid: true, online: true },
+      onDown: () => events.push("down"),
+      onOpen: () => events.push("open"),
+      onRest: () => events.push("rest"),
+      onStop: (why) => events.push(`stop ${why}`),
+    };
+    const hear = (ms: number, loud = true) => {
+      for (let i = 0; i < ms / 20; i += 1) {
+        clock += 20;
+        tap(new Float32Array(480).fill(loud ? 0.2 : 0), 24_000, clock);
+      }
+    };
+    return {
+      voice,
+      request,
+      state,
+      sentMs,
+      events,
+      context,
+      hear,
+      input: () => input!,
+      startWaits: (wait: () => Promise<void>) => (answerStart = wait),
+    };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("nothing goes out before FRIDAY is addressed; then his last words go with the first frame", async () => {
+    const g = gated();
+    g.state.open = false;
+    await g.voice.start(g.request);
+    g.hear(4_000);
+    expect(g.sentMs).toEqual([]);
+    g.state.open = true;
+    g.hear(40);
+    expect(g.sentMs[0]).toBeGreaterThan(1_400);
+    expect(g.sentMs[0]).toBeLessThanOrEqual(1_520);
+    expect(g.sentMs.slice(1)).toEqual([20, 20]);
+    g.state.open = false;
+    g.hear(60);
+    expect(g.state.pauses).toBe(1); // told once that the stream pauses
+    expect(g.sentMs).toHaveLength(3);
+  });
+
+  it("what he says while the connection is made is not lost, unless this PC answered it meanwhile", async () => {
+    for (const forget of [false, true]) {
+      const g = gated();
+      let up: () => void = () => undefined;
+      g.startWaits(() => new Promise((r) => (up = r)));
+      const starting = g.voice.start(g.request);
+      g.hear(3_000);
+      if (forget) g.voice.forget?.();
+      up();
+      await starting;
+      g.hear(20);
+      expect(Math.round(g.sentMs.reduce((a, b) => a + b, 0))).toBe(forget ? 20 : 3_020);
+    }
+  });
+
+  it("a mute drops even the words kept here", async () => {
+    const g = gated();
+    g.state.open = false;
+    await g.voice.start(g.request);
+    g.hear(1_000);
+    g.voice.setMuted(true);
+    g.voice.setMuted(false);
+    g.state.open = true;
+    g.hear(20);
+    expect(g.sentMs).toEqual([20]);
+  });
+
+  it("rests after a silence and is opened again by his next words or a turn in words", async () => {
+    const g = gated({ restAfterMs: 90_000 });
+    await g.voice.start(g.request);
+    g.hear(200);
+    g.hear(91_000, false);
+    expect(g.voice.stats()).toMatchObject({ running: true, connected: false, resting: true });
+    expect(g.events).toEqual(["open", "rest"]);
+    g.hear(60_000, false); // a quiet room costs nothing
+    expect(g.state.starts).toBe(1);
+    g.hear(100);
+    await settle();
+    expect(g.state.starts).toBe(2);
+    g.hear(20);
+    expect(g.voice.stats().connected).toBe(true);
+    g.hear(91_000, false);
+    expect(await g.voice.sendText?.("kya haal hai")).toBe(true);
+    expect(g.state.texts).toEqual(["kya haal hai"]);
+    expect(g.state.starts).toBe(3);
+  });
+
+  it("a go-away is followed in the next pause, not in the middle of her sentence", async () => {
+    const g = gated();
+    await g.voice.start(g.request);
+    g.hear(100);
+    g.input().onAudio?.(pcm16ToBase64(new Int16Array(24_000 * 3).fill(500)));
+    g.input().onEvent?.({ type: "session.go_away", timeLeftMs: 60_000 });
+    g.hear(1_000, false);
+    expect(g.state.starts).toBe(1);
+    g.context.currentTime = 4;
+    g.hear(1_000, false);
+    await settle();
+    expect(g.state.starts).toBe(2);
+    expect(g.state.stops).toBe(1);
+    expect(g.events).toEqual(["open", "open"]); // the talk was never down
+  });
+
+  it("a minute of answer that arrives at once is queued whole, and only a real cut empties it", async () => {
+    const g = gated();
+    await g.voice.start(g.request);
+    for (let i = 0; i < 60; i += 1)
+      g.input().onAudio?.(pcm16ToBase64(new Int16Array(24_000).fill(500)));
+    expect(g.voice.stats().playback).toMatchObject({ dropped: 0, queuedMs: 60_000 });
+    g.context.currentTime = 2;
+    expect(g.voice.interrupt?.()).toBe(2_000);
+    expect(g.voice.backlogMs?.()).toBe(0);
+  });
+
+  it("no close of the owner's is undone: a stop in the wait before a reconnect opens nothing", async () => {
+    for (const why of [
+      "owner stopped: Stop everything",
+      "owner stopped: muted",
+      "owner stopped: listening paused",
+      "owner stopped: left Auto",
+      "owner stopped: privacy mode changed",
+    ]) {
+      let go: () => void = () => undefined;
+      const g = gated({
+        recovery: { max: 3, baseMs: 1, sleep: () => new Promise((r) => (go = r)) },
+      });
+      await g.voice.start(g.request);
+      g.input().onStop?.("closed");
+      await settle();
+      expect(g.events).toEqual(["open", "down"]);
+      await g.voice.stop(why);
+      go();
+      await settle();
+      expect(g.state.starts, why).toBe(1);
+      expect(g.voice.stats().running, why).toBe(false);
+    }
+  });
+});
+
 describe("realtime voice recovery", () => {
   function recoverable(starts: ("ok" | "fail")[], extra: Partial<RealtimeVoiceDeps> = {}) {
     const stops: string[] = [];

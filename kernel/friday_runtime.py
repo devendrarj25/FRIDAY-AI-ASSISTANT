@@ -11,6 +11,7 @@ a graph. The door gives it, in one place:
 * an optional optimised-graph cache, keyed by the file hash, the onnxruntime version and the CPU flags. It is off
   unless ``voice_runtime.optimized_cache`` is true in ``config/kernel.yaml`` or ``FRIDAY_RUNTIME_OPTIMIZED_CACHE`` is
   set (the variable wins, ``0`` turns it off) and it needs the file hash;
+* extra outputs of a graph (``extra_outputs``): a value inside the graph can be read back without changing the file;
 * one error type, ``FridayRuntimeError``, with the original error chained.
 
 Outside the door, by design (named so nobody believes the door is the only way in): the ``supertonic`` package that
@@ -195,8 +196,30 @@ def _check_role(role: str) -> None:
         raise FridayRuntimeError(f"unknown voice role: {role!r}")
 
 
-def _create(ort: Any, path: Path, options: Any, providers: list[str]) -> Any:
-    given = (str(path),) if options is None else (str(path), options)
+def _varint(value: int) -> bytes:
+    out = b""
+    while value > 127:
+        out += bytes([value & 127 | 128])
+        value >>= 7
+    return out + bytes([value])
+
+
+def with_outputs(graph: bytes, names: list[str] | tuple[str, ...]) -> bytes:
+    """An ONNX file's bytes with the named inner values added to its outputs.
+
+    A protobuf message that carries a field twice is read as the two merged, so a second ``graph`` field that holds
+    only new ``output`` entries adds them, and every byte of the file stays as it came."""
+    extra = b""
+    for name in names:
+        text = name.encode("utf-8")
+        value = b"\x0a" + _varint(len(text)) + text  # ValueInfoProto.name
+        extra += b"\x62" + _varint(len(value)) + value  # GraphProto.output
+    return graph + b"\x3a" + _varint(len(extra)) + extra if extra else graph  # ModelProto.graph
+
+
+def _create(ort: Any, path: Path | bytes, options: Any, providers: list[str]) -> Any:
+    source = path if isinstance(path, bytes) else str(path)
+    given = (source,) if options is None else (source, options)
     attempts: list[list[Any]] = [list(providers)]
     if ort_providers.DML in providers:
         device = ort_providers.dml_device_id()
@@ -224,13 +247,16 @@ def open_session(
     ort_module: Any = None,
     optimized_cache: bool | None = None,
     cache_dir: Path | None = None,
+    extra_outputs: list[str] | tuple[str, ...] = (),
 ) -> Any:
     """An onnxruntime session for ``path`` with the thread budget of ``role`` (and ``phase``).
 
     ``sha256`` makes the door check the file first (once per stamp, see ``verify``). ``providers`` is the wish list;
     when a GPU provider cannot open the graph the door opens it on the CPU. ``intra`` is a thread count the caller was
     told to use. ``configure(options, ort, providers)`` sets the options only this graph needs. ``ort_module`` is a
-    runtime handed in by a caller that owns one (tests, the self-test). Raises ``FridayRuntimeError``."""
+    runtime handed in by a caller that owns one (tests, the self-test). ``extra_outputs`` names values inside the graph
+    that are read back after the graph's own outputs; a graph without them does not open. Raises
+    ``FridayRuntimeError``."""
     _check_role(role)
     target = Path(path)
     if sha256 and not verify(target, sha256):
@@ -239,7 +265,13 @@ def open_session(
     wanted = ort_providers.without_tensorrt(providers) if providers else [CPU]
     ort_providers.quiet_runtime(ort)
     attempts = [wanted] if wanted == [CPU] else [wanted, [CPU]]
-    use_cache = bool(sha256) and wanted == [CPU] and _cache_enabled(optimized_cache)
+    source: Path | bytes = target
+    if extra_outputs:
+        try:
+            source = with_outputs(target.read_bytes(), extra_outputs)
+        except OSError as exc:
+            raise FridayRuntimeError(f"{target.name} could not be read: {type(exc).__name__}") from exc
+    use_cache = not extra_outputs and bool(sha256) and wanted == [CPU] and _cache_enabled(optimized_cache)
     error: Exception | None = None
     for attempt in attempts:
         try:
@@ -255,7 +287,7 @@ def open_session(
                 configure(options, ort, attempt)
             if use_cache and sha256:
                 return _open_cached(ort, target, options, attempt, sha256, cache_dir)
-            return _create(ort, target, options, attempt)
+            return _create(ort, source, options, attempt)
         except Exception as exc:  # noqa: BLE001 — every failure of the open is one error type
             error = exc
     raise FridayRuntimeError(f"{target.name} did not open: {type(error).__name__}: {error}"[:300]) from error

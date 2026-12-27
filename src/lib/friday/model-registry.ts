@@ -149,6 +149,72 @@ export type RegistryModel = {
   marks?: string[];
 };
 
+/** The place a turn comes from. Each one can have a model choice of its own. */
+export type RouteSurface = "chat" | "voice";
+
+/**
+ * The model choice of voice mode (electron/model-router.cjs `normaliseVoiceRoute` holds the same rules). `follow` is the
+ * shipped state: voice does what chat does. A missing or damaged value follows, so nothing has to be migrated.
+ */
+export type VoiceRoute = {
+  follow: boolean;
+  mode: RouteMode;
+  ids: string[];
+  strategy: RouteStrategy;
+  manualFallback: ManualFallback;
+};
+
+export const VOICE_ROUTE_DEFAULT: VoiceRoute = {
+  follow: true,
+  mode: "auto",
+  ids: [],
+  strategy: "auto",
+  manualFallback: DEFAULT_MANUAL_FALLBACK,
+};
+
+export function normaliseVoiceRoute(raw: unknown): VoiceRoute {
+  const row = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as VoiceRoute) : null;
+  if (!row || row.follow !== false) return { ...VOICE_ROUTE_DEFAULT, ids: [] };
+  const mode = normaliseRouteMode(row.mode);
+  const ids = [
+    ...new Set(
+      (Array.isArray(row.ids) ? row.ids : [])
+        .filter((id): id is string => typeof id === "string")
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ].slice(0, mode === "manual" ? 1 : 16);
+  return {
+    follow: false,
+    mode,
+    ids,
+    strategy: normaliseStrategy(row.strategy),
+    manualFallback: normaliseManualFallback(row.manualFallback),
+  };
+}
+
+/** What one surface uses now: `follow` says that voice has no choice of its own. */
+export type SurfaceChoice = VoiceRoute;
+
+/** The choice of a surface from a registry snapshot. Pure. */
+export function choiceOf(
+  state: Pick<
+    RegistryState,
+    "routeMode" | "selected" | "strategy" | "manualFallback" | "voiceRoute"
+  >,
+  surface: RouteSurface,
+): SurfaceChoice {
+  if (surface === "voice" && !state.voiceRoute.follow)
+    return { ...state.voiceRoute, ids: [...state.voiceRoute.ids] };
+  return {
+    follow: true,
+    mode: state.routeMode,
+    ids: [...state.selected],
+    strategy: state.strategy,
+    manualFallback: state.manualFallback,
+  };
+}
+
 export type RegistryState = {
   at: number;
   loading: boolean;
@@ -164,6 +230,8 @@ export type RegistryState = {
   strategy: RouteStrategy;
   /** What a Manual pin may fall back to. Read by the main-process router; the pin always comes first. */
   manualFallback: ManualFallback;
+  /** The choice of voice mode; it follows chat until the owner gives it its own. */
+  voiceRoute: VoiceRoute;
   /**
    * Model menus show installed / reachable models only by default; this
    * opens the full catalog for advanced use.
@@ -187,6 +255,9 @@ type RegistryBridge = {
   setModelRouteStrategy?: (value: string) => Promise<{ strategy: string }>;
   modelManualFallback?: () => Promise<{ manualFallback: string }>;
   setModelManualFallback?: (value: string) => Promise<{ manualFallback: string }>;
+  modelVoiceRoute?: () => Promise<VoiceRoute>;
+  setModelVoiceRoute?: (route: VoiceRoute) => Promise<VoiceRoute>;
+  onModelVoiceRoute?: (cb: (route: VoiceRoute) => void) => () => void;
   modelSelection?: () => Promise<{ ids?: string[] }>;
   setModelSelection?: (ids: string[]) => Promise<{ ids?: string[] }>;
   onModelRegistryChanged?: (cb: () => void) => () => void;
@@ -204,6 +275,7 @@ const ROUTE_MODE_KEY = "friday.models.route-mode.v1";
 const QUALITY_TARGET_KEY = "friday.models.quality-target.v1";
 const ROUTE_STRATEGY_KEY = "friday.models.route-strategy.v1";
 const MANUAL_FALLBACK_KEY = "friday.models.manual-fallback.v1";
+const VOICE_ROUTE_KEY = "friday.models.voice-route.v1";
 const SHOW_ALL_KEY = "friday.models.show-all.v1";
 const FRESH_MS = 20_000;
 const BACKGROUND_MS = 120_000;
@@ -221,6 +293,7 @@ const empty: RegistryState = {
   qualityTarget: "balanced",
   strategy: "auto",
   manualFallback: DEFAULT_MANUAL_FALLBACK,
+  voiceRoute: { ...VOICE_ROUTE_DEFAULT, ids: [] },
   showAll: false,
   error: null,
   hint: "",
@@ -277,6 +350,8 @@ class ModelRegistryStore {
     if (savedFallback) {
       this.state = { ...this.state, manualFallback: normaliseManualFallback(savedFallback) };
     }
+    const savedVoice = readLocalState<unknown>(VOICE_ROUTE_KEY);
+    if (savedVoice) this.state = { ...this.state, voiceRoute: normaliseVoiceRoute(savedVoice) };
     if (readLocalState<boolean>(SHOW_ALL_KEY) === true) {
       this.state = { ...this.state, showAll: true };
     }
@@ -300,6 +375,10 @@ class ModelRegistryStore {
       )
       .catch(() => undefined);
     void bridge()
+      ?.modelVoiceRoute?.()
+      .then((route) => this.emit({ voiceRoute: normaliseVoiceRoute(route) }))
+      .catch(() => undefined);
+    void bridge()
       ?.modelSelection?.()
       .then((result) => {
         if (Array.isArray(result?.ids)) this.emit({ selected: result.ids.filter(Boolean) });
@@ -310,6 +389,7 @@ class ModelRegistryStore {
     api?.onModelRegistryChanged?.(() => void this.refresh(true));
     api?.onModelHealthChanged?.(() => void this.refresh(true));
     api?.onModelPolicy?.(() => void this.refresh(true));
+    api?.onModelVoiceRoute?.((route) => this.emit({ voiceRoute: normaliseVoiceRoute(route) }));
     void this.refresh(true);
     this.timer = this.keepWarm();
   }
@@ -339,11 +419,16 @@ class ModelRegistryStore {
         // Drop picks that no longer exist (model removed, key deleted).
         const live = new Set(models.map((m) => m.id));
         const selected = this.state.selected.filter((id) => live.has(id));
+        const voiceRoute = {
+          ...this.state.voiceRoute,
+          ids: this.state.voiceRoute.ids.filter((id) => live.has(id)),
+        };
         this.emit({
           at: result?.at || Date.now(),
           policy: (result?.policy as UsagePolicy) || "free-preferred",
           models,
           selected,
+          voiceRoute,
           hint: String(result?.hint || ""),
           error: null,
           loading: false,
@@ -448,6 +533,38 @@ class ModelRegistryStore {
     }
   }
 
+  /** What a surface uses now. Voice answers with the chat choice while it follows it. */
+  choiceFor(surface: RouteSurface): SurfaceChoice {
+    return choiceOf(this.getSnapshot(), surface);
+  }
+
+  /** The snapshot as one surface sees it: the mode, picks, strategy and fallback are the ones of that surface. */
+  snapshotFor(surface: RouteSurface): RegistryState {
+    const all = this.getSnapshot();
+    if (surface !== "voice" || !all.voiceRoute || all.voiceRoute.follow) return all;
+    const { mode, ids, strategy, manualFallback } = this.choiceFor("voice");
+    return { ...all, routeMode: mode, selected: ids, strategy, manualFallback };
+  }
+
+  /**
+   * Give voice mode its own choice, change a part of it, or hand it back to the chat choice (`{ follow: true }`).
+   * Persisted here and pushed to the main-process router.
+   */
+  async setVoiceRoute(patch: Partial<VoiceRoute>) {
+    const now = this.state.voiceRoute;
+    // The first own choice starts from what voice did until now, so nothing jumps.
+    const base = now.follow ? { ...choiceOf(this.state, "voice"), follow: false } : now;
+    const next = normaliseVoiceRoute({ ...base, follow: false, ...patch });
+    this.emit({ voiceRoute: next });
+    writeState(VOICE_ROUTE_KEY, next);
+    try {
+      const result = await bridge()?.setModelVoiceRoute?.(next);
+      if (result) this.emit({ voiceRoute: normaliseVoiceRoute(result) });
+    } catch {
+      /* offline / browser preview: the local choice still stands */
+    }
+  }
+
   /**
    * Replace the whole pick list at once (the Models page's Multi and Manual pickers). Manual keeps one pick.
    * Ids that are not live rows are dropped when the registry next refreshes, never before.
@@ -486,15 +603,17 @@ class ModelRegistryStore {
   getRoutingContract(
     task: RoutingTask = "chat",
     requirements: RoutingRequirements = {},
+    surface: RouteSurface = "chat",
   ): ModelRoutingContract {
+    const seen = this.snapshotFor(surface);
     return createRoutingContract({
-      routeMode: this.state.routeMode,
-      selectedModelIds: [...this.state.selected],
+      routeMode: seen.routeMode,
+      selectedModelIds: [...seen.selected],
       costPolicy: normaliseCostPolicy(this.state.policy),
       task,
       requirements,
       qualityTarget: this.state.qualityTarget,
-      strategy: this.state.strategy,
+      strategy: seen.strategy,
     });
   }
 }

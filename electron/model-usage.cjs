@@ -145,4 +145,15 @@ function createUsageLedger({ now = Date.now, initial = null, onChange = () => {}
   return { record, snapshot, reset, load };
 }
 
-module.exports = { createUsageLedger, estimateTokens, dayOf };
+/** The dollars of one call at `price` (dollars per million tokens), or null when the price is not known. */
+function costUsd(price, usage = {}) {
+  if (!price || !Number.isFinite(price.input) || !Number.isFinite(price.output)) return null;
+  const prompt = Math.max(0, Number(usage.promptTokens) || 0);
+  const completion = Math.max(0, Number(usage.completionTokens) || 0);
+  return (prompt * price.input + completion * price.output) / 1e6;
+}
+
+/** Room for a normal answer in the guess made before a call: what it really used is counted afterwards. */
+const ANSWER_TOKENS_GUESS = 1000;
+
+module.exports = { createUsageLedger, estimateTokens, dayOf, costUsd, ANSWER_TOKENS_GUESS };

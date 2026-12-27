@@ -32,8 +32,11 @@ const DATA = lexiconJson as unknown as {
   thresholds: { romanHinglishShare: number; shortTurnWords: number };
   sureHindi: Pair[];
   sureHindiAdded: Pair[];
+  sureHindiMore: Pair[];
   ambiguous: Pair[];
   loanwords: Pair[];
+  /** English words that are Hindi inside a Hinglish sentence, for the voice alone (`kernel/voice_text_frontend.py`). */
+  spokenHindi: Pair[];
   tailWords: WordTable;
   backchannel: WordTable;
 };
@@ -41,7 +44,7 @@ const DATA = lexiconJson as unknown as {
 /** Roman Hindi spellings (separated by "|") that mean one Hindi word and nothing in English, then its Devanagari. */
 const SURE_HINDI: ReadonlyArray<Pair> = DATA.sureHindi;
 /** Sure Hindi words added after the scorer's digest was pinned: they label and fix like the rest. */
-const SURE_HINDI_ADDED: ReadonlyArray<Pair> = DATA.sureHindiAdded;
+const SURE_HINDI_ADDED: ReadonlyArray<Pair> = [...DATA.sureHindiAdded, ...DATA.sureHindiMore];
 /** Words that are Hindi and English at once: they turn Devanagari only when a word beside them is surely Hindi. */
 const AMBIGUOUS: ReadonlyArray<Pair> = DATA.ambiguous;
 /** English loanwords: the Latin word, then the Devanagari spellings an engine writes for it (separated by "|"). */
@@ -94,6 +97,9 @@ export function lexiconLines(): string[] {
 /** Every table of config/hinglish-lexicon.json as sorted lines; `kernel/hinglish_lexicon.py` builds the same lines. */
 export function lexiconDataLines(): string[] {
   const lines = lexiconLines();
+  for (const [variants, devanagari] of DATA.spokenHindi) {
+    for (const v of variants.split("|")) lines.push(`spoken|${v}|${devanagari}`);
+  }
   for (const [group, table] of [
     ["tail", DATA.tailWords],
     ["backchannel", DATA.backchannel],

@@ -106,8 +106,8 @@ function useSmoothBar(active: boolean) {
       }
     };
     // The shared frame clock: nothing is drawn while the window is minimised or covered, and the bar catches up on
-    // the first visible frame.
-    return onVisibleFrame(tick);
+    // the first visible frame. A bar needs no more than 60 steps a second, whatever the panel can show.
+    return onVisibleFrame(tick, { maxHz: 60 });
   }, [active]);
   return { bar, label, track };
 }

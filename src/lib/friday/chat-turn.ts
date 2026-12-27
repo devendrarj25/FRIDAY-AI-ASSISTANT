@@ -3,6 +3,13 @@
  * This file only shapes the prompt and how a stopped or tool-using turn looks.
  */
 
+import { asksForDevanagari, replyLanguageLine } from "./brain/turn-hints";
+import {
+  detectTurnLanguage,
+  labelLanguages,
+  SHORT_TURN_WORDS,
+} from "./voice-engine/hinglish-lexicon";
+
 const DEVANAGARI = /[\u0900-\u097F]/;
 const LATIN = /[A-Za-z]/;
 const ROMAN_HINGLISH = /\b(kya|hai|hain|nahi|nahin|karo|karna|batao|bata|yaad)\b/i;
@@ -21,18 +28,28 @@ export function turnLanguage(text: string): TurnLanguage {
 }
 
 /**
+ * The reply-language line of a typed turn, by the one rule the ear's hints feed too (brain/turn-hints.ts `replyScript`):
+ * Hinglish in Roman letters for a Hindi or Hinglish line, English for an English one. "" when he asks for Hindi letters
+ * or a translation (his own words say it), and for one or two words that are no sure sign ("open chrome").
+ */
+export function typedLanguageLine(text: string): string {
+  if (asksForDevanagari(text)) return "";
+  const words = text.split(/\s+/).filter((word) => /\p{L}/u.test(word));
+  if (words.length < SHORT_TURN_WORDS && !DEVANAGARI.test(text)) {
+    const hindi = labelLanguages(words).includes("hi");
+    return hindi ? replyLanguageLine({ lang: "hi-en" }, false, "chat") : "";
+  }
+  return replyLanguageLine({ lang: detectTurnLanguage(text).lang }, false, "chat");
+}
+
+/**
  * Extra system text for a typed turn. Standing english / hindi / hinglish
  * settings stay; follow-user matches the last message.
  */
 export function manualChatGuide(prompt: string, replyLanguage: string): string {
   const follow = replyLanguage === "follow-user" || replyLanguage === "";
-  const lang = turnLanguage(prompt);
   const match = follow
-    ? lang === "hindi"
-      ? "The last message is Hindi. Reply in Hindi."
-      : lang === "hinglish"
-        ? "The last message is Hinglish. Reply in that mix."
-        : "The last message is English. Reply in English."
+    ? typedLanguageLine(prompt) || "Answer in the language of the talk so far."
     : "The language setting already chosen stays in force.";
   return [
     "MANUAL CHAT — this is typed. Do not ask them to use the microphone, and do not say you are speaking.",
@@ -111,6 +128,20 @@ export function toolActivity(name: string): string {
   const raw = String(name || "").trim();
   const label = TOOL_LABEL[raw] ?? raw.replaceAll("_", ".");
   return `Checking ${label}.`;
+}
+
+/** A tool's name as the HUD and the trace say it: "tk__system-monitor__hardware" is "system-monitor hardware". */
+export function toolTitle(name: string): string {
+  const raw = String(name || "").trim();
+  return (
+    TOOL_LABEL[raw] ??
+    (raw
+      .replace(/^tk__/, "")
+      .replace(/__|[/#]/g, " ")
+      .replace(/_/g, " ")
+      .trim() ||
+      "a tool")
+  );
 }
 
 /**

@@ -4,6 +4,7 @@ once. Fake model, no network, no real weights."""
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -61,6 +62,21 @@ def test_a_second_warm_is_a_no_op_and_the_next_open_reuses_the_model(worker):
     assert len(model.opened) == loads
     opened = stt.handle_request({"op": "stream-open", "streamEngine": "auto", "locale": "en-US", "streamId": "u"})
     assert opened["ok"] is True and opened["loadMs"] == 0 and len(model.opened) == loads
+
+
+def test_an_open_inside_a_turn_never_loads_weights_it_says_cold_and_the_warm_does_it(worker, monkeypatch):
+    _, model = worker
+    name, spec = next(iter(stt.stream_ear._REGISTRY.items()))
+    monkeypatch.setitem(stt.stream_ear._REGISTRY, name, dataclasses.replace(spec, load_mb=900.0))
+    ask = {"op": "stream-open", "streamEngine": "auto", "locale": "", "loadedOnly": True}
+    cold = stt.handle_request(ask)
+    assert cold["ok"] is False and cold["reason"] == "cold" and cold["fallback"] is True
+    assert model.opened == [] and stt.stream_ear.HOST.active is None
+    assert stt.handle_request({"op": "stream-warm", "streamEngine": "auto", "locale": ""})["ok"] is True
+    assert stt.handle_request(ask)["ok"] is True
+    stt.handle_request({"op": "stream-close", "finalize": False})
+    stt.stream_ear.HOST.unload()  # the idle unload: the next turn is told so and does not wait for a load
+    assert stt.handle_request(ask)["reason"] == "cold"
 
 
 def test_a_warm_with_the_ear_off_refuses_and_loads_nothing(worker):

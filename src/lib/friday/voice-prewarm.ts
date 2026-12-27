@@ -82,9 +82,14 @@ const silence = (): Uint8Array => encodeWav(new Float32Array(16_000));
 /** The voice warms after the speech engine; it waits for a load in flight at most this long (a cold start can be slow). */
 const LISTENING_SETTLE_MS = 120_000;
 const LISTENING_SETTLE_POLL_MS = 2_000;
+/** A line for later waits this long after his last word (his sentence, its reading and her first sound), 20 s at most. */
+const TURN_QUIET_MS = 4_000;
+const TURN_WAIT_MS = 20_000;
 
 let engineWarmed = false;
 let engineWarmTries = 0;
+/** Asked already in the pass that runs: its other lines do not use up the tries of the next pass. */
+let engineWarmAsked = false;
 /** A warm-up that failed is asked again by the next prewarm, this many times in all per app run. */
 const ENGINE_WARM_TRIES_MAX = 3;
 
@@ -93,7 +98,9 @@ const ENGINE_WARM_TRIES_MAX = 3;
  * at most three tries. A failure never stops the clip below, which warms the engine as well.
  */
 async function warmVoiceEngineOnce(api: WarmBridge): Promise<void> {
-  if (engineWarmed || engineWarmTries >= ENGINE_WARM_TRIES_MAX || !api.speakNeuralPcm) return;
+  if (engineWarmed || engineWarmAsked || engineWarmTries >= ENGINE_WARM_TRIES_MAX) return;
+  if (!api.speakNeuralPcm) return;
+  engineWarmAsked = true;
   engineWarmTries += 1;
   const answered = await api
     .speakNeuralPcm({ text: "", rate: 1, style: activeLocalStyle(), warm: true })
@@ -105,6 +112,7 @@ async function warmVoiceEngineOnce(api: WarmBridge): Promise<void> {
 export function resetVoiceEngineWarm(): void {
   engineWarmed = false;
   engineWarmTries = 0;
+  engineWarmAsked = false;
 }
 
 /** Keep-warm asks at most this often: the worker idles out after minutes, so twice a minute is plenty. */
@@ -171,7 +179,10 @@ async function speak(
 }
 
 /** `alive` turns false when the pass is cancelled: a line that finishes after that is dropped, never kept. */
-export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
+export function createPrewarmIO(
+  alive: () => boolean = () => true,
+  spokeWithin: (ms: number) => boolean = () => false,
+): PrewarmIO {
   return {
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -187,16 +198,6 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
       if (!state.ready)
         return { ok: false, reason: state.reason || "the speech engine is not ready" };
       const voice = preferences.getSnapshot().voice;
-      // The streaming ear's model loads here, on its own limit, so the first stream-open of a turn only reuses it. Only
-      // when the owner asked for that ear; a miss or refusal is a fallback to the ordinary decode, never a failed step.
-      if (streamWanted(voice.streamEngine) && api.warmSttStream) {
-        await api
-          .warmSttStream({
-            streamEngine: voice.streamEngine,
-            locale: streamLocale(voice.recognitionLang),
-          })
-          .catch(() => null);
-      }
       if (!api.transcribe) return { ok: true };
       const language = whisperLanguageArg(voice.recognitionLang) || undefined;
       const denoise = audioPlan.denoise();
@@ -234,6 +235,16 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
       // Opens the connection to the kernel. No model is called here, paid or free: the light local chat model is
       // loaded by the speech status call above, and the router keeps both firewalls for every real turn.
       await kernelApi.status();
+      // The first question waited half a second longer than the next ones for indexes that nobody had asked for yet.
+      // Nothing waits for them: a turn that comes first simply shares the work.
+      if (alive())
+        void import("./brain/core-brain")
+          .then((brain) => brain.warmSpokenTurn())
+          .catch(() => undefined);
+      if (alive())
+        void import("./brain-engine")
+          .then((engine) => engine.readSpokenHeadAhead())
+          .catch(() => undefined);
       return { ok: true };
     },
     warmSpeech: async (text) => {
@@ -253,6 +264,11 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
         return { ok: true, skipped: true, reason: out.reason || "Smart Turn is not installed" };
       }
       return { ok: false, reason: out?.reason || "Smart Turn did not answer" };
+    },
+    turnOver: async () => {
+      const until = Date.now() + TURN_WAIT_MS;
+      while (alive() && Date.now() < until && spokeWithin(TURN_QUIET_MS))
+        await new Promise((resolve) => setTimeout(resolve, LISTENING_SETTLE_POLL_MS));
     },
     makeAck: async (line: AckLine) => {
       if (!bridge()) return NO_BRIDGE;
@@ -276,6 +292,24 @@ export function createPrewarmIO(alive: () => boolean = () => true): PrewarmIO {
   };
 }
 
+/**
+ * The streaming ear's model loads last, on its own limit, so the first stream-open of a turn only reuses it. The ear
+ * that reads every sentence and her voice are ready before: a large model and its speed check beside them made the
+ * first turns of a session slow. Only when the owner asked for that ear; a miss is no failure, the ordinary ear reads.
+ */
+async function warmStreamingEar(calm: () => Promise<boolean>): Promise<void> {
+  const voice = preferences.getSnapshot().voice;
+  const api = bridge();
+  if (!api?.warmSttStream || !streamWanted(voice.streamEngine)) return;
+  if (!(await calm())) return;
+  await api
+    .warmSttStream({
+      streamEngine: voice.streamEngine,
+      locale: streamLocale(voice.recognitionLang),
+    })
+    .catch(() => null);
+}
+
 let session: Prewarm | null = null;
 
 /** Hardware profile Lite or battery saver: the heavy steps do not run. */
@@ -292,6 +326,8 @@ export function startPrewarm(
   state: Pick<PrewarmPlan, "mode" | "micOpen" | "held"> & { localVoice: boolean },
   onStep?: (outcome: PrewarmOutcome) => void,
   io?: PrewarmIO,
+  /** Whether he spoke within the last `ms`: his sentence, its reading and her first sound go first. */
+  spokeWithin?: (ms: number) => boolean,
 ): Promise<PrewarmReport> {
   const voice = preferences.getSnapshot().voice;
   const plan: PrewarmPlan = {
@@ -310,8 +346,10 @@ export function startPrewarm(
     light: prewarmLight(),
   };
   session?.cancel();
+  engineWarmAsked = false;
   let alive = true;
-  const run = new Prewarm(io ?? createPrewarmIO(() => alive), {
+  const engines = io ?? createPrewarmIO(() => alive, spokeWithin);
+  const run = new Prewarm(engines, {
     ...(onStep ? { onStep } : {}),
     onCancel: () => {
       alive = false;
@@ -321,6 +359,12 @@ export function startPrewarm(
   session = run;
   return run.run(plan).then((report) => {
     if (session === run) notePrewarmReport(report);
+    if (alive && report.outcomes.some((row) => row.step === "stt" && row.state === "done"))
+      void warmStreamingEar(async () => {
+        await engines.turnOver?.();
+        // Still this session of Auto: leaving it lets the pass go, also one that is over.
+        return alive && session === run;
+      });
     return report;
   });
 }

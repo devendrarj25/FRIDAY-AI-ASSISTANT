@@ -20,6 +20,17 @@ function yieldToLoop() {
 }
 
 /**
+ * Resolves when the caller may start a program: one start in a turn of the loop. The system makes a new process while
+ * the caller waits (several milliseconds, more with a virus scanner), so a dozen version checks started in one go are a
+ * visible stop of the window; one by one they still run side by side.
+ */
+let lastStart = Promise.resolve();
+function turnToStart() {
+  lastStart = lastStart.then(yieldToLoop);
+  return lastStart;
+}
+
+/**
  * A time budget shared by whatever runs inside one slicer. `check()` is `null` while the slice still has time, and
  * otherwise a promise that resolves after the loop has had a turn (and a new slice has begun). `now` and `yieldFn`
  * are injectable, so a test needs no real clock and no real waiting.
@@ -72,4 +83,12 @@ async function sliceEach(items, fn, { slicer = createSlicer() } = {}) {
   }
 }
 
-module.exports = { DEFAULT_BUDGET_MS, yieldToLoop, createSlicer, drain, runSliced, sliceEach };
+module.exports = {
+  DEFAULT_BUDGET_MS,
+  yieldToLoop,
+  turnToStart,
+  createSlicer,
+  drain,
+  runSliced,
+  sliceEach,
+};

@@ -296,7 +296,15 @@ def test_hindi_chosen_is_more_lenient_than_auto(monkeypatch):
     monkeypatch.setattr(stt.hindi_ear, "transcribe", lambda samples: "मुझे चाय चाहिए")
     monkeypatch.setattr(stt.hindi_ear, "_last_confidence", -0.37)
     assert stt._transcribe_prepared("x.wav", [0.01] * 16000, "base", "hi", "", None, "hi-IN")["engine"] == "hindi-ear"
+    # On Auto the same score stands only on Hindi words, and only where no strong reader is there to ask instead.
+    assert stt._transcribe_prepared("x.wav", [0.01] * 16000, "base", "", "", None, "auto")["engine"] == "hindi-ear"
+    assert (
+        stt._transcribe_prepared("x.wav", [0.01] * 16000, "large-v3-turbo", "", "", None, "auto")["engine"]
+        == "faster-whisper"
+    )
+    monkeypatch.setattr(stt.hindi_ear, "transcribe", lambda samples: "ई आम गोइंग तो थे मार्केट")
     assert stt._transcribe_prepared("x.wav", [0.01] * 16000, "base", "", "", None, "auto")["engine"] == "faster-whisper"
+    monkeypatch.setattr(stt.hindi_ear, "transcribe", lambda samples: "मुझे चाय चाहिए")
     monkeypatch.setattr(stt.hindi_ear, "_last_confidence", -1.4)  # garbled even for a Hindi owner
     assert (
         stt._transcribe_prepared("x.wav", [0.01] * 16000, "base", "hi", "", None, "hi-IN")["engine"] == "faster-whisper"
@@ -334,6 +342,20 @@ def test_the_ear_keeps_a_line_by_its_own_scores(tmp_path):
     assert hindi_ear.confident("auto", -0.27) and not hindi_ear.confident("auto", -0.36)
     assert hindi_ear.confident("hi", -0.37) and not hindi_ear.confident("hi", -0.5)
     assert hindi_ear.confident("en", -5.0)  # no other mode is ever judged here
+
+
+def test_a_word_the_owner_uses_never_makes_a_line_read_right_look_unsure():
+    line = "यूट्यूब पर गाना चला दो"
+    heard = types.SimpleNamespace(text=line, logprobs=[-1.2, -0.1], plain_logprob=-0.12)
+    assert hindi_ear._score(heard) == pytest.approx(-0.12)  # "YouTube" over what sounded like "yutub"
+    assert hindi_ear._score(types.SimpleNamespace(logprobs=[-0.1, -0.3])) == pytest.approx(-0.2)
+    lower = types.SimpleNamespace(text=line, logprobs=[-0.1], plain_logprob=-0.4)
+    assert hindi_ear._score(lower) == pytest.approx(-0.1)
+    # "Call Ananya Sharma about the project": no line of Hindi words, so it stays as doubtful as it scored.
+    english = "कल एंड इंडिया शारमा बत आ प्रोजेक्ट"
+    heard = types.SimpleNamespace(text=english, logprobs=[-0.5, -0.3], plain_logprob=-0.2)
+    assert hindi_ear._score(heard) == pytest.approx(-0.4)
+    assert hindi_ear._score(types.SimpleNamespace(logprobs=None, plain_logprob=-0.4)) is None
 
 
 def test_the_ear_reports_its_mean_token_score_when_the_runtime_gives_one(monkeypatch, tmp_path):
@@ -705,10 +727,11 @@ def test_the_words_reach_the_timed_reader_as_one_graph_built_once_per_list(monke
         heard = hindi_ear.transcribe_words(_clip())
         assert heard is not None and heard["text"] == "आज"
         assert hindi_ear.transcribe(_clip()) == "आज"
-    assert model.asked == [{"hotwords": ("graph", ("Devendra",))}] * 2 and model.built == [["Devendra"]]
+    his = ["Devendra", *hindi_ear._HER_WORDS]
+    assert model.asked == [{"hotwords": ("graph", tuple(his))}] * 2 and model.built == [his]
     with hindi_ear.with_hotwords(["Friday"]):
         hindi_ear.transcribe(_clip())
-    assert model.built == [["Devendra"], ["Friday"]]
+    assert model.built == [his, ["Friday", *hindi_ear._HER_WORDS]]
 
 
 def test_with_no_words_the_reader_is_asked_exactly_as_before(monkeypatch, tmp_path):
@@ -892,3 +915,134 @@ def test_the_gate_thresholds_are_one_named_table():
     names = {"sureLogprob", "strongMin", "shareMin", "foldMinConsonants", "cueSeconds", "cueMin", "cueRatio"}
     assert set(table) >= names
     assert table["sureLogprob"] > hindi_ear.EAR_MIN_LOGPROB["auto"]  # the gate never lowers the ear's own floor
+
+
+# ---- one short word, and the vote against a wrong language guess (measured lines) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "score", "word"),
+    [
+        ("हा", -0.10, ("हाँ", "hi")),
+        ("हाँ", -0.47, ("हाँ", "hi")),  # the same recording scores -0.10 to -0.47 by where its frames fall
+        ("हाँ जी", -0.19, ("हाँ जी", "hi")),
+        ("रको", -0.09, ("रुको", "hi")),
+        ("ठीक है।", -0.21, ("ठीक है", "hi")),
+        ("स्टा", -0.73, ("Stop", "en")),
+        ("स्टार", -0.78, ("Stop", "en")),  # over her voice it was this four times of four
+        ("स्टॉप है", -0.61, ("Stop", "en")),
+        ("ओंका", -0.57, ("Okay", "en")),
+        ("येस", -0.10, ("Yes", "en")),
+        ("नौ", -0.10, None),  # nine, not no
+        ("हैलो", -0.26, None),
+        ("हा", -0.60, None),  # a cough is no yes
+        ("रुको मत", -0.05, None),
+        ("", -0.05, None),
+        ("बस", None, None),
+    ],
+)
+def test_a_short_word_is_taken_only_in_its_known_spellings_and_when_the_ear_is_sure(line, score, word):
+    assert hindi_ear.short_word(line, score) == word
+
+
+@pytest.mark.parametrize(
+    ("line", "score", "hindi"),
+    [
+        ("फ्राईडे अभीठाम क्या हुआ है", -0.17, True),
+        ("नाटपत खोल दो", -0.24, True),
+        ("नाटपत खुला है", -0.26, False),  # not without a look at the guess itself
+        ("कल इ इनर शारमा बथ प्रोजेक्ट", -0.24, False),
+        ("तो मुझे अच्छा लगेगा अगर मेरे फ्रेंड्स मेरे साथ होंगे तो मुझे पसंद आएगा", -0.05, True),
+        ("ओपन ट्रॉम प्लीज", -0.24, False),
+        ("ओपन ख्या क नहीं था", -0.27, False),  # "Open the calculator." beside a fan
+        ("ई आम गोइंग तो थे मार्केट", -0.09, False),
+        ("व इस तो प्राइम मिनिस्टर ऑफ़ इंडिया", -0.22, False),
+        ("हा व सुबह तो इंताओ हीछट है", -0.88, False),
+        (None, None, False),
+    ],
+)
+def test_only_a_sure_hindi_line_outvotes_the_language_guess(line, score, hindi):
+    assert hindi_ear.outvotes_cue(line, score, ["friday"]) is hindi
+
+
+@pytest.mark.parametrize(
+    ("line", "score", "stands"),
+    [
+        ("एक जोक सुनाओ न", -0.54, True),  # a small Whisper made "ett joktsu naona" of it
+        ("कितना टाइम हो गया ज आप जसे करते हुए", -0.39, True),
+        ("एक जोक सुनाओ न", -0.70, False),
+        ("ओपन में क्या किया र थाा", -0.33, False),  # "Open the calculator."
+        ("ही फ्रायइड्य और उसे थ", -0.50, False),  # "Hey Friday, are you there?"
+        (None, None, False),
+    ],
+)
+def test_a_line_of_hindi_words_stands_under_the_ears_own_floor(line, score, stands):
+    assert hindi_ear.stands_on_its_words(line, score, ["friday"]) is stands
+
+
+def test_an_english_guess_is_doubted_when_the_ear_heard_hindi_words():
+    assert hindi_ear.doubts_english("बश डाउन एंड हम लोग सेवईयाँ खाते हैं", -0.32) is True
+    assert hindi_ear.doubts_english("गुड मॉर्निंग हाउ आर यू ट डे", -0.17) is False
+    assert hindi_ear.doubts_english(None, None) is False
+
+
+def test_the_words_said_to_her_bias_a_read_beside_his_own(monkeypatch):
+    asked = []
+
+    class Model:
+        def hotword_bias(self, words):
+            asked.append(words)
+            return "graph"
+
+    monkeypatch.setattr(hindi_ear, "_bias", None)
+    assert hindi_ear._bias_for(Model()) == {}  # nothing of his to listen for: the plain read, as before
+    with hindi_ear.with_hotwords(["Ananya"]):
+        assert hindi_ear._bias_for(Model()) == {"hotwords": "graph"}
+    assert asked[0][0] == "Ananya" and {"यूट्यूब", "वेदर", "नोटपैड"} <= set(asked[0])
+
+
+@pytest.mark.parametrize(
+    ("line", "score", "hindi"),
+    [
+        ("ना तोपत खोल दो", -0.38, True),  # "Notepad khol do", guessed English at 0.9
+        ("ह क लेटा खोल दो", -0.48, True),  # "calculator khol do"
+        ("टाइमस कम करो।", -0.53, True),
+        ("ना तोपत खोल दो", -0.70, False),
+        ("ठीक है न फ्म", -0.45, False),  # "Take a note for me"
+        ("ओप ख्या की नहीं है", -0.70, False),  # "Open the calculator"
+        ("कन यू हैलप न वििथ थी", -0.41, False),  # "Can you help me with this"
+    ],
+)
+def test_a_line_that_ends_in_a_hindi_order_is_hindi_whatever_the_guess(line, score, hindi):
+    assert hindi_ear.outvotes_cue(line, score, ["friday"], {"en": 0.95, "hi": 0.01}) is hindi
+
+
+def test_a_less_sure_line_of_hindi_words_outvotes_only_an_unsure_guess():
+    line = "नाटपत खोल दो"
+    assert hindi_ear.outvotes_cue(line, -0.40, ["friday"], {"en": 0.64, "hi": 0.27}) is True
+    assert hindi_ear.outvotes_cue("ना तोपैद खोल दो", -0.51, ["friday"], {"en": 0.80, "hi": 0.09}) is True
+    assert hindi_ear.outvotes_cue(line, -0.60, ["friday"], {"en": 0.64, "hi": 0.27}) is False
+    # "Open the calculator." beside a fan, as the ear wrote it.
+    assert hindi_ear.outvotes_cue("ओपन में क्या क्या नहीं था", -0.35, ["friday"], {"en": 0.96, "hi": 0.0}) is False
+
+
+@pytest.mark.parametrize(
+    ("line", "score", "english"),
+    [
+        ("न फन फैक्ट ब मै गल्स", -0.54, True),  # Tell me one fun fact about mangoes.
+        ("गुड मॉर्निंग हाउ आर यू ट डे", -0.17, True),
+        ("एंड सामने उनके टॉइज रखें", -0.30, False),  # "and saamne unke toys rakhe hain"
+        ("ही फ्रायइड्य और उसे थ", -0.64, False),  # a Hindi word in it: the guess is asked
+        ("ओंका", -0.60, False),
+        (None, None, False),
+    ],
+)
+def test_a_line_with_no_hindi_in_it_needs_no_language_guess(line, score, english):
+    assert hindi_ear.surely_english(line, score, ["friday"]) is english
+
+
+def test_one_hindi_word_against_one_english_word_leaves_the_language_open():
+    # "Call Ananya Sharma about the project": "call" is written as the Hindi word for tomorrow.
+    assert hindi_ear.english_gate("कल एंड इंडिया शारमा बत आ प्रोजेक्ट", -0.32)["verdict"] == "listen"
+    assert hindi_ear.english_gate("कल द मीटिंग", -0.32)["verdict"] == "keep"
+    assert hindi_ear.english_gate("कल एंड परसों मीटिंग है", -0.32)["verdict"] == "keep"

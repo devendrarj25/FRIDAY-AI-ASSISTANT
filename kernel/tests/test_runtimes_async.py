@@ -8,6 +8,7 @@ import asyncio
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -73,15 +74,101 @@ def test_hardware_status_leaves_the_loop_free_and_is_remembered():
     assert calls == {"gpu": 1, "inference": 1}
 
 
-def test_a_stale_hardware_answer_is_read_again():
+def test_a_stale_runtime_answer_is_read_again():
     mgr = manager()
-    seen = []
-    mgr.gpu_info = lambda: seen.append(1) or f"GPU {len(seen)}"  # type: ignore[method-assign]
+    seen: list[int] = []
     clock = {"t": 1000.0}
-    first = mgr._remembered("gpu", mgr.gpu_info, now=lambda: clock["t"])
+
+    def read() -> str:
+        seen.append(1)
+        return f"v{len(seen)}"
+
+    first = mgr._remembered("installed:Git", read, now=lambda: clock["t"])
+    held = mgr._remembered("installed:Git", read, now=lambda: clock["t"])
     clock["t"] += runtimes.HARDWARE_TTL_S + 1
-    second = mgr._remembered("gpu", mgr.gpu_info, now=lambda: clock["t"])
-    assert (first, second) == ("GPU 1", "GPU 2")
+    second = mgr._remembered("installed:Git", read, now=lambda: clock["t"])
+    assert (first, held, second) == ("v1", "v1", "v2")
+
+
+def test_a_stale_hardware_answer_is_returned_at_once_and_read_again_behind_it():
+    mgr = manager()
+    seen: list[int] = []
+    mgr.gpu_info = lambda: seen.append(1) or f"GPU {len(seen)}"  # type: ignore[method-assign]
+    clock = {"skew": 0.0}
+
+    def now() -> float:
+        return time.monotonic() + clock["skew"]
+
+    async def run() -> tuple[object, object, object]:
+        first = await mgr._at_once("gpu", mgr.gpu_info, now=now)
+        clock["skew"] = runtimes.HARDWARE_TTL_S + 1
+        stale = await mgr._at_once("gpu", mgr.gpu_info, now=now)
+        await mgr._reading["gpu"]
+        clock["skew"] = 0.0
+        return first, stale, await mgr._at_once("gpu", mgr.gpu_info, now=now)
+
+    assert asyncio.run(run()) == ("GPU 1", "GPU 1", "GPU 2")
+
+
+def test_the_status_answers_while_the_card_does_not():
+    """A card busy with a model holds nvidia-smi for seconds: the status still answers, and asks only once."""
+    mgr = manager()
+    release = threading.Event()
+    calls = {"n": 0}
+
+    def stuck() -> str:
+        calls["n"] += 1
+        release.wait(5)
+        return "GPU new"
+
+    mgr.gpu_info = stuck  # type: ignore[method-assign]
+    mgr.inference_runtimes = lambda: {"onnxruntime": {}}  # type: ignore[method-assign]
+
+    async def run() -> None:
+        mgr._hardware["gpu"] = (time.monotonic() - runtimes.HARDWARE_TTL_S - 1, "GPU old")
+        t0 = time.perf_counter()
+        for _ in range(3):
+            assert (await mgr.hardware_status())["gpu"] == "GPU old"
+        assert time.perf_counter() - t0 < 0.5
+        assert calls["n"] == 1
+        release.set()
+        await mgr._reading["gpu"]
+        assert (await mgr.hardware_status())["gpu"] == "GPU new"
+
+    asyncio.run(run())
+
+
+def test_the_first_status_does_not_wait_for_a_stuck_card(monkeypatch):
+    monkeypatch.setattr(runtimes, "HARDWARE_FIRST_WAIT_S", 0.05)
+    mgr = manager()
+    release = threading.Event()
+    mgr.gpu_info = lambda: release.wait(5) and "GPU 0" or "GPU 0"  # type: ignore[method-assign]
+    mgr.inference_runtimes = lambda: {"onnxruntime": {}}  # type: ignore[method-assign]
+
+    async def run() -> None:
+        t0 = time.perf_counter()
+        assert (await mgr.hardware_status())["gpu"] is None
+        assert time.perf_counter() - t0 < 0.5
+        release.set()
+        await mgr._reading["gpu"]
+        assert (await mgr.hardware_status())["gpu"] == "GPU 0"
+
+    asyncio.run(run())
+
+
+def test_a_failed_reading_keeps_the_last_good_value():
+    mgr = manager()
+
+    def broken() -> str:
+        raise OSError("driver gone")
+
+    async def run() -> None:
+        mgr._hardware["gpu"] = (time.monotonic() - runtimes.HARDWARE_TTL_S - 1, "GPU old")
+        assert await mgr._at_once("gpu", broken) == "GPU old"
+        await mgr._reading["gpu"]
+        assert await mgr._at_once("gpu", broken) == "GPU old"
+
+    asyncio.run(run())
 
 
 def test_runtime_install_leaves_the_loop_free(monkeypatch):

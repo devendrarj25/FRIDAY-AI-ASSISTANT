@@ -3,8 +3,8 @@
  *
  * Every local model can be fetched from more than one real place. This module
  * turns a catalog entry into an ordered list of concrete, verifiable sources
- * (Ollama registry tag, Hugging Face GGUF repo, full Transformers repo, direct
- * URL). The desktop downloader walks the list top to bottom and keeps the first
+ * (official GGUF file, Ollama registry tag, Hugging Face GGUF mirror, full
+ * Transformers repo, direct URL). The desktop downloader walks the list top to bottom and keeps the first
  * source that actually delivers bytes, so a single dead mirror never breaks an
  * install.
  *
@@ -13,16 +13,24 @@
  */
 
 import { modelById, registryTag, type ModelSpec } from "./model-catalog";
+import { FILE_SETS, IMAGE_FILES, runnerFor } from "./model-runners";
 
 export type ModelSource =
   /** `ollama pull <ref>` against the official registry. */
   | { kind: "ollama"; ref: string; label: string }
   /** A single GGUF file inside a Hugging Face repo, picked by quant pattern. */
-  | { kind: "hf-gguf"; repo: string; match: string[]; label: string }
+  | { kind: "hf-gguf"; repo: string; match: string[]; label: string; projector?: string }
   /** A full Hugging Face repo snapshot (safetensors / ONNX). */
   | { kind: "hf-repo"; repo: string; label: string }
-  /** A direct file URL (vendor CDN, GitHub release). */
-  | { kind: "url"; url: string; label: string; sha256?: string; bytes?: number };
+  /** A direct file URL (vendor CDN, GitHub release); `parts` are files the model needs beside it. */
+  | {
+      kind: "url";
+      url: string;
+      label: string;
+      sha256?: string;
+      bytes?: number;
+      parts?: string[];
+    };
 
 /**
  * Direct files whose bytes were hashed in this checkout.
@@ -40,7 +48,7 @@ const CHECKED_URLS: Record<string, { sha256: string; bytes: number }> = {
 };
 
 /** Curated GGUF mirrors for the models people actually run locally. */
-const GGUF: Record<string, { repo: string; match?: string[] }[]> = {
+const GGUF: Record<string, { repo: string; match?: string[]; projector?: string }[]> = {
   "llama3.1-8b": [
     { repo: "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF" },
     { repo: "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF" },
@@ -72,12 +80,20 @@ const GGUF: Record<string, { repo: string; match?: string[] }[]> = {
     { repo: "bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF" },
     { repo: "lmstudio-community/DeepSeek-R1-Distill-Qwen-14B-GGUF" },
   ],
+  "dots-ocr": [
+    {
+      repo: "ggml-org/dots.ocr-GGUF",
+      match: ["dots.ocr-Q8_0"],
+      projector: "mmproj-dots.ocr-Q8_0.gguf",
+    },
+  ],
+  "bge-m3": [{ repo: "gpustack/bge-m3-GGUF", match: ["FP16", "Q8_0"] }],
   "gemma3-4b": [
-    { repo: "ggml-org/gemma-3-4b-it-GGUF" },
+    { repo: "ggml-org/gemma-3-4b-it-GGUF", projector: "mmproj-model-f16.gguf" },
     { repo: "bartowski/google_gemma-3-4b-it-GGUF" },
   ],
   "gemma3-12b": [
-    { repo: "ggml-org/gemma-3-12b-it-GGUF" },
+    { repo: "ggml-org/gemma-3-12b-it-GGUF", projector: "mmproj-model-f16.gguf" },
     { repo: "bartowski/google_gemma-3-12b-it-GGUF" },
   ],
   "phi4-14b": [{ repo: "bartowski/phi-4-GGUF" }, { repo: "lmstudio-community/phi-4-GGUF" }],
@@ -85,14 +101,27 @@ const GGUF: Record<string, { repo: string; match?: string[] }[]> = {
     { repo: "bartowski/Mistral-Small-24B-Instruct-2501-GGUF" },
     { repo: "lmstudio-community/Mistral-Small-24B-Instruct-2501-GGUF" },
   ],
-  "gpt-oss-20b": [{ repo: "ggml-org/gpt-oss-20b-GGUF" }, { repo: "unsloth/gpt-oss-20b-GGUF" }],
-  "gpt-oss-120b": [{ repo: "ggml-org/gpt-oss-120b-GGUF" }, { repo: "unsloth/gpt-oss-120b-GGUF" }],
+  // Beside the model these two hold its draft head (eagle3-...), which must never be taken for the model.
+  "gpt-oss-20b": [
+    { repo: "ggml-org/gpt-oss-20b-GGUF", match: ["gpt-oss-20b-MXFP4"] },
+    { repo: "unsloth/gpt-oss-20b-GGUF" },
+  ],
+  "gpt-oss-120b": [
+    { repo: "ggml-org/gpt-oss-120b-GGUF", match: ["gpt-oss-120b-MXFP4"] },
+    { repo: "unsloth/gpt-oss-120b-GGUF" },
+  ],
   "qwen2.5-vl-7b": [
-    { repo: "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF" },
+    {
+      repo: "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
+      projector: "mmproj-Qwen2.5-VL-7B-Instruct-Q8_0.gguf",
+    },
     { repo: "unsloth/Qwen2.5-VL-7B-Instruct-GGUF" },
   ],
   "nomic-embed-text-v15": [{ repo: "nomic-ai/nomic-embed-text-v1.5-GGUF", match: ["f16", "Q8_0"] }],
 };
+
+/** Accounts that publish the GGUF themselves: the model's own maker, or the makers of llama.cpp. */
+const OFFICIAL_GGUF = /^(?:Qwen|google|ggml-org|nomic-ai|microsoft|mistralai|openai)\//i;
 
 const DEFAULT_MATCH = ["Q4_K_M", "Q4_K_S", "q4_0", "Q5_K_M", "Q8_0"];
 
@@ -112,8 +141,41 @@ export function downloadSources(model: ModelSpec): ModelSource[] {
   };
 
   if (model.kind === "cloud") return out;
+  // Nothing on this PC runs it: there is nothing to fetch.
+  if (!runnerFor(model).runner) return out;
+  const [main, ...parts] = FILE_SETS[model.id]?.files ?? [];
+  if (main) {
+    push({ kind: "url", url: main, label: model.source, parts }, `url:${main}`);
+    return out;
+  }
+  // An image model is the one checkpoint file ComfyUI loads, not the whole repository.
+  const checkpoint = IMAGE_FILES[model.id];
+  if (checkpoint) {
+    push({ kind: "url", url: checkpoint, label: model.source }, `url:${checkpoint}`);
+    return out;
+  }
 
-  // 1 · the official Ollama registry tag, then the plain slug as a fallback.
+  const mirrors = GGUF[model.id] ?? [];
+  const pushGguf = (entry: (typeof mirrors)[number]) =>
+    push(
+      {
+        kind: "hf-gguf",
+        repo: entry.repo,
+        match: entry.match ?? DEFAULT_MATCH,
+        ...(entry.projector ? { projector: entry.projector } : {}),
+        label: `Hugging Face · ${entry.repo}`,
+      },
+      `hf-gguf:${entry.repo}`,
+    );
+
+  // 1 · the official GGUF file when llama.cpp serves this model: one file both runners can use. A model that sees comes
+  // this way only together with its vision part.
+  if (runnerFor(model).runner === "llamacpp")
+    for (const entry of mirrors)
+      if (OFFICIAL_GGUF.test(entry.repo) && (entry.projector || !model.caps.includes("vision")))
+        pushGguf(entry);
+
+  // 2 · the official Ollama registry tag, then the plain slug as a fallback.
   const tag = registryTag(model);
   if (tag) {
     push({ kind: "ollama", ref: tag, label: `Ollama registry · ${tag}` }, `ollama:${tag}`);
@@ -124,20 +186,10 @@ export function downloadSources(model: ModelSpec): ModelSource[] {
     );
   }
 
-  // 2 · curated GGUF mirrors — used when Ollama is unreachable or has no tag.
-  for (const entry of GGUF[model.id] ?? []) {
-    push(
-      {
-        kind: "hf-gguf",
-        repo: entry.repo,
-        match: entry.match ?? DEFAULT_MATCH,
-        label: `Hugging Face · ${entry.repo}`,
-      },
-      `hf-gguf:${entry.repo}`,
-    );
-  }
+  // 3 · curated GGUF mirrors, used when the sources before them cannot deliver.
+  for (const entry of mirrors) pushGguf(entry);
 
-  // 3 · whatever the catalog entry itself points at.
+  // 4 · whatever the catalog entry itself points at.
   // A /resolve/<rev>/<file> URL is one checksummed file, not a whole repo snapshot.
   const directFile = /\/resolve\/[^/]+\/[^/?#]+$/i.test(model.url);
   const repo = directFile ? null : hfRepoFromUrl(model.url);

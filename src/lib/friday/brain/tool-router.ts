@@ -332,7 +332,12 @@ type ToolIndex = {
   book: PhraseBook<string>;
 };
 
-let cachedIndex: ToolIndex | null = null;
+/**
+ * The indexes in use, the last used first: the toolkits, the other kinds that are on, and those that are off. A spoken
+ * turn asks all of them, so one slot was built anew on every turn (a third of a second on a slow PC).
+ */
+let indexes: ToolIndex[] = [];
+const MAX_INDEXES = 6;
 let lastScored = 0;
 
 function signatureOf(tools: ToolPackManifest[]): string {
@@ -424,11 +429,8 @@ function phraseBook(tools: ToolPackManifest[]): PhraseBook<string> {
   return book;
 }
 
-let packIndex: ToolIndex | null = null;
-
 export function resetToolIndex(): void {
-  cachedIndex = null;
-  packIndex = null;
+  indexes = [];
   lastRank = null;
   lastScored = 0;
 }
@@ -438,22 +440,18 @@ export function lastToolScoredCount(): number {
 }
 
 export function toolIndex(tools: ToolPackManifest[]): ToolIndex {
-  // The other kinds, ranked by the same rules (capability-choice.ts), keep their own index beside the toolkits'.
-  if (tools[0] && !tools[0].id.startsWith("tools/")) {
-    if (packIndex?.tools !== tools)
-      packIndex =
-        packIndex?.signature === signatureOf(tools) ? { ...packIndex, tools } : buildIndex(tools);
-    return packIndex;
-  }
-  if (cachedIndex?.tools === tools) return cachedIndex;
-  const signature = signatureOf(tools);
-  if (cachedIndex && cachedIndex.signature === signature) {
+  let index = indexes.find((held) => held.tools === tools);
+  if (index && index === indexes[0]) return index;
+  if (!index) {
+    const signature = signatureOf(tools);
+    const same = indexes.find((held) => held.signature === signature);
     // The same catalogue read again: its words are the same, its rows are the new ones.
-    cachedIndex = { ...cachedIndex, tools };
-    return cachedIndex;
+    index = same ? { ...same, tools } : buildIndex(tools);
+    if (same) indexes = indexes.filter((held) => held !== same);
   }
-  cachedIndex = buildIndex(tools);
-  return cachedIndex;
+  const used = index;
+  indexes = [used, ...indexes.filter((held) => held !== used)].slice(0, MAX_INDEXES);
+  return used;
 }
 
 export function candidateTools(prompt: string, tools: ToolPackManifest[]): ToolPackManifest[] {
@@ -1566,7 +1564,8 @@ const soloBooks = new WeakMap<ToolPackManifest, PhraseBook<string>>();
 
 /** The phrase book the last catalogue built, or one of this tool alone (a caller that scores one tool). */
 function bookOf(tool: ToolPackManifest): PhraseBook<string> {
-  if (cachedIndex?.tools.includes(tool)) return cachedIndex.book;
+  const listed = indexes.find((index) => index.tools.includes(tool));
+  if (listed) return listed.book;
   let book = soloBooks.get(tool);
   if (!book) {
     book = phraseBook([tool]);
@@ -1586,8 +1585,7 @@ const entryKey = (entry: ActionEntry) => `${entry.tool.id}#${entry.action?.name 
 /** Every action this request names, whatever its tier and switch, best first, one per action. */
 export function rankActions(prompt: string, tools: ToolPackManifest[]): ActionPick[] {
   // One turn asks twice (is it an order, which safe action): the same words on the same catalogue are ranked once.
-  if (lastRank?.prompt === prompt && lastRank.tools === tools && cachedIndex?.tools === tools)
-    return lastRank.picks;
+  if (lastRank?.prompt === prompt && lastRank.tools === tools) return lastRank.picks;
   // "Turn off Weather" starts nothing of Weather; "stop the radio" is the radio's own order.
   const banned = notToRun(prompt, { exactly: true });
   const picks = rankAll(prompt, tools).filter(

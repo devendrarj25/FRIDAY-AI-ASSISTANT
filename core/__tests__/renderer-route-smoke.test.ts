@@ -103,18 +103,19 @@ describe("route smoke: the registry and the pins agree", () => {
 
 describe("route smoke: the main window and its lazy Auto mode", () => {
   const source = readFileSync(
-    path.resolve(__dirname, "..", "..", "src", "routes", "index.tsx"),
+    path.resolve(__dirname, "..", "..", "src", "components", "friday", "MainWindow.tsx"),
     "utf8",
   );
 
-  it("starts loading the Auto mode chunk when the window mounts, in either mode", () => {
-    expect(source).toMatch(/useEffect\(\(\) => \{[^}]*preloadAutoMode\(\);[^}]*\}, \[\]\)/s);
+  it("starts loading the Auto mode chunk right after the first frame, in either mode", () => {
+    expect(source).toMatch(/useEffect\(\(\) => afterFirstPaint\(preloadAutoMode\), \[\]\)/);
     expect(source).toContain('import("@/components/friday/AutoMode")');
     expect(source).not.toMatch(/import \{[^}]*\bAutoMode\b[^}]*\} from/);
   });
 
   it("keeps the shared waiting view while the chunk is not there", () => {
-    expect(source).toContain("<Suspense fallback={<RoutePending />}>");
+    // In the place of the caption box; the graphic over it is on screen already.
+    expect(source).toMatch(/fallback=\{\s*<DockBox>\s*<RoutePending \/>\s*<\/DockBox>\s*\}/);
   });
 
   it("drops a failed load silently and builds a fresh lazy component for the retry", () => {

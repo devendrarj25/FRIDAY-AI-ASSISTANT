@@ -115,9 +115,36 @@ function createRunnerAdapters({
     return (Array.isArray(statusRows) ? statusRows : []).find((row) => row.id === id) || null;
   };
 
+  /** What FRIDAY's own llama.cpp holds now, with where it sits (electron/models.cjs merges both runners' lists). */
+  const mainRunnerLoaded = async () => {
+    const r = await models?.ollamaRunning?.();
+    return (r?.models || [])
+      .filter((m) => m.runner === "llamacpp")
+      .map((m) => {
+        const sizeMb = Math.round((m.sizeGb || 0) * 1024);
+        const gpuMb = Number.isFinite(m.vramGb) ? m.vramGb * 1024 : null;
+        return { id: m.id, sizeMb, ...placementOf({ sizeMb, gpuMb }) };
+      });
+  };
+  const mainRunnerLoads = {
+    loadModel: async ({ model }) => {
+      const id = String(model?.id || "");
+      if (!models.mainRunnerServes?.(id)) return failure("llama.cpp does not serve this model");
+      const result = await models.ollamaWarm?.(id);
+      return result?.ok && result.runner === "llamacpp"
+        ? { ok: true }
+        : failure(result?.error || "llama.cpp did not load the model");
+    },
+    unloadModel: async ({ model }) => {
+      const result = await models.ollamaUnload?.(String(model?.id || ""));
+      return { ok: Boolean(result?.ok ?? result) };
+    },
+  };
+
   for (const id of Object.keys(control)) {
     const spec = control[id];
     const isOllama = id === "ollama";
+    const isMain = id === "llamacpp";
     adapters[id] = {
       probe: () => Promise.resolve(spec.probe?.()).then(Boolean, () => false),
       canStart: async () => {
@@ -134,7 +161,7 @@ function createRunnerAdapters({
         const result = await models.stopEngine?.(id);
         return result?.ok ? { ok: true } : failure(result?.error || "the engine did not stop");
       },
-      // Only Ollama takes a per-model load and unload; the other servers load their model with the first request.
+      // Ollama and the main runner take a per-model load and unload; the others load their model with the first request.
       ...(isOllama
         ? {
             loadModel: async ({ model, role }) => {
@@ -151,7 +178,9 @@ function createRunnerAdapters({
             loaded: async () => {
               const r = await models.ollamaRunning?.();
               if (!r?.ok) return [];
-              return r.models.map((m) => {
+              // A model llama.cpp holds is that runner's own row below.
+              const own = r.models.filter((m) => m.runner !== "llamacpp");
+              return own.map((m) => {
                 const sizeMb = Math.round((m.sizeGb || 0) * 1024);
                 // /api/ps size_vram: how much of the model is in video memory (0 = all on the CPU).
                 const gpuMb = Number.isFinite(m.vramGb) ? m.vramGb * 1024 : null;
@@ -163,21 +192,27 @@ function createRunnerAdapters({
             // The other servers hold a model per their own report (LM Studio loaded instances, llama.cpp's one model).
             // Read-only: the engine's model list, kept to the models it says are loaded.
             loaded: async () => {
+              const mine = isMain ? await mainRunnerLoaded() : [];
               const row = await models.localEngine?.(id, userData());
-              if (!row?.online) return [];
+              if (!row?.online) return mine;
               // A llama-server that sleeps (idle sleep) holds no model in memory: it is not counted as resident.
               if (
                 id === "llamacpp" &&
                 propsSleeping(await readProps(row.endpoint).catch(() => null))
               )
-                return [];
-              return (row.models || [])
-                .filter((m) => m && m.loaded !== false && !m.notice)
-                .map((m) => ({
-                  id: String(m.id),
-                  sizeMb: m.sizeGb ? Math.round(m.sizeGb * 1024) : null,
-                }));
+                return mine;
+              return [
+                ...mine,
+                ...(row.models || [])
+                  .filter((m) => m && m.loaded !== false && !m.notice)
+                  .map((m) => ({
+                    id: String(m.id),
+                    sizeMb: m.sizeGb ? Math.round(m.sizeGb * 1024) : null,
+                  })),
+              ];
             },
+            // FRIDAY's main runner takes a load and an unload by the model's tag (electron/llama-service.cjs).
+            ...(isMain ? mainRunnerLoads : {}),
           }),
     };
   }

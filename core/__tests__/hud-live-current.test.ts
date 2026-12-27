@@ -1,8 +1,8 @@
 /**
- * The Auto/Manual HUD graph: a readable size when captions or diagnostics open, a continuous wire current drawn with
- * transforms only, a square orb with the logo centred in it, cards that keep their objects when nothing changed, and
- * the adaptive tiers that hold the costly loops without stopping the live ones. Static renders and pure helpers only:
- * no window, no GPU, no date.
+ * The HUD graph: a continuous wire current drawn with transforms only, a square orb with the logo centred in it, cards
+ * that keep their objects when nothing changed, and one rule for when it may stop: never while it is on screen, except
+ * for reduced motion, a parked HUD and a service that is really down. Static renders, the style sheet and pure helpers
+ * only: no window, no GPU, no date. Where things stand is hud-layout.test.ts.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -10,240 +10,219 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FridayOrb } from "../../src/components/friday/FridayOrb";
-import { CircuitWires, NeuralCircuit } from "../../src/components/friday/NeuralCircuit";
+import { CircuitWires, HudCard, NeuralCircuit } from "../../src/components/friday/NeuralCircuit";
+import { voiceErrorChip } from "../../src/lib/friday/chat-level";
 import {
   CAPTION_DROP_OF_ORB,
   CAPTION_TOP_CSS,
   HUD_LOGO_SCALE,
   HUD_RING_OF_ORB,
   LOGO_RING_SPAN,
-  MIN_READABLE_SCALE,
-  ORB_BOX_CSS,
-  WIRE_PERIOD_PX,
-  circuitDesignSize,
-  circuitFitScale,
-  circuitLayoutFor,
-  compactFit,
-  largeCircuitDesignSize,
-  largeCircuitFitScale,
-  voiceErrorChip,
-  wireSegments,
-} from "../../src/lib/friday/chat-level";
-import { shareComponents, type LiveComponent } from "../../src/lib/friday/use-friday-live";
+  hudLayout,
+} from "../../src/lib/friday/hud-layout";
+import {
+  CARD_IDS,
+  shareComponents,
+  type LiveComponent,
+} from "../../src/lib/friday/use-friday-live";
+import { readCss } from "./helpers/css-blocks";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
 const count = (html: string, needle: RegExp) => (html.match(needle) ?? []).length;
+const css = read("src/styles.css");
 
-describe("the graph keeps a readable size", () => {
-  it("is the large graph at scale 1 at its design size", () => {
-    const need = largeCircuitDesignSize(1080);
-    expect(circuitLayoutFor(true, 1, need.width, need.height, 1080)).toEqual({
-      large: true,
-      scale: 1,
-      dense: false,
-    });
-    expect(circuitLayoutFor(false, 1, 0, 0, 0)).toEqual({ large: false, scale: 1, dense: false });
-  });
-
-  it("switches to the compact graph when the large one would shrink below the readable scale", () => {
-    // The owner's 1080p window with diagnostics open: a 1642 x 387 stage.
-    const fitted = largeCircuitFitScale(1642, 387, 1080);
-    expect(fitted).toBeLessThan(MIN_READABLE_SCALE);
-    const layout = circuitLayoutFor(true, fitted, 1642, 387, 1080);
-    expect(layout.large).toBe(false);
-    expect(layout.scale).toBeGreaterThan(fitted);
-    expect(layout.scale).toBeGreaterThanOrEqual(0.88);
-    expect(layout.scale).toBeLessThanOrEqual(compactFit(1642, 387, 1080).scale);
-    // The cards keep one-line summaries there, so seven rows fit at that scale without touching.
-    expect(layout.dense).toBe(true);
-  });
-
-  it("never returns a scale below the readable one when the compact graph fits better", () => {
-    for (const vh of [680, 768, 900, 1080, 1440])
-      for (let h = 120; h <= 900; h += 20)
-        for (const w of [700, 1000, 1400, 1900]) {
-          const fitted = largeCircuitFitScale(w, h, vh);
-          const layout = circuitLayoutFor(true, fitted, w, h, vh);
-          const compact = circuitFitScale(w, h, vh);
-          if (fitted < MIN_READABLE_SCALE && compact >= MIN_READABLE_SCALE + 0.02)
-            expect(layout.scale, `${w}x${h} @${vh}`).toBeGreaterThanOrEqual(MIN_READABLE_SCALE);
-          // Never smaller than either presentation could have been (up to one quantisation step).
-          expect(layout.scale).toBeGreaterThanOrEqual(Math.min(fitted, compact) - 0.02);
-          expect(layout.scale).toBeLessThanOrEqual(1);
-          expect(layout.scale).toBeGreaterThanOrEqual(0.3);
-        }
-  });
-
-  it("moves the scale in steps, so a height transition does not re-scale on every frame", () => {
-    const seen = new Set<number>();
-    for (let h = 300; h < 330; h += 1)
-      seen.add(circuitLayoutFor(false, circuitFitScale(900, h, 1080), 900, h, 1080).scale);
-    expect(seen.size).toBeLessThanOrEqual(4);
-    for (const s of seen) expect(Math.round(s * 50) / 50).toBeCloseTo(s, 9);
-  });
-
-  it("reserves the stage's height when captions or a side pane open", () => {
-    const auto = read("src/components/friday/AutoMode.tsx");
-    expect(auto).toContain(
-      '"h-[42vh] max-h-[max(6rem,calc(100%_-_var(--friday-voice-stage-min)))]"',
-    );
-    expect(read("src/styles.css")).toMatch(
-      /\.friday-voice \{\s*--friday-voice-stage-min: clamp\(17rem, 55vh, 30rem\);/,
-    );
-  });
-});
+/** Every loop of the HUD. */
+const LOOPS = [
+  "orb-breathe",
+  "orb-spin-slow",
+  "orb-spin-rev",
+  "orb-halo",
+  "orb-sweep",
+  "circuit-flow",
+  "circuit-live",
+  "node-glow",
+  "pulse-dot",
+] as const;
 
 describe("the wire current", () => {
-  it("splits each wire into card-to-bend and bend-to-core, pointing at the core", () => {
-    const [left, right] = wireSegments(
-      [
-        { id: "brain", side: "left", x: 12, y: 10 },
-        { id: "model", side: "right", x: 88, y: 90 },
-      ],
-      1000,
-      500,
-    );
-    const [la, lb] = left!.segments;
-    expect(la).toMatchObject({ left: 170, top: 50, length: 170, angle: 0, phase: 0 });
-    expect(lb.left).toBe(340);
-    expect(lb.top).toBe(50);
-    expect(lb.length).toBeCloseTo(Math.hypot(160, 200), 1);
-    expect(lb.angle).toBeCloseTo((Math.atan2(200, 160) * 180) / Math.PI, 1);
-    // The current runs on through the bend: the second piece starts where the first one's pattern left off.
-    expect(lb.phase).toBeCloseTo(170 % WIRE_PERIOD_PX, 5);
-    const [ra, rb] = right!.segments;
-    expect(ra).toMatchObject({ left: 830, top: 450, length: 170, angle: 180 });
-    expect(rb.left).toBe(660);
-    expect(rb.angle).toBeCloseTo((Math.atan2(-200, -160) * 180) / Math.PI, 1);
+  const layout = hudLayout(1642, 740);
+  const wires = CARD_IDS.map((id, i) => ({ id, active: i === 0, tone: i === 0 ? "red" : "blue" }));
+
+  it("puts a standby current on every wire, and the bright one only on active wires", () => {
+    const html = renderToStaticMarkup(createElement(CircuitWires, { layout, wires, live: true }));
+    expect(count(html, /class="wire-seg"/g)).toBe(28);
+    expect(count(html, /class="wire-current circuit-flow"/g)).toBe(28);
+    expect(count(html, /circuit-live/g)).toBe(2);
+    expect(count(html, /class="wire-bright hud-fade" data-on="1"/g)).toBe(2);
+    expect(html).toContain("--wire-tone:red");
+    expect(html).toMatch(/transform:rotate\(/);
   });
 
-  it("puts a standby current on every wire while live, and the bright one only on active wires", () => {
-    const nodes = [
-      { id: "brain", side: "left", x: 12, y: 10, active: true, tone: "red" },
-      { id: "model", side: "right", x: 88, y: 90, active: false, tone: "blue" },
-    ] as const;
-    const live = renderToStaticMarkup(
-      createElement(CircuitWires, { nodes: [...nodes], width: 1000, height: 500, live: true }),
+  it("clips the slanted pieces in two upright lanes, so no turned clip costs a surface of its own", () => {
+    const html = renderToStaticMarkup(createElement(CircuitWires, { layout, wires, live: true }));
+    expect(count(html, /class="wire-lane"/g)).toBe(2);
+    const lanes = html.slice(html.indexOf('class="wire-lane"'));
+    expect(count(lanes, /class="wire-seg"/g)).toBe(14);
+    // Outside the lanes stand only the pieces that lie flat.
+    const flat = html.slice(0, html.indexOf('class="wire-lane"'));
+    expect(flat.match(/rotate\(([-\d.]+)deg\)/g)?.every((r) => /\((0|180|-180)deg/.test(r))).toBe(
+      true,
     );
-    expect(count(live, /class="wire-seg"/g)).toBe(4);
-    expect(count(live, /class="wire-current circuit-flow"/g)).toBe(4);
-    expect(count(live, /circuit-live/g)).toBe(2);
-    expect(live).toContain("--wire-tone:red");
-    expect(live).toMatch(/transform:rotate\(/);
-    // Offline: still, grey traces; nothing moves but a component that is really working.
-    const offline = renderToStaticMarkup(
-      createElement(CircuitWires, { nodes: [...nodes], width: 1000, height: 500, live: false }),
-    );
-    expect(offline).not.toContain("circuit-flow");
-    expect(count(offline, /circuit-live/g)).toBe(2);
-    expect(offline).toContain('stroke="var(--color-muted-foreground)"');
+    expect(css).toMatch(/\.wire-lane \.wire-seg \{\s*overflow: visible;/);
+    expect(css).toMatch(/\.wire-lane \{[^}]*overflow: hidden;/);
   });
 
-  it("renders the current on every wire of the full graph, unmeasured", () => {
-    for (const props of [{ large: true }, {}]) {
-      const html = renderToStaticMarkup(createElement(NeuralCircuit, props));
-      const wires = count(html, /vector-effect="non-scaling-stroke"/g);
-      expect(wires).toBeGreaterThan(10);
-      expect(count(html, /class="wire-seg"/g)).toBe(2 * wires);
-      expect(count(html, /class="wire-current circuit-flow"/g)).toBe(2 * wires);
-      expect(html).toContain("width:100%;height:100%");
-      // The core glow is round HTML, not an ellipse in the stretched SVG.
-      expect(html).not.toContain('<circle cx="50" cy="50"');
-      expect(html).toContain("radial-gradient(closest-side");
-    }
+  it("goes grey offline and keeps its pieces, so it goes on from the same frame", () => {
+    const html = renderToStaticMarkup(createElement(CircuitWires, { layout, wires, live: false }));
+    expect(html).toContain('stroke="var(--color-muted-foreground)"');
+    expect(count(html, /class="wire-current circuit-flow"/g)).toBe(28);
   });
 
-  it("keeps the standby current a decoration and the live current a status in the tiers", () => {
-    const css = read("src/styles.css");
-    // Battery: the decoration goes, the live current stays (like the pulse dots).
-    expect(css).toMatch(/html\.friday-lite \.circuit-flow \{\s*display: none !important;/);
-    expect(css).not.toMatch(/html\.friday-lite \.circuit-live/);
-    for (const hold of ["friday-hidden", "friday-unfocused"])
-      expect(css).toContain(`html.${hold} .circuit-live`);
-    // Scrolling, clicking and typing never hold the live current.
-    expect(css).not.toContain("html.friday-busy .circuit-live");
-    expect(css).toMatch(/html\.friday-booting :is\([^)]*\.circuit-live/);
-    expect(css).toContain("html.no-circuit .neural-circuit .circuit-current { display: none; }");
-    const reduced = css.slice(
-      css.indexOf("@media (prefers-reduced-motion: reduce) {\n  .circuit-flow"),
-    );
-    expect(reduced.slice(0, reduced.indexOf("}"))).toContain(".circuit-live");
+  it("is the same graph for Chat and Voice: it takes no look from its place", () => {
+    const html = renderToStaticMarkup(createElement(NeuralCircuit));
+    expect(count(html, /data-hud-card=/g)).toBe(14);
+    expect(count(html, /vector-effect="non-scaling-stroke"/g)).toBe(14);
+    expect(count(html, /class="wire-current circuit-flow"/g)).toBe(28);
+    // The core glow is round HTML, not an ellipse in the stretched SVG.
+    const traces = html.slice(html.indexOf("data-hud-wires"));
+    expect(traces.slice(0, traces.indexOf("</svg>"))).not.toContain("<circle");
+    expect(html).toContain("radial-gradient(closest-side");
+    const src = read("src/components/friday/NeuralCircuit.tsx");
+    expect(src).not.toMatch(/\bmode\b\s*[=:?]/);
+    const props = src.slice(src.indexOf("export type NeuralCircuitProps"));
+    expect(props.slice(0, props.indexOf("};")).match(/^ {2}\w+\??:/gm)).toEqual([
+      "  parked?:",
+      "  onSelectNode?:",
+    ]);
   });
 });
 
-describe("the adaptive tiers hold the costly loops without a jump", () => {
-  const css = read("src/styles.css");
-  const block = css.slice(
-    css.indexOf("html.friday-perf-balanced body::before"),
-    css.indexOf("html.friday-perf-lean"),
-  );
-  const rule = block.slice(block.indexOf("{"), block.indexOf("}"));
+describe("when the HUD may stop", () => {
+  const blocks = readCss(css);
+  /** The states in which a rule may pause or remove a loop of the HUD. */
+  const ALLOWED =
+    /html\.friday-(?:hidden|booting)|html\.no-(?:motion|circuit)|\.hud-parked|\.core-off|prefers-reduced-motion/;
 
-  it("pauses the held loops instead of removing them", () => {
-    expect(rule).toContain("animation-play-state: paused !important");
-    expect(rule).not.toMatch(/animation:\s*none/);
-    for (const held of [".orb-halo", ".orb-sweep"])
-      expect(block).toContain(`html.friday-perf-balanced ${held}`);
-  });
-
-  it("never holds a status loop in the balanced or lean tier (an active card's glow, the live current, the dots)", () => {
-    const selectors = block.slice(0, block.indexOf("{"));
-    for (const status of [".node-glow", ".circuit-live", ".pulse-dot"])
-      expect(selectors).not.toContain(status);
-    expect(css).not.toMatch(/html\.friday-perf-balanced[^{,]*\.(node-glow|pulse-dot)/);
-    const lean = css.slice(css.indexOf("html.friday-perf-lean *:not("));
-    const leanSel = lean.slice(0, lean.indexOf("{"));
-    for (const status of [".circuit-live", ".node-glow", ".pulse-dot"])
-      expect(leanSel).toContain(status);
-    expect(leanSel).toContain("*:not(.animate-spin, .node-glow)::after");
-  });
-
-  it("keeps the breathing mark, the turning rings and both currents moving", () => {
-    const selectors = block.slice(0, block.indexOf("{"));
-    for (const moving of [
-      ".orb-breathe",
-      ".orb-spin-slow",
-      ".orb-spin-rev",
-      ".circuit-live",
-      ".circuit-flow",
-    ])
-      expect(selectors).not.toContain(moving);
-    // Nowhere else does the balanced tier name the current.
-    expect(css).not.toMatch(/html\.friday-perf-balanced[^{,]*\.circuit-(flow|live)/);
-  });
-
-  it("still stops the standby current for reduced motion, battery, the lean tier and a held window", () => {
-    const reduced = css.slice(
-      css.indexOf("@media (prefers-reduced-motion: reduce) {\n  .circuit-flow"),
+  it("never while it is on screen: not for a tier, low memory, battery, another window or a busy page", () => {
+    const stops = blocks.filter((b) =>
+      b.decls.some(
+        ([prop, value]) =>
+          (prop === "animation-play-state" && value.startsWith("paused")) ||
+          (prop === "animation" && value.startsWith("none")) ||
+          (prop === "display" && value.startsWith("none")),
+      ),
     );
-    expect(reduced.slice(0, reduced.indexOf("}"))).toMatch(/\.circuit-flow[\s\S]*animation: none/);
-    expect(css).toMatch(/html\.friday-lite \.circuit-flow \{\s*display: none !important;/);
-    expect(css).toMatch(
-      /html\.friday-perf-lean \*:not\(\.animate-spin[^)]*\),[\s\S]*?\{\s*animation: none !important;/,
+    expect(stops.length).toBeGreaterThan(5);
+    const wrong: string[] = [];
+    for (const block of stops) {
+      if (ALLOWED.test(block.stack.join(" "))) continue;
+      for (const sel of block.selector.split(/,(?![^(]*\))/)) {
+        const named = sel.replace(/:not\([^)]*\)/g, "");
+        for (const loop of LOOPS)
+          if (new RegExp(`\\.${loop}\\b`).test(named)) wrong.push(sel.trim());
+        // A rule for every element must leave the HUD out by name.
+        if (/\*(?::not|\s|$)/.test(sel.trim()))
+          for (const loop of LOOPS)
+            if (!/::(?:before|after)/.test(sel) && !sel.includes(`.${loop}`))
+              wrong.push(`${sel.trim()} takes ${loop}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("steps every loop together where a PC must save, and only their timing", () => {
+    for (const rate of ["30", "15"]) {
+      const rules = blocks.filter((b) =>
+        b.stack.some((s) => s === `html[data-hud-rate="${rate}"]`),
+      );
+      for (const loop of [
+        "orb-spin-slow",
+        "orb-spin-rev",
+        "orb-sweep",
+        "circuit-flow",
+        "circuit-live",
+      ]) {
+        const rule = rules.find((b) => b.selector === `.${loop}`);
+        expect(rule?.decls[0]?.[0], loop).toBe("animation-timing-function");
+        expect(rule?.decls[0]?.[1], loop).toMatch(/^steps\(\d+\)/);
+      }
+    }
+    const eased = blocks.filter((b) => b.stack.some((s) => s === "html[data-hud-rate]"));
+    for (const loop of ["orb-breathe", "orb-halo", "node-glow", "pulse-dot"])
+      expect(
+        eased.some((b) => b.selector.includes(`.${loop}`)),
+        loop,
+      ).toBe(true);
+    // The treads are whole frames: the period times the rate.
+    const period: Record<string, number> = {
+      "orb-spin-slow": 24,
+      "orb-spin-rev": 16,
+      "orb-sweep": 3.4,
+      "circuit-flow": 1.6,
+      "circuit-live": 7 / 15,
+    };
+    for (const rate of [30, 15])
+      for (const [loop, seconds] of Object.entries(period)) {
+        const rule = blocks.find(
+          (b) => b.stack.includes(`html[data-hud-rate="${rate}"]`) && b.selector === `.${loop}`,
+        );
+        const treads = Number(/steps\((\d+)\)/.exec(rule?.decls[0]?.[1] ?? "")?.[1]);
+        expect(treads, `${loop} at ${rate}`).toBeCloseTo(seconds * rate, 6);
+      }
+  });
+
+  it("stands still where it was when it is parked or the service is down, and is not drawn while parked", () => {
+    const paused = blocks.find((b) => b.selector.includes(".hud-parked *"));
+    expect(paused?.selector).toContain(".core-off *");
+    expect(paused?.decls).toContainEqual(["animation-play-state", "paused !important"]);
+    const parked = Object.fromEntries(
+      blocks.find((b) => b.selector === ".neural-circuit.hud-parked")?.decls ?? [],
     );
-    for (const hold of ["friday-hidden", "friday-unfocused"])
-      expect(css).toContain(`html.${hold} .circuit-flow`);
+    expect(parked).toMatchObject({
+      opacity: "0",
+      visibility: "hidden",
+      "content-visibility": "hidden",
+    });
+    const html = renderToStaticMarkup(createElement(NeuralCircuit, { parked: true }));
+    expect(html).toMatch(/class="neural-circuit [^"]*\bhud-parked\b/);
+    // Nothing is taken apart: the same picture stands behind it.
+    expect(count(html, /data-hud-card=/g)).toBe(14);
+  });
+
+  it("still switches off for reduced motion and for the owner's own switches", () => {
+    const reduced = blocks
+      .filter(
+        (b) =>
+          b.stack.some((s) => s.includes("prefers-reduced-motion: reduce")) &&
+          b.decls.some(([p, v]) => p === "animation" && v === "none"),
+      )
+      .map((b) => b.selector)
+      .join(",");
+    for (const loop of LOOPS) expect(reduced, loop).toContain(`.${loop}`);
     expect(css).toMatch(/html\.no-motion \*,/);
+    expect(css).toContain("html.no-circuit .neural-circuit .circuit-current { display: none; }");
+  });
+
+  it("keeps the soft halo of the logo in every tier", () => {
+    expect(css).toMatch(/html\.no-gpu \*:not\(\.orb-glow\) \{\s*filter: none !important;/);
+    expect(css).toContain("html.friday-perf-lean .blur-xl:not(.orb-glow) {");
+    expect(renderToStaticMarkup(createElement(FridayOrb))).toContain("orb-glow absolute inset-0");
   });
 });
 
 describe("the mark is square and the logo fits its orb", () => {
-  it("sizes the HUD orb from one CSS length, so it never turns into an ellipse", () => {
-    const large = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
-    // The orb box is the accent ring around it, one CSS length for both sides.
-    expect(ORB_BOX_CSS).toEqual({ large: "min(470px, 41vh)", compact: "min(330px, 30vh)" });
-    expect(large).toContain("--hud-orb:min(470px, 41vh)");
-    expect(large).toContain("w-[470px] max-w-[41vh]");
-    expect(large).toContain("width:var(--hud-orb);height:var(--hud-orb)");
-    const compact = renderToStaticMarkup(createElement(NeuralCircuit));
-    expect(compact).toContain("--hud-orb:min(330px, 30vh)");
-    expect(compact).toContain("w-[330px] max-w-[30vh]");
-    expect(compact).toContain("width:var(--hud-orb);height:var(--hud-orb)");
-    expect(read("src/components/friday/NeuralCircuit.tsx")).not.toMatch(/max-w-\[2[07]vh\]/);
+  it("sizes the orb, its rings and the glow from one length, so nothing turns into an ellipse", () => {
+    const html = renderToStaticMarkup(createElement(NeuralCircuit));
+    const { orb } = hudLayout(0, 0);
+    expect(html).toContain(`--hud-orb:${orb}px`);
+    expect(html).toContain("width:var(--hud-orb);height:var(--hud-orb)");
+    expect(count(html, /absolute aspect-square rounded-full/g)).toBe(4);
+    expect(count(html, /width:calc\(var\(--hud-orb\) \* [\d.]+\)/g)).toBe(4);
+    expect(read("src/components/friday/NeuralCircuit.tsx")).not.toMatch(/\d(?:vh|vw)\b/);
   });
 
   it("centres the logo's ring and scales it about its centre on the HUD only", () => {
-    const hud = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
+    const hud = renderToStaticMarkup(createElement(NeuralCircuit));
     // The ring fills 82% of the orb box: 0.82 / 0.56 of the artwork.
     expect(HUD_RING_OF_ORB).toBe(0.82);
     expect(LOGO_RING_SPAN).toBe(0.56);
@@ -265,7 +244,7 @@ describe("the mark is square and the logo fits its orb", () => {
   });
 
   it("puts the caption under the scaled logo's tracery, never on it", () => {
-    const hud = renderToStaticMarkup(createElement(NeuralCircuit, { large: true }));
+    const hud = renderToStaticMarkup(createElement(NeuralCircuit));
     expect(hud).toContain(`top:${CAPTION_TOP_CSS}`);
     expect(CAPTION_TOP_CSS).toBe("calc(50% + var(--hud-orb) * 0.47 + 8px)");
     // The artwork's tracery reaches 0.565 of the ring's diameter below its centre (measured from the PNG's alpha).
@@ -273,28 +252,95 @@ describe("the mark is square and the logo fits its orb", () => {
     expect(read("src/components/friday/NeuralCircuit.tsx")).not.toMatch(/-bottom-1[46]/);
   });
 
-  it("paints the halo's blur once on a still child and animates only its parent", () => {
+  it("paints the halo's blur and the ring's mask once on still children and moves only their parents", () => {
     const html = renderToStaticMarkup(createElement(FridayOrb, { size: 300 }));
     expect(html).toMatch(
-      /<span class="absolute inset-0 rounded-full orb-halo"><span class="absolute inset-0 rounded-full blur-xl"/,
+      /<span class="absolute inset-0 rounded-full orb-halo"><span class="orb-glow absolute inset-0 rounded-full blur-xl"/,
     );
     expect(html).not.toMatch(/orb-halo[^"]*blur-xl|blur-xl[^"]*orb-halo/);
+    expect(html).toMatch(
+      /<span class="absolute inset-\[6%\] orb-spin-slow"><span [^>]*mask-image:conic-gradient/,
+    );
+    expect(html).not.toMatch(/orb-spin-slow"[^>]*mask-image/);
   });
 
-  it("goes grey and still when the core is down", () => {
+  it("goes grey and still when the core is down, and keeps every layer it had", () => {
     const off = renderToStaticMarkup(
       createElement(FridayOrb, { live: false, logoScale: HUD_LOGO_SCALE }),
     );
     expect(off).toContain("grayscale");
-    expect(off).not.toMatch(/orb-(breathe|halo|sweep|spin)/);
-    expect(read("src/components/friday/NeuralCircuit.tsx")).toContain("live={coreLive}");
+    expect(off).toMatch(/^(?:<link[^>]*>)?<span class="[^"]*\bcore-off\b/);
+    for (const loop of ["breathe", "halo", "sweep", "spin-slow"])
+      expect(off).toContain(`orb-${loop}`);
+    const circuit = read("src/components/friday/NeuralCircuit.tsx");
+    expect(circuit).toContain('!coreLive && "core-off"');
+    // The rings around the mark stand under the same class.
+    expect(circuit).not.toMatch(/coreLive && "orb-/);
+    // One late answer of the service is not "down": the graphic asks the patient signal.
+    expect(circuit).toContain("const coreLive = useCoreLive();");
+    expect(circuit).not.toMatch(/useKernel(?:Status|Live)\b/);
+  });
+});
+
+describe("a card in each arrangement", () => {
+  const node: LiveComponent = {
+    id: "model",
+    label: "Model",
+    tone: "red",
+    side: "right",
+    active: true,
+    state: "working",
+    status: "9 installed",
+    short: "loading qwen3.5:2b",
+    action: "loading qwen3.5:2b from the disk",
+    details: [
+      { k: "answered", v: "qwen" },
+      { k: "installed", v: "9" },
+      { k: "tokens", v: "—" },
+    ],
+  };
+  const box = { side: "right", x: 100, y: 50, w: 140, h: 52 } as const;
+  const draw = (variant: Parameters<typeof HudCard>[0]["variant"], lines = 0, over = {}) =>
+    renderToStaticMarkup(
+      createElement(HudCard, { node: { ...node, ...over }, box, variant, lines }),
+    );
+
+  it("shows the full words where they fit and the short ones where they do not", () => {
+    expect(draw("full")).toContain(">loading qwen3.5:2b from the disk<");
+    expect(draw("compact")).toContain(">loading qwen3.5:2b from the disk<");
+    for (const small of ["dense", "dense-4", "chip-4"] as const) {
+      const html = draw(small);
+      expect(html).toContain(">loading qwen3.5:2b<");
+      expect(html).toContain("truncate");
+      // The full words stay in reach.
+      expect(html).toContain("loading qwen3.5:2b from the disk");
+    }
   });
 
-  it("stops the rings around the mark too when the core is down", () => {
-    const circuit = read("src/components/friday/NeuralCircuit.tsx");
-    // No ring carries a spin class on its own: each turns only through the core-live signal.
-    expect(circuit).not.toMatch(/"[^"]*orb-spin-(slow|rev)[^"]*gpu-layer[^"]*"/);
-    expect(count(circuit, /coreLive && "orb-spin-(slow|rev)"/g)).toBe(3);
+  it("shows as many readouts as the stage has room for, and only on the wide cards", () => {
+    expect(count(draw("full", 3), /tabular-nums/g)).toBe(3);
+    expect(count(draw("full", 1), /tabular-nums/g)).toBe(1);
+    expect(count(draw("full", 0), /tabular-nums/g)).toBe(0);
+    expect(count(draw("dense", 3), /tabular-nums/g)).toBe(0);
+  });
+
+  it("breathes its glow on a layer beside the text, and an idle card has none", () => {
+    expect(draw("full")).toMatch(/<span class="node-glow hud-fade [^"]*" data-on="1"/);
+    expect(draw("full", 0, { active: false })).not.toContain("node-glow");
+  });
+
+  it("mirrors itself on the right side by the place it was given", () => {
+    expect(draw("chip-4")).toContain("flex-row-reverse");
+    expect(
+      renderToStaticMarkup(
+        createElement(HudCard, {
+          node,
+          box: { ...box, side: "left" },
+          variant: "chip-4",
+          lines: 0,
+        }),
+      ),
+    ).not.toContain("flex-row-reverse");
   });
 });
 
@@ -304,11 +350,10 @@ describe("cards keep their objects when nothing changed", () => {
     label: "Brain",
     tone: "red",
     side: "left",
-    x: 12,
-    y: 10,
     active: false,
     state: "idle",
-    status: "12/12 agents ready",
+    status: "ready",
+    short: "ready",
     details: [{ k: "run", v: "none" }],
     ...over,
   });
@@ -335,13 +380,13 @@ describe("cards keep their objects when nothing changed", () => {
   });
 
   it("compares every field of a card, including one it does not name", () => {
-    const first = shareComponents(null, [card({ age: "4s ago" })]);
-    expect(shareComponents(first, [card({ age: "5s ago" })])[0]).not.toBe(first[0]);
+    const first = shareComponents(null, [card({ activeAt: 4 })]);
+    expect(shareComponents(first, [card({ activeAt: 5 })])[0]).not.toBe(first[0]);
     // A field the type gains later is still compared, so a card never goes stale.
     const extra = { ...card(), lane: "a" } as LiveComponent;
     const later = shareComponents([extra], [{ ...card(), lane: "b" } as LiveComponent]);
     expect(later[0]).not.toBe(extra);
-    expect(shareComponents(first, [card({ age: "4s ago", action: "x" })])[0]).not.toBe(first[0]);
+    expect(shareComponents(first, [card({ activeAt: 4, action: "x" })])[0]).not.toBe(first[0]);
   });
 
   it("sees a changed readout line as a change", () => {
@@ -376,12 +421,5 @@ describe("one owner per voice status on the bar", () => {
     expect(voiceErrorChip({ ...base, repairRunning: true })).toEqual({ show: true, text: null });
     expect(voiceErrorChip({ ...base, repairRunning: true, downloadShown: true }).show).toBe(false);
     expect(voiceErrorChip({ ...base, error: null }).show).toBe(false);
-  });
-});
-
-describe("design sizes stay in step with the orb's CSS length", () => {
-  it("uses the same caps as the rendered orb", () => {
-    expect(circuitDesignSize(1000).height).toBeGreaterThanOrEqual(Math.min(220, 200) + 2 * 64 + 16);
-    expect(largeCircuitDesignSize(1000).height).toBeGreaterThanOrEqual(Math.min(310, 270));
   });
 });

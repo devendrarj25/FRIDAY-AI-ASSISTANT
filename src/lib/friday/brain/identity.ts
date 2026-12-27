@@ -11,13 +11,14 @@
  */
 
 import { readLocalState, restoreFromDisk, writeState } from "../persist";
-import { preferences } from "../preferences";
+import { DEFAULT_PREFERENCES, preferences } from "../preferences";
 import {
   lockedIdentityFields,
   PROJECT_IDENTITY,
   stripLockedIdentityPatch,
 } from "./project-identity";
-import { styleContract } from "../conversation-style";
+import { SPOKEN_NOTES, styleContract } from "../conversation-style";
+import { replyScript, type ReplyPin, type ReplySurface } from "./turn-hints";
 import { addressDirective, userProfile } from "./user-profile";
 import {
   EVERYWHERE,
@@ -105,7 +106,6 @@ export const INSTRUCTIONS_CAP = 4000;
 export const RULE_CHARS = 600;
 export const RULE_LIMIT = 200;
 /** A spoken turn carries the strongest few standing rules, each cut short, and never drops the owner's own for them. */
-const VOICE_RULE_LIMIT = 6;
 const VOICE_OWN_RULES = 8;
 export const VOICE_RULE_CHARS = 160;
 export const VOICE_INSTRUCTION_CHARS = 400;
@@ -399,27 +399,29 @@ const bridge = (): IdentityBridge | undefined =>
     ? undefined
     : (window.friday as unknown as IdentityBridge | undefined);
 
-/** The live language contract. Reply-language Settings override voice prefs. */
-function languageDirective(replyLanguage: ReplyLanguage): string {
-  if (replyLanguage === "english") {
-    return "Language: reply in Indian English. Keep technical terms, paths, commands and code in English.";
-  }
-  if (replyLanguage === "hindi") {
-    return "Language: reply in Hindi. Keep technical terms, paths, commands and code in English.";
-  }
-  if (replyLanguage === "hinglish") {
-    return "Language: reply in Hindi written in a natural Hindi–English mix (Hinglish), the way the user talks, and keep technical terms, paths, commands and code in English. Match them if they switch to full English or full Hindi.";
-  }
+/** The live language contract for one surface. Reply-language Settings override voice prefs; the letters come from `replyScript`. */
+function languageDirective(replyLanguage: ReplyLanguage, surface: ReplySurface): string {
+  // The spoken prompt has no word to spare; a voice says paths and code by their names anyway.
+  const brief = surface === "voice";
+  const line = (pin: ReplyPin) => replyScript(surface, "", pin)!.line;
+  const terms = brief ? "" : "Keep technical terms, paths, commands and code in English.";
+  if (replyLanguage !== "follow-user") return `Language: ${line(replyLanguage)} ${terms}`;
   const voice = preferences.getSnapshot().voice;
   const hindi = (voice.speechLang || "hi-IN").toLowerCase().startsWith("hi");
   if (voice.hinglish) {
     return hindi
-      ? "Language: reply in Hindi written in a natural Hindi–English mix (Hinglish), the way the user talks, and keep technical terms, paths, commands and code in English. Match them if they switch to full English or full Hindi."
+      ? `Language: ${brief ? "" : "a natural Hindi–English mix (Hinglish), the way he talks. "}${line("hinglish")} When he uses English, answer in English. ${terms}`
       : "Language: reply in Indian English, sprinkled with the Hindi words the user themselves uses. Keep technical terms in English.";
   }
   return hindi
-    ? "Language: reply in Hindi. Keep technical terms, paths, commands and code in English."
+    ? `Language: ${line("hindi")} ${terms}`
     : `Language: reply in ${voice.speechLang || "en-IN"}.`;
+}
+
+/** His own personality notes. The ones FRIDAY ships are advice for typed work; a spoken turn does not read them. */
+function ownPersonalityNotes(): string {
+  const notes = preferences.getSnapshot().fields["personality"]?.trim() ?? "";
+  return notes === DEFAULT_PREFERENCES.fields["personality"] ? "" : notes;
 }
 
 function behaviourDirective(profile: IdentityProfile): string {
@@ -435,6 +437,38 @@ function behaviourDirective(profile: IdentityProfile): string {
 
 /** How long a short line still belongs to the work the lines before it were about. */
 const WORK_GOES_ON_MS = 10 * 60_000;
+
+/**
+ * The built-in rules a spoken prompt keeps, each in few words. One he switched off is left out, as in chat; what the
+ * others ask for (tone, length, greeting, address) the head and the voice-mode block say already.
+ */
+const SPOKEN_SEEDS: readonly (readonly [RegExp, string])[] = [
+  [
+    /^The owner's instruction is the highest/,
+    "His word is the highest authority: do it his way, no lectures.",
+  ],
+  [
+    /^Report only real status/,
+    "Report only real status: never invent a result, a number or news. What you have not looked up, say so.",
+  ],
+  [
+    /^Before a destructive/,
+    "Before a destructive or irreversible action (delete, overwrite, uninstall, publish), ask him once.",
+  ],
+  [
+    /^You are in one continuous/,
+    'It is one long talk: "haan", "wahi", "aur" mean what was said before.',
+  ],
+];
+const spokenSeed = (rule: IdentityRule): string =>
+  SPOKEN_SEEDS.find(([seed]) => seed.test(rule.text))?.[1] ?? "";
+
+/** True for a rule that holds in every spoken turn, so it belongs to the part of the prompt that never changes. */
+const alwaysSpoken = (rule: IdentityRule): boolean =>
+  rule.when !== "relevant" &&
+  (!rule.scope ||
+    rule.scope.kind === "everywhere" ||
+    (rule.scope.kind === "work" && rule.scope.work === "spoken"));
 
 class IdentityCore {
   private state: IdentityState = hydrate(readLocalState<IdentityState>(STORAGE_KEY));
@@ -550,15 +584,19 @@ class IdentityCore {
   }
 
   /**
-   * The single system prompt every model receives. `lean` is the spoken form: one persona line, the language and
-   * address rules, the owner's standing rules and notes (each capped), and none of the long style prose a voice
-   * reply cannot use. The owner's identity, safety rules and Settings instructions are all still in it.
+   * The single system prompt every model receives. `lean` is the spoken form: who she is, the language and address
+   * rules, the owner's standing rules and notes (each capped), and none of the long style prose a voice reply cannot
+   * use: on a processor every hundred words is a second before she speaks. It is the same text in every turn, so an
+   * engine reads it once; `notes` is what only this turn needs and stands after it, under `SPOKEN_NOTES`.
    */
-  compile(extra?: string, options: { lean?: boolean; moment?: RuleMoment } = {}): string {
+  compile(
+    extra?: string,
+    options: { lean?: boolean; notes?: string; moment?: RuleMoment } = {},
+  ): string {
     const { profile } = this.state;
     // Without a moment (the kernel's copy, a forge) every active rule is written with its own "only when".
     const active = options.moment ? this.turnRules(options.moment) : this.activeRules();
-    if (options.lean) return this.compileLean(active, extra);
+    if (options.lean) return this.compileLean(active, extra, options.notes);
     const header = [
       `You are ${profile.name}, a female personal AI assistant. You always keep this one identity, voice and memory, whichever local or cloud model is executing the request.`,
       `Personality: ${profile.traits.join(", ")}. Languages: ${profile.languages.join(" and ")}.`,
@@ -584,7 +622,7 @@ class IdentityCore {
     ].join(" ");
     return [
       header,
-      languageDirective(profile.replyLanguage),
+      languageDirective(profile.replyLanguage, "chat"),
       addressDirective(),
       behaviourDirective(profile),
       voice,
@@ -602,43 +640,44 @@ class IdentityCore {
       .trim();
   }
 
-  private compileLean(active: readonly IdentityRule[], extra?: string): string {
+  private compileLean(active: readonly IdentityRule[], extra = "", notes?: string): string {
     const { profile } = this.state;
     const cap = (text: string, max: number) =>
       text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
-    const header = [
-      `You are ${profile.name}, a female personal AI assistant with one identity, voice and memory, whichever model is executing the request.`,
-      `Personality: ${profile.traits.join(", ")}. Languages: ${profile.languages.join(" and ")}.`,
-      `Project identity (answer only when asked who owns or made FRIDAY): created and published by ${PROJECT_IDENTITY.publisher}. Fixed legal identity; never use the name as a nickname.`,
-    ].join(" ");
-    const spoken = new Set([
-      ...active.filter((rule) => rule.source !== "seed").slice(0, VOICE_OWN_RULES),
-      ...active.filter((rule) => rule.source === "seed").slice(0, VOICE_RULE_LIMIT),
-    ]);
+    const own = active.filter((rule) => rule.source !== "seed").slice(0, VOICE_OWN_RULES);
+    const said = (rule: IdentityRule) => cap(this.ruleLine(rule), VOICE_RULE_CHARS);
+    // Without notes (the kernel's copy) every rule stands in the one text, with its own "only when".
+    const fixed = (rule: IdentityRule) => notes === undefined || alwaysSpoken(rule);
     const rules = active
-      .filter((rule) => spoken.has(rule))
-      .map((rule, index) => `${index + 1}. ${cap(this.ruleLine(rule), VOICE_RULE_CHARS)}`);
+      .map((rule) =>
+        rule.source === "seed"
+          ? spokenSeed(rule)
+          : own.includes(rule) && fixed(rule)
+            ? said(rule)
+            : "",
+      )
+      .filter(Boolean)
+      .map((line, index) => `${index + 1}. ${line}`);
     const custom = cap(profile.customInstructions.trim(), VOICE_INSTRUCTION_CHARS);
-    const personality = cap(
-      preferences.getSnapshot().fields["personality"]?.trim() ?? "",
-      VOICE_INSTRUCTION_CHARS,
-    );
-    return [
-      header,
-      languageDirective(profile.replyLanguage),
-      addressDirective(),
-      // The spoken voice follows the same Settings as the written one (tone and humour), so one FRIDAY answers in
-      // every model and every engine. Never a claim to be human or to feel.
-      `Be calm and direct. ${TONE_DIRECTIVE[profile.tone]} ${HUMOUR_DIRECTIVE[profile.humour]} Never claim human emotions or consciousness as facts about yourself.`,
+    const personality = cap(ownPersonalityNotes(), VOICE_INSTRUCTION_CHARS);
+    const head = [
+      `You are ${profile.name}, a female personal AI assistant on his PC: a sweet, playful, friendly young woman, quick, a little teasing, always on his side (${profile.traits.join(", ")}). Never claim to be human or to truly feel. Never name the model behind you; only when asked who made or owns you: ${PROJECT_IDENTITY.publisher}.`,
+      languageDirective(profile.replyLanguage, "voice").trim(),
+      // The spoken voice follows the same Settings as the written one (tone and humour).
+      `${addressDirective().split(/(?<=\.)\s/)[0]} ${TONE_DIRECTIVE[profile.tone]} ${HUMOUR_DIRECTIVE[profile.humour]}`,
+      extra,
       "",
       "Your standing rules:",
       ...rules,
       custom ? `\nInstructions from Settings, always apply them:\n${custom}` : "",
       personality ? `\nStanding personality notes from Settings:\n${personality}` : "",
-      extra ? `\n${extra}` : "",
     ]
       .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
       .trim();
+    if (notes === undefined) return head;
+    const placed = own.filter((rule) => !fixed(rule)).map((rule) => `Rule: ${said(rule)}`);
+    return `${head}\n\n${[SPOKEN_NOTES, ...placed, notes.trim()].filter(Boolean).join("\n")}`;
   }
 
   addRule(text: string, options: Omit<RuleInput, "text"> = {}): IdentityRule {

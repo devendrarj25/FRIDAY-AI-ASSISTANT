@@ -14,7 +14,9 @@ const calls = vi.hoisted(() => ({
 }));
 
 vi.mock("../../src/lib/friday/first-run", () => ({
-  BOOTSTRAP_MODEL_ID: "llama3.2-3b",
+  bootstrapModels: async () => [
+    { id: "ollama:gemma4:e4b", tag: "gemma4:e4b", name: "gemma4:e4b, 6 GB", what: "chat model" },
+  ],
   BOOTSTRAP_VOICE_PACKAGES: ["faster-whisper", "edge-tts"],
   FREE_TIER_PROVIDERS: [],
   runFirstRunBootstrap: async (options: Record<string, unknown>) => {
@@ -43,8 +45,9 @@ describe("the Set FRIDAY up dialog", () => {
     const onDone = vi.fn();
     const view = await mount(createElement(FirstRunSetup, { open: true, onDone }));
     try {
+      await settle();
       const text = inDialog().textContent ?? "";
-      expect(text).toContain("llama3.2-3b");
+      expect(text).toContain("her chat model (gemma4:e4b, 6 GB)");
       expect(text).toContain("faster-whisper, edge-tts");
       expect(calls.bootstrap).toHaveLength(0);
       await click(button(inDialog(), "Set FRIDAY up"));

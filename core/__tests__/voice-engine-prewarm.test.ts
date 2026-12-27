@@ -91,6 +91,23 @@ function rig(over: Partial<PrewarmIO> = {}) {
   return { io, calls, slept, timers, clock: () => now };
 }
 
+describe("lines made for later", () => {
+  it("wait while a turn runs: every one asks before it takes the processor", async () => {
+    const order: string[] = [];
+    const { io } = rig({
+      turnOver: async () => void order.push("wait"),
+      makeAck: async (line) => {
+        order.push(line.id);
+        return { ok: true };
+      },
+    });
+    await new Prewarm(io).run(PLAN);
+    const lines = order.filter((step) => step !== "wait");
+    expect(lines.length).toBeGreaterThan(2);
+    expect(order).toEqual(lines.flatMap((line) => ["wait", line]));
+  });
+});
+
 describe("when a pass may start", () => {
   it("never before the microphone is open, never outside Auto, never while held or turned off", async () => {
     const cases: Array<[Partial<PrewarmPlan>, RegExp]> = [
@@ -418,8 +435,8 @@ describe("the real engines behind the pass (fake bridge, no device)", () => {
   const ackOn = () =>
     preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice, instantAck: true } });
 
-  it("with the instant acknowledgement off (the default) no acknowledgement line is made", async () => {
-    expect(DEFAULT_PREFERENCES.voice.instantAck).toBe(false);
+  it("with the instant acknowledgement off no acknowledgement line is made", async () => {
+    preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice, instantAck: false } });
     g.window = bridge();
     const report = await lib.startPrewarm(state);
     expect(report.outcomes.map((o) => `${o.step}:${o.state}`)).toEqual([
@@ -460,6 +477,40 @@ describe("the real engines behind the pass (fake bridge, no device)", () => {
     expect(hi?.pcm).toBeInstanceOf(Int16Array);
     expect(sent["speak"]?.some((req) => (req as { lang?: string }).lang === "hi-IN")).toBe(true);
     expect(lastPrewarmReport()).toBe(report);
+  });
+
+  it("the streaming ear's large model loads last, and not at all once the pass was stopped", async () => {
+    const order: string[] = [];
+    const slow = bridge();
+    const friday = slow["friday"] as Record<string, (req: never) => Promise<unknown>>;
+    for (const name of ["transcribe", "speakNeuralPcm", "scoreTurn"]) {
+      const real = friday[name]!;
+      friday[name] = async (req: never) => {
+        order.push(name);
+        return real(req);
+      };
+    }
+    friday["warmSttStream"] = async () => {
+      order.push("warmSttStream");
+      return { ok: true };
+    };
+    g.window = slow;
+    await lib.startPrewarm(state);
+    await vi.waitFor(() => expect(order.at(-1)).toBe("warmSttStream"));
+    expect(order[0]).toBe("transcribe");
+    expect(order.filter((name) => name === "warmSttStream")).toHaveLength(1);
+
+    order.length = 0;
+    preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice, instantAck: false } });
+    let calm: () => void = () => undefined;
+    await lib.startPrewarm(state, undefined, {
+      ...lib.createPrewarmIO(),
+      turnOver: () => new Promise<void>((done) => (calm = done)),
+    });
+    lib.cancelPrewarm(); // Auto was left while he still spoke
+    calm();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(order).not.toContain("warmSttStream");
   });
 
   it("does nothing when the setting is off, and nothing before the microphone is open", async () => {

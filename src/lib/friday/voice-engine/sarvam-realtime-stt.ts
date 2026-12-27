@@ -1,7 +1,7 @@
 /**
- * FRIDAY · Sarvam realtime speech to text, renderer side.
+ * FRIDAY · realtime speech to text through a cloud stream, renderer side (Sarvam's, or Gemini's with `provider`).
  *
- * The socket and the key live in the main process (`electron/sarvam-stream.cjs`). This file feeds it 16 kHz mono
+ * The socket and the key live in the main process (`electron/sarvam-stream.cjs`, `electron/gemini-ear.cjs`). This file feeds it 16 kHz mono
  * PCM16 taken from the one shared capture (never a second microphone), and turns the provider's events into the
  * normalised transcript events of `voice-contracts.ts`.
  *
@@ -32,6 +32,8 @@ type StreamApi = Pick<
 >;
 
 export type RealtimeSttOptions = {
+  /** Whose stream; both answer with the same events. */
+  provider?: "sarvam" | "gemini";
   language?: string;
   model?: "saaras:v3-realtime" | "saaras:v4";
   streamType?: "fast" | "balanced" | "simulated";
@@ -182,7 +184,8 @@ export function createRealtimeStt(deps: RealtimeSttDeps) {
       api.onVoiceStreamClosed?.((p) => {
         if (p.id !== forId || !mine()) return;
         streamId = "";
-        if (!wantOpen) return setStatus("closed", p.reason);
+        // Nobody spoke for a while (or a pause before the provider's own limit): the next words open a new one.
+        if (!wantOpen || p.reason === "idle") return setStatus("closed", p.reason);
         if (p.retry && attempts < maxRetries) {
           attempts += 1;
           setStatus("retrying", p.reason);
@@ -210,6 +213,7 @@ export function createRealtimeStt(deps: RealtimeSttDeps) {
     subscribe(streamId, generation);
     setStatus("connecting");
     const out = await api.voiceStreamOpen(streamId, "stt", {
+      ...(opts.provider === "gemini" ? { provider: "gemini" } : {}),
       language: opts.language ?? "auto",
       model: opts.model ?? "saaras:v4",
       streamType: opts.streamType ?? "fast",
@@ -265,6 +269,12 @@ export function createRealtimeStt(deps: RealtimeSttDeps) {
           inFlight -= 1;
         });
       return true;
+    },
+
+    /** His sentence is over by this PC's own measure: the words so far are settled now, the stream goes on (Gemini). */
+    flush() {
+      if (api?.voiceStreamSend && streamId && status === "open")
+        void api.voiceStreamSend(streamId, { type: "flush" }).catch(() => undefined);
     },
 
     /** Tell the provider the audio has ended so it settles the last turn and reports the billed seconds. */

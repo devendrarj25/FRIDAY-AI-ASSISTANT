@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { coreLine } from "../../src/lib/friday/models-local";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "../..");
@@ -14,6 +15,7 @@ const read = (p: string) => fs.readFileSync(path.join(root, p), "utf8");
 const main = read("electron/main.cjs");
 const preload = read("electron/preload.cjs");
 const brain = read("src/components/friday/settings/BrainSettings.tsx");
+const corePanel = read("src/components/friday/models/local/CorePanel.tsx");
 const table = require_(path.join(root, "electron/ipc-budget-table.cjs")) as {
   CHANNEL_CLASS: Record<string, string>;
 };
@@ -74,13 +76,26 @@ describe("brain:core-status wiring", () => {
     expect(table.CHANNEL_CLASS["brain:core-status"]).toBe("quick");
   });
 
-  it("the panel shows loading, error with Retry and offline, on the shared poller", () => {
-    expect(brain).toContain('useLivePoll(\n    "brain.core-status"');
-    expect(brain).toContain("Reading Core status");
-    expect(brain).toContain("could not be read");
-    expect(brain).toContain("Retry");
-    expect(brain).toContain("Offline:");
-    expect(brain).toContain("[on, desktop, refresh]");
-    expect(brain).not.toMatch(/setInterval/);
+  it.each([
+    ["Settings > Brain", brain],
+    ["Models > Local", corePanel],
+  ])("%s shows loading, error with Retry and offline, on the shared poller", (_name, panel) => {
+    expect(panel).toMatch(/useLivePoll\(\n\s+"brain\.core-status"/);
+    expect(panel).toContain("{coreLine({ desktop, error, status, on })}");
+    expect(panel).toMatch(/onClick=\{(?:\(\) => )?refresh(?:\(\))?\}[^>]*>\s*Retry/);
+    expect(panel).toContain("[on, desktop, refresh]");
+    expect(panel).not.toMatch(/setInterval/);
+  });
+
+  it("the one status line says loading, the error itself, offline and the real state", () => {
+    const line = (over: Partial<Parameters<typeof coreLine>[0]> = {}) =>
+      coreLine({ desktop: true, error: null, status: null, on: true, ...over });
+    expect(line()).toContain("Reading Core status");
+    expect(line({ error: "no answer" })).toBe("Core status could not be read: no answer");
+    expect(line({ desktop: false })).toMatch(/^Offline:/);
+    const status = { installed: true, running: true, ready: false };
+    expect(line({ status })).toContain("starting");
+    // A read that worked before stays on the screen when the next one fails.
+    expect(line({ status, error: "no answer" })).toContain("starting");
   });
 });

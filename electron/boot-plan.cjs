@@ -105,7 +105,7 @@ const STAGES = [
     weight: 2,
     match: /^Restoring models/,
   },
-  // Warm-ups that start beside the kernel (electron/boot-warm.cjs): the speech ear and the fast chat model are loaded
+  // Warm-ups that start beside the kernel (electron/boot-warm.cjs): the speech ear, her voice and the fast chat model load
   // while the owner waits anyway, so the first spoken turn is not a cold start. They never hold the screen.
   {
     id: "voice",
@@ -113,6 +113,13 @@ const STAGES = [
     label: "Preparing speech recognition",
     weight: 2,
     match: /^Preparing speech/,
+  },
+  {
+    id: "speaker",
+    background: true,
+    label: "Preparing FRIDAY Voice",
+    weight: 2,
+    match: /^Preparing FRIDAY Voice/,
   },
   {
     id: "warm-model",
@@ -142,6 +149,7 @@ const RUNNING_TEXT = {
   verify: "Verifying the AI service",
   models: "Restoring models",
   voice: "Preparing speech recognition",
+  speaker: "Preparing FRIDAY Voice",
   "warm-model": "Warming the chat model",
   ready: "Getting FRIDAY ready",
 };

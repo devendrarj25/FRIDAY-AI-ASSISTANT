@@ -43,7 +43,7 @@ def test_gpu_not_preferred_or_not_verified_gives_cpu():
 def test_speech_follows_the_plan_unless_the_owner_chose_the_cpu():
     assert op.speech_prefers_gpu({}) is True
     assert op.speech_prefers_gpu({"FRIDAY_STT_CUDA": "1"}) is True
-    for off in ("0", "false", "No", " off "):
+    for off in ("0", "false", "No", " off ", "own"):
         assert op.speech_prefers_gpu({"FRIDAY_STT_CUDA": off}) is False
 
 

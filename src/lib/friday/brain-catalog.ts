@@ -651,6 +651,26 @@ function keywordRegExp(keyword: string): RegExp {
   return rx;
 }
 
+const keywordParts = new Map<string, string[]>();
+
+/**
+ * Whether the letters of a keyword stand in the line at all (`lower` is the line in small letters). The word rule of
+ * `keywordRegExp` costs milliseconds to build for each keyword, and the browser builds it again for Hindi letters and
+ * after a quiet while: a spoken turn waited up to a second for keywords that are not in it.
+ */
+function mayHold(lower: string, keyword: string): boolean {
+  let parts = keywordParts.get(keyword);
+  if (!parts) {
+    parts = keyword
+      .normalize("NFC")
+      .replace(/^=|\*$/g, "")
+      .toLowerCase()
+      .split(/\s+/);
+    keywordParts.set(keyword, parts);
+  }
+  return parts.every((part) => lower.includes(part));
+}
+
 /** A hit is cancelled when the owner says not to ("not working" stays a problem; "don't turn off" is not an order). */
 const NEGATED_BEFORE =
   /(?:\b(?:don'?t|do not|never|not|without|no)|\b(?:mat|na|nahi|nahin)|(?:मत|ना|नहीं|बिना))\s+(?:\S+\s+){0,1}$/iu;
@@ -673,18 +693,20 @@ export type IntentMatch = {
 /** Every rule that matched, best first, with its weight. The order of the catalog breaks ties, so older rules keep winning a tie. */
 export function scoreIntents(text: string): IntentMatch[] {
   const value = String(text || "").normalize("NFC");
+  const lower = value.toLowerCase();
   const rows: IntentMatch[] = [];
   for (const rule of intentRules) {
     if (!rule.keywords.length && !rule.phrases?.length) continue;
     const matched: string[] = [];
     let weight = 0;
     for (const keyword of rule.keywords) {
-      if (keywordRegExp(keyword).test(value)) {
+      if (mayHold(lower, keyword) && keywordRegExp(keyword).test(value)) {
         matched.push(keyword);
         weight += 1;
       }
     }
     for (const phrase of rule.phrases ?? []) {
+      if (!mayHold(lower, phrase.p)) continue;
       const rx = keywordRegExp(phrase.p);
       if (!rx.test(value) || negatedAt(value, rx, phrase.p)) continue;
       matched.push(phrase.p);

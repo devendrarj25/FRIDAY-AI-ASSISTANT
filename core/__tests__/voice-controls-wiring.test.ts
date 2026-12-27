@@ -14,7 +14,10 @@ import { preferences } from "../../src/lib/friday/preferences";
 import { autonomy } from "../../src/lib/friday/self/autonomy";
 import { voiceGate } from "../../src/lib/friday/voice-audio";
 import {
+  createSentenceEnd,
+  END_SILENCE_MS,
   enrollMicClosedReason,
+  NOBODY_SPOKE_MS,
   startEnrollRecording,
 } from "../../src/lib/friday/voice-enroll-recorder";
 import { speechBlockedReason } from "../../src/lib/friday/voice-library";
@@ -244,5 +247,30 @@ describe("the tray Resume is a request", () => {
     expect(main).not.toContain("stt.onMute(Boolean(paused))");
     expect(main).toContain("if (paused) stt.onMute(true);");
     expect(main).toMatch(/else if \(trayResumeRequested\) \{[^}]*stt\.onMute\(false\)/);
+  });
+});
+
+describe("the guided recorder knows when a sentence is over", () => {
+  /** Feeds 100 ms steps of the given levels and answers what was said, and when (ms). */
+  const run = (levels: number[]) => {
+    const feed = createSentenceEnd(0);
+    for (const [index, level] of levels.entries()) {
+      const at = (index + 1) * 100;
+      const said = feed(level, at);
+      if (said) return { said, at };
+    }
+    return null;
+  };
+  const quiet = (n: number, level = 0.01) => Array.from({ length: n }, () => level);
+  const voice = (n: number, level = 0.4) => Array.from({ length: n }, () => level);
+
+  it("ends after the pause that follows the sentence, not in a breath inside it", () => {
+    const out = run([...quiet(5), ...voice(10), ...quiet(6), ...voice(10), ...quiet(30)]);
+    expect(out).toEqual({ said: "done", at: 3100 + END_SILENCE_MS });
+  });
+
+  it("a noisy room is not a voice, and a click is not a sentence", () => {
+    expect(run([...quiet(20, 0.045), ...voice(12), ...quiet(20, 0.045)])?.said).toBe("done");
+    expect(run([...quiet(5), 0.6, ...quiet(80)])).toEqual({ said: "nobody", at: NOBODY_SPOKE_MS });
   });
 });

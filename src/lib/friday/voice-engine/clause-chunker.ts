@@ -202,6 +202,57 @@ const POSTPOSITIONS_OPEN = new Set(
     "लिए",
   ]),
 );
+/**
+ * The rest of a Hindi verb ("rehti | thi", "chal | raha hai"): cut off, it is a clause of one short word, which the voice
+ * swallows, and her sentence breaks in the middle. (Roman "the" is left out: it is the English article.)
+ */
+const VERB_REST = new Set([
+  ...[
+    "hai",
+    "hain",
+    "hoon",
+    "hun",
+    "ho",
+    "tha",
+    "thi",
+    "thin",
+    "hua",
+    "hui",
+    "hue",
+    "hoga",
+    "hogi",
+  ],
+  ...[
+    "raha",
+    "rahi",
+    "rahe",
+    "gaya",
+    "gayi",
+    "gaye",
+    "jata",
+    "jaata",
+    "jati",
+    "jaati",
+    "jate",
+    "jaate",
+  ],
+  ...[
+    "sakta",
+    "sakti",
+    "sakte",
+    "chuka",
+    "chuki",
+    "chuke",
+    "diya",
+    "liya",
+    "karta",
+    "karti",
+    "karte",
+  ],
+  ...["है", "हैं", "हूँ", "हूं", "हो", "था", "थी", "थे", "थीं", "हुआ", "हुई", "हुए", "होगा", "होगी"],
+  ...["रहा", "रही", "रहे", "गया", "गई", "गयी", "गए", "जाता", "जाती", "जाते", "सकता", "सकती", "सकते"],
+  ...["चुका", "चुकी", "चुके", "दिया", "लिया", "करता", "करती", "करते"],
+]);
 const TITLES_BEFORE = new Set([
   "dr",
   "mr",
@@ -286,7 +337,7 @@ function safeBetween(text: string, prev: Token, next: Token | undefined): boolea
   }
   if (!next) return true;
   const n = norm(next);
-  if (POSTPOSITIONS.has(n) || TITLES_AFTER.has(n)) return false;
+  if (POSTPOSITIONS.has(n) || VERB_REST.has(n) || TITLES_AFTER.has(n)) return false;
   if (UNITS_AFTER.has(n) && NUMERIC.test(p)) return false;
   return true;
 }
@@ -381,6 +432,9 @@ function scanFirstClause(text: string, options: ClauseOptions): FirstScan {
     if (!token || !token.clean) continue;
     if (w === known && !options.final) return { cut: null, gaveUp: false };
     if (safeBetween(text, token, tokens[at + 1])) return decide(token.end);
+    // The end of a verb is a word or two away ("bahut door | hai"): the clause takes it with it.
+    const ahead = tokens[at + 1];
+    if (ahead && VERB_REST.has(norm(ahead))) continue;
     // Past the budget only a longer word run can still help: nothing before `maxWords` is tried again.
     if (w === maxWords) {
       for (let back = maxWords - 1; back >= minWords; back -= 1) {

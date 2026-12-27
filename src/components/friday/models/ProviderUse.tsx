@@ -42,7 +42,9 @@ export function ProviderUse({
   models: ReturnType<typeof useModelRegistry>["models"];
   cloud: boolean;
 }) {
-  const { state } = useModelsPage();
+  const { state, registry } = useModelsPage();
+  // A test sends one line to the provider: while the Private target keeps chat on this PC, nothing is sent.
+  const keptHere = cloud && registry.qualityTarget === "private";
   const [note, setNote] = useState<Note | null>(null);
   const [ask, setAsk] = useState<Ask>(null);
   // Test chat and Test selected models report through the engine log; this shows the newest line after a press.
@@ -204,6 +206,12 @@ export function ProviderUse({
           <Button
             size="sm"
             variant="outline"
+            disabled={keptHere}
+            title={
+              keptHere
+                ? "The Private quality target keeps chat on this PC, so nothing is sent."
+                : undefined
+            }
             onClick={() => {
               setNote(null);
               setWatchFrom(newest?.id ?? null);
@@ -215,6 +223,12 @@ export function ProviderUse({
           <Button
             size="sm"
             variant="outline"
+            disabled={keptHere}
+            title={
+              keptHere
+                ? "The Private quality target keeps chat on this PC, so nothing is sent."
+                : undefined
+            }
             onClick={() => {
               // The models picked for chat, else the saved allowlist: the two lists an owner "selects" models in.
               const forProvider = (ids: readonly string[]) =>

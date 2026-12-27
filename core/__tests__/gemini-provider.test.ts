@@ -65,13 +65,13 @@ describe("Gemini model-list parsing", () => {
   it("reads ids from the OpenAI-compatible { data: [{ id }] } shape", () => {
     const ids = gemini.list({
       object: "list",
-      data: [{ id: "models/gemini-2.5-flash" }, { id: "gemini-2.5-pro" }],
+      data: [{ id: "models/gemini-3.5-flash-lite" }, { id: "gemini-3.8-flash" }],
     });
-    expect(ids).toEqual(["gemini-2.5-flash", "gemini-2.5-pro"]);
+    expect(ids).toEqual(["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
   });
 
   it("returns nothing for the native shape instead of inventing ids", () => {
-    expect(gemini.list({ models: [{ name: "models/gemini-2.5-flash" }] })).toEqual([]);
+    expect(gemini.list({ models: [{ name: "models/gemini-3.5-flash-lite" }] })).toEqual([]);
   });
 });
 

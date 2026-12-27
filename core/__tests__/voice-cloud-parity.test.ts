@@ -97,10 +97,10 @@ describe("the registry's lane rows are the main process lane table", () => {
 });
 
 describe("the preview and the ranking never name a lane the main process refuses", () => {
-  it("OpenAI hears but does not speak; Gemini speaks but has no ear; OpenRouter only hears; Azure speaks but has no ear here", () => {
+  it("OpenAI hears but does not speak; Gemini hears and speaks; OpenRouter only hears; Azure speaks but has no ear here", () => {
     expect(laneBacksNeed("openai", "stt")).toBe(true);
     expect(laneBacksNeed("openai", "tts")).toBe(false);
-    expect(laneBacksNeed("gemini", "stt")).toBe(false);
+    expect(laneBacksNeed("gemini", "stt")).toBe(true);
     expect(laneBacksNeed("gemini", "tts")).toBe(true);
     expect(laneBacksNeed("openrouter", "stt")).toBe(true);
     expect(laneBacksNeed("openrouter", "tts")).toBe(false);
@@ -113,7 +113,7 @@ describe("the preview and the ranking never name a lane the main process refuses
     expect(laneBacksNeed("gemini", "realtime-audio")).toBe(true);
   });
 
-  it("routeVoice with the lane table refuses OpenAI as a speaker and Gemini as an ear, with a reason", () => {
+  it("routeVoice with the lane table refuses OpenAI as a speaker and Azure as an ear, with a reason", () => {
     const settings = {
       ...DEFAULT_CLOUD_SETTINGS,
       cloudEnabled: true,
@@ -134,13 +134,25 @@ describe("the preview and the ranking never name a lane the main process refuses
     );
     expect(tts.provider?.id).not.toBe("openai");
     expect(tts.refused.find((r) => r.id === "openai")?.why).toMatch(/no connection is built/);
-    const gemini = routeVoice(
+    const azure = routeVoice(
       { ...request, need: "stt", lanes: laneBacksNeed },
-      { ...settings, allowedProviders: ["gemini"] },
+      {
+        ...settings,
+        allowedProviders: ["azure-speech"],
+        keyPresent: { ...settings.keyPresent, "azure-speech": true },
+      },
       new UsageLedger(),
     );
-    expect(gemini.active).toBe("local");
-    expect(gemini.refused.find((r) => r.id === "gemini")?.why).toMatch(/no connection is built/);
+    expect(azure.active).toBe("local");
+    expect(azure.refused.find((r) => r.id === "azure-speech")?.why).toMatch(
+      /no connection is built/,
+    );
+    const gemini = routeVoice(
+      { ...request, need: "stt", lanes: laneBacksNeed, billingAllowsPaid: false },
+      { ...settings, allowedProviders: ["gemini"], paidAllowed: false },
+      new UsageLedger(),
+    );
+    expect(gemini.provider?.id).toBe("gemini");
     const stt = routeVoice(
       { ...request, need: "stt", lanes: laneBacksNeed },
       settings,

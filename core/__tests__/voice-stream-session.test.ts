@@ -4,13 +4,22 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  STREAM_DEAF_MS,
   STREAM_MAX_CHUNK_MS,
   STREAM_MIN_CHUNK_MS,
   STREAM_RATE,
+  STREAM_RECHECK_MS,
   SttStreamSession,
+  noteStreamRefusal,
+  noteStreamRunning,
   pcm16Base64,
+  resetStreamAuto,
+  streamCloseLimit,
+  streamFinalTrusted,
+  streamRunning,
+  subscribeStreamRunning,
   streamEarlyRead,
   streamLocale,
   streamPartialUpdate,
@@ -257,6 +266,151 @@ describe("stream-session: open, feed, close", () => {
   });
 });
 
+describe("stream-session: a finished turn never waits for the ear", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    noteStreamRunning(false);
+  });
+
+  it("owns the end of the turn only while it really listens: open, and answering", async () => {
+    let clock = 0;
+    let answer: (() => void) | null = null;
+    const fake = fakeBridge();
+    let opened: (v: unknown) => void = () => undefined;
+    const bridge: StreamBridge = {
+      ...fake.bridge,
+      openSttStream: () => new Promise((done) => (opened = done as never)),
+      feedSttStream: () => new Promise((done) => (answer = () => done({ ok: true, events: [] }))),
+    };
+    const session = new SttStreamSession({ bridge, now: () => clock });
+    const opening = session.open({ streamEngine: "auto", locale: "" });
+    expect(session.live).toBe(true);
+    expect(session.owns).toBe(false); // still opening: the ordinary rules end the turn
+    opened({ ok: true, streamId: "s", chunkMs: 160 });
+    await opening;
+    expect(session.owns).toBe(true);
+    session.push(ms(320));
+    clock += STREAM_DEAF_MS;
+    expect(session.owns).toBe(true);
+    clock += 1;
+    expect(session.owns).toBe(false); // silent for too long
+    answer!();
+    await flush();
+    expect(session.owns).toBe(true); // it answered after all
+  });
+
+  it("closing while the ear is still opening answers null at once", async () => {
+    const fake = fakeBridge();
+    const bridge = { ...fake.bridge, openSttStream: () => new Promise<never>(() => undefined) };
+    const session = new SttStreamSession({ bridge });
+    void session.open({ streamEngine: "auto", locale: "" });
+    session.push(ms(500));
+    expect(await session.close()).toBeNull();
+    expect(session.fallbackReason).toBe("not-ready");
+  });
+
+  it("a close that is not answered ends after 1.5 s, or half a long utterance, and drops the ear's stream", async () => {
+    expect([0, 2000, 3000, 20_000].map(streamCloseLimit)).toEqual([1500, 1500, 1500, 10_000]);
+    vi.useFakeTimers();
+    const fake = fakeBridge();
+    const closes: unknown[] = [];
+    const bridge = {
+      ...fake.bridge,
+      closeSttStream: (p: { finalize?: boolean }) => {
+        closes.push(p.finalize);
+        return new Promise<never>(() => undefined);
+      },
+    };
+    const reasons: string[] = [];
+    const session = new SttStreamSession({ bridge, onFallback: (r) => reasons.push(r) });
+    await session.open({ streamEngine: "auto", locale: "" });
+    session.push(ms(800));
+    await vi.advanceTimersByTimeAsync(0);
+    let done: unknown = "open";
+    void session.close().then((v) => (done = v));
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(done).toBe("open");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done).toBeNull();
+    expect(reasons).toEqual(["close-timeout"]);
+    expect(closes).toEqual([true, false]); // the second one frees the turn gate for the ordinary decode
+    expect(streamRunning()).toBe(false);
+  });
+
+  it("knows whether an ear really runs, not only whether one is wanted", async () => {
+    const seen: boolean[] = [];
+    const off = subscribeStreamRunning((on) => seen.push(on));
+    expect(streamWanted("auto")).toBe(true);
+    expect(streamRunning()).toBe(false);
+    const good = new SttStreamSession({ bridge: fakeBridge().bridge });
+    await good.open({ streamEngine: "auto", locale: "" });
+    expect(streamRunning()).toBe(true);
+    good.abort("stopped"); // a dropped utterance says nothing about the ear
+    expect(streamRunning()).toBe(true);
+    const refused = new SttStreamSession({
+      bridge: {
+        ...fakeBridge().bridge,
+        openSttStream: async () => ({ ok: false, reason: "warming" }),
+      },
+    });
+    await refused.open({ streamEngine: "auto", locale: "" });
+    expect(streamRunning()).toBe(false);
+    expect(seen).toEqual([true, false]);
+    off();
+  });
+
+  it("a slow verdict of this PC is asked again after a while, too few cores never are", () => {
+    vi.useFakeTimers();
+    resetStreamAuto();
+    noteStreamRefusal("auto-slow");
+    expect(streamWanted("auto")).toBe(false);
+    vi.advanceTimersByTime(STREAM_RECHECK_MS + 1);
+    expect(streamWanted("auto")).toBe(true);
+    noteStreamRefusal("auto-few-cores");
+    vi.advanceTimersByTime(10 * STREAM_RECHECK_MS);
+    expect(streamWanted("auto")).toBe(false);
+    resetStreamAuto();
+  });
+});
+
+describe("stream-session: a final in the wrong language never replaces the ordinary reading", () => {
+  const trusted = (text: string, asked: "" | "hi" | "en" | "hi-en", extra = {}) =>
+    streamFinalTrusted({ text, asked, ...extra });
+
+  it("refuses an ear that listened in English to a turn nobody called English", () => {
+    // What the real model wrote for a Hinglish sentence while it was opened as en-US.
+    const garbage = "Vai say good news plura, or ebber any I";
+    for (const asked of ["", "hi", "hi-en"] as const)
+      expect(trusted(garbage, asked, { opened: "en-US" })).toBe(false);
+    expect(trusted("open the calendar", "en", { opened: "en-US" })).toBe(true);
+  });
+
+  it("with Hindi or Hinglish declared, Latin text without one Hindi word is read again", () => {
+    expect(trusted("Vai say good news plura", "hi", { opened: "auto" })).toBe(false);
+    expect(trusted("kal ki meeting cancel karo", "hi-en", { opened: "auto" })).toBe(true);
+    expect(trusted("आज का plan बताओ", "hi", { opened: "auto" })).toBe(true);
+    expect(trusted("open the calendar please", "hi-en", { opened: "auto", heardLang: "en" })).toBe(
+      true,
+    );
+    expect(trusted("stop", "hi", { opened: "auto" })).toBe(true); // too short to judge
+    expect(trusted("open the calendar please", "", { opened: "auto" })).toBe(true);
+  });
+
+  it("the refused final falls back to null, and the language the ear read travels with a good one", async () => {
+    const run = async (reply: Record<string, unknown>) => {
+      const fake = fakeBridge();
+      const bridge = { ...fake.bridge, closeSttStream: async () => ({ ok: true, ...reply }) };
+      const session = new SttStreamSession({ bridge });
+      await session.open({ streamEngine: "auto", locale: "" });
+      return streamEarlyRead(session.close()).take();
+    };
+    expect(await run({ text: "Vai say good news", locale: "en-US" })).toBeNull();
+    const hindi = { text: "आज का काम हो गया", locale: "auto" };
+    expect(await run({ ...hindi, lang: "hi", langConf: 0.9 })).toMatchObject({ language: "hi" });
+    expect(await run({ ...hindi, lang: "hi", langConf: 0.3 })).toMatchObject({ language: "" });
+  });
+});
+
 describe("stream-session: wiring in the dictation and the conductor", () => {
   it("only a PCM-ring segment opens a stream, fed from the existing segment tick (no new timer)", () => {
     expect(sttSource).toMatch(
@@ -291,7 +445,7 @@ describe("stream-session: wiring in the dictation and the conductor", () => {
     expect(sttSource).toMatch(/return streamEarlyRead\(session\.close\(true\)\);/);
     // While the ear reads, the ordinary early read does not start a second decode.
     expect(sttSource).toMatch(
-      /maybeReadEarly\([^)]*\) \{\s*\/\/[^\n]*\n\s*if \(this\.streamSession\?\.live\) return;/,
+      /maybeReadEarly\([^)]*\) \{\s*\/\/[^\n]*\n\s*if \(this\.streamSession\?\.owns\) return;/,
     );
     const stop = sttSource.slice(
       sttSource.indexOf("  stop() {"),
@@ -319,7 +473,7 @@ describe("stream-session: wiring in the dictation and the conductor", () => {
     );
     // The follower is built (so the caption and the barge-in gate get the stream's words) but runs no pass of its own.
     expect(live).toMatch(
-      /\}\);\s*\/\/[^\n]*\n\s*if \(streamWanted\(preferences\.getSnapshot\(\)\.voice\.streamEngine\)\) return;\s*this\.liveWords\.start\(/,
+      /\}\);\s*(?:\/\/[^\n]*\n\s*)+if \(streamRunning\(\) \|\| !this\.liveWordsUseful\(\)\) return;\s*this\.liveWords\.start\(/,
     );
   });
 

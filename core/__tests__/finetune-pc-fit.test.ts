@@ -208,6 +208,15 @@ describe("the best fine-tune of each kind for this PC (finetunePlan)", () => {
     expect(ft.paramsOfName("Qwen3.5-35B-A3B")).toBe(35);
     expect(ft.paramsOfName("/models/llama-3.2-1b-instruct")).toBe(1);
     expect(ft.paramsOfName("phi")).toBeNull();
+    expect(ft.paramsOfName("google/gemma-4-E4B-it")).toBe(8);
+  });
+
+  it("a build trained for 4 bits is trained further on its own full weights, not on its GGUF repository", () => {
+    const [row] = ft.chatBases({
+      plan: { specs: [{ role: "best", id: "gemma4:12b-it-qat" }] },
+    });
+    expect(row.base).toBe("google/gemma-4-12B-it-qat-q4_0-unquantized");
+    expect(row.paramsB).toBe(12);
   });
 });
 

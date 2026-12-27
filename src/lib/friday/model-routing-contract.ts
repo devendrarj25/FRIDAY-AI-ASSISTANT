@@ -143,6 +143,37 @@ export function normaliseManualFallback(value: unknown): ManualFallback {
     : DEFAULT_MANUAL_FALLBACK;
 }
 
+/**
+ * Who speaks and who writes on this PC (electron/main.cjs `models:pc-plan`): the planned model of each role, the
+ * installed one that does the work now, and a better one this install could still fetch (`offer`; nothing downloads by
+ * itself). Speeds are estimates of the setup plan.
+ */
+export type PcModelPlan =
+  | { ok: false; reason: string }
+  | {
+      ok: true;
+      voice: {
+        planned: string;
+        inUse: string | null;
+        device: "gpu" | "hybrid" | "cpu" | null;
+        tokPerS: number | null;
+        firstWordMs: number | null;
+        estimated: true;
+        offer: { tag: string; sizeGb: number | null } | null;
+      } | null;
+      chat: {
+        planned: string;
+        inUse: string | null;
+        offer: { tag: string; sizeGb: number | null } | null;
+      };
+      /** Another model than the everyday writer takes reasoning, code, research, pictures and long texts. */
+      hard?: {
+        planned: string;
+        inUse: string | null;
+        offer: { tag: string; sizeGb: number | null } | null;
+      } | null;
+    };
+
 export interface RoutingRequirements {
   streaming?: boolean;
   structuredOutput?: boolean;
@@ -500,9 +531,17 @@ const NO_LIVE_LINES: Record<NoLiveModelReason, Record<OwnerLanguage, string>> = 
   },
 };
 
-/** One plain line, in the language the owner wrote, for a turn that has no live model. */
-export function noLiveModelLine(prompt: string, reason: NoLiveModelReason): string {
-  return NO_LIVE_LINES[reason][ownerLanguage(prompt)];
+/**
+ * One plain line, in the language the owner wrote, for a turn that has no live model. The voice reads Hindi from
+ * Devanagari; on the screen Hindi stands in Roman letters, like every other answer (brain/turn-hints.ts replyScript).
+ */
+export function noLiveModelLine(
+  prompt: string,
+  reason: NoLiveModelReason,
+  surface: "voice" | "chat" = "voice",
+): string {
+  const language = ownerLanguage(prompt);
+  return NO_LIVE_LINES[reason][language === "hi" && surface === "chat" ? "hinglish" : language];
 }
 
 export function validateRoutingContract(contract: unknown): { ok: boolean; errors: string[] } {

@@ -6,7 +6,8 @@
  * until it is built the cheap way (transform / opacity only, paused while hidden) or recorded below with a reason.
  *
  *   How to fix a failure:  animate only `transform` / `opacity` (use scale, translate, rotate instead of width, height,
- *   top, left, margin, box-shadow, filter); put an endless loop on a class the `html.friday-unfocused` block pauses;
+ *   top, left, margin, box-shadow, filter); put an endless loop on a class the `html.friday-unfocused` block pauses
+ *   or, for a loop of the HUD, one the `html[data-hud-rate]` blocks step (it keeps moving while another window is used);
  *   use the shared frame clock (`onVisibleFrame`) instead of your own requestAnimationFrame loop.
  *   How to justify an exception:  add the key printed in the failure to ALLOW (CSS) or ALLOW_TSX (components) with the
  *   count and a one-line reason, in the same change as the effect.
@@ -14,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readCss } from "./helpers/css-blocks";
 
 const root = path.resolve(__dirname, "..", "..");
 const src = path.join(root, "src");
@@ -43,38 +45,6 @@ const COSTLY_TRANSITION =
   /\b(width|height|min-height|max-height|top|left|right|bottom|margin[a-z-]*|padding[a-z-]*|box-shadow|filter|backdrop-filter|all)\b/;
 const MAX_WILL_CHANGE_RULES = 12;
 
-type Block = { stack: string[]; selector: string; decls: Array<[string, string]> };
-
-/** A small CSS reader: comments out, nesting flattened, one entry per block that holds declarations. */
-export function readCss(text: string): Block[] {
-  const clean = text.replace(/\/\*[\s\S]*?\*\//g, "");
-  const blocks: Block[] = [];
-  const stack: string[] = [];
-  let buf = "";
-  const flush = () => {
-    const decls: Array<[string, string]> = [];
-    for (const part of buf.split(";")) {
-      const i = part.indexOf(":");
-      if (i > 0) decls.push([part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim()]);
-    }
-    buf = "";
-    return decls;
-  };
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean[i] as string;
-    if (ch === "{") {
-      stack.push(buf.trim().replace(/\s+/g, " "));
-      buf = "";
-    } else if (ch === "}") {
-      const decls = flush();
-      if (decls.length)
-        blocks.push({ stack: [...stack], selector: stack[stack.length - 1] ?? "", decls });
-      stack.pop();
-    } else buf += ch;
-  }
-  return blocks;
-}
-
 const shortSel = (sel: string) => sel.replace(/\s+/g, " ").slice(0, 90);
 
 /** Every CSS finding, as `key -> count`. */
@@ -87,7 +57,11 @@ export function scanCss(file: string, text: string): Record<string, number> {
   const unfocused = blocks
     .filter(
       (b) =>
-        /friday-unfocused/.test(b.selector) && b.decls.some(([p]) => p === "animation-play-state"),
+        (/friday-unfocused/.test(b.selector) &&
+          b.decls.some(([p]) => p === "animation-play-state")) ||
+        // A loop of the HUD keeps moving there, drawn fewer times a second.
+        (b.stack.some((s) => s.startsWith("html[data-hud-rate")) &&
+          b.decls.some(([p]) => p === "animation-timing-function")),
     )
     .map((b) => b.selector)
     .join(",");
@@ -256,18 +230,12 @@ const ALLOW: Record<string, number> = {
 const ALLOW_TSX: Record<string, number> = {
   // one-shot layout transition on one panel (user action), never a loop
   "src/components/friday/AppShell.tsx|class transition-[width]": 1,
-  // one-shot layout transition on one panel (user action), never a loop
-  "src/components/friday/AutoMode.tsx|class transition-[height]": 1,
   // one transformed boot element
   "src/components/friday/BootScreen.tsx|class will-change-transform": 1,
-  // one-shot layout transition on one panel (user action), never a loop
-  "src/components/friday/ChatDock.tsx|class transition-[max-height]": 1,
-  // one-shot layout transition on one panel (user action), never a loop
-  "src/components/friday/ChatDock.tsx|class transition-[width]": 1,
-  // one-shot layout transition on one panel (user action), never a loop
-  "src/components/friday/ChatDock.tsx|class transition-[border-color,box-shadow,height]": 1,
   // one-shot focus or measurement after render, not a loop (voice-audio is the level meter loop)
   "src/components/friday/ChatDock.tsx|own requestAnimationFrame": 3,
+  // the words of a streaming reply wait for the next frame, one request per burst; nothing runs between replies
+  "src/components/friday/ChatMessages.tsx|own requestAnimationFrame": 1,
   // one-shot focus or measurement after render, not a loop (voice-audio is the level meter loop)
   "src/components/friday/CorrectHeard.tsx|own requestAnimationFrame": 3,
   // Glass overlay surface; removed by the lean tier
@@ -384,13 +352,17 @@ describe("the scanner itself", () => {
       .b { animation: fade 1s infinite; }
       .c { backdrop-filter: blur(4px); will-change: transform; }
       html.friday-unfocused .d { animation-play-state: paused; }
-      .d { animation: fade 1s infinite; }`;
+      .d { animation: fade 1s infinite; }
+      html[data-hud-rate="30"] { .e { animation-timing-function: steps(30); } .zz { color: red; } }
+      .e { animation: fade 1s infinite; }
+      .zz { animation: fade 1s infinite; }`;
     const found = scanCss("t.css", sheet);
     expect(Object.keys(found)).toEqual(
       expect.arrayContaining([
         "t.css|keyframe grow animates width",
         "t.css|transition of box-shadow in .a",
         "t.css|endless animation not paused when unfocused: .b",
+        "t.css|endless animation not paused when unfocused: .zz",
         "t.css|backdrop-filter in .c",
         "t.css|will-change in .c",
       ]),
@@ -398,6 +370,7 @@ describe("the scanner itself", () => {
     expect(Object.keys(found).some((k) => k.includes("keyframe fade"))).toBe(false);
     expect(Object.keys(found).some((k) => k.includes("transition of opacity"))).toBe(false);
     expect(Object.keys(found).some((k) => k.endsWith(": .d"))).toBe(false);
+    expect(Object.keys(found).some((k) => k.endsWith(": .e"))).toBe(false);
     const tsx = scanTsx(
       "t.tsx",
       `<div className="animate-wiggle transition-all backdrop-blur-md animate-spin transition-[width]" style={{ willChange: "x" }} />; requestAnimationFrame(() => 1)`,

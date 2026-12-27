@@ -31,8 +31,11 @@ export type VoiceCloudPrefs = {
   azureVoice: string;
   /** Sarvam voice name; empty keeps the provider's default. */
   sarvamSpeaker: string;
-  /** Speak replies with this cloud voice (a female Indian voice). Empty keeps the local and Neural ladder. */
-  speakWith: "" | "sarvam" | "azure-speech";
+  /**
+   * Speak replies with this cloud voice. Empty leaves the choice to the speaking mode: in Cloud the first keyed voice that
+   * may speak (voice-setup.ts `cloudSpeakerFor`, Gemini's free one first), else the local and Neural ladder.
+   */
+  speakWith: "" | "gemini" | "sarvam" | "azure-speech";
   /** Use one persistent Sarvam stream for the clauses of a reply (needs a bulbul:v4-flash persona as the voice). */
   streaming: boolean;
   /** Show Sarvam's live partial words while the owner speaks. Sends the microphone audio of each utterance to Sarvam. */
@@ -108,7 +111,10 @@ export function sanitizeCloudPrefs(
       typeof src.sarvamSpeaker === "string" && /^[a-z0-9_]{2,40}$/.test(src.sarvamSpeaker)
         ? src.sarvamSpeaker
         : "",
-    speakWith: src.speakWith === "sarvam" || src.speakWith === "azure-speech" ? src.speakWith : "",
+    speakWith:
+      src.speakWith === "gemini" || src.speakWith === "sarvam" || src.speakWith === "azure-speech"
+        ? src.speakWith
+        : "",
     streaming: src.streaming === true,
     streamCaptions: src.streamCaptions === true,
     streamPlayback: src.streamPlayback === true,

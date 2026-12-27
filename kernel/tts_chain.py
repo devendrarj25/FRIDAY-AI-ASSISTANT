@@ -1,9 +1,10 @@
-"""The voice chain: Supertonic 3, then Kokoro (sherpa-onnx), then Windows SAPI.
+"""The voice chain: FRIDAY Voice Live, then Supertonic 3, then Kokoro (sherpa-onnx), then Windows SAPI.
 
-Supertonic stays the first voice (``voice_runtime``). Its input goes through the Roman Hinglish front-end first
-(``supertonic_text``): Roman Hindi words reach it in Devanagari, so the female voice reads them as Hindi, not as English
-spellings; English words stay as written. ``FRIDAY_TTS_FRONTEND=0`` turns that off (the text goes as written), and
-without the Lekhani data the text also goes as written.
+FRIDAY Voice Live (``tts_pocket``) is the first voice and Supertonic the next one (``voice_runtime``). Supertonic's
+input goes through the Roman Hinglish front-end first (``supertonic_text``): Roman Hindi words reach it in Devanagari,
+so the female voice reads them as Hindi, not as English spellings; English words stay as written.
+``FRIDAY_TTS_FRONTEND=0`` turns that off (the text goes as written), and without the Lekhani data the text also goes
+as written.
 
 When Supertonic is not installed or cannot speak, or a reply asks for Kokoro by name, this module speaks through
 ``tts_kokoro`` after the same front-end (``voice_text_frontend``). Kokoro speaks only after its isolated probe passed in
@@ -26,7 +27,7 @@ from typing import Any
 import tts_kokoro
 import voice_text_frontend
 
-CHAIN = ("supertonic-3", "kokoro", "windows-sapi")
+CHAIN = ("friday-live-voice", "supertonic-3", "kokoro", "windows-sapi")
 MAX_RTF = 1.0
 GATE_CLIPS = 3  # consecutive clips over the limit that close the gate
 MIN_AUDIO_S = 0.4  # shorter clips say nothing about speed (start-up cost dominates)
@@ -63,20 +64,21 @@ class RtfGate:
 GATE = RtfGate()
 
 
-def plan(supertonic_ready: bool) -> list[dict]:
+def plan(supertonic_ready: bool, live_state: str = "missing-data") -> list[dict]:
     """The chain in order with the state of each link, for the status reply and the Doctor row."""
     kokoro = tts_kokoro.status()
     state = "too-slow" if GATE.closed and kokoro["state"] == "ready" else kokoro["state"]
     return [
-        {"id": CHAIN[0], "role": "first", "state": "ready" if supertonic_ready else "missing-data"},
+        {"id": CHAIN[0], "role": "first", "state": live_state},
+        {"id": CHAIN[1], "role": "fallback", "state": "ready" if supertonic_ready else "missing-data"},
         {
-            "id": CHAIN[1],
+            "id": CHAIN[2],
             "role": "fallback",
             "state": state,
             "voices": kokoro["voices"],
             "rtf": round(GATE.last_rtf, 3),
         },
-        {"id": CHAIN[2], "role": "last resort", "state": "ready"},
+        {"id": CHAIN[3], "role": "last resort", "state": "ready"},
     ]
 
 

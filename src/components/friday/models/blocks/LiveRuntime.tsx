@@ -4,11 +4,13 @@ import { EmptyState, HudPanel, MetricBar, StatusPill } from "@/components/friday
 import { ErrorState } from "@/components/friday/PageStates";
 import { Button } from "@/components/ui/button";
 import { useKeepLoaded, useRuntimeStatus } from "@/lib/friday/capability-runtime";
-import { modelById, modelByTag, registryTag } from "@/lib/friday/model-catalog";
+import { modelByTag, registryTag } from "@/lib/friday/model-catalog";
 import { models as engine } from "@/lib/friday/models-engine";
 import { loadedRows, memoryBars, type ResidentRow } from "@/lib/friday/models-local";
 import { fridayGpuUse } from "@/lib/friday/pc-status";
+import { runnerRowOf } from "@/lib/friday/runners-view";
 import { GPU_COMPUTE_ROLES, useSystemSample } from "@/lib/friday/use-live-metrics";
+import { useRunners } from "@/lib/friday/use-runners";
 import { EngineChips } from "../local/EngineChips";
 import { refreshLoaded } from "../local/local-actions";
 import { useModelsPage } from "../use-models-page";
@@ -24,7 +26,7 @@ const RESIDENT_NAMES: Record<string, string> = { "speech-worker": "Speech engine
 
 /** The governor lists a resident model by engine tag; the page knows it by catalogue id. */
 function matchResident(id: string, resident: readonly ResidentRow[]): ResidentRow | null {
-  const spec = modelById.get(id);
+  const spec = engine.specOf(id);
   const tag = spec ? registryTag(spec) : null;
   return (
     resident.find(
@@ -45,6 +47,7 @@ export function LiveRuntime() {
   const { state, counts, vramUsed } = useModelsPage();
   const runtime = useRuntimeStatus();
   const keep = useKeepLoaded();
+  const runners = useRunners().state;
   // What of FRIDAY's really sits on the graphics card now (chat runner, speech, kernel), measured by the Windows GPU
   // counters through the one shared sampler: the honest answer to "is chat on the GPU".
   const sample = useSystemSample();
@@ -57,12 +60,18 @@ export function LiveRuntime() {
     runtimes: Object.values(state.runtimes),
     resident,
     keptIds: keep.ids,
-    nameOf: (id) => modelById.get(id)?.name ?? RESIDENT_NAMES[id] ?? id,
-    ctxOf: (id) => modelById.get(id)?.ctxK ?? 0,
+    nameOf: (id) => engine.specOf(id)?.name ?? RESIDENT_NAMES[id] ?? id,
+    ctxOf: (id) => engine.specOf(id)?.ctxK ?? 0,
+    servedOf: (id) => {
+      const spec = engine.specOf(id);
+      return runnerRowOf(runners, spec ? (registryTag(spec) ?? spec.engineTag) : id);
+    },
     matchResident,
-    isKnownResident: (row) => modelByTag(row.id) !== null,
+    isKnownResident: (row) =>
+      modelByTag(row.id) !== null ||
+      state.ownSpecs.some((spec) => normalTag(spec.engineTag ?? "") === normalTag(row.id)),
   });
-  const loaded = rows.filter((row) => modelById.has(row.id)).length;
+  const loaded = rows.filter((row) => engine.specOf(row.id)).length;
   const others = rows.length - loaded;
   const preview = state.bridge !== "desktop";
   const estimate = preview || !state.system.probedAt;
@@ -109,15 +118,20 @@ export function LiveRuntime() {
                 data-loaded-model={row.id}
                 className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2.5 @3xl:grid-cols-[minmax(0,1fr)_5rem_6rem_6rem_9rem_auto]"
               >
-                <span className="truncate font-medium" title={row.name}>
+                <span className="min-w-0 truncate font-medium" title={row.name}>
                   {row.name}
+                  {row.runner ? (
+                    <span className="ml-2 text-meta-sm font-normal text-muted-foreground">
+                      {row.runner}
+                    </span>
+                  ) : null}
                 </span>
                 <span className="text-meta text-muted-foreground">{row.size}</span>
                 <span>{row.device ? <StatusPill label={row.device} tone="primary" /> : null}</span>
                 <span className="text-meta text-muted-foreground">{row.ctx}</span>
                 <span className="text-meta text-muted-foreground">{row.idle}</span>
                 <span className="flex items-center justify-end gap-1.5">
-                  {modelById.has(row.id) ? (
+                  {engine.specOf(row.id) ? (
                     <>
                       <Button
                         size="sm"

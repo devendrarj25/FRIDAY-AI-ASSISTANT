@@ -526,7 +526,7 @@ describe("scripts/setup-windows.ps1: no doctor, a run id, a notice and no versio
     expect(fn("Record-Notice")).toContain("'--stage'");
     for (const [n, message] of [
       [5, "The GPU libraries could not be set up"],
-      [6, "Ollama and llama.cpp could not be set up"],
+      [6, "llama.cpp and Ollama could not be set up"],
       [7, "The chat models could not be set up"],
       [8, "The voice packs could not be set up"],
       [8, "The voice models could not be set up"],

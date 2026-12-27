@@ -189,7 +189,7 @@ describe("Voice Diagnostics rows for the GPU verdict", () => {
   it("shows the upgrade detail, and that a driver alone is never called working, when gpuUpgrade is set", () => {
     const row = gpuRow(rows(budgetWith(false)));
     expect(row?.value).toContain(
-      "found; installing the CUDA runtime libraries (cuBLAS 12, cuDNN 9); large-v3-turbo float16 on the GPU applies when they load",
+      "found; installing the CUDA runtime libraries (cuBLAS 12, cuDNN 9); large-v3-turbo int8_float16 on the GPU applies when they load",
     );
     expect(row?.value).toMatch(/never calls CUDA working from the driver alone/);
   });

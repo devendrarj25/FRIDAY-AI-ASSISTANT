@@ -3,23 +3,29 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ALL_PROMPTS,
-  DEFAULT_THRESHOLD,
   GOOD_WAKE_TAKES,
   MIN_SPEECH_CLIPS,
   SPEECH_PROMPTS,
   WAKE_PROMPTS,
   enrollProgress,
-  ownerVoice,
-  parseThreshold,
+  GUIDE_PROMPTS,
+  nextGuidePrompt,
+  ownerOnlyState,
+  parseSpeakerBar,
   parseVocabulary,
   promptText,
   scoreUtterance,
+  profileVerdict,
   speakerInput,
+  speakerVerdict,
+  strangerReplyDue,
+  testVerdictLine,
+  unsureVoiceLine,
   voiceTurnGate,
   type VoiceSettingsView,
 } from "../../src/lib/friday/voice-profile";
 import { speakerDecision } from "../../src/lib/friday/voice-session";
-import type { VoiceMatchResult } from "../../src/lib/friday/desktop";
+import type { VoiceEnrollStatus, VoiceMatchResult } from "../../src/lib/friday/desktop";
 import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const ROOT = path.resolve(__dirname, "..", "..");
@@ -29,7 +35,7 @@ const settings = (over: Partial<VoiceSettingsView> = {}): VoiceSettingsView => (
   recogniseMyVoice: true,
   ownerVoiceOnly: false,
   personalWake: true,
-  threshold: DEFAULT_THRESHOLD,
+  bar: "normal",
   ...over,
 });
 
@@ -41,6 +47,28 @@ const voice = (
   enrolled: true,
   speaker: { enrolled: true, similarity, match: (similarity ?? 0) >= 0.75, reason: "x" },
   wake: { ready: true, matched: false, reason: "x", ...(wake ?? {}) },
+});
+
+/** An answer of the neural check (cosines, with his own calibrated line). */
+const neural = (
+  similarity: number | null,
+  over: Partial<NonNullable<VoiceMatchResult["speaker"]>> = {},
+): VoiceMatchResult => ({
+  ok: true,
+  enrolled: true,
+  speaker: {
+    enrolled: true,
+    engine: "neural",
+    similarity,
+    match: false,
+    reason: "x",
+    verdict: "unsure",
+    ownAt: 0.45,
+    otherBelow: 0.3,
+    voicedMs: 2400,
+    ...over,
+  },
+  wake: { ready: true, matched: false, reason: "x" },
 });
 
 describe("the guided prompts", () => {
@@ -60,6 +88,45 @@ describe("the guided prompts", () => {
     expect(promptText(WAKE_PROMPTS[0]!, "Jarvis")).toBe("Jarvis");
     expect(promptText(SPEECH_PROMPTS[0]!, "Jarvis")).toContain("Jarvis,");
     expect(promptText(WAKE_PROMPTS[0]!, "")).toBe("Friday");
+  });
+});
+
+describe("the guided recording", () => {
+  it("asks two lines of each way he talks, then five calls of her name, one at a time", () => {
+    const speech = GUIDE_PROMPTS.filter((p) => p.kind === "speech");
+    expect(GUIDE_PROMPTS.slice(0, 6)).toEqual(speech);
+    for (const language of ["en", "hi", "hinglish"])
+      expect(speech.filter((p) => p.language === language)).toHaveLength(2);
+    expect(GUIDE_PROMPTS.filter((p) => p.kind === "wake")).toHaveLength(5);
+    expect(speech.length).toBeGreaterThanOrEqual(MIN_SPEECH_CLIPS);
+    const recorded = new Set<string>();
+    for (const prompt of GUIDE_PROMPTS) {
+      expect(nextGuidePrompt(recorded)?.id).toBe(prompt.id);
+      recorded.add(prompt.id);
+    }
+    expect(nextGuidePrompt(recorded)).toBeNull();
+  });
+
+  it("says what was built, and what a test sentence showed, in plain words", () => {
+    const speaker = { ready: true, reasons: [], clips: 8 };
+    const summary = (over: object) =>
+      ({ built: true, engine: "e", evidence: "v", speaker: { ...speaker, ...over } }) as never;
+    expect(profileVerdict(summary({ check: "neural", quality: "strong" })).title).toBe("Strong");
+    expect(profileVerdict(summary({ check: "neural", quality: "weak" })).title).toBe(
+      "Needs more recordings",
+    );
+    expect(profileVerdict(summary({ check: "basic" }))).toMatchObject({
+      title: "Basic check only",
+      tone: "weak",
+    });
+    expect(profileVerdict(summary({ ready: false, reasons: ["need more"] })).line).toContain(
+      "need more",
+    );
+    expect(profileVerdict(null).tone).toBe("none");
+    expect(testVerdictLine("owner", false)).toBe("That is you.");
+    expect(testVerdictLine("owner", true)).toContain("Strict");
+    expect(testVerdictLine("other", true)).toContain("Not you");
+    expect(testVerdictLine("herself", true)).toContain("FRIDAY's own voice");
   });
 });
 
@@ -102,21 +169,33 @@ describe("how much is enough", () => {
 });
 
 describe("is it the owner's voice", () => {
-  it("is unknown, never a mismatch, when it cannot be told", () => {
-    expect(ownerVoice(null)).toBeNull();
-    expect(ownerVoice({ ok: true, enrolled: false, speaker: null })).toBeNull();
-    expect(ownerVoice(voice(null))).toBeNull();
-    expect(ownerVoice(voice(0.9))).toBe(true);
-    expect(ownerVoice(voice(0.5))).toBe(false);
-    expect(ownerVoice(voice(0.6), 0.5)).toBe(true);
+  it("is null only when no voice is saved, and unsure, never the owner, when it cannot be told", () => {
+    expect(speakerVerdict(null)).toBeNull();
+    expect(speakerVerdict({ ok: true, enrolled: false, speaker: null })).toBeNull();
+    expect(speakerVerdict(voice(null))).toBe("unsure");
+    expect(speakerVerdict(voice(0.9))).toBe("owner");
+    expect(speakerVerdict(voice(0.7))).toBe("unsure");
+    expect(speakerVerdict(voice(0.5))).toBe("other");
   });
 
-  it("reads the owner's bar and falls back to the calibrated edge", () => {
-    expect(parseThreshold(undefined)).toBe(0.75);
-    expect(parseThreshold("0.82")).toBe(0.82);
-    expect(parseThreshold("banana")).toBe(0.75);
-    expect(parseThreshold("5")).toBe(0.75);
-    expect(parseThreshold("0.1")).toBe(0.75);
+  it("reads the neural check at the line calibrated for him, never at a fixed number", () => {
+    expect(speakerVerdict(neural(0.46))).toBe("owner");
+    expect(speakerVerdict(neural(0.46, { ownAt: 0.5 }))).toBe("unsure");
+    expect(speakerVerdict(neural(0.36, { ownAt: 0.35 }))).toBe("owner");
+    expect(speakerVerdict(neural(0.29))).toBe("other");
+    // a short clip names a stranger only when it is clear (the kernel sends the lower line with it)
+    expect(speakerVerdict(neural(0.25, { otherBelow: 0.22, voicedMs: 700 }))).toBe("unsure");
+    // FRIDAY's own voice is never him, however alike the two sound
+    expect(speakerVerdict(neural(0.8, { verdict: "herself" }))).toBe("herself");
+  });
+
+  it("the bar moves his line up or down, and a number of an older FRIDAY reads as Normal", () => {
+    expect(speakerVerdict(neural(0.4), "relaxed")).toBe("owner");
+    expect(speakerVerdict(neural(0.4), "normal")).toBe("unsure");
+    expect(speakerVerdict(neural(0.5), "strict")).toBe("unsure");
+    for (const old of [undefined, null, "0.75", "0.82", "banana", "5"])
+      expect(parseSpeakerBar(old)).toBe("normal");
+    expect(parseSpeakerBar("strict")).toBe("strict");
   });
 });
 
@@ -154,11 +233,82 @@ describe("what Auto mode does with a scored utterance", () => {
       voiceTurnGate({ voice: voice(0.9), settings: settings({ ownerVoiceOnly: true }), ...base })
         .ignore,
     ).toBe(false);
-    // too little speech to tell: heard, not dropped
-    expect(
-      voiceTurnGate({ voice: voice(null), settings: settings({ ownerVoiceOnly: true }), ...base })
-        .ignore,
-    ).toBe(false);
+  });
+
+  it("with only his voice answered, a turn that is not surely his is not taken either", () => {
+    const only = settings({ ownerVoiceOnly: true });
+    const gate = (over: Partial<Parameters<typeof voiceTurnGate>[0]>) =>
+      voiceTurnGate({
+        voice: neural(0.38),
+        settings: only,
+        ...base,
+        words: 6,
+        saved: true,
+        ...over,
+      });
+    expect(gate({})).toMatchObject({ ignore: true, who: "unsure" });
+    // the same turn passes right after he was clearly heard
+    expect(gate({ ownerJustHeard: true }).ignore).toBe(false);
+    // no score at all (the check was too slow, or only a cloud ear heard it) is unsure, not him
+    expect(gate({ voice: null })).toMatchObject({ ignore: true, who: "unsure" });
+    // a very short line that calls her by name is heard: nobody can be told by it
+    const short = neural(0.38, { voicedMs: 700 });
+    expect(gate({ voice: short, transcriptWake: true }).ignore).toBe(false);
+    expect(gate({ voice: short }).ignore).toBe(true);
+    expect(gate({ transcriptWake: true }).ignore).toBe(true);
+    // a stop is obeyed whoever says it, and without the switch nothing of this applies
+    expect(gate({ isStop: true }).ignore).toBe(false);
+    expect(gate({ voice: null, isStop: true }).ignore).toBe(false);
+    expect(gate({ settings: settings() }).ignore).toBe(false);
+  });
+
+  it("never takes FRIDAY's own voice for a turn, with or without the switch", () => {
+    const echo = neural(0.5, { verdict: "herself" });
+    for (const s of [settings(), settings({ ownerVoiceOnly: true })])
+      expect(voiceTurnGate({ voice: echo, settings: s, ...base })).toMatchObject({
+        ignore: true,
+        who: "herself",
+      });
+    const waking = { ...echo, wake: { ready: true, matched: true, reason: "x" } };
+    expect(voiceTurnGate({ voice: waking, settings: settings(), ...base }).personalWake).toBe(
+      false,
+    );
+  });
+
+  it("answers a stranger with one polite line only when allowed, called, sure, and once a minute", () => {
+    const due = {
+      setting: "polite",
+      who: "other" as const,
+      called: true,
+      speaking: false,
+      lastAt: 0,
+      now: 100_000,
+    };
+    expect(strangerReplyDue(due)).toBe(true);
+    expect(strangerReplyDue({ ...due, setting: "silent" })).toBe(false);
+    expect(strangerReplyDue({ ...due, who: "unsure" })).toBe(false);
+    expect(strangerReplyDue({ ...due, called: false })).toBe(false);
+    expect(strangerReplyDue({ ...due, speaking: true })).toBe(false);
+    expect(strangerReplyDue({ ...due, lastAt: 50_000 })).toBe(false);
+    expect(unsureVoiceLine("hinglish", true)).toContain("dobara boliye");
+    expect(unsureVoiceLine("en", false)).toContain("could not check");
+  });
+
+  it("the page promises only what the saved voice can do", () => {
+    const status = (
+      over: object,
+      speaker: object | null = { ready: true, reasons: [], clips: 8 },
+    ) =>
+      ({
+        profile: { built: true, summary: { speaker }, ...over },
+      }) as unknown as VoiceEnrollStatus;
+    expect(ownerOnlyState(null)).toMatchObject({ ready: false, line: "Record your voice first." });
+    expect(ownerOnlyState(status({}, null)).ready).toBe(false);
+    expect(ownerOnlyState(status({ check: "neural" }))).toMatchObject({
+      ready: true,
+      check: "neural",
+    });
+    expect(ownerOnlyState(status({ check: "basic" })).line).toContain("one other voice in ten");
   });
 
   it("wakes on the owner's own template only when it is ready, matched, short and not another voice", () => {
@@ -201,7 +351,7 @@ describe("what Auto mode does with a scored utterance", () => {
   it("feeds the speaker check only when recognition is on, and a match still approves nothing", () => {
     expect(speakerInput(voice(0.9), settings({ recogniseMyVoice: false }))).toMatchObject({
       enrolled: false,
-      similarity: null,
+      verdict: null,
     });
     expect(speakerInput(null, settings())).toMatchObject({ enrolled: false });
     const mine = speakerInput(voice(0.9), settings());
@@ -218,16 +368,26 @@ describe("what Auto mode does with a scored utterance", () => {
     });
     expect(speakerDecision({ ...other, sensitive: false }).allow).toBe(true);
     // no saved voice: ordinary and sensitive lines are heard exactly as before
-    expect(speakerDecision({ similarity: null, enrolled: false, sensitive: true }).allow).toBe(
-      true,
-    );
+    expect(speakerDecision({ verdict: null, enrolled: false, sensitive: true }).allow).toBe(true);
+    // not sure is not him: sensitive work goes to the screen, unless the line was too short to tell anybody by
+    const unsure = speakerInput(neural(0.38), settings());
+    expect(speakerDecision({ ...unsure, sensitive: true })).toEqual({
+      allow: false,
+      execute: false,
+      reason: "speaker-unsure",
+    });
+    const yes = speakerInput(neural(0.38, { voicedMs: 500 }), settings());
+    expect(speakerDecision({ ...yes, sensitive: true })).toMatchObject({
+      allow: true,
+      execute: false,
+    });
+    const echo = speakerInput(neural(0.9, { verdict: "herself" }), settings());
+    expect(speakerDecision({ ...echo, sensitive: true }).allow).toBe(false);
     // the owner's own bar is honoured
-    expect(
-      speakerDecision({ similarity: 0.6, enrolled: true, sensitive: true, threshold: 0.5 }).allow,
-    ).toBe(true);
-    expect(
-      speakerDecision({ similarity: 0.6, enrolled: true, sensitive: true, threshold: 0.9 }).allow,
-    ).toBe(false);
+    const near = (bar: VoiceSettingsView["bar"]) =>
+      speakerDecision({ ...speakerInput(neural(0.4), settings({ bar })), sensitive: true }).allow;
+    expect(near("relaxed")).toBe(true);
+    expect(near("strict")).toBe(false);
   });
 
   it("scores nothing, and asks the desktop nothing, while no voice is saved", async () => {
@@ -267,8 +427,12 @@ describe("the wiring", () => {
     expect(stt).toContain("VOICE_PROBE_MS");
     expect(stt).toContain("voice,\n            wake,");
     const assistant = read("src/lib/friday/assistant-mode.ts");
-    expect(assistant).toContain("voiceProbe: ({ audioBytes, mime }) => scoreUtterance");
-    expect(assistant).toContain("this.turnVoice = meta?.voice ?? null");
+    expect(assistant).toMatch(
+      /voiceProbe: \(\{ audioBytes, mime \}\) =>\s*scoreUtterance\(\{ audioBytes, mime, \.\.\.this\.learning\(\) \}\)/,
+    );
+    expect(assistant).toContain(
+      "this.turnVoice = meta?.voice ?? (cloudOnly ? this.cloudTurnVoice : null)",
+    );
     expect(assistant).toContain("voiceTurnGate({");
     // One helper makes the saved-voice verdict for the command gate and for the approving "yes", and it
     // carries whether the turn's audio could be scored at all.

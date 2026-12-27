@@ -104,7 +104,7 @@ Then run the Setup EXE you built ([section 6](#6-install-the-program-you-built))
 | **Kernel** | FRIDAY's engine, a Python program beside the window. "Ready" means it runs |
 | **Model** | The AI that writes the answers. A **local** one runs on your PC and works offline, a **cloud** one runs at a company and needs a key |
 | **Provider, API key** | The company with the cloud models, and the secret text it gives you. Treat a key like a password |
-| **Runner** | A program that runs a local model: llama.cpp or Ollama |
+| **Runner** | A program that runs a local model: llama.cpp is the main one, Ollama the second |
 | **GPU, VRAM** | The graphics card and its own memory. Integrated graphics count as no card for chat models |
 | **Doctor** | FRIDAY's checker and repairer: `npm run doctor`, or the page **Setup & Doctor** |
 | **Plan** | What setup decides this PC can run well. A part it cannot run is not in the plan: no row, no download, no error |
@@ -133,9 +133,9 @@ Setup measures the PC first and prints the plan before it downloads anything. Mo
 
 | Your PC | Chat runs on | What setup installs | What to expect |
 | --- | --- | --- | --- |
-| 🧠 **CPU only, 8 GB** | CPU | llama.cpp for the CPU, Ollama | `qwen3.5:0.8b` (fast), `qwen3.5:2b-q4_K_M` (best). Works, slower |
-| 🧠 **CPU only, more RAM** | CPU | the same | Steps at 12, 16, 24, 32, 48 and 64 GB; 16 GB gets `qwen3.5:9b` as the best one when disk and speed allow |
-| 🟩 **NVIDIA** (driver 551.61 or newer, 4 GB or more) | the card, CUDA | llama.cpp with CUDA 12.4 or 13.5 by driver and card; the CUDA 12 libraries and ONNX Runtime for the GPU from driver 576 | By video memory: 6 GB gets `qwen3.5:2b` and `qwen3.5:4b`; bigger cards get bigger models |
+| 🧠 **CPU only, 8 GB** | CPU | llama.cpp for the CPU, Ollama | `qwen3.5:2b-q4_K_M` for everything. Works, slower |
+| 🧠 **CPU only, more RAM** | CPU | the same | Steps at 12, 16, 32, 48 and 64 GB; 16 GB gets `gemma4:e2b-it-qat` to talk and `gemma4:e4b-it-qat` to write |
+| 🟩 **NVIDIA** (driver 551.61 or newer, 4 GB or more) | the card, CUDA | llama.cpp with CUDA 12.4 or 13.5 by driver and card; the CUDA 12 libraries and ONNX Runtime for the GPU from driver 576 | By video memory: 6 GB gets `gemma4:e4b-it-qat` for talk and chat, and a larger model for hard work; bigger cards get bigger models ([the whole table](docs/FRIDAY_PROVIDERS_AND_SECRETS.md#12-hardware-plan-chat-models-and-the-context-window)) |
 | 🟩 **NVIDIA, driver old or missing** | CPU, or Vulkan | the CPU or Vulkan build | Started as administrator, setup installs NVIDIA's newest driver for your card, never over a PC maker's one |
 | 🟥 **AMD** (dedicated, 6 GB or more) | the card, Vulkan | the Vulkan builds, DirectML | By video memory; an APU counts as no card |
 | 🟦 **Intel Arc** (dedicated, 6 GB or more) | the card, Vulkan | the same as AMD | Intel's integrated graphics count as no card |
@@ -304,11 +304,11 @@ Setup checks the PC, prints the plan, installs what is missing, and ends with a 
 | 3 | Agent tools | The tools of `config\agent-toolkit.json` that fit this PC |
 | 4 | Python packages and runtimes | FRIDAY's own Python in `<root>\runtime\.venv`, the graphics driver check |
 | 5 | GPU libraries | The CUDA libraries and the GPU build of ONNX Runtime, or DirectML; one line on a PC without a usable card |
-| 6 | Model runners | llama.cpp and Ollama |
-| 7 | Chat models | A fast and a best one |
+| 6 | Model runners | llama.cpp, the main runner, then Ollama |
+| 7 | Chat models | A fast and a best one, as files in `<root>\models\chat`; each gives one short answer as a test |
 | 8 | Voice packs and models | Hearing, speaking, and a test of both |
 | 9 | Packs for the EXE | What the build needs to pack |
-| 10 | Tuning kits | The small one on every PC, the others when the PC fits |
+| 10 | Tuning kits | The small one on every PC, the others when the PC fits; then what a slow line held back |
 | 11 | Final check | A report; nothing is downloaded |
 
 - ⏱️ **The first run takes** 20 to 40 minutes on a fast line, up to 90 on a slow one. Do not close a quiet window.
@@ -455,7 +455,7 @@ Then go to [section 7](#7-open-friday-the-first-time).
 
 **Closing.** With the installed FRIDAY the X quits her; **Settings, General, Minimize to system tray** lets it hide her instead (the wake word needs her running). The Portable always quits. Closing in any way ends everything FRIDAY started, so the folder is free afterwards. An Ollama that was already running is left alone.
 
-**Two modes.** **Manual** is typing only: it never listens and never speaks. **Auto** is the voice mode. Turning hands-free off means you say the wake word first.
+**Two modes.** **Manual** is typing: it never listens, and it speaks only when you press **Sunao** on an answer. **Auto** is the voice mode. Turning hands-free off means you say the wake word first.
 
 **What is where.** Everything of yours sits in `<root>`, the program in `<root>\App`:
 
@@ -477,10 +477,11 @@ Then go to [section 7](#7-open-friday-the-first-time).
 
 You need **at least one**: a local model, or a cloud key ([section 9](#9-connect-a-cloud-provider-with-an-api-key)).
 
-- **After Path B** setup already put a fast and a best model for your PC into Ollama; check **Models, Local**.
-- **After Path A** open **Models**, **Local**, **Get models**. It opens on **Runs on this PC** and ranks the models for your RAM, card and disk (Optimal, Supported, Tight, CPU only, Unsupported). Pick an Optimal or Supported one and press **Install**; a row shows progress, **Pause** and **Cancel**. If Ollama is missing, install it on the same page first.
-- **Search online** also looks at Hugging Face. **Add your own model** takes a `.gguf` file of yours.
-- **Engines FRIDAY finds by herself** when they run: Ollama (11434), LM Studio (1234, with a model loaded), llama.cpp (8080), vLLM (8000), LocalAI (8081), Jan (1337), KoboldCpp (5001), GPT4All (4891, with its Local API Server on).
+- **After Path B** setup already fetched a fast and a best model for your PC; check **Models, Local**.
+- **After Path A** open **Models**, **Local**, **Get models**. It opens on **Runs on this PC** and ranks the models for your RAM, card and disk (Optimal, Supported, Tight, CPU only, Unsupported). Pick an Optimal or Supported one and press **Install**; a row shows progress, **Pause** and **Cancel**. If no runner is there yet, install llama.cpp first: **Models, Local, Engines**.
+- **Search online** also looks at Hugging Face. **Add your own** takes a model of yours (a `.gguf` file, or a whole model folder), says which program runs it, and keeps what nothing here can run.
+- **Which program runs a model** stands on its row. FRIDAY starts llama.cpp herself and goes on with Ollama when it cannot run one; **Run on Ollama** in the row's menu changes it for one model.
+- **Engines FRIDAY finds by herself** when they run: Ollama (11434), LM Studio (1234, with a model loaded), a llama.cpp you started yourself (8080), vLLM (8000), LocalAI (8081), Jan (1337), KoboldCpp (5001), GPT4All (4891, with its Local API Server on).
 
 **Installed is not loaded.** FRIDAY loads a model when a turn needs it and lets it go after a while, sooner on a small PC. **Keep loaded** keeps one in memory, **Release after idle** (Short, Normal, Long) sets the time for the others.
 
@@ -490,8 +491,8 @@ You need **at least one**: a local model, or a cloud key ([section 9](#9-connect
 
 Path B installs them. Otherwise install the rows `faster-whisper` (hearing) and `edge-tts` (online voices) in **Install Manager**. FRIDAY works without voice too.
 
-- **Hearing:** **Settings, Voice, Hearing, Speech model size**. Bigger is more accurate, slower and needs more memory. **Auto** fits your PC.
-- **Speaking:** `hi-IN-SwaraNeural`, a female Indian voice, when the internet is on and Privacy mode is off; offline **Supertonic 3**, else a female Indian Windows voice. **Settings, Voice, Speaking** picks another.
+- **Hearing:** **Models, Voice, Ears**. A bigger speech model is more accurate, slower and needs more memory. **Auto** fits your PC.
+- **Speaking:** her own voice on this PC, **FRIDAY Voice Live**, with no internet needed; **Supertonic 3** stands in for it, then an online voice (only when Privacy mode is off) or a Windows voice. The first page of **Settings, Voice** picks another, and there you can make or upload one.
 - **Your voice (optional):** **Settings, Voice, Privacy, My voice** teaches FRIDAY to wake for you.
 - In a source folder `npm run voice:install` fetches the voice models and `npm run voice:check` prints PASS or FAIL for each stage.
 
@@ -525,8 +526,8 @@ The others have a card in **Models, Cloud, All cloud providers** that names thei
 
 ### 9.2 Paste the key into FRIDAY
 
-1. **Models**, **Cloud**, **Connect a cloud provider**.
-2. Pick the provider, paste the key, press **Connect**.
+1. **Models**, **Cloud**, **Keys**, **Connect a cloud provider**.
+2. Pick the provider, paste the key, press **Connect**. Cloudflare needs the account id, a colon and the token as one key.
 3. FRIDAY checks it: **connected**, with the number of models, or "did not connect" with the provider's reason.
 
 The key is stored encrypted for your Windows user (Electron `safeStorage`), never in a plain file. On another PC or account you enter it again.
@@ -534,7 +535,7 @@ The key is stored encrypted for your Windows user (Electron `safeStorage`), neve
 ### 9.3 Free, paid and private: what FRIDAY will and will not do
 
 - **Free models appear by themselves**, but only when the provider's own page proves they are free.
-- **Paid and unknown-cost models stay hidden** until you turn paid access on and set a budget. **Confirm paid** comes before a paid model can be chosen; **Save selection** is your list.
+- **Paid and unknown-cost models stay hidden** until you turn paid access on. **Models, Limits** also takes a spending cap in dollars a day and a month; at the cap a paid call is refused. **Confirm paid** comes before a paid model can be chosen; **Save selection** is your list.
 - **Private text never goes to the cloud,** and Privacy mode also keeps online voices off.
 - **Local first:** the cloud answers only when a local model cannot and both rules allow it.
 - A key at its limit stays in the list with the reason and the time it comes back.
@@ -835,7 +836,7 @@ You do not need this to follow the guide. How the scripts work inside, and why, 
 | `FRIDAY_OFFLINE=1` | Nothing |
 | `FRIDAY_PREFETCH=0` | No model and no tool |
 | `FRIDAY_PREFETCH_CHAT=0`, `FRIDAY_PREFETCH_CHAT_SMART=0` | No chat model file; not the larger one |
-| `FRIDAY_PREFETCH_OLLAMA=0`, `FRIDAY_PREFETCH_LLAMACPP=0` | Not this runner |
+| `FRIDAY_PREFETCH_OLLAMA=0`, `FRIDAY_PREFETCH_LLAMACPP=0` | Not this runner; without llama.cpp the chat models come through Ollama |
 | `FRIDAY_AUTO_INSTALL=0` | Download runners, install none |
 | `FRIDAY_SETUP_OPTIONAL_LLAMA=1` | Also try the ROCm, SYCL, OpenVINO and Adreno builds |
 | `FRIDAY_PREFETCH_TOOLKIT=0`, `FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0` | No agent tools; none that needs an administrator |
@@ -844,7 +845,8 @@ You do not need this to follow the guide. How the scripts work inside, and why, 
 | `FRIDAY_GPU_SPEECH_LIBS=0`, `FRIDAY_GPU_ORT=0` | No CUDA libraries; no GPU build of ONNX Runtime |
 | `FRIDAY_PREFETCH_STT_LITE=0`, `_LARGE=0`, `_MAX=0` | Not the tiny size; not medium and large-v3; not large-v3 |
 | `FRIDAY_PREFETCH_STT_BIG=1`, `FRIDAY_PREFETCH_STT_FALLBACKS=1` | Also large-v3-turbo; also the spare sizes |
-| `FRIDAY_PREFETCH_TTS=0`, `FRIDAY_PREFETCH_MOONSHINE=0` | Not the offline voice; not the English streaming ear |
+| `FRIDAY_PREFETCH_TTS=0`, `FRIDAY_PREFETCH_MOONSHINE=0` | Not the offline voices; not the English streaming ear |
+| `FRIDAY_LIVE_VOICE=0` | Leave every line to Supertonic 3 instead of FRIDAY Voice Live |
 | `FRIDAY_PREFETCH_KOKORO=1`, `FRIDAY_PREFETCH_ESPEAK=0` | Also the Kokoro voice; not its GPL sound data |
 | `FRIDAY_PREFETCH_CORE=0` | The app does not fetch FRIDAY Core; setup never does |
 | `FRIDAY_SETUP_TRAINING=1` or `0`, `FRIDAY_SETUP_LLAMAFACTORY=0` | Force or leave out the big tuning kits; not LLaMA-Factory |
@@ -892,7 +894,7 @@ The `.cmd` wrappers never ask for a key: a double-click opens a window that stay
 - Models that setup fetched before a folder was known wait in `.friday-dev` and are moved into your folder at the first launch; what your folder already has is never overwritten.
 - `PythonSetupPending` under `HKCU\Software\FRIDAY` means Setup's Python repair did not finish; the app clears it once the kernel answers.
 - Auto is ready when the speech model is loaded, not when its package is installed. The kernel starts without any voice model.
-- llama.cpp and vLLM start by themselves only when exactly one matching model lies under `<root>\models`, or setup chose one.
+- llama.cpp starts with FRIDAY, except on a small PC, where it waits for the first chat. vLLM starts by itself only when exactly one matching model lies under `<root>\models`.
 
 ### 16.4 Where the tools come from
 

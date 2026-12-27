@@ -162,7 +162,9 @@ describe("a line said while the boot screen holds is kept, not dropped", () => {
   });
 
   it("leaving Auto drops what was kept", () => {
-    expect(mode).toMatch(/this\.autoCheckWaiting = false;\s*this\.dropBootLines\(\);/);
+    expect(mode).toMatch(
+      /this\.autoCheckWaiting = false;\s*this\.dropHeldStart\(\);\s*this\.dropBootLines\(\);/,
+    );
   });
 
   it("a failed Auto start says one failure line through the normal path (caption, once per cause, spoken)", () => {

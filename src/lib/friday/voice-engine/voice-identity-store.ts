@@ -7,7 +7,7 @@
  * `saveIdentityPatch` says so, so a control never claims a saved choice that was dropped.
  *
  *   - `engineVoices`  per-engine voice map: `{ [engine]: { hi?: voiceId, en?: voiceId } }`, default `{}`.
- *   - `voiceMood`     "natural" | "warm" | "bright" | "calm" | "" (empty reads the style FRIDAY already stores), default "".
+ *   - `voiceMood`     "playful" | "cheerful" | "gentle" | "calm" | "natural" | "" (Auto: the style FRIDAY already stores, else the mood of the turn), default "".
  *   - `loudnessTrimDb` the owner's loudness trim, -6 to +6 dB, default 0.
  *   - `speakingEngine` the manual engine pick: "auto" (the ladder, default) or one engine id, default "auto".
  *
@@ -31,6 +31,7 @@ import {
   type VoiceMood,
 } from "./identity-for";
 import { factorToSemitones } from "./friday-voice-profile";
+import { turnMood } from "./spoken-manner";
 
 /** The preference keys of the identity (voice preferences). Names are part of the contract with Settings. */
 export const IDENTITY_PREF_KEYS = {
@@ -72,6 +73,7 @@ export function identitySettingsFromPrefs(voice: Record<string, unknown>): Ident
     pitchSt: factorToSemitones(factor),
     localVoiceStyle: typeof voice["localVoiceStyle"] === "string" ? voice["localVoiceStyle"] : "",
     voiceMood: has("voiceMood") ? cleanMood(voice["voiceMood"]) : (session.voiceMood ?? ""),
+    autoMood: turnMood(),
     engineVoices: has("engineVoices")
       ? sanitizeEngineVoices(voice["engineVoices"])
       : (session.engineVoices ?? {}),

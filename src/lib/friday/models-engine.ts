@@ -25,8 +25,12 @@ import {
   UNSUPPORTED_CLOUD,
   sttSizeOf,
   registryTag,
+  tagMatches,
   registryRowMatches,
   modelCatalog,
+  isOwnModelId,
+  ownModelSpec,
+  specById,
   packPlan,
   packStatus,
   providerById,
@@ -41,6 +45,9 @@ import {
   type SystemProfile,
 } from "./model-catalog";
 import { downloadSources } from "./model-sources";
+import { FILE_SETS, IMAGE_FILES } from "./model-runners";
+import { modelStateOf, runnerRowOf } from "./runners-view";
+import { refreshRunners, runnersSnapshot, subscribeRunners } from "./use-runners";
 import { livePoller } from "./live-poll";
 import { preferences, type VoicePreferences } from "./preferences";
 import { modelIdleMs, shouldKeepModelsWarm, shouldUnloadIdleModels } from "./settings-runtime";
@@ -91,7 +98,7 @@ export type Job = {
 
 /** The name to show for a transfer, catalog or found. */
 export const jobName = (job: Pick<Job, "modelId" | "label">): string =>
-  job.label ?? modelById.get(job.modelId)?.name ?? job.modelId;
+  job.label ?? specById(job.modelId)?.name ?? job.modelId;
 
 export type RunState = "Idle" | "Loading" | "Running" | "Unloading" | "Error";
 
@@ -145,11 +152,32 @@ export type ImportedModel = {
   provider: ProviderId;
   at: number;
   /** Where the import stands. Models saved before this field existed read as stored. */
-  state?: "importing" | "ready" | "stored" | "not-responding" | "failed";
+  state?: "importing" | "ready" | "stored" | "not-responding" | "failed" | "cancelled";
   progress?: number;
   status?: string;
   note?: string;
   registeredAs?: string;
+  /** Where the owner took it from. `path` becomes FRIDAY's own copy, so a retry reads this one. */
+  sourcePath?: string;
+  engine?: string;
+  /** What the file holds and what he chose for it, so a retry asks for the same again. */
+  kind?: string;
+  runner?: string;
+  choice?: string;
+  projector?: string;
+  acceptCode?: boolean;
+  /** The runner that is being installed for it: the import goes on by itself when it is there. */
+  waitsFor?: string;
+  /** The owner holds the copy. Not kept over a restart. */
+  paused?: boolean;
+};
+
+/** One model an engine on this PC reports, with the catalogue row it stands for (null: the catalogue does not list it). */
+export type LocalModel = {
+  provider: ProviderId;
+  tag: string;
+  sizeGb: number;
+  specId: string | null;
 };
 
 export type ConnectResult = { ok: boolean; models: number; error: string | null };
@@ -165,6 +193,10 @@ export type ModelsState = {
   discoveryError: string | null;
   /** Engine tags the last real scan found on this PC (Ollama and registered GGUF). Not persisted. */
   localTags: string[];
+  /** The same models with their engine and size. Not persisted. */
+  localModels: LocalModel[];
+  /** The rows of the models in `localModels` that the catalogue does not list. Not persisted. */
+  ownSpecs: ModelSpec[];
   probing: boolean;
   scanning: boolean;
   scanProgress: number;
@@ -185,6 +217,13 @@ export type ModelsState = {
   log: LogLine[];
   bridge: "desktop" | "simulated";
 };
+
+/** Image models whose download is one file ComfyUI loads (config/model-runners.json). */
+const IMAGE_FILE_IDS = Object.keys(IMAGE_FILES);
+
+/** Is the whole file set of a model in its folder? One missing part is not an installed model. */
+const setIsWhole = (id: string, files: ReadonlySet<string>): boolean =>
+  (FILE_SETS[id]?.files ?? []).every((url) => files.has(`${id}/${url.split("/").pop()}`));
 
 const STORAGE_KEY = "friday.models.v1";
 const TICK_MS = 400;
@@ -240,7 +279,20 @@ export function discoveredFolderId(item: { id: string }): string {
   return slug || "model";
 }
 
+/** An install job that will not move any more. */
+const isInstallSettled = (phase: string): boolean =>
+  ["Done", "Failed", "Manual", "Cancelled"].includes(phase);
+
+/** Where a model that the catalogue does not list is deleted, when Ollama does not hold it. */
+export function ownDeleteReason(spec: Pick<ModelSpec, "provider" | "origin">): string {
+  if (spec.origin === "imported") return "remove it in Add your own";
+  return `delete it in ${providerById.get(spec.provider)?.name ?? "the program that serves it"}`;
+}
+
 const plainTag = (tag: string) => tag.toLowerCase().replace(/:latest$/, "");
+
+/** The id a download of an Ollama tag runs under: its catalogue row, else the id a found model has. */
+export const tagJobId = (tag: string): string => modelByTag(tag)?.id ?? `ollama:${tag}`;
 
 /** The engine tag a discovered model lives under on this PC, from the real scan; null when it is not installed. */
 export function discoveredInstalledTag(
@@ -295,6 +347,7 @@ export const VOICE_MODEL_IDS = [
   "faster-whisper",
   "silero-vad",
   "smart-turn",
+  "friday-live-voice",
   "supertonic-3",
   "hindi-ear",
   "hinglish-ear",
@@ -506,6 +559,8 @@ class ModelsStore {
     discoveryAt: null,
     discoveryError: null,
     localTags: [],
+    localModels: [],
+    ownSpecs: [],
     imported: [],
     packRuns: {},
     log: [],
@@ -588,7 +643,7 @@ class ModelsStore {
     const api = desktopApi();
     if (this.state.bridge !== "desktop" || !api?.setModelIdlePolicy) return;
     const brain = this.state.routing.brain;
-    const spec = brain ? modelById.get(brain) : undefined;
+    const spec = brain ? this.specOf(brain) : undefined;
     const tag = spec ? registryTag(spec) : null;
     const policy = {
       unloadIdle: shouldUnloadIdleModels(),
@@ -652,7 +707,14 @@ class ModelsStore {
     // The speech size lives in Settings → Voice; the saved copy must not disagree.
     this.state.routing.speech = this.speechFromPrefs();
     this.state.benchmarks = saved.benchmarks ?? {};
-    this.state.imported = saved.imported ?? [];
+    // A copy that was running when FRIDAY closed left nothing behind (model-import.cjs), so it is asked for again.
+    this.state.imported = (saved.imported ?? []).map(({ paused: _held, waitsFor, ...row }) =>
+      row.state === "importing"
+        ? { ...row, state: "failed", note: "FRIDAY closed while it was being added. Try again." }
+        : waitsFor
+          ? { ...row, note: `${waitsFor} was being installed for it. Try again.` }
+          : row,
+    );
     this.state.active = saved.active ?? this.state.active;
     this.state.discovered = saved.discovered ?? [];
     this.state.discoveryAt = saved.discoveryAt ?? null;
@@ -777,9 +839,12 @@ class ModelsStore {
     }
     if (!inventory) return false;
     this.inventoryLooked = true;
+    if (runnersSnapshot().phase !== "ready") await refreshRunners();
 
     const installedTags = new Set<string>();
-    this.state.localTags = [];
+    const localModels: LocalModel[] = [];
+    // Image checkpoints are files ComfyUI loads, so the folder their download made is the proof.
+    const imageFolders = new Set<string>();
     for (const provider of inventory.providers) {
       const ps = this.state.providerState[provider.id];
       if (ps) {
@@ -795,11 +860,47 @@ class ModelsStore {
       if (provider.kind !== "local") continue;
       for (const model of provider.models) {
         installedTags.add(model.id);
-        this.state.localTags.push(model.id);
-        for (const spec of installedSpecsFor(model.id))
-          this.state.installed[spec.id] = spec.version;
+        const specs = installedSpecsFor(model.id);
+        localModels.push({
+          provider: provider.id as ProviderId,
+          tag: model.id,
+          sizeGb: model.sizeGb ?? 0,
+          specId: specs[0]?.id ?? null,
+        });
+        for (const spec of specs) this.state.installed[spec.id] = spec.version;
+        const folder = model.id.startsWith("file:")
+          ? model.id.split(/[\\/]/).slice(-2, -1)[0]
+          : undefined;
+        if (folder) {
+          imageFolders.add(folder);
+          imageFolders.add(`${folder}/${model.id.split(/[\\/]/).pop()}`);
+        }
       }
     }
+    // A file FRIDAY's own runners can serve is on this PC, also while the program it was fetched with is closed.
+    for (const row of runnersSnapshot().state?.llamacpp.models ?? []) {
+      const [, own, tag = row.tag] = /^(llamacpp|ollama):(.+)$/.exec(row.tag) ?? [];
+      if ([...installedTags].some((have) => tagMatches(have, tag))) continue;
+      installedTags.add(tag);
+      const specs = installedSpecsFor(tag);
+      localModels.push({
+        provider: own === "llamacpp" ? "llamacpp" : "ollama",
+        tag,
+        sizeGb: row.sizeGb ?? 0,
+        specId: specs[0]?.id ?? null,
+      });
+      for (const spec of specs) this.state.installed[spec.id] = spec.version;
+    }
+    this.state.localModels = localModels;
+    this.state.localTags = localModels.map((model) => model.tag);
+    this.readOwnModels();
+    for (const id of IMAGE_FILE_IDS)
+      this.state.installed[id] = imageFolders.has(id) ? (modelById.get(id)?.version ?? null) : null;
+
+    for (const id of Object.keys(FILE_SETS))
+      this.state.installed[id] = setIsWhole(id, imageFolders)
+        ? (modelById.get(id)?.version ?? null)
+        : null;
 
     // Catalog entries a scanned local provider no longer has are not installed.
     const scannedProviders = new Set(
@@ -809,6 +910,8 @@ class ModelsStore {
     );
     for (const spec of modelCatalog) {
       if (spec.kind !== "local" || !scannedProviders.has(spec.provider)) continue;
+      // A file set is proved by its files, not by an engine's list.
+      if (spec.id in FILE_SETS) continue;
       const present = [...installedTags].some((t) =>
         installedSpecsFor(t).some((hit) => hit.id === spec.id),
       );
@@ -828,7 +931,13 @@ class ModelsStore {
     // Resident models reported by /api/ps are the only real runtimes.
     const resident = new Set<string>();
     for (const running of inventory.running) {
-      const spec = modelByTag(running.id);
+      const spec =
+        modelByTag(running.id) ??
+        this.state.ownSpecs.find(
+          (own) =>
+            (own.provider === "ollama" || own.provider === "llamacpp") &&
+            plainTag(own.engineTag!) === plainTag(running.id),
+        );
       if (!spec) continue;
       resident.add(spec.id);
       const rt = this.state.runtimes[spec.id];
@@ -853,8 +962,9 @@ class ModelsStore {
       }
     }
     for (const id of Object.keys(this.state.runtimes)) {
-      const spec = modelById.get(id);
-      if (spec?.provider === "ollama" && !resident.has(id)) delete this.state.runtimes[id];
+      const spec = this.specOf(id);
+      if ((spec?.provider === "ollama" || spec?.provider === "llamacpp") && !resident.has(id))
+        delete this.state.runtimes[id];
     }
 
     this.state.lastScanAt = inventory.at;
@@ -871,6 +981,63 @@ class ModelsStore {
     void this.syncKernel();
     this.syncIdlePolicy();
     return true;
+  }
+
+  /**
+   * The tag Load, Test, Unload, Benchmark and Delete name a model by: its engine tag, also for an own GGUF only
+   * FRIDAY's main runner serves. Null when another program holds the model.
+   */
+  private commandTag(spec: ModelSpec): string | null {
+    const row = spec.engineTag ? runnerRowOf(runnersSnapshot().state, spec.engineTag) : null;
+    return registryTag(spec) ?? row?.tag ?? null;
+  }
+
+  private lastRunnerPrint = "";
+
+  /** A model came, went, or moved in or out of memory: what the engines report is read again, quietly. */
+  private readonly onRunners = () => {
+    const rows = runnersSnapshot().state?.llamacpp.models ?? [];
+    const print = JSON.stringify(rows.map((row) => [row.tag, row.runner, modelStateOf(row)]));
+    if (print === this.lastRunnerPrint) return;
+    const first = this.lastRunnerPrint === "";
+    this.lastRunnerPrint = print;
+    if (first || !this.inventoryLooked) return;
+    void this.refreshFromDesktop({ quiet: true }).then((changed) => {
+      if (changed) this.emit(false);
+    });
+  };
+
+  /** The catalogue row of an id, or the row of a model on this PC that the catalogue does not list. */
+  specOf(id: string): ModelSpec | undefined {
+    return modelById.get(id) ?? this.state.ownSpecs.find((spec) => spec.id === id) ?? specById(id);
+  }
+
+  /**
+   * The models an engine here reports that the catalogue does not list (added by the owner, or found online). They get
+   * rows of their own, so Installed, Load, Test, Benchmark, the jobs and Delete reach them like any other model.
+   */
+  private readOwnModels() {
+    const own = new Map<string, ModelSpec>();
+    for (const model of this.state.localModels) {
+      // "local" is the folder scan: files, not models an engine answers with.
+      if (model.specId || (model.provider as string) === "local") continue;
+      const imported = this.state.imported.find(
+        (row) => row.registeredAs && plainTag(row.registeredAs) === plainTag(model.tag),
+      );
+      const spec = ownModelSpec({
+        provider: model.provider,
+        tag: model.tag,
+        sizeGb: model.sizeGb || imported?.sizeGb,
+        name: imported?.name,
+        kind: imported?.kind,
+        origin: imported ? "imported" : "found",
+      });
+      own.set(spec.id, spec);
+    }
+    for (const id of Object.keys(this.state.installed))
+      if (isOwnModelId(id) && !own.has(id)) delete this.state.installed[id];
+    for (const spec of own.values()) this.state.installed[spec.id] = spec.version;
+    this.state.ownSpecs = [...own.values()];
   }
 
   private lastInventoryPrint = "";
@@ -997,6 +1164,7 @@ class ModelsStore {
         void this.installRunner(String(event.needsRunner), event.model);
       void this.refreshFromDesktop().then(() => this.emit());
     });
+    subscribeRunners(this.onRunners);
     // A key, endpoint or access-tier change rewrites what is routable, so the
     // provider/model view refreshes from the same event the chat selector uses
     // instead of waiting for the next manual scan.
@@ -1134,7 +1302,7 @@ class ModelsStore {
     this.state.scanProgress = 0;
     this.push(
       "info",
-      "scanning providers — Ollama, LM Studio, llama.cpp, GGUF folders, Hugging Face cache…",
+      "scanning providers — llama.cpp, Ollama, LM Studio, GGUF folders, Hugging Face cache…",
     );
     // On the desktop the scan is a real probe of every provider; the browser
     // preview keeps its local pipeline so the page stays reviewable.
@@ -1276,6 +1444,27 @@ class ModelsStore {
     );
     this.emit();
     return Promise.resolve({ ok: ps.detected, models: ps.models, error: ps.error });
+  }
+
+  /** Where a local engine answers on this PC. "" goes back to its own address. The main process checks it. */
+  async setLocalAddress(id: ProviderId, address: string): Promise<{ ok: boolean; error?: string }> {
+    const set = desktopApi()?.setProviderEndpoint;
+    if (this.state.bridge !== "desktop" || !set)
+      return { ok: false, error: "it runs in the desktop app on this PC" };
+    try {
+      const saved = await set(id, address.trim() || null);
+      if (saved && saved.ok === false)
+        return { ok: false, error: String(saved.error || "it was refused") };
+      const own = providerById.get(id)?.endpoint;
+      const ps = this.state.providerState[id];
+      if (ps) ps.endpoint = address.trim() || own || ps.endpoint;
+      this.testProvider(id);
+      await this.refreshFromDesktop({ quiet: true });
+      this.emit();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   disconnectProvider(id: ProviderId) {
@@ -1568,8 +1757,7 @@ class ModelsStore {
       `${update ? "update" : "download"} ${model.name} → ${model.version} from ${model.source}`,
     );
 
-    // Desktop: try every real source in order — Ollama registry first, then
-    // the vendor's Hugging Face mirrors — and keep the one that delivers.
+    // Desktop: try every real source in order (model-sources.ts) and keep the one that delivers.
     const api = desktopApi();
     const sources = downloadSources(model);
     if (this.state.bridge === "desktop" && api?.downloadModel && sources.length) {
@@ -1578,7 +1766,12 @@ class ModelsStore {
       job.phase = "Downloading";
       job.detail = `${sources.length} source(s) available · trying ${sources[0]?.label ?? "first source"}`;
       void api
-        .downloadModel({ modelId, sources, jobId: job.id })
+        .downloadModel({
+          modelId,
+          sources,
+          jobId: job.id,
+          ...(registryTag(model) ? { tag: registryTag(model)! } : {}),
+        })
         .then((res) => {
           if (res?.ok) return;
           const error = res?.error || "download failed";
@@ -1689,6 +1882,10 @@ class ModelsStore {
     if (this.state.jobs.some((j) => j.modelId === modelId && isJobActive(j.phase) && !j.paused)) {
       return { ok: true, via: "resume" };
     }
+    // The stopped row is this same download: it goes on as one row, not beside its old failure.
+    this.state.jobs = this.state.jobs.filter(
+      (j) => j.modelId !== modelId || (j.phase !== "Failed" && j.phase !== "Cancelled"),
+    );
     if (modelById.has(modelId) || voicePackById.has(modelId)) {
       this.install(modelId);
       return { ok: true, via: "restart" };
@@ -1829,7 +2026,7 @@ class ModelsStore {
   }
 
   remove(modelId: string) {
-    const model = modelById.get(modelId);
+    const model = this.specOf(modelId);
     if (!model) return;
     if ((VOICE_MODEL_IDS as readonly string[]).includes(modelId) && this.state.installed[modelId]) {
       // Voice weights belong to the speech stack; deleting them here would leave
@@ -1838,7 +2035,11 @@ class ModelsStore {
       return;
     }
     const api = desktopApi();
-    const tag = registryTag(model);
+    const tag = this.commandTag(model);
+    if (model.origin && !tag) {
+      this.log("warn", `${model.name} is served by another program: ${ownDeleteReason(model)}`);
+      return;
+    }
     const forget = () => {
       this.unload(modelId, true);
       this.state.installed[modelId] = null;
@@ -1932,7 +2133,11 @@ class ModelsStore {
    * Search the official model indexes for anything newly released. Runs in the
    * main process (no CORS, cached on disk) so results survive going offline.
    */
-  async discover(query = "", sort: "downloads" | "latest" = "downloads"): Promise<void> {
+  async discover(
+    query = "",
+    sort: "downloads" | "latest" = "downloads",
+    kind?: string,
+  ): Promise<void> {
     if (this.state.discovering) return;
     const api = desktopApi();
     if (!api?.searchModels) {
@@ -1944,7 +2149,7 @@ class ModelsStore {
     this.state.discoveryError = null;
     this.emit(false);
     try {
-      const res = await api.searchModels(query, { sort });
+      const res = await api.searchModels(query, { sort, ...(kind ? { kind } : {}) });
       this.state.discovered = res.items ?? [];
       this.state.discoveryAt = res.at ?? Date.now();
       this.state.discoveryError = res.error ?? null;
@@ -2068,6 +2273,10 @@ class ModelsStore {
    * registry when it has a tag, otherwise the verified Hugging Face repo.
    */
   async installDiscovered(item: OnlineModel): Promise<void> {
+    if (item.noRunner) {
+      this.log("warn", `${item.name} — ${item.noRunner}`);
+      return;
+    }
     const api = desktopApi();
     const ref = item.pullRef ?? item.name;
     const sources =
@@ -2125,6 +2334,7 @@ class ModelsStore {
           modelId: discoveredFolderId(item),
           sources,
           jobId: job.id,
+          ...(item.pullRef ? { tag: item.pullRef } : {}),
         });
         if (!res?.ok) fail(job, res?.error ?? "download failed");
       } catch (err) {
@@ -2151,8 +2361,36 @@ class ModelsStore {
     this.emit();
   }
 
+  /** Get a model by its Ollama tag (what FRIDAY's plan for this PC names), with a transfer row like every download. */
+  installTag(tag: string) {
+    const known = modelByTag(tag);
+    if (known) {
+      this.install(known.id);
+      return;
+    }
+    const id = tagJobId(tag);
+    if (this.state.jobs.some((job) => job.modelId === id && isJobActive(job.phase))) return;
+    void this.installDiscovered({
+      id,
+      name: tag,
+      vendor: "ollama",
+      provider: "ollama",
+      kind: "local",
+      category: "Chat",
+      format: "GGUF",
+      params: "—",
+      downloads: 0,
+      likes: 0,
+      updatedAt: null,
+      url: `https://ollama.com/library/${tag.split(":")[0]}`,
+      pullRef: tag,
+      source: "ollama.com",
+      sources: [{ kind: "ollama", ref: tag, label: `Ollama registry · ${tag}` }],
+    });
+  }
+
   load(modelId: string, restoring = false) {
-    const model = modelById.get(modelId);
+    const model = this.specOf(modelId);
     if (!model) return;
     if (model.kind === "local" && !this.state.installed[modelId]) {
       this.log("error", `${model.name} is not installed — download it first`);
@@ -2186,7 +2424,7 @@ class ModelsStore {
     // Desktop: really load the weights by running one short generation and
     // record the timings the daemon reports back.
     const api = desktopApi();
-    const tag = registryTag(model);
+    const tag = this.commandTag(model);
     if (this.state.bridge === "desktop" && api?.probeModel && tag) {
       this.emit();
       void api
@@ -2227,9 +2465,9 @@ class ModelsStore {
       this.emit();
       return;
     }
-    const model = modelById.get(modelId);
+    const model = this.specOf(modelId);
     const name = model?.name ?? modelId;
-    const tag = model ? registryTag(model) : null;
+    const tag = model ? this.commandTag(model) : null;
     const unloadApi = desktopApi()?.unloadModel;
     if (this.state.bridge === "desktop" && tag && unloadApi) {
       // The governor unloads it (any engine); "VRAM released" is said only when the engine let it go.
@@ -2263,7 +2501,7 @@ class ModelsStore {
   }
 
   benchmark(modelId: string) {
-    const model = modelById.get(modelId);
+    const model = this.specOf(modelId);
     if (!model) return;
     if (
       this.state.jobs.some(
@@ -2276,7 +2514,7 @@ class ModelsStore {
     this.push("info", `benchmarking ${model.name}`);
 
     const api = desktopApi();
-    const tag = registryTag(model);
+    const tag = this.commandTag(model);
     if (this.state.bridge === "desktop" && api?.probeModel && tag) {
       job.remote = true;
       job.detail = `running a real generation on ${tag}`;
@@ -2332,7 +2570,7 @@ class ModelsStore {
     const label = routingTasks.find((t) => t.key === task)?.label ?? task;
     this.push(
       "ok",
-      modelId ? `${label} → ${modelById.get(modelId)?.name ?? modelId}` : `${label} cleared`,
+      modelId ? `${label} → ${this.specOf(modelId)?.name ?? modelId}` : `${label} cleared`,
     );
     if (task === "brain") this.syncIdlePolicy();
     this.emit();
@@ -2412,7 +2650,17 @@ class ModelsStore {
    * engine and asks it one question: only an answer makes it ready, and it
    * then appears in the model list on its own.
    */
-  async importModel(input: { path: string; name?: string; provider?: ProviderId }) {
+  async importModel(input: {
+    path: string;
+    name?: string;
+    provider?: ProviderId;
+    /** The file of a folder with several models, the vision part picked with it, and the runner he chose. */
+    choice?: string;
+    projector?: string;
+    runner?: string;
+    /** His yes to weights that can run code when they are opened. */
+    acceptCode?: boolean;
+  }) {
     const source = input.path.trim();
     const base = source.split(/[\\/]/).filter(Boolean).pop() || source;
     const entry: ImportedModel = {
@@ -2426,11 +2674,20 @@ class ModelsStore {
       state: "importing",
       progress: 0,
       status: "starting",
+      sourcePath: source,
+      ...(input.choice ? { choice: input.choice } : {}),
+      ...(input.projector ? { projector: input.projector } : {}),
+      ...(input.runner ? { runner: input.runner } : {}),
+      ...(input.acceptCode ? { acceptCode: true } : {}),
     };
     // The same file or name is one row: a retry replaces its row, and an
     // import that is already running is not started a second time.
+    // Another file with the same name is another model: only its place says whether it is the same one.
     const same = (row: ImportedModel) =>
-      row.path === source || row.name.toLowerCase() === entry.name.toLowerCase();
+      row.path === source ||
+      (row.sourcePath
+        ? row.sourcePath === source && (row.choice ?? "") === (entry.choice ?? "")
+        : row.name.toLowerCase() === entry.name.toLowerCase());
     const running = this.state.imported.find((row) => same(row) && row.state === "importing");
     if (running) return running;
     this.state.imported = [entry, ...this.state.imported.filter((row) => !same(row))].slice(0, 50);
@@ -2450,12 +2707,18 @@ class ModelsStore {
         id: entry.id,
         path: source,
         ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+        ...(input.choice ? { choice: input.choice } : {}),
+        ...(input.projector ? { projector: input.projector } : {}),
+        ...(input.runner ? { runner: input.runner } : {}),
+        ...(input.acceptCode ? { acceptCode: true } : {}),
       });
       entry.format = res.format ?? entry.format;
       entry.sizeGb = res.bytes ? Math.round((res.bytes / 1024 ** 3) * 100) / 100 : entry.sizeGb;
       entry.path = res.path ?? entry.path;
-      entry.state = res.ok ? res.state : "failed";
+      entry.state = res.ok || res.state === "cancelled" ? res.state : "failed";
       if (res.registeredAs) entry.registeredAs = res.registeredAs;
+      if (res.engine) entry.engine = res.engine;
+      if (res.kind) entry.kind = res.kind;
       const note = res.ok ? res.note : res.error;
       if (note) entry.note = note;
       entry.progress = 100;
@@ -2465,7 +2728,11 @@ class ModelsStore {
           ? `${entry.name} imported — ${res.state === "ready" ? "ready, it answered the test prompt" : (res.note ?? res.state)}`
           : `${entry.name} — ${res.error ?? "import failed"}`,
       );
-      if (res.ok && res.needsRunner) await this.installRunner(String(res.needsRunner), entry.name);
+      if (res.ok && res.needsRunner) {
+        entry.waitsFor = String(res.needsRunner);
+        await this.installRunner(entry.waitsFor, entry.name);
+        void this.continueWhenInstalled(entry.id, entry.waitsFor);
+      }
       if (res.ok && res.registered) await this.refreshFromDesktop();
     } catch (err) {
       entry.state = "failed";
@@ -2474,6 +2741,59 @@ class ModelsStore {
     }
     this.emit();
     return entry;
+  }
+
+  /** Asks again for a stored import: his own file while it is there, with the choices he made. */
+  retryImport(id: string) {
+    const row = this.state.imported.find((entry) => entry.id === id);
+    if (!row || row.state === "importing") return;
+    const source = row.sourcePath ?? row.path;
+    void this.importModel({
+      path: source,
+      name: row.name,
+      ...(row.choice ? { choice: row.choice } : {}),
+      ...(row.projector ? { projector: row.projector } : {}),
+      ...(row.runner ? { runner: row.runner } : {}),
+      ...(row.acceptCode ? { acceptCode: true } : {}),
+    });
+  }
+
+  /** The import goes on by itself once the program it waits for is installed. A failed install leaves Try again. */
+  private async continueWhenInstalled(id: string, pkg: string) {
+    try {
+      const { installer } = await import("./installer-engine");
+      const seen = () => {
+        const job = installer.getSnapshot().jobs.find((entry) => entry.pkg === pkg);
+        if (job && !isInstallSettled(job.phase)) return;
+        off();
+        const row = this.state.imported.find((entry) => entry.id === id);
+        if (!row || row.waitsFor !== pkg) return;
+        delete row.waitsFor;
+        if (job?.phase === "Done") {
+          this.retryImport(id);
+          return;
+        }
+        row.note = `${pkg} was not installed, so this model cannot run yet. Try again.`;
+        this.emit();
+      };
+      let off = () => {};
+      off = installer.subscribe(seen);
+      seen();
+    } catch {
+      /* the row says what it waits for, and Try again stays */
+    }
+  }
+
+  /** Holds, continues or stops the copy of a running import. */
+  async controlImport(id: string, action: "pause" | "resume" | "cancel") {
+    const row = this.state.imported.find((entry) => entry.id === id);
+    const send = desktopApi()?.transferModel;
+    if (!row || row.state !== "importing" || !send) return;
+    const answer = await send(id, action).catch(() => null);
+    if (!answer?.ok) return;
+    if (action !== "cancel") row.paused = action === "pause";
+    else row.status = "stopping";
+    this.emit(false);
   }
 
   private importBound = false;
@@ -2492,10 +2812,46 @@ class ModelsStore {
     });
   }
 
-  removeImport(id: string) {
+  /**
+   * Take an imported model off FRIDAY: off its engine first, then off the list. `deleteCopy` also deletes the copy
+   * under models/imported; his own file is never touched. The row stays, with the reason, when the engine refuses.
+   */
+  async removeImport(id: string, options: { deleteCopy?: boolean } = {}): Promise<boolean> {
+    const row = this.state.imported.find((m) => m.id === id);
+    if (!row) return false;
+    const remove = desktopApi()?.removeModelImport;
+    const onDisk = row.path !== row.sourcePath;
+    if (this.state.bridge === "desktop" && remove && (row.registeredAs || options.deleteCopy)) {
+      let error = "";
+      try {
+        const res = await remove({
+          ...(row.registeredAs ? { registeredAs: row.registeredAs } : {}),
+          ...(row.engine ? { engine: row.engine } : {}),
+          path: row.path,
+          deleteCopy: options.deleteCopy === true && onDisk,
+        });
+        if (!res?.ok) error = res?.error || "it was refused";
+      } catch (err) {
+        error = (err as Error).message;
+      }
+      if (error) {
+        row.note = `It was not removed: ${error}`;
+        this.push("error", `${row.name} was not removed — ${error}`);
+        this.emit();
+        return false;
+      }
+    }
     this.state.imported = this.state.imported.filter((m) => m.id !== id);
-    this.push("warn", "imported model unlinked");
+    // It was her ear: her own ears hear him again, not a folder that is gone.
+    if (
+      row.engine === "speech" &&
+      row.registeredAs === `imported-${preferences.getSnapshot().voice.ownEar}`
+    )
+      preferences.setVoice({ ownEar: "" });
+    this.push("warn", `${row.name} is off your models`);
+    if (row.registeredAs) await this.refreshFromDesktop();
     this.emit();
+    return true;
   }
 
   /* ---------------------------------------------------------------- status */
@@ -2503,7 +2859,7 @@ class ModelsStore {
   statusOf(
     modelId: string,
   ): "Installed" | "Connected" | "Update available" | "Not installed" | "Available" {
-    const model = modelById.get(modelId);
+    const model = this.specOf(modelId);
     if (!model) return "Not installed";
     // A hosted model is never "installed": it is connected when its provider answers with a key.
     if (model.kind === "cloud") {
@@ -2731,7 +3087,32 @@ class ModelsStore {
 export const models = new ModelsStore();
 
 // Memory search re-orders its candidates with the model assigned to Embedding, when that model is running.
-vectorIndex.embeddingModelProvider = () => models.getSnapshot().routing.embedding;
-vectorIndex.rerankModelProvider = () => models.getSnapshot().routing.rerank;
+// The engine is asked by its own tag (`qwen3-embedding:4b`), not by the catalogue's handle for it.
+const engineName = (id: string | null): string | null => {
+  const spec = id ? specById(id) : undefined;
+  return spec ? (registryTag(spec) ?? spec.id) : id;
+};
+vectorIndex.embeddingModelProvider = () => engineName(models.getSnapshot().routing.embedding);
+vectorIndex.otherEmbeddingModels = () => {
+  const { installed, routing } = models.getSnapshot();
+  return modelCatalog
+    .filter(
+      (spec) =>
+        spec.kind === "local" &&
+        spec.category === "Embedding" &&
+        installed[spec.id] &&
+        spec.id !== routing.embedding,
+    )
+    .map((spec) => registryTag(spec) ?? spec.id);
+};
+vectorIndex.rerankModelProvider = () => engineName(models.getSnapshot().routing.rerank);
+// A reranking model has a server of its own (electron/rerank-server.cjs); a chat model judges through the kernel.
+vectorIndex.crossEncoder = (model) =>
+  (model in FILE_SETS && specById(model)?.category === "Reranking") ||
+  // One the owner added: the import gives every reranking model a name that says so.
+  /^imported-.*rerank/i.test(model)
+    ? (query, texts) =>
+        desktopApi()?.rerankTexts?.({ model, query, texts }) ?? Promise.resolve(null)
+    : null;
 
 export { checkSupport, routingTasks };

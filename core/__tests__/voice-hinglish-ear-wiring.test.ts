@@ -86,7 +86,7 @@ describe("the Doctor row voice:hinglish-ear-trelis", () => {
   });
 
   it("the Settings control keeps the hint short with the caveat first", () => {
-    const src = read("src/components/friday/settings/VoiceEarsSettings.tsx");
+    const src = read("src/components/friday/settings/VoiceEnginesManual.tsx");
     const hint = "Large model for mixed Hindi-English. GPU only, not tried yet.";
     expect(src).toContain(hint);
     expect(hint.length).toBeLessThanOrEqual(70);

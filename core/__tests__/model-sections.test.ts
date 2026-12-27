@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { modelsSource } from "./helpers/models-sources";
 import {
+  BLOCK_ALIAS,
   EMPTY_SUMMARY_INPUT,
   LEGACY_MODEL_SECTIONS,
   LEGACY_MODEL_TABS,
@@ -77,7 +78,8 @@ describe("model sections", () => {
       for (const view of MODEL_VIEWS[section.key]) {
         const count = blocksFor(section.key, view.key).length;
         expect(count, `${section.key}/${view.key}`).toBeGreaterThan(0);
-        expect(count, `${section.key}/${view.key}`).toBeLessThanOrEqual(2);
+        const cap = ["local/pc", "voice/cloud"].includes(`${section.key}/${view.key}`) ? 3 : 2;
+        expect(count, `${section.key}/${view.key}`).toBeLessThanOrEqual(cap);
       }
     }
     // The page ids never collide with a tab's block ids.
@@ -128,6 +130,37 @@ describe("model sections", () => {
     expect(legacyModelsLink("routing")).toEqual({ section: "chat" });
   });
 
+  it("opens the place that took over a merged sub-tab or block", () => {
+    for (const [section, old, now] of [
+      ["local", "fit", "pc"],
+      ["local", "servers", "engines"],
+      ["cloud", "providers", "keys"],
+      ["voice", "wake", "cloud"],
+    ] as const) {
+      expect(parseModelsSearch({ section, view: old })).toEqual({ section, view: now });
+      expect(viewOfLink(section, { section, view: old })).toBe(now);
+      expect(MODEL_VIEWS[section].some((view) => view.key === old)).toBe(false);
+    }
+    for (const [old, now] of Object.entries(BLOCK_ALIAS)) {
+      expect(blockById(old)?.id).toBe(now);
+      expect(homeOfBlock(old)).toBe(blockById(now)!.section);
+      expect(parseModelsSearch({ open: old }).open).toBe(now);
+    }
+  });
+
+  it("carries the kind a link asks Get models for, and drops one it does not know", () => {
+    expect(parseModelsSearch({ open: "get", kind: "ears" })).toEqual({
+      section: "local",
+      open: "get",
+      kind: "ears",
+    });
+    expect(parseModelsSearch({ open: "get", kind: "cars" })).toEqual({
+      section: "local",
+      open: "get",
+    });
+    expect(parseModelsSearch({ section: "chat", kind: "ears" })).toEqual({ section: "chat" });
+  });
+
   it("reads /models search params and ignores what it does not know", () => {
     expect(parseModelsSearch({})).toEqual({});
     expect(parseModelsSearch({ section: "voice", open: "packs" })).toEqual({
@@ -147,7 +180,7 @@ describe("model sections", () => {
     expect(parseModelsSearch({ section: "chat", view: "free" })).toEqual({ section: "chat" });
     expect(parseModelsSearch({ section: "cloud", view: "free", open: "keys" })).toEqual({
       section: "cloud",
-      open: "keys",
+      open: "providers",
     });
     // The old keys still land on the new home.
     expect(parseModelsSearch({ section: "local", tab: "benchmarks" })).toEqual({
@@ -197,7 +230,10 @@ describe("model sections", () => {
   it("shows how old a launcher pin is without using today's date", () => {
     const now = Date.parse("2026-10-16T00:00:00Z");
     expect(pinAgeDays("2026-10-14", now)).toBe(2);
-    expect(pinAgeLabel("2026-10-14", now)).toBe("Pin age: 2 days");
+    expect(pinAgeLabel("2026-10-14", now)).toBe("Checked 2 days ago");
+    expect(pinAgeLabel("2026-10-15", now)).toBe("Checked 1 day ago");
+    expect(pinAgeLabel("2026-10-16", now)).toBe("Checked today");
+    expect(pinAgeLabel("", now)).toBe("Not checked yet");
     expect(pinAgeDays("", now)).toBeNull();
   });
 
@@ -205,7 +241,7 @@ describe("model sections", () => {
     const ollama = library.runnerById("ollama");
     const gpt = library.runnerById("gpt4all");
     expect(launcherLines(ollama, false).canRun).toBe(false);
-    expect(launcherLines(ollama, false).check).toMatch(/owner click/i);
+    expect(launcherLines(ollama, false).check).toMatch(/You will be asked first/);
     expect(launcherLines(ollama, true).check).toMatch(/signature/i);
     expect(launcherLines(gpt, true).check).toMatch(/sha256/i);
     expect(

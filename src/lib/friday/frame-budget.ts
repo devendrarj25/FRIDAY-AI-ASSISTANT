@@ -332,6 +332,60 @@ function gpuPlan(report: GpuReport): StartPlan {
   return { tier: "full", floor: "full", reason: "measured" };
 }
 
+/**
+ * How often the HUD is drawn: 0 for every frame of the panel, 30 while the PC must save (the window is not the one in
+ * use, battery, a page that measured itself slow), 15 where the processor draws the window. It is never stopped here.
+ */
+export type HudRate = 0 | 15 | 30;
+export function hudRate(now: {
+  software: boolean;
+  focused: boolean;
+  onBattery: boolean;
+  tier: PerfTier;
+}): HudRate {
+  if (now.software) return 15;
+  return !now.focused || now.onBattery || now.tier === "lean" ? 30 : 0;
+}
+
+let onBattery = false;
+const powerListeners = new Set<() => void>();
+export const isOnBattery = (): boolean => onBattery;
+/** The main process says it (system-pressure.ts); the governor steps the HUD by it. */
+export function setOnBattery(on: boolean): void {
+  if (on === onBattery) return;
+  onBattery = on;
+  for (const fn of powerListeners) fn();
+}
+export function subscribePower(fn: () => void): () => void {
+  powerListeners.add(fn);
+  return () => void powerListeners.delete(fn);
+}
+
+/** A task that blocked the page: when it began (the frame clock's time) and how long it took. */
+export type LongTask = { start: number; ms: number };
+/**
+ * The frame gaps of a window without those a blocking task explains (it covers half the gap or more). What is left is
+ * how fast the window is drawn; what is taken out is the page being busy, which no lighter look would cure. `ends` are
+ * the frame times the gaps end at.
+ */
+export function gapsWithoutTasks(
+  gaps: readonly number[],
+  ends: readonly number[],
+  tasks: readonly LongTask[],
+): number[] {
+  if (!tasks.length || ends.length !== gaps.length) return [...gaps];
+  return gaps.filter((gap, i) => {
+    const end = ends[i] as number;
+    const start = end - gap;
+    const covered = tasks.reduce(
+      (sum, task) =>
+        sum + Math.max(0, Math.min(end, task.start + task.ms) - Math.max(start, task.start)),
+      0,
+    );
+    return covered < gap / 2;
+  });
+}
+
 /** The panel's refresh rate the profile carries, 0 when it is unknown or malformed. */
 export function profileDisplayHz(profile: HardwareProfile | undefined): number {
   const hz = Number(profile?.displayHz);
@@ -431,13 +485,15 @@ export function resetHardwareProfile(): void {
 
 /**
  * One window of frame gaps on the shared frame clock. Resolves with what it collected after `ms` even if the window
- * went hidden meanwhile (a hidden window produces no frames, so the verdict is "idle").
+ * went hidden meanwhile (a hidden window produces no frames, so the verdict is "idle"). `ends` takes the frame time
+ * each gap ended at, for gapsWithoutTasks.
  */
 export function sampleFrameGaps(
   ms: number,
   deps: {
     onFrame?: (job: (now: number) => void) => () => void;
     setTimer?: (fn: () => void, ms: number) => unknown;
+    ends?: number[];
   } = {},
 ): Promise<number[]> {
   const onFrame = deps.onFrame ?? onVisibleFrame;
@@ -447,7 +503,10 @@ export function sampleFrameGaps(
     let last = 0;
     let done = false;
     const off = onFrame((now) => {
-      if (last) gaps.push(now - last);
+      if (last) {
+        gaps.push(now - last);
+        deps.ends?.push(now);
+      }
       last = now;
     });
     setTimer(() => {

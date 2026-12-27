@@ -58,7 +58,7 @@ describe("push-to-talk wiring", () => {
   it("refuses speech before a segment starts, so nothing is recorded or transcribed", () => {
     const gate = stt.indexOf("this.options.admit && !this.options.admit()");
     expect(gate).toBeGreaterThan(0);
-    expect(gate).toBeLessThan(stt.indexOf("this.speaking = this.beginSegment()"));
+    expect(gate).toBeLessThan(stt.indexOf("this.speaking = this.beginSegment("));
     expect(mode).toContain("admit: () => pttAdmits(this.listenStyle())");
   });
 

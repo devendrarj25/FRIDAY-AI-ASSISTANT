@@ -283,7 +283,24 @@ function createFrameReports({ now = Date.now, maxAgeMs = REPORT_MAX_AGE_MS } = {
   };
 }
 
+/**
+ * Notices that the window was dragged to another panel: a laptop at 60 Hz beside a monitor at 240 Hz has two frame
+ * budgets, and Electron has no event for it. `moved()` may be called for every step of a drag; the display is looked up
+ * once the window has rested, and `onPanel` is called only when it is another one than before.
+ */
+function createPanelWatch({ displayId, onPanel, trailing }) {
+  let known = displayId();
+  const look = trailing(() => {
+    const now = displayId();
+    if (now === null || now === known) return;
+    known = now;
+    onPanel();
+  });
+  return { moved: () => look.call(), stop: () => look.cancel() };
+}
+
 module.exports = {
+  createPanelWatch,
   TIERS,
   CADENCE,
   REPORT_MAX_AGE_MS,

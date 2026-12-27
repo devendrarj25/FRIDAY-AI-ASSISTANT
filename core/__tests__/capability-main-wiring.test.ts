@@ -36,10 +36,14 @@ describe("Stop everything and quit reach the capability manager", () => {
   });
 
   it("the halt hook builds the wiring when needed, so workers and MCP children are stopped even if nothing started them", () => {
-    expect(main).toContain(
-      'governorHalt.hook = (reason) => capabilityWiringNow().stopAll(reason || "stop-everything")',
+    const hook = between("governorHalt.hook = (reason) => {", "governorHalt.resume = ");
+    expect(hook).toContain('return capabilityWiringNow().stopAll(reason || "stop-everything")');
+    // The servers of the local models end with it.
+    expect(hook).toContain("mainRunner.halt()");
+    expect(hook).toContain("onnxRunner().stop()");
+    expect(between("governorHalt.resume = () => {", "// Every download loop")).toContain(
+      "return capabilityWiringNow().resume()",
     );
-    expect(main).toContain("governorHalt.resume = () => capabilityWiringNow().resume()");
   });
 
   it("quit stops the capabilities after the plugins heard on-app-quit", () => {

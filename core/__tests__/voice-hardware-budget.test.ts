@@ -140,12 +140,18 @@ describe("the 16 GB CPU-only budget", () => {
       "silero-vad",
       "smart-turn",
       "faster-whisper-small",
+      "friday-live-voice",
       "supertonic-3",
       "hindi-ear",
       "hindi-punct",
     ]);
     const hindi = b.packs.find((p) => p.id === "voice-pack-hindi")!;
-    expect(hindi.install).toEqual(["hindi-ear", "hindi-punct", "supertonic-3"]);
+    expect(hindi.install).toEqual([
+      "hindi-ear",
+      "hindi-punct",
+      "friday-live-voice",
+      "supertonic-3",
+    ]);
     expect(hindi.optional).toEqual(["hindi-light-tts", "hindi-fallback-ear"]);
     const hinglish = b.packs.find((p) => p.id === "voice-pack-hinglish")!;
     expect(hinglish.optional).toContain("hinglish-ear");
@@ -306,30 +312,35 @@ describe("the GPU is used only after the runtime check", () => {
   });
 
   it("a driver that can run CUDA 12 keeps the GPU row planned and says the libraries are installing (deferred)", () => {
-    const b = budget(16, 10, 8, { name: "NVIDIA GeForce RTX 3070", cudaDriverReady: true });
+    const b = budget(16, 10, 12, { name: "NVIDIA GeForce RTX 3060", cudaDriverReady: true });
     expect(b).toMatchObject({
       sttDevice: "cuda",
-      sttCompute: "float16",
+      sttCompute: "int8_float16",
       sttSize: "large-v3-turbo",
     });
-    expect(b.gpuDeferred).toMatchObject({ needs: "cuda-runtime", vramGb: 8 });
+    expect(b.gpuDeferred).toMatchObject({ needs: "cuda-runtime", vramGb: 12 });
     expect(b.gpuDeferred?.detail).toMatch(/installing the CUDA runtime libraries/);
     expect(b.gpuUpgrade).toEqual(b.gpuDeferred); // the older name
     expect(b.notes.join(" ")).toMatch(/PyPI with SHA-256 checks/);
     // verified libraries: nothing is deferred
-    expect(budget(16, 10, 8, { cudaRuntimeReady: true, cudaDriverReady: true })).not.toHaveProperty(
-      "gpuDeferred",
-    );
+    expect(
+      budget(16, 10, 12, { cudaRuntimeReady: true, cudaDriverReady: true }),
+    ).not.toHaveProperty("gpuDeferred");
     // a failed proof never defers, and a card the libraries are not installed for (compute capability under 7.5) neither
     expect(
-      budget(16, 10, 8, { cudaDriverReady: true, proofFailed: "the GPU speech proof failed" }),
+      budget(16, 10, 12, { cudaDriverReady: true, proofFailed: "the GPU speech proof failed" }),
     ).toMatchObject({ sttDevice: "cpu" });
-    expect(budget(16, 10, 8, { cudaDriverReady: true, computeCap: 7.0 })).toMatchObject({
+    expect(budget(16, 10, 12, { cudaDriverReady: true, computeCap: 7.0 })).toMatchObject({
       sttDevice: "cpu",
     });
-    expect(budget(16, 10, 8, { cudaDriverReady: true, computeCap: 7.5 })).toMatchObject({
+    expect(budget(16, 10, 12, { cudaDriverReady: true, computeCap: 7.5 })).toMatchObject({
       sttDevice: "cuda",
     });
+    // a card that belongs to the brain defers nothing either: the ears run on the processor for good
+    const brain = budget(16, 10, 8, { cudaDriverReady: true, computeCap: 7.5 });
+    expect(brain).toMatchObject({ sttDevice: "cpu", sttSize: "small", sttCompute: "int8" });
+    expect(brain).not.toHaveProperty("gpuDeferred");
+    expect(brain.notes.join(" ")).toMatch(/8 GB of video memory go to the brain/);
     // below the small-ear line there is nothing to defer
     expect(budget(16, 10, 1, { cudaDriverReady: true })).toMatchObject({ sttDevice: "cpu" });
   });
@@ -337,32 +348,35 @@ describe("the GPU is used only after the runtime check", () => {
   it("the compute type follows the card's compute capability (CTranslate2 quantization table)", () => {
     const run = (vram: number, computeCap?: number) =>
       budget(16, 10, vram, { cudaRuntimeReady: true, ...(computeCap ? { computeCap } : {}) });
-    expect(run(8, 7.5).sttCompute).toBe("float16");
-    expect(run(8, 7.0).sttCompute).toBe("float16");
-    expect(run(5, 7.0).sttCompute).toBe("int8_float16");
-    expect(run(8, 6.9).sttCompute).toBe("int8_float32");
-    expect(run(8, 6.1)).toMatchObject({ sttDevice: "cuda", sttCompute: "int8_float32" });
+    expect(run(32, 7.5).sttCompute).toBe("float16");
+    expect(run(32, 7.0).sttCompute).toBe("float16");
+    expect(run(12, 7.0).sttCompute).toBe("int8_float16");
+    expect(run(32, 6.9).sttCompute).toBe("int8_float32");
+    expect(run(12, 6.1)).toMatchObject({ sttDevice: "cuda", sttCompute: "int8_float32" });
     expect(run(2, 6.1)).toMatchObject({ sttSize: "small", sttCompute: "int8_float32" });
-    expect(run(8, 6.0)).toMatchObject({ sttDevice: "cpu", sttCompute: "int8" });
-    expect(run(8).sttCompute).toBe("float16"); // an unknown capability is a modern card
-    expect(run(8, 6.5).notes.join(" ")).toMatch(/compute capability 6\.5 runs int8_float32/);
+    expect(run(12, 6.0)).toMatchObject({ sttDevice: "cpu", sttCompute: "int8" });
+    expect(run(32).sttCompute).toBe("float16"); // an unknown capability is a modern card
+    expect(run(12, 6.5).notes.join(" ")).toMatch(/compute capability 6\.5 runs int8_float32/);
   });
 
   it("a size that failed on the card and a smaller one that ran: the plan puts the one that ran on the GPU", () => {
     const standIn = { planned: "large-v3-turbo", model: "small", compute: "int8_float16" };
-    const b = budget(16, 10, 8, { cudaRuntimeReady: true, proofStandIn: standIn });
+    const b = budget(16, 10, 12, { cudaRuntimeReady: true, proofStandIn: standIn });
     expect(b).toMatchObject({ sttDevice: "cuda", sttSize: "small", sttCompute: "int8_float16" });
     expect(b.notes.join(" ")).toMatch(
       /large-v3-turbo did not run on the card, so small listens on the GPU/,
     );
     // a stand-in for another planned size changes nothing
     expect(
-      budget(16, 10, 8, { cudaRuntimeReady: true, proofStandIn: { ...standIn, planned: "small" } }),
+      budget(16, 10, 12, {
+        cudaRuntimeReady: true,
+        proofStandIn: { ...standIn, planned: "small" },
+      }),
     ).toMatchObject({ sttSize: "large-v3-turbo" });
   });
 
-  it("a verified 8 GB card on 16 GB RAM may use float16 and a bigger ear", () => {
-    const b = budget(16, 10, 8, { name: "NVIDIA GeForce RTX 3070", cudaRuntimeReady: true });
+  it("a verified 32 GB card uses float16 and a bigger ear", () => {
+    const b = budget(32, 10, 32, { name: "NVIDIA GeForce RTX 5090", cudaRuntimeReady: true });
     expect(b.profile).toBe("quality");
     expect(b.sttDevice).toBe("cuda");
     expect(b.sttCompute).toBe("float16");
@@ -371,16 +385,23 @@ describe("the GPU is used only after the runtime check", () => {
     expect(b.allowedSizes).not.toContain("large-v3"); // the biggest size stays the owner's own lock
   });
 
-  it("the owner's PC (15.8 GB RAM, RTX 2060 6 GB, CUDA verified) listens with large-v3-turbo on the GPU, by TOTAL video memory", () => {
+  it("the owner's PC (15.8 GB RAM, RTX 2060 6 GB, CUDA verified) listens on the processor, by TOTAL video memory: the brain needs the card", () => {
     const gpu = { name: "NVIDIA GeForce RTX 2060", cudaRuntimeReady: true, vramFreeGb: 0.5 };
     const b = budget(15.8, 5, 6, gpu);
-    expect(b).toMatchObject({ profile: "quality", sttDevice: "cuda", sttSize: "large-v3-turbo" });
-    expect(b.allowedSizes).toEqual(["tiny", "base", "small", "medium", "large-v3-turbo"]);
+    expect(b).toMatchObject({ profile: "balanced", sttDevice: "cpu", sttSize: "small" });
+    expect(b.allowedSizes).toEqual(["tiny", "base", "small"]);
+    expect(b.notes.join(" ")).toMatch(/6 GB of video memory go to the brain/);
     expect(b.notes.join(" ")).not.toMatch(/resident|GB free|usable beside/);
     expect(b.finalDecoder).toBeUndefined();
-    expect(b.residents.map((row) => row.role)).toEqual(["live-ear", "voice", "helpers"]);
-    // a 3 GB card is enough for the large GPU ear; 2.5 GB carries the small ear on the GPU instead
-    expect(budget(16, 10, 3, { cudaRuntimeReady: true }).sttSize).toBe("large-v3-turbo");
+    // turbo sits on the card from 11 GB; every smaller card that carries a brain keeps the ears off it, and a card too
+    // small for a brain carries the small ear
+    for (const card of [3.5, 4, 6, 8, 10, 10.9])
+      expect(budget(16, 10, card, { cudaRuntimeReady: true }).sttDevice, `${card} GB`).toBe("cpu");
+    expect(budget(16, 10, 11, { cudaRuntimeReady: true })).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "large-v3-turbo",
+      sttCompute: "int8_float16",
+    });
     expect(budget(16, 10, 2.5, { cudaRuntimeReady: true })).toMatchObject({
       sttDevice: "cuda",
       sttSize: "small",
@@ -409,21 +430,21 @@ describe("the GPU is used only after the runtime check", () => {
   });
 
   it("a GPU PC needs 8 GB of RAM for turbo on the card (not 15): 8 GB gets it, under 8 GB listens small", () => {
-    expect(budget(8, 5, 8, { cudaRuntimeReady: true })).toMatchObject({
+    expect(budget(8, 5, 32, { cudaRuntimeReady: true })).toMatchObject({
       sttDevice: "cuda",
       sttSize: "large-v3-turbo",
       sttCompute: "float16",
     });
-    expect(budget(8, 5, 6, { cudaRuntimeReady: true })).toMatchObject({
+    expect(budget(8, 5, 12, { cudaRuntimeReady: true })).toMatchObject({
       sttSize: "large-v3-turbo",
       sttCompute: "int8_float16",
     });
     // an 8 GB PC reports about 7.7 GB: the 8 GB line is drawn with the slack of config/setup-thresholds.json
-    expect(budget(7.5, 5, 8, { cudaRuntimeReady: true })).toMatchObject({
+    expect(budget(7.5, 5, 12, { cudaRuntimeReady: true })).toMatchObject({
       sttDevice: "cuda",
       sttSize: "large-v3-turbo",
     });
-    expect(budget(7.2, 5, 8, { cudaRuntimeReady: true })).toMatchObject({
+    expect(budget(7.2, 5, 12, { cudaRuntimeReady: true })).toMatchObject({
       sttDevice: "cuda",
       sttSize: "small",
     });
@@ -590,7 +611,7 @@ describe("the catalog's manifest fields are the pinned ones", () => {
 
   it("every pinned voice model has the same fields and numbers on both sides, and the disk bytes are the pins' sum", () => {
     const ids = registry.modelRegistry().map((row) => row.catalogId);
-    expect(ids.length).toBe(26); // 14 before the two denoisers, the speaker model, the Vaani ear, the streaming ear, the Trelis Hinglish ear, the wake embedding, the four acquired-ear rows (English, Swift, Quick and its vocabulary) and FRIDAY Ear Hinglish Pro (the community conversion)
+    expect(ids.length).toBe(27); // 14 before FRIDAY Voice Live, the two denoisers, the speaker model, the Vaani ear, the streaming ear, the Trelis Hinglish ear, the wake embedding, the four acquired-ear rows (English, Swift, Quick and its vocabulary) and FRIDAY Ear Hinglish Pro (the community conversion)
     expect(ids).toEqual(
       expect.arrayContaining([
         "denoise-dpdfnet",

@@ -97,6 +97,7 @@ describe("boot:progress from the main process", () => {
         "engines",
         "models",
         "voice",
+        "speaker",
         "warm-model",
       ]).toContain(stage.id);
     }
@@ -365,7 +366,7 @@ describe("the first window shows the same bar", () => {
 describe("the renderer adds no poller at mount", () => {
   it("draws the bar from one frame loop, ticks the clocks once a second, and plays the backlog out", () => {
     const screen = read("src/components/friday/BootScreen.tsx");
-    expect(screen).toContain("onVisibleFrame(tick)");
+    expect(screen).toContain("onVisibleFrame(tick, { maxHz: 60 })");
     expect(screen).not.toContain("requestAnimationFrame");
     expect(screen).not.toMatch(/setInterval\(/);
     expect(screen).toContain("Math.max(eased, shown +");

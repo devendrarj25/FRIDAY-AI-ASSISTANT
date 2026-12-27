@@ -82,8 +82,8 @@ describe("the llama.cpp engine row", () => {
       found: "planned cpu, not installed yet",
     });
     expect(row.fix).toBe("node scripts/prefetch-models.cjs");
-    expect(row.want).not.toMatch(/starts it with the chat model/);
-    expect(row.want).toMatch(/FRIDAY Core/);
+    expect(row.want).toMatch(/main runner/);
+    expect(row.want).toMatch(/serves the local chat models/);
   });
 
   it("an installed build keeps the old wording and is not missing", () => {

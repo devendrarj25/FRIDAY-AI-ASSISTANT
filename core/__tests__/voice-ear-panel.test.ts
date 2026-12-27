@@ -152,6 +152,19 @@ describe("one status on every surface", () => {
       pending: false,
     };
     expect(phaseChipModel({ ...speaking, listening: status.chip }).key).toBe("speaking");
+    // Muted, the chip never says that he is being heard, also when the mute came in the middle of his words.
+    const muted = listeningStatus({
+      active: true,
+      paused: false,
+      muted: true,
+      micAvailable: true,
+      ear: EAR_PREPARING,
+    }).chip;
+    for (const phase of ["listening", "hearing"] as const)
+      expect(
+        phaseChipModel({ ...off, phase, voiceState: "SPEECH_DETECTED", listening: muted }).label,
+      ).toBe("Muted");
+    expect(phaseChipModel({ ...speaking, listening: muted }).key).toBe("speaking");
   });
 });
 

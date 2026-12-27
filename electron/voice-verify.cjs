@@ -71,6 +71,7 @@ const tail = (text, fallback) => (String(text || "").trim() || fallback).slice(-
 
 const OPTIONAL_INSTALL = {
   "local-tts": "supertonic-3",
+  "friday-live-voice": "friday-live-voice",
   "vad-silero": "silero-vad",
   "smart-turn": "smart-turn",
   "wake-embed": "wake-embed",
@@ -1048,6 +1049,8 @@ module.exports = {
   speechSelfTest,
   hearingSelfTest,
   hearingRow,
+  pcm16To16k,
+  wavAtPeak,
   loopbackHearing,
   loopbackRows,
   loopbackSummary,

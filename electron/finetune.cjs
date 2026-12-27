@@ -2142,24 +2142,31 @@ function pcMaxParamsB(desc, job = {}, facts = {}, manifest = readManifest()) {
   };
 }
 
-/** `4` out of `unsloth/Qwen3.5-4B-GGUF`, `0.8` out of `Qwen3.5-0.8B`, `35` out of `Qwen3.5-35B-A3B`; null when unnamed. */
+/**
+ * `4` out of `unsloth/Qwen3.5-4B-GGUF`, `0.8` out of `Qwen3.5-0.8B`, `35` out of `Qwen3.5-35B-A3B`; `8` out of
+ * `gemma-4-E4B-it` (an "E" build is named by half of what it weighs, the rest is its per-layer table); null when unnamed.
+ */
 function paramsOfName(name) {
   const last =
     String(name || "")
       .split("/")
       .pop() || "";
-  const m = /(?:^|[-_.:])(\d+(?:\.\d+)?)b(?![a-z])/i.exec(last);
-  return m ? Number(m[1]) : null;
+  const m = /(?:^|[-_.:])(e?)(\d+(?:\.\d+)?)b(?![a-z])/i.exec(last);
+  return m ? Number(m[2]) * (m[1] ? 2 : 1) : null;
 }
 
-/** Every pin of config/chat-tiers.json (any depth) as tag -> GGUF repo, so a planned chat tag names its weights. */
+/**
+ * Every pin of config/chat-tiers.json (any depth) as tag -> the weights an adapter is trained on: the pin's `gguf.base`,
+ * else its GGUF repository without `-GGUF`.
+ */
 function tierRepos(tiers) {
   const out = new Map();
   const walk = (node) => {
     if (Array.isArray(node)) return node.forEach(walk);
     if (!isObject(node)) return;
     if (typeof node.ollamaTag === "string" && isObject(node.gguf) && node.gguf.repo) {
-      if (!out.has(node.ollamaTag)) out.set(node.ollamaTag, String(node.gguf.repo));
+      if (!out.has(node.ollamaTag))
+        out.set(node.ollamaTag, String(node.gguf.base || node.gguf.repo).replace(/-GGUF$/i, ""));
     }
     Object.values(node).forEach(walk);
   };
@@ -2170,7 +2177,7 @@ function tierRepos(tiers) {
 /**
  * The PC's own chat models as training bases, best first: `[{ role, tag, base, paramsB }]` from the plan setup recorded
  * (runtime/setup-plan.json `specs`, roles best and fast) and the GGUF repo the tier table names for each tag; the
- * training base is that repo's own weights (the repo without `-GGUF`), so an adapter trains the model the PC chats with.
+ * training base is that repo's own weights (its `base`, else the repo without `-GGUF`), so an adapter trains the model the PC chats with.
  * `deps.plan` and `deps.tiers` replace the two files in tests. [] when nothing was recorded.
  */
 function chatBases(deps = {}) {
@@ -2199,9 +2206,8 @@ function chatBases(deps = {}) {
   for (const role of ["best", "fast"]) {
     const spec = specs.find((s) => isObject(s) && s.role === role && typeof s.id === "string");
     if (!spec || out.some((b) => b.tag === spec.id)) continue;
-    const repo = repos.get(spec.id);
-    if (!repo) continue;
-    const base = repo.replace(/-GGUF$/i, "");
+    const base = repos.get(spec.id);
+    if (!base) continue;
     const paramsB = paramsOfName(base);
     if (paramsB) out.push({ role, tag: spec.id, base, paramsB });
   }

@@ -49,7 +49,7 @@ describe("official free evidence is usable", () => {
     const rows: [string, string, string][] = [
       ["openai", "gpt-4o", "PAID"],
       ["anthropic", "claude-sonnet-4-5", "PAID"],
-      ["gemini", "gemini-2.5-flash", "FREE_QUOTA"],
+      ["gemini", "gemini-3.5-flash-lite", "FREE_QUOTA"],
       ["groq", "openai/gpt-oss-20b", "PAID"],
       ["groq", "llama-3.3-70b-versatile", "UNKNOWN"],
       ["mistral", "mistral-small-latest", "PAID"],
@@ -89,7 +89,7 @@ describe("official free evidence is usable", () => {
     expect(access.coarseAccess(zero)).toBe("free");
     expect(zero.verification).toBe("UNVERIFIED");
     expect(models.CLOUD.github).toBeUndefined();
-    expect(models.CLOUD.cloudflare).toBeUndefined();
+    expect(models.CLOUD.cloudflare.wire).toBe("online");
   });
 
   it("keeps a Groq developer account on the published price", () => {
@@ -106,7 +106,7 @@ describe("router and selector share usableModels", () => {
   const pool = [
     local,
     cloud("groq", "openai/gpt-oss-20b"),
-    cloud("gemini", "gemini-2.5-flash"),
+    cloud("gemini", "gemini-3.5-flash-lite"),
     cloud("openai", "gpt-4o"),
     cloud("cerebras", "llama3.1-8b"),
     cloud("nvidia", "meta/llama-3.1-8b-instruct", { connected: false }),
@@ -116,7 +116,7 @@ describe("router and selector share usableModels", () => {
     const plan = router.planRoute(pool, { mode: "auto", policy: "free-preferred", limit: 20 });
     const ids = idsOf(plan);
     expect(ids).toContain("ollama:llama3.2");
-    expect(ids).toContain("gemini:gemini-2.5-flash");
+    expect(ids).toContain("gemini:gemini-3.5-flash-lite");
     expect(ids).not.toContain("groq:openai/gpt-oss-20b");
     expect(ids).not.toContain("openai:gpt-4o");
     expect(ids).not.toContain("cerebras:llama3.1-8b");
@@ -131,7 +131,7 @@ describe("router and selector share usableModels", () => {
   });
 
   it("covers mode, cost policy, and paid access", () => {
-    const free = cloud("gemini", "gemini-2.5-flash");
+    const free = cloud("gemini", "gemini-3.5-flash-lite");
     const priced = cloud("groq", "openai/gpt-oss-20b");
     const paid = cloud("openai", "gpt-4o");
     const unknown = cloud("cerebras", "llama3.1-8b");
@@ -139,7 +139,7 @@ describe("router and selector share usableModels", () => {
       {
         mode: "auto",
         policy: "free-only",
-        want: ["ollama:llama3.2", "gemini:gemini-2.5-flash"],
+        want: ["ollama:llama3.2", "gemini:gemini-3.5-flash-lite"],
         skip: ["openai:gpt-4o", "groq:openai/gpt-oss-20b", "cerebras:llama3.1-8b"],
       },
       {
@@ -147,7 +147,7 @@ describe("router and selector share usableModels", () => {
         policy: "allow-paid",
         want: [
           "ollama:llama3.2",
-          "gemini:gemini-2.5-flash",
+          "gemini:gemini-3.5-flash-lite",
           "groq:openai/gpt-oss-20b",
           "openai:gpt-4o",
         ],
@@ -157,19 +157,19 @@ describe("router and selector share usableModels", () => {
         mode: "local-only",
         policy: "free-preferred",
         want: ["ollama:llama3.2"],
-        skip: ["groq:openai/gpt-oss-20b", "gemini:gemini-2.5-flash", "openai:gpt-4o"],
+        skip: ["groq:openai/gpt-oss-20b", "gemini:gemini-3.5-flash-lite", "openai:gpt-4o"],
       },
       {
         mode: "cloud-only",
         policy: "free-preferred",
-        want: ["gemini:gemini-2.5-flash"],
+        want: ["gemini:gemini-3.5-flash-lite"],
         skip: ["ollama:llama3.2", "groq:openai/gpt-oss-20b", "openai:gpt-4o"],
       },
       {
         mode: "auto",
         policy: "paid-only",
         want: ["openai:gpt-4o", "groq:openai/gpt-oss-20b"],
-        skip: ["gemini:gemini-2.5-flash", "ollama:llama3.2", "cerebras:llama3.1-8b"],
+        skip: ["gemini:gemini-3.5-flash-lite", "ollama:llama3.2", "cerebras:llama3.1-8b"],
       },
     ];
     for (const row of cases) {
@@ -210,11 +210,11 @@ describe("router and selector share usableModels", () => {
         cloud("openrouter", "anthropic/claude", {
           catalogue: { pricing: { prompt: "0.000003", completion: "0.000015" } },
         }),
-        cloud("gemini", "gemini-2.5-flash"),
+        cloud("gemini", "gemini-3.5-flash-lite"),
       ],
       { mode: "auto", policy: "free-preferred", limit: 5 },
     );
-    expect(idsOf(plan)[0]).toBe("gemini:gemini-2.5-flash");
+    expect(idsOf(plan)[0]).toBe("gemini:gemini-3.5-flash-lite");
   });
 
   it("shows the same rows the router would use", () => {
@@ -255,7 +255,7 @@ describe("router and selector share usableModels", () => {
   it("keeps a cooled-down free model visible and disabled", () => {
     const now = Date.now();
     const health = new router.ProviderHealthManager();
-    const model = cloud("gemini", "gemini-2.5-flash");
+    const model = cloud("gemini", "gemini-3.5-flash-lite");
     health.noteFailure(model.id, { status: 429, message: "rate limit" }, now);
     const view = router.usableModels([model], {
       policy: "free-preferred",
@@ -276,14 +276,14 @@ describe("router and selector share usableModels", () => {
 
   it("shows an exhausted free model disabled, not hidden", () => {
     const record = access.applyProbe(
-      access.classifyModel({ providerId: "gemini", modelId: "gemini-2.5-flash" }),
+      access.classifyModel({ providerId: "gemini", modelId: "gemini-3.5-flash-lite" }),
       { ok: false, status: 429, error: "insufficient_quota", headers: {} },
     );
     expect(record.eligibility).toBe("EXHAUSTED");
     const view = router.usableModels(
       [
         {
-          ...cloud("gemini", "gemini-2.5-flash"),
+          ...cloud("gemini", "gemini-3.5-flash-lite"),
           accessRecord: record,
         },
       ],
@@ -295,7 +295,7 @@ describe("router and selector share usableModels", () => {
 
   it("names models Provider · Model and groups Local first", () => {
     const view = router.usableModels(
-      [cloud("groq", "openai/gpt-oss-20b"), local, cloud("gemini", "gemini-2.5-flash")],
+      [cloud("groq", "openai/gpt-oss-20b"), local, cloud("gemini", "gemini-3.5-flash-lite")],
       { policy: "free-preferred", task: "chat" },
     );
     const groq = view.rows.find((row: { model: { id: string } }) =>
@@ -374,7 +374,7 @@ describe("answered-by uses the router trace", () => {
     expect(auto.line).toBe("Auto → Cerebras · llama3.1-8b");
     expect(auto.badge).toBe("cost unknown");
     const fallback = router.formatAnsweredBy({
-      winner: router.describe(cloud("gemini", "gemini-2.5-flash")),
+      winner: router.describe(cloud("gemini", "gemini-3.5-flash-lite")),
       failures: [
         {
           modelId: "ollama:llama3.2",
@@ -384,7 +384,7 @@ describe("answered-by uses the router trace", () => {
       ],
     });
     expect(fallback.line).toBe(
-      "Ollama · llama3.2 failed (rate limit) → Google Gemini · gemini-2.5-flash answered",
+      "Ollama · llama3.2 failed (rate limit) → Google Gemini · gemini-3.5-flash-lite answered",
     );
     expect(fallback.badge).toBe("FREE");
   });
@@ -492,7 +492,7 @@ describe("test chat stays on the router path", () => {
     const server = http.createServer((req, res) => {
       if (req.method === "GET") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ data: [{ id: "gemini-2.5-flash" }] }));
+        res.end(JSON.stringify({ data: [{ id: "gemini-3.5-flash-lite" }] }));
         return;
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -522,7 +522,7 @@ describe("test chat stays on the router path", () => {
     server.close();
     expect(result.ok).toBe(true);
     expect(result.stream).toBe(true);
-    expect(result.modelId).toBe("gemini-2.5-flash");
+    expect(result.modelId).toBe("gemini-3.5-flash-lite");
     expect(result.display).toContain("Google Gemini ·");
     expect(JSON.stringify(result)).not.toContain("test-key");
   });

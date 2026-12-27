@@ -11,11 +11,12 @@ Interface contract
   run (no pause of 300 ms or more). Speech wobbles at the syllable rate and breaks into words; music holds a stable
   harmonic mix and does not wobble; a flat unmodulated spectrum is noise; speech that never pauses for ~12 s is a TV
   or a radio. ``env`` is ``{"kind": speech|music|tv|noise, "score": 0..1}``, smoothed over windows.
-* ``SpeakerScorer`` scores each window that holds speech against the owner's WeSpeaker embedding (the pinned int8
-  file ``voice_runtime`` already tracks, ``speaker-wespeaker/onnx/model_int8.onnx``): cosine, ``owner`` at or above
-  0.5, ``other`` below 0.25, ``unknown`` in between and whenever the file, the runtime or the owner's embedding is
-  missing. The owner's embedding arrives with the stream-open ``ears.ownerEmbedding`` (a list of floats); this module
-  never stores or logs it.
+* ``SpeakerScorer`` scores each window that holds speech against the owner's WeSpeaker embedding (the pinned file
+  ``voice_runtime`` tracks, ``speaker-wespeaker/voxceleb_ECAPA512_LM.onnx``, or the int8 file an older FRIDAY
+  fetched): cosine, ``owner`` at or above 0.45, ``other`` below 0.30, ``unknown`` in between and whenever the file,
+  the runtime or the owner's embedding is missing. ``kernel/voice_enroll.py`` scores the finished utterance with the
+  same model and the same two numbers. The owner's embedding arrives with the stream-open ``ears.ownerEmbedding`` (a
+  list of floats); this module never stores or logs it.
 * Every threshold below is a LEAD from synthetic signals and the literature, not a measurement: it is calibrated only
   on the owner's PC (his room, his TV, his microphone). ``leads()`` lists them so a report never calls them verified.
 
@@ -60,16 +61,22 @@ ACT_WINDOWS = 2  # consecutive windows at or above ACT_AT before the gate is rai
 RUN_SPEECH_AT = 0.3
 NO_SCENE_BELOW = 0.1  # a room with nothing in it has no env
 SMOOTH = 0.5  # weight of the newest window in the running score
-OWNER_AT = 0.5
-OTHER_BELOW = 0.25
+# Measured with this file's own fbank and the pinned model on 22 speakers of clean read speech (2 s clips): equal
+# error rate 0.5 %, a stranger reaches 0.38 in 1 of 100 tries. A real room is harder, so the owner's line sits higher.
+OWNER_AT = 0.45
+OTHER_BELOW = 0.30
 GATE_START_RAISED = 0.6
 MIN_WORDS_RAISED = 2
 SCENE_RAISING = ("music", "tv")
 KINDS = ("speech", "music", "tv", "noise")
 MIN_EMBED_DIM = 64
 MAX_EMBED_DIM = 1024
-SPEAKER_PINNED = ("speaker-wespeaker", "onnx", "model_int8.onnx")
+SPEAKER_PINNED = ("speaker-wespeaker", "voxceleb_ECAPA512_LM.onnx")
+SPEAKER_FORMER = ("speaker-wespeaker", "onnx", "model_int8.onnx")  # the pin before, read until the new file is here
 SPEAKER_LEGACY = "wespeaker-ecapa.onnx"
+SPEAKER_MODEL_ID = "wespeaker-ecapa512-lm"
+SPEAKER_FORMER_ID = "wespeaker-resnet34-lm"
+SPEAKER_LEGACY_ID = "wespeaker-ecapa"
 
 
 def leads() -> dict[str, float]:
@@ -266,17 +273,26 @@ def _mel_bank(n_mels: int) -> np.ndarray:
     return bank
 
 
-def speaker_model_path() -> Path | None:
-    """The WeSpeaker file ``voice_runtime`` tracks (pinned int8 first, then the hand-placed one), or None."""
+def speaker_model() -> tuple[str, Path] | None:
+    """``(model id, file)`` of the WeSpeaker file on this PC: the pinned one, a hand-placed one, then the former pin."""
     try:
         import voice_runtime
 
-        pinned = voice_runtime.voice_root().joinpath(*SPEAKER_PINNED)
-        if pinned.is_file() and pinned.stat().st_size > 0:
-            return pinned
-        return voice_runtime.find_named(SPEAKER_LEGACY)
+        root = voice_runtime.voice_root()
+        for model_id, parts in ((SPEAKER_MODEL_ID, SPEAKER_PINNED), (SPEAKER_LEGACY_ID, None),
+                                (SPEAKER_FORMER_ID, SPEAKER_FORMER)):  # fmt: skip
+            path = root.joinpath(*parts) if parts else voice_runtime.find_named(SPEAKER_LEGACY)
+            if path is not None and path.is_file() and path.stat().st_size > 0:
+                return model_id, path
     except Exception:  # noqa: BLE001 — no lookup means no model: every speaker stays unknown
         return None
+    return None
+
+
+def speaker_model_path() -> Path | None:
+    """The file of ``speaker_model``, or None."""
+    found = speaker_model()
+    return found[1] if found else None
 
 
 def onnx_embedder(path: Path) -> Callable[[np.ndarray], np.ndarray]:

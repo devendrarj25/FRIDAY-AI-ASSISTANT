@@ -173,7 +173,9 @@ describe("a draft is a text-only call that leaves no trace", () => {
     expect(request["sessionId"]).not.toBe("main");
     expect(request["prompt"]).toBe(QUESTION);
     // the plain-call rules, then the voice block every spoken turn carries (and no language line without a turn)
-    expect(request["system"]).toBe(`${DRAFT_SYSTEM}\n\n${voiceModeBlock({ deliveryTags: true })}`);
+    expect(request["system"]).toBe(
+      `${DRAFT_SYSTEM}\n\n${voiceModeBlock({ brief: true, deliveryTags: true })}`,
+    );
     expect(request["draft"]).toBe(true);
     expect(request["routingSurface"]).toBe("voice");
     const contract = request["routingContract"] as {

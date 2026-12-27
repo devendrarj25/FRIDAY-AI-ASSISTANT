@@ -4,11 +4,13 @@ const { execFile } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const localEngines = require("./local-engines.cjs");
+const { turnToStart } = require("./slice.cjs");
 
 const OLLAMA_ENDPOINT = localEngines.defaultEndpoint("ollama");
 
-const run = (cmd, args, timeout = 4000) =>
-  new Promise((resolve) => {
+const run = async (cmd, args, timeout = 4000) => {
+  await turnToStart();
+  return new Promise((resolve) => {
     try {
       execFile(cmd, args, { timeout, windowsHide: true }, (err, stdout) => {
         resolve(err ? null : String(stdout).trim());
@@ -17,11 +19,10 @@ const run = (cmd, args, timeout = 4000) =>
       resolve(null);
     }
   });
-
-const which = async (cmd) => {
-  const out = await run(process.platform === "win32" ? "where" : "which", [cmd]);
-  return out ? out.split(/\r?\n/)[0].trim() : null;
 };
+
+/** Looked up on PATH in this process: no `where` process per name. Loaded late, because the start reads this file early. */
+const which = (cmd) => require("./toolchain.cjs").which(cmd);
 
 async function fetchJson(url, timeout = 1500) {
   try {

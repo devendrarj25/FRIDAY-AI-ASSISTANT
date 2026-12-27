@@ -817,8 +817,10 @@ describe("live wake wiring keeps the single microphone and the saved policy", ()
   it("closes the open cloud connections as soon as privacy mode or a cloud switch is turned off", () => {
     const text = readFileSync("src/lib/friday/assistant-mode.ts", "utf8");
     const at = text.indexOf("preferences.subscribe(() => {");
-    const block = text.slice(at, at + 1800);
+    const block = text.slice(at, at + 2300);
     expect(block).toContain("voice.privacyMode === true");
+    // The Gemini ear has no toggle of its own: it ends when listening is no longer Cloud.
+    expect(block).toContain('gemini ? stageMode(voice, "ear") !== "cloud" : !cloud.streamCaptions');
     expect(block).toContain("this.streamSpeaker?.stop()");
     expect(block).toContain("this.stopCloudCaptions()");
     expect(block).toContain("cloud.streaming");

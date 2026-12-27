@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
-import { healthyReplies, installFakeWorker, settle } from "./helpers/fake-stt-worker";
+import { healthyReplies, installFakeWorker, settleUntil } from "./helpers/fake-stt-worker";
 
 const require = createRequire(import.meta.url);
 const stt = require("../../electron/stt.cjs");
@@ -113,7 +113,7 @@ describe("speech worker deadline", () => {
     r.control.respond = (msg, child) =>
       msg.op === "transcribe" && child === r.children[0] ? undefined : healthyReplies(msg);
     const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
-    await settle();
+    await settleUntil(() => r.sent("transcribe").length > 0);
     expect(r.sent("transcribe")).toHaveLength(1);
     expect(r.killTree).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
@@ -122,6 +122,41 @@ describe("speech worker deadline", () => {
     expect(await turn).toMatchObject({ ok: true, text: "hello" });
     expect(r.children).toHaveLength(2);
     expect(r.killTree).toHaveBeenCalledTimes(1);
+  });
+
+  it("a decode that goes quiet on a loaded worker is given up within a minute, not after a cold load's minutes", async () => {
+    const r = installFakeWorker(stt);
+    expect(await stt.transcribe({ audioBytes: WAV, localOnly: true })).toMatchObject({ ok: true });
+    r.control.respond = (msg, child) =>
+      msg.op === "transcribe" && child === r.children[0] ? undefined : healthyReplies(msg);
+    const turn = stt.transcribe({ audioBytes: WAV, localOnly: true });
+    await settleUntil(() => r.sent("transcribe").length > 1);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(r.killTree).toHaveBeenCalledTimes(1);
+    expect(await turn).toMatchObject({ ok: true, text: "hello" }); // the same audio, read by a fresh worker
+  });
+
+  it("a new share of the cores restarts an idle worker, and never one that listens", async () => {
+    vi.stubEnv("FRIDAY_VOICE_CORES", "3");
+    try {
+      const r = installFakeWorker(stt);
+      expect(await stt.transcribe({ audioBytes: WAV, localOnly: true })).toMatchObject({
+        ok: true,
+      });
+      expect(stt.noteVoiceCores()).toBe(false); // nothing changed
+      vi.stubEnv("FRIDAY_VOICE_CORES", "6");
+      await stt.setVoiceHold(true);
+      expect(stt.noteVoiceCores()).toBe(false); // Auto listens
+      expect(r.killTree).not.toHaveBeenCalled();
+      await stt.setVoiceHold(false); // Auto ended: now it may
+      await settleUntil(() => r.children[0]!.listenerCount("exit") === 0, 2000);
+      expect(await stt.transcribe({ audioBytes: WAV, localOnly: true })).toMatchObject({
+        ok: true,
+      });
+      expect(r.children).toHaveLength(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("leaves a worker that answered in time alone", async () => {

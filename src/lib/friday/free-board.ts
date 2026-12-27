@@ -58,7 +58,8 @@ const SIGNUP: SignupRow[] = [
     id: "groq",
     label: "Groq",
     href: "https://console.groq.com/docs/models",
-    dataUse: "The free plan is a documented quota. A developer or paid account is not that plan.",
+    dataUse:
+      "The free plan is a documented quota of 100 requests a day per model. A key does not say its plan: mark it as the free plan, or its models count as paid.",
   },
   {
     id: "gemini",
@@ -89,7 +90,8 @@ const SIGNUP: SignupRow[] = [
     id: "cloudflare",
     label: "Cloudflare Workers AI",
     href: "https://developers.cloudflare.com/workers-ai/platform/pricing/",
-    dataUse: "Free allocation is 10,000 Neurons a day. Some models require a paid Workers plan.",
+    dataUse:
+      "Free allocation is 10,000 Neurons a day: chat, and about 95 pictures. The key is your account id, a colon, then the token. Some models need a payment method.",
   },
   {
     id: "mistral",
@@ -167,7 +169,7 @@ export function explainChoice(surface: "voice" | "chat"): string {
   if (surface === "voice") {
     return "Auto uses the same free pool and prefers the faster model. Paid and unknown-cost models stay hidden.";
   }
-  return "Chat uses the same free pool and prefers the stronger model. Paid and unknown-cost models stay hidden.";
+  return "Chat uses the same free pool: the quick model for ordinary turns, the strongest one for hard, coding and picture turns. Paid and unknown-cost models stay hidden.";
 }
 
 export function probePlan(text: string): { ok: boolean; reason: string } {
@@ -180,7 +182,7 @@ export function probePlan(text: string): { ok: boolean; reason: string } {
 }
 
 export function refreshOwnerMessage(): string {
-  return "Refresh keeps the last good free list when a page does not parse. Startup does not download provider pages.";
+  return "Refresh keeps the last good free list when a page does not parse. The pages are read at start and once a day.";
 }
 
 export function probeOwnerMessage(): string {

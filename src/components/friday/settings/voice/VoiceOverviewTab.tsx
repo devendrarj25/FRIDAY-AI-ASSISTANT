@@ -1,7 +1,8 @@
-/** Settings > Voice > Overview: is it working, and the switches used most. */
+/** Settings > Voice > Overview, the simple first page: is it working, where it runs, how she sounds, whose voice, the Test. */
 import { useState } from "react";
 import { toast } from "sonner";
-import { MessageSquare, Mic, Save } from "lucide-react";
+import { Gauge, MessageSquare, Mic, Save } from "lucide-react";
+import { FridayVoice } from "@/components/friday/settings/FridayVoice";
 import { VoiceAudioPickers } from "@/components/friday/settings/VoiceAudioPickers";
 import { VoiceHealthRow } from "@/components/friday/settings/VoiceHealthRow";
 import {
@@ -15,16 +16,25 @@ import { DEFAULT_PREFERENCES, preferences, sanitizeConfirmLevel } from "@/lib/fr
 import { useAssistantMode } from "@/lib/friday/use-assistant-mode";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { resetToBestVoice } from "@/lib/friday/voice-library";
+import { MyVoiceLine } from "./MyVoiceLine";
+import { TurnTestCard } from "./TurnTestCard";
 
 export function VoiceOverviewTab() {
   const prefs = usePreferences();
   const voice = useAssistantMode();
   const [busy, setBusy] = useState(false);
+  /** The settings that were on the disk at the last press; a change after it brings the button back. */
+  const [saved, setSaved] = useState<unknown>(null);
   const [testing, setTesting] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   return (
     <>
       <VoiceHealthRow />
+      <HudPanel title="Where speech runs" hint="on this PC, online, or both">
+        <VoiceAudioPickers part="mode" />
+      </HudPanel>
+      <FridayVoice />
+      <MyVoiceLine />
       <HudPanel title="Voice now" hint="the switches used most">
         <div className="space-y-3">
           <ToggleRow
@@ -54,7 +64,7 @@ export function VoiceOverviewTab() {
           <Button
             size="sm"
             variant="outline"
-            disabled={testing || voice.mode !== "auto"}
+            disabled={testing || voice.mode !== "auto" || voice.muted}
             aria-describedby="test-voice-hint"
             onClick={() => {
               setTesting(true);
@@ -85,12 +95,13 @@ export function VoiceOverviewTab() {
           <Button
             size="sm"
             variant="outline"
-            disabled={busy}
+            disabled={busy || saved === prefs.voice}
+            title="Every change is saved by itself; this writes it to the disk now"
             onClick={() => {
               setBusy(true);
               void preferences
                 .flush()
-                .then(() => toast.success("Voice settings saved"))
+                .then(() => setSaved(preferences.getSnapshot().voice))
                 .catch((error) =>
                   toast.error(
                     `Could not save voice settings — ${String((error as Error).message ?? error)}`,
@@ -99,13 +110,15 @@ export function VoiceOverviewTab() {
                 .finally(() => setBusy(false));
             }}
           >
-            <Save className="size-4" /> Save voice settings
+            <Save className="size-4" /> {saved === prefs.voice ? "Saved" : "Save voice settings"}
           </Button>
         </div>
         <p id="test-voice-hint" role="status" className="mt-2 text-meta-sm text-muted-foreground">
-          {voice.mode === "auto"
-            ? "Test voice speaks three short lines and names the engine that really spoke each one."
-            : "Test voice runs in Auto mode only. Manual and chat stay silent."}
+          {voice.mode === "auto" && voice.muted
+            ? "Voice is muted. Unmute it above to hear the test."
+            : voice.mode === "auto"
+              ? "Test voice speaks three short lines and names the engine that really spoke each one."
+              : "Test voice runs in Auto mode only. Manual and chat stay silent."}
         </p>
         {confirmReset ? (
           <div
@@ -137,6 +150,9 @@ export function VoiceOverviewTab() {
             </div>
           </div>
         ) : null}
+      </HudPanel>
+      <HudPanel title="Test" icon={Gauge} hint="hearing, thinking and speaking, with their times">
+        <TurnTestCard />
       </HudPanel>
       <HudPanel
         title="Talking with her"
@@ -209,11 +225,6 @@ export function VoiceOverviewTab() {
               ask, in every position.
             </span>
           </label>
-        </div>
-      </HudPanel>
-      <HudPanel title="Where speech runs" hint="on this PC, online, or both">
-        <div className="space-y-3">
-          <VoiceAudioPickers part="mode" />
         </div>
       </HudPanel>
     </>

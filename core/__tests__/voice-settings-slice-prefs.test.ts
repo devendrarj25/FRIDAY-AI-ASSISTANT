@@ -46,7 +46,8 @@ describe("defaults", () => {
     expect(voice.pauseMediaWhileSpeaking).toBe(false);
     expect(voice.addressWindowSec).toBe(8);
     expect(voice.duckOthers).toBe(true);
-    expect(voice.eagerTurn).toBe(false);
+    // Finished features an older install gets once (`voice-defaults-rev.test.ts`).
+    expect(voice.eagerTurn).toBe(true);
   });
 });
 

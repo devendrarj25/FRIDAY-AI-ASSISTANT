@@ -146,7 +146,7 @@ describe("per-provider cost tier", () => {
       models.filterByTier(
         [
           {
-            id: "gemini-2.5-flash",
+            id: "gemini-3.5-flash-lite",
             provider: "gemini",
             account: { projectTier: "free" },
           },

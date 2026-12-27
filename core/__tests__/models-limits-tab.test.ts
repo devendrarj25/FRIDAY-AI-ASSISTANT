@@ -355,6 +355,84 @@ describe("Billing safety", () => {
     expect((view as { path: () => string }).path()).toBe("/settings");
   });
 
+  it("sets a cap per day and month, shows what was counted live, and refuses what is no amount", async () => {
+    let tell: ((budget: Record<string, unknown>) => void) | null = null;
+    const stored: Record<string, unknown> = {
+      allows: true,
+      reason: "no budget cap is set",
+      configured: false,
+      perDayUsd: null,
+      perMonthUsd: null,
+      spentDayUsd: 0.25,
+      spentMonthUsd: 3,
+      unpricedMonth: 2,
+    };
+    const setModelBudget = vi.fn(async (caps: Record<string, unknown>) =>
+      Object.assign(stored, caps, { configured: true }),
+    );
+    fake({
+      modelBudget: vi.fn(async () => ({ ...stored })),
+      setModelBudget,
+      onModelBudgetChanged: vi.fn((cb) => {
+        tell = cb;
+        return () => undefined;
+      }),
+    });
+    const root = await show(createElement(BillingPanel), true);
+    const card = () => q(root, "[data-spending-cap]")!;
+    expect(card().textContent).toContain("Spent today: $0.25. This month: $3.00.");
+    expect(card().textContent).toContain("Not in this sum: 2 paid calls");
+    const type = async (at: number, value: string) => {
+      const input = card().querySelectorAll("input")[at]!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const save = () => buttonText(card(), "Save cap") as HTMLButtonElement;
+    expect(save().disabled).toBe(true);
+    await type(0, "two");
+    expect(card().querySelector("[role=alert]")?.textContent).toContain("Write an amount");
+    expect(save().disabled).toBe(true);
+    await type(0, "2");
+    await click(save());
+    await settle(4);
+    expect(setModelBudget).toHaveBeenCalledWith({ perDayUsd: 2, perMonthUsd: null });
+    expect(card().querySelector("[role=status]")?.textContent).toContain("The cap is saved");
+    expect(q(root, "[data-budget-line]")?.textContent).toContain("Within cap");
+    // A call was counted while the page is open: the words move without a press.
+    await act(async () =>
+      tell!({
+        ...stored,
+        allows: false,
+        reason: "the daily cap of $2.00 is reached ($2.01 spent)",
+        spentDayUsd: 2.01,
+      }),
+    );
+    expect(card().textContent).toContain("Spent today: $2.01");
+    expect(q(root, "[data-budget-line]")?.textContent).toContain("Cap reached");
+  });
+
+  it("says why a cap was not saved", async () => {
+    fake({
+      setModelBudget: vi.fn(async () => {
+        throw new Error("the disk is full");
+      }),
+    });
+    const root = await show(createElement(BillingPanel), true);
+    const input = q(root, "[data-spending-cap] input") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "1");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(buttonText(root, "Save cap"));
+    await settle(4);
+    expect(q(root, "[data-spending-cap] [role=alert]")?.textContent).toContain("the disk is full");
+  });
+
   it("tells an unreadable budget with Retry, and is offline without the app", async () => {
     const modelBudget = vi
       .fn()

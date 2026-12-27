@@ -11,7 +11,7 @@ import { SettleStrip, type SettleItem } from "@/components/friday/capability/Set
 import { SummaryTiles } from "@/components/friday/capability/SummaryTiles";
 import { HudPanel } from "@/components/friday/ui";
 import { Button } from "@/components/ui/button";
-import { useCapabilities } from "@/lib/friday/capability-trees";
+import { useCapabilityCards } from "@/lib/friday/capability-trees";
 import { staggerEffects } from "@/lib/friday/defer-effect";
 import { doctor, isProblemCheck, isWarning } from "@/lib/friday/doctor-engine";
 import { DOCTOR_ADDRESS } from "@/lib/friday/doctor-sections";
@@ -60,7 +60,7 @@ export function StatusPage() {
   const navigate = useNavigate();
   const [section, setSection] = usePageSection<StatusSection>(STATUS_ADDRESS);
   const [parts, goParts] = usePartsAddress(STATUS_ADDRESS, { section: "subsystems" });
-  const caps = useCapabilities();
+  const caps = useCapabilityCards();
   const models = useModels();
   const { tasks } = useLedger();
   const mem = useMemory();

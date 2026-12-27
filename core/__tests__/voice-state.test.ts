@@ -160,7 +160,9 @@ describe("diagnostics, TTS identity and the shared microphone", () => {
   it("records which engine really spoke", () => {
     const assistant = source("src/lib/friday/assistant-mode.ts");
     expect(assistant).toContain("this.state.tts = {");
-    expect(assistant).toContain("tts engine: ${how.toUpperCase()}");
+    expect(assistant).toContain("tts engine: ${engine.toUpperCase()}");
+    // Her own voice has a name of its own there, not "neural".
+    expect(assistant).toMatch(/route\.engine === "friday-live"\s*\? "friday-live"/);
   });
 
   it("keeps one canonical microphone owner", () => {

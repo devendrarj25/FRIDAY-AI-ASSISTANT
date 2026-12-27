@@ -15,6 +15,7 @@
  * gpuOk, diskBytes) is read as it is; a row may also carry a `requirements` object:
  *
  *   ramGb, ramRecommendedGb   system memory in GB
+ *   ramFreeGb                 what it takes of that while it runs (ramGb when it is not said)
  *   vramGb                    video memory in GB (with `gpu`, the card must have it; without, it is the GPU path)
  *   diskBytes / diskGb        what the install writes (the model drive needs 1.3 times that, like the downloader)
  *   downloadBytes             what crosses the network (defaults to diskBytes)
@@ -132,6 +133,7 @@ function requirementsOf(row) {
   return {
     ramGb: pick("ramGb", "minRamGb"),
     ramRecommendedGb: pick("ramRecommendedGb", "recommendedRamGb"),
+    ramFreeGb: pick("ramFreeGb", "minRamFreeGb"),
     vramGb: pick("vramGb", "minVramGb"),
     diskBytes: diskBytes || null,
     downloadBytes: downloadBytes || null,
@@ -323,11 +325,12 @@ function check(req, f, installed, add) {
       );
     else {
       const free = positive(f.ramFreeGb);
-      if (free !== null && free < req.ramGb)
+      const takes = req.ramFreeGb ?? req.ramGb;
+      if (free !== null && free < takes)
         add(
           "limit",
           "ram-busy",
-          `Only ${free} GB of memory is free right now; it needs ${req.ramGb} GB.`,
+          `Only ${free} GB of memory is free right now; it needs ${takes} GB.`,
         );
     }
   }

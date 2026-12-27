@@ -141,8 +141,9 @@ describe("who reads each job", () => {
     }
   });
 
-  it("only the image job is saved without a reader", () => {
-    expect(MODEL_JOBS.filter((j) => j.effect === "none").map((j) => j.id)).toEqual(["image"]);
+  it("no job is saved without a reader", () => {
+    expect(MODEL_JOBS.filter((j) => j.effect === "none").map((j) => j.id)).toEqual([]);
+    expect(modelJob("image")?.reader).toContain("image-command.ts");
   });
 
   it("the embedding and rerank jobs are memory jobs the vector index reads", () => {

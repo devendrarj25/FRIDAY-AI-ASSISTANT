@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyServerEvent,
   clientEvents,
+  currentRealtimeModel,
   newSession,
   openaiDialect,
   pcm16Base64,
@@ -86,11 +87,13 @@ describe("realtime session protocol", () => {
     expect(applyServerEvent(failed, { type: "response.audio.delta", delta: "x" })).toBe(failed);
   });
 
-  it("starts a session with FRIDAY's own endpointing unless the server's is asked for", () => {
-    expect(clientEvents.start({ instructions: "Be brief." }).session.turn_detection).toBeNull();
+  it("lets the server end the turn and answer, unless the caller does it himself", () => {
+    expect(clientEvents.start({ instructions: "Be brief." }).session.turn_detection).toEqual({
+      type: "server_vad",
+    });
     expect(
-      clientEvents.start({ instructions: "x", serverVad: true }).session.turn_detection,
-    ).toEqual({ type: "server_vad" });
+      clientEvents.start({ instructions: "x", serverVad: false }).session.turn_detection,
+    ).toBeNull();
     expect(
       clientEvents.start({ instructions: "x".repeat(9000) }).session.instructions,
     ).toHaveLength(4000);
@@ -100,7 +103,7 @@ describe("realtime session protocol", () => {
     expect(openaiDialect("gpt-realtime")).toBe("ga");
     expect(openaiDialect("gpt-realtime-2")).toBe("ga");
     expect(openaiDialect("gpt-4o-realtime-preview-2024-12-17")).toBe("beta");
-    const ga = clientEvents.startGa({ instructions: "Be brief.", voice: "marin", serverVad: true });
+    const ga = clientEvents.startGa({ instructions: "Be brief.", voice: "marin" });
     expect(ga).toEqual({
       type: "session.update",
       session: {
@@ -110,7 +113,7 @@ describe("realtime session protocol", () => {
         audio: {
           input: {
             format: { type: "audio/pcm", rate: 24000 },
-            transcription: { model: "whisper-1" },
+            transcription: { model: "gpt-live-transcribe" },
             turn_detection: { type: "server_vad" },
           },
           output: { format: { type: "audio/pcm", rate: 24000 }, voice: "marin" },
@@ -118,8 +121,12 @@ describe("realtime session protocol", () => {
       },
     });
     expect(
-      clientEvents.startGa({ instructions: "x" }).session.audio.input.turn_detection,
+      clientEvents.startGa({ instructions: "x", serverVad: false }).session.audio.input
+        .turn_detection,
     ).toBeNull();
+    expect(
+      clientEvents.startGa({ instructions: "x", transcribe: false }).session.audio.input,
+    ).not.toHaveProperty("transcription");
     expect(
       clientEvents.startGa({ instructions: "x".repeat(9000) }).session.instructions,
     ).toHaveLength(4000);
@@ -128,6 +135,38 @@ describe("realtime session protocol", () => {
       "input_audio_format",
       "pcm16",
     );
+  });
+
+  it("asks for the successor of a realtime model OpenAI retires, and leaves every other name alone", () => {
+    for (const [old, next] of [
+      ["gpt-realtime", "gpt-realtime-2.1"],
+      ["gpt-realtime-2025-08-28", "gpt-realtime-2.1"],
+      ["gpt-realtime-mini", "gpt-realtime-2.1-mini"],
+      ["gpt-4o-realtime-preview-2024-12-17", "gpt-realtime-2.1"],
+      ["gpt-4o-mini-realtime-preview", "gpt-realtime-2.1-mini"],
+      ["gpt-realtime-2.1", "gpt-realtime-2.1"],
+      ["gpt-realtime-3", "gpt-realtime-3"],
+    ])
+      expect(currentRealtimeModel("openai", old!), old).toBe(next);
+    expect(currentRealtimeModel("xai", "gpt-realtime")).toBe("gpt-realtime");
+  });
+
+  it("an error that only says a request came too late does not end the talk", () => {
+    const base = play([{ type: "session.created" }]);
+    expect(
+      applyServerEvent(base, {
+        type: "error",
+        error: { code: "response_cancel_not_active", message: "Cancellation failed" },
+      }),
+    ).toBe(base);
+    // An answer the server already finished is not cancelled, only cut where it was heard.
+    const done = play([
+      { type: "session.created" },
+      { type: "response.output_item.added", item: { id: "i" } },
+      { type: "response.audio.delta", delta: "A" },
+      { type: "response.done" },
+    ]);
+    expect(clientEvents.bargeIn(done).map((e) => e.type)).toEqual(["conversation.item.truncate"]);
   });
 
   it("turns float samples into little-endian PCM16 base64", () => {

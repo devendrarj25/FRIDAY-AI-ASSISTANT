@@ -485,11 +485,17 @@ describe("L5: the reply is torn down only for a real new run", () => {
 
   it("the source guards the whole teardown with the side-question decision", () => {
     const guardAt = dispatchSource.indexOf("if (!side) {");
-    const dropAt = dispatchSource.indexOf("this.dropPlayback()");
+    const dropAt = dispatchSource.indexOf('this.dropPlayback(true, "hold")');
     expect(guardAt).toBeGreaterThan(-1);
     expect(guardAt).toBeLessThan(dropAt);
     expect(dispatchSource.indexOf("this.trimReplyToHeard(heard)")).toBeGreaterThan(dropAt);
-    expect(dispatchSource.indexOf("this.markTurnAccepted(command)")).toBeGreaterThan(dropAt);
+    // The captions are cut after the heard words were taken for the memory, and before the new turn begins.
+    expect(dispatchSource.indexOf("this.speechRows.cut()")).toBeGreaterThan(
+      dispatchSource.indexOf("this.trimReplyToHeard(heard)"),
+    );
+    expect(dispatchSource.indexOf("this.markTurnAccepted(command)")).toBeGreaterThan(
+      dispatchSource.indexOf("this.speechRows.cut()"),
+    );
     expect(dispatchSource).not.toContain("this.markTurnAccepted()");
     // The one stop of the foreground sits behind the real-request busy answer, after the side-question refusal.
     expect(dispatchSource.indexOf("result.refused && result.foregroundUntouched")).toBeLessThan(

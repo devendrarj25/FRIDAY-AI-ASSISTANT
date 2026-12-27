@@ -111,8 +111,9 @@ describe("early read in the capture loop", () => {
     noteCaptureFrame(samples, performance.now(), 16000, Date.now());
   }
 
-  async function begin() {
+  async function begin(more: { turnWhole?: (text: string) => boolean } = {}) {
     const dictation = new DesktopDictation({
+      ...more,
       maxUtteranceMs: 20_000,
       silenceMs: 900,
       onFinal: (text: string) => {
@@ -173,6 +174,31 @@ describe("early read in the capture loop", () => {
     await vi.advanceTimersByTimeAsync(700);
     expect(calls.filter((call) => call["provisional"] === true)).toHaveLength(0);
     lowScore.stop();
+  });
+
+  it("a pause the model doubts closes on whole words, and those words are the answer", async () => {
+    score = 0.02; // what the model gives "volume thoda kam kar do"
+    const dictation = await begin({ turnWhole: (text) => text.endsWith("kar do") });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ provisional: true });
+    waits[0]?.({ ok: true, text: "volume thoda kam kar do", final: false });
+    await vi.advanceTimersByTimeAsync(500); // the ordinary pause (900 ms), not the long one of a doubted end
+    expect(finals).toEqual(["volume thoda kam kar do"]);
+    expect(calls).toHaveLength(1);
+    dictation.stop();
+  });
+
+  it("words that go on leave the doubted pause its full length", async () => {
+    score = 0.02;
+    const dictation = await begin({ turnWhole: (text) => text.endsWith("kar do") });
+    await vi.advanceTimersByTimeAsync(500);
+    waits[0]?.({ ok: true, text: "volume thoda", final: false });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(finals).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(finals).toEqual(["volume thoda"]);
+    dictation.stop();
   });
 
   it("makes no early read after a slow decode: a cancel would cost more than the read saves", async () => {

@@ -266,9 +266,8 @@ describe("eager guards, live: the speculative start that ships", () => {
     expect(d.draftId).toBe("draft-1");
   });
 
-  it("with the switch off (the shipped default) no draft is ever made, however stable the partial", () => {
+  it("with the switch off no draft is ever made, however stable the partial", () => {
     preferences.setVoice({ eagerTurn: false });
-    expect(DEFAULT_PREFERENCES.voice.eagerTurn).toBe(false);
     settle("what is the weather in Jaipur today.");
     expect(sent).toEqual([]);
     expect(d.speculative).toBe("");
@@ -280,7 +279,8 @@ describe("eager guards, live: the speculative start that ships", () => {
 
   it("speech that resumes after a pause throws the live draft away (onSpeechStart discards it)", () => {
     expect(modeSource).toMatch(
-      /if \(this\.speculativeKind === "brain"\) this\.discardEager\(\);\s*if \(this\.state\.speaking\)/,
+      // Before either road of a barge-in: over a Live answer (lowered) and over an answer of this PC.
+      /if \(this\.speculativeKind === "brain"\) this\.discardEager\(\);\s*this\.dropSilentReady\(\);\s*if \(this\.liveSource\?\.conversation\.speaking\?\.\(\)\) this\.duckLive\(\);\s*else if \(this\.replyInPlay\(\)\)/,
     );
   });
 
@@ -292,7 +292,7 @@ describe("eager guards, live: the speculative start that ships", () => {
     // The one call: a plain draft for the transcript path, and a local-only one when the ear's turn started it.
     // The draft is written under the heard turn's own hints (reply language, confidence), as the final turn will be.
     expect(start).toMatch(
-      /brain\.startDraft\(command, \{\s*\.\.\.\(viaTurn \? \{ onlyLocal: true \} : \{\}\),\s*\.\.\.this\.turnHintsOption\(\),\s*\}\)/,
+      /brain\.startDraft\(command, \{\s*\.\.\.\(viaTurn \|\| [^?]*\? \{ onlyLocal: true \}\s*: \{\}\),\s*\.\.\.this\.turnHintsOption\(\),\s*\}\)/,
     );
     expect(start).not.toMatch(/this\.dispatch\(|brain\.send\(|pendingUserEcho/);
     expect(modeSource).not.toMatch(/dispatch\(command, true\)|draftEchoBase|draftRunId/);
@@ -318,10 +318,28 @@ describe("eager guards, live: the speculative start that ships", () => {
   });
 
   it("B3: ambient speech (a TV, a call, a bystander) never starts a draft: no name and no open conversation", () => {
-    Object.assign(d, { awakeUntil: 0, followUpUntil: 0 });
+    Object.assign(d, { awakeUntil: 0, followUpUntil: 0, roomLineTimes: [] });
     d.wakeWordRequired = false;
+    // Hands-free: the news, a call and a person in the room, and any line at all once the room keeps talking.
+    for (const line of [
+      "the minister said that the new road will open next month.",
+      "yes I am coming home in five minutes.",
+      "mom what is the time?",
+    ]) {
+      d.partialText = "";
+      settle(line);
+    }
+    const now = Date.now();
+    Object.assign(d, { partialText: "", roomLineTimes: [now, now, now] });
     settle("what is the capital of france?");
     expect(sent).toEqual([]);
+    // Hands-free off: without her name nothing is a request.
+    Object.assign(d, { partialText: "", roomLineTimes: [], wakeWordRequired: true });
+    d.state.handsFree = false;
+    settle("what is the capital of france?");
+    expect(sent).toEqual([]);
+    d.state.handsFree = true;
+    d.wakeWordRequired = false;
     expect(d.speculative).toBe("");
     expect(brain.startDraft).not.toHaveBeenCalled();
     // The same words with her name are a request.
@@ -432,10 +450,10 @@ describe("eager guards, live today: what the final transcript path already enfor
 
   it("the final path drops FRIDAY's own voice coming back (recentlySpeaking and isSelfEcho)", () => {
     expect(modeSource).toMatch(
-      /if \(\(this\.recentlySpeaking\(\) && this\.isSelfEcho\(text\)\) \|\| this\.ackEchoHeard\(text\)\)/,
+      /\(this\.recentlySpeaking\(\) && !this\.isStopHeard\(text, false\) && this\.isSelfEcho\(text\)\) \|\|\s*this\.ackEchoHeard\(text\)/,
     );
     expect(method(modeSource, /\n {2}private recentlySpeaking\([^{]*\{/)).toMatch(
-      /this\.state\.speaking \|\| Date\.now\(\) < this\.echoUntil/,
+      /this\.state\.speaking \|\| Boolean\(this\.playingItem\) \|\| Date\.now\(\) < this\.echoUntil/,
     );
   });
 

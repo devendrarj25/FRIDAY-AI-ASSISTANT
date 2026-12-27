@@ -20,7 +20,8 @@
  * Session management and capabilities, from aistudio.google.com/docs/live-api/capabilities, /session-management and
  * /tools (read 2026-12-20):
  *   · `speechConfig.languageCode` is accepted only by gemini-live-1, gemini-4-live and gemini-3.8-live(-extended-thinking);
- *     Hindi is `hi` (no `hi-IN`). English is left to the model (a regional English code is not confirmed).
+ *     Hindi is `hi` (no `hi-IN`), Indian English `en-IN` (listed there on 2026-12-26). With no code a prebuilt voice
+ *     speaks with American conditioning, which can win over an accent asked for in words.
  *   · `contextWindowCompression: { slidingWindow: {} }` lifts the 15 min audio cap; `sessionResumption: { handle }`
  *     resumes after a renewal, with `sessionResumptionUpdate.newHandle` from the server; `goAway.timeLeft` warns
  *     before the server closes the connection (about 60 min on gemini-live-1 / gemini-4-live, about 10 min on older
@@ -29,9 +30,12 @@
  *     `prefixPaddingMs`; `inputAudioTranscription.customVocabulary` takes a list of words (best at 100 or fewer).
  *   · tools: `tools: [{ functionDeclarations }]` in the setup; the server sends `toolCall.functionCalls[{ id, name,
  *     args }]` and `toolCallCancellation.ids`; the client answers `toolResponse.functionResponses[{ id, name, response }]`.
+ *   · `realtimeInput.audioStreamEnd` flushes the audio heard so far when the microphone stream pauses, and
+ *     `realtimeInput.text` is a turn in words; `functionResponses[].scheduling` (WHEN_IDLE) lets her finish her sentence
+ *     before she uses a late answer (tools page, 2026-12-26).
  *   · `proactivity`/`enableAffectiveDialog` are rejected by gemini-live-1 and the newer Live models, so they are never sent.
  */
-const MAX_QUEUED_AUDIO = 64;
+const MAX_QUEUED_AUDIO = 256;
 /** Voice activity detection for a spoken turn: the page recommends 500-800 ms of silence. */
 const GEMINI_VAD = Object.freeze({ silenceDurationMs: 600, prefixPaddingMs: 300 });
 /** At most this many vocabulary words are sent (the page: results are best with 100 or fewer). */
@@ -40,11 +44,13 @@ const MAX_VOCABULARY = 100;
 const LANGUAGE_CODE_MODEL = /^(gemini-live-1|gemini-4-live|gemini-3\.8-live)(\b|-|$)/i;
 
 /**
- * The Gemini language code for a turn language: Hindi is `hi`; anything else is left to the model (null), because
- * only `hi` is confirmed and a code the service does not know would fail the whole setup.
+ * The Gemini language code for a turn language: Hindi and Hinglish are `hi`, Indian English is `en-IN`; anything else is
+ * left to the model (null), because a code the service does not know would fail the whole setup.
  */
 function geminiLanguageCode(language) {
-  return /^hi(-|$)/i.test(String(language || "")) ? "hi" : null;
+  const asked = String(language || "");
+  if (/^hi(-|$)/i.test(asked)) return "hi";
+  return /^en-in$/i.test(asked) ? "en-IN" : null;
 }
 
 /**
@@ -82,12 +88,23 @@ function createGeminiAdapter({ model, inputRate = 16000, resumeHandle = "" }) {
   let ready = false;
   let turnOpen = false;
   let heard = "";
+  /** The part of `heard` that arrived after the current answer began: what an interruption keeps. */
+  let heardOverAnswer = "";
+  const schedules = LANGUAGE_CODE_MODEL.test(String(model || ""));
   /** Audio that arrived before the provider said it was ready; bounded, newest kept. */
   const queued = [];
 
   const audioMessage = (data) => ({
     realtimeInput: { audio: { data, mimeType: `audio/pcm;rate=${inputRate}` } },
   });
+
+  /** Send now, or hold it in order until the service said it is ready (bounded, newest kept). */
+  const whenReady = (message) => {
+    if (ready) return [message];
+    queued.push(message);
+    if (queued.length > MAX_QUEUED_AUDIO) queued.shift();
+    return [];
+  };
 
   function encode(event) {
     switch (event?.type) {
@@ -133,11 +150,15 @@ function createGeminiAdapter({ model, inputRate = 16000, resumeHandle = "" }) {
         return [{ setup }];
       }
       case "input_audio_buffer.append": {
-        const message = audioMessage(String(event.audio || ""));
-        if (ready) return [message];
-        queued.push(message);
-        if (queued.length > MAX_QUEUED_AUDIO) queued.shift();
-        return [];
+        return whenReady(audioMessage(String(event.audio || "")));
+      }
+      // The microphone stream pauses (the wake gate closed, the turn is over): the service settles what it heard now.
+      case "input_audio_buffer.pause":
+        return whenReady({ realtimeInput: { audioStreamEnd: true } });
+      // A turn in words: a line this PC's ear heard, or the test of the connection.
+      case "input_text": {
+        const text = String(event.text || "").trim();
+        return text ? whenReady({ realtimeInput: { text: text.slice(0, 4000) } }) : [];
       }
       // FRIDAY's answer to a function call, after its own tool gate and approvals ran in the main process.
       case "tool.response": {
@@ -150,6 +171,8 @@ function createGeminiAdapter({ model, inputRate = 16000, resumeHandle = "" }) {
               r.response && typeof r.response === "object"
                 ? r.response
                 : { result: String(r.response ?? "") },
+            // Only the models that call functions beside the talk take a schedule.
+            ...(r.scheduling === "WHEN_IDLE" && schedules ? { scheduling: "WHEN_IDLE" } : {}),
           }));
         return responses.length ? [{ toolResponse: { functionResponses: responses } }] : [];
       }
@@ -171,7 +194,15 @@ function createGeminiAdapter({ model, inputRate = 16000, resumeHandle = "" }) {
     }
     const content = message.serverContent;
     if (content && typeof content === "object") {
+      // The words of an answer may come before its first sound: whichever is first opens the answer.
+      const openAnswer = () => {
+        if (turnOpen) return;
+        turnOpen = true;
+        heardOverAnswer = "";
+        events.push({ type: "response.created" });
+      };
       if (content.interrupted === true) {
+        if (turnOpen) heard = heardOverAnswer;
         turnOpen = false;
         events.push({ type: "input_audio_buffer.speech_started" });
       }
@@ -179,18 +210,18 @@ function createGeminiAdapter({ model, inputRate = 16000, resumeHandle = "" }) {
       for (const part of parts) {
         const data = part?.inlineData?.data;
         if (typeof data !== "string" || !data) continue;
-        if (!turnOpen) {
-          turnOpen = true;
-          events.push({ type: "response.created" });
-        }
+        openAnswer();
         events.push({ type: "response.audio.delta", delta: data });
       }
       const said = content.outputTranscription?.text;
-      if (typeof said === "string" && said)
+      if (typeof said === "string" && said) {
+        openAnswer();
         events.push({ type: "response.audio_transcript.delta", delta: said });
+      }
       const heardNow = content.inputTranscription?.text;
       if (typeof heardNow === "string" && heardNow) {
         heard = `${heard}${heardNow}`.slice(-2000);
+        if (turnOpen) heardOverAnswer = `${heardOverAnswer}${heardNow}`.slice(-2000);
         events.push({
           type: "conversation.item.input_audio_transcription.completed",
           transcript: heard,
@@ -199,6 +230,7 @@ function createGeminiAdapter({ model, inputRate = 16000, resumeHandle = "" }) {
       if (content.turnComplete === true) {
         turnOpen = false;
         heard = "";
+        heardOverAnswer = "";
         events.push({ type: "response.done" });
       }
     }
@@ -239,8 +271,89 @@ function createGeminiAdapter({ model, inputRate = 16000, resumeHandle = "" }) {
   return { encode, decode, inputRate, resumeHandle: () => handle };
 }
 
+/**
+ * The streaming ear (`gemini-transcribe-live-1` and its successors) on the same socket: audio in, words out. Its events
+ * are the ones the Sarvam stream already gives the renderer (`partial`, `final`, `error`), so one consumer reads both.
+ * From aistudio.google.com/docs/live-api/live-transcribe (read 2026-12-26): responseModalities TEXT,
+ * inputAudioTranscription { languageCodes: [] (detects, code switching included), customVocabulary }, live words in
+ * `interimInputTranscription`, settled ones in `inputTranscription`, `audioStreamEnd` settles at once. Not run live.
+ */
+function createGeminiTranscribeAdapter({ model, inputRate = 16000 }) {
+  let setupSent = false;
+  let ready = false;
+  const queued = [];
+  const whenReady = (message) => {
+    if (ready) return [message];
+    queued.push(message);
+    if (queued.length > MAX_QUEUED_AUDIO) queued.shift();
+    return [];
+  };
+  return {
+    inputRate,
+    resumeHandle: () => "",
+    encode(event) {
+      if (event?.type === "session.update") {
+        if (setupSent) return [];
+        setupSent = true;
+        const words = (Array.isArray(event.session?.vocabulary) ? event.session.vocabulary : [])
+          .map((word) =>
+            String(word || "")
+              .trim()
+              .slice(0, 60),
+          )
+          .filter(Boolean)
+          .slice(0, MAX_VOCABULARY);
+        return [
+          {
+            setup: {
+              model: `models/${model}`,
+              generationConfig: { responseModalities: ["TEXT"] },
+              inputAudioTranscription: {
+                languageCodes: [],
+                ...(words.length ? { customVocabulary: words } : {}),
+              },
+            },
+          },
+        ];
+      }
+      if (event?.type === "input_audio_buffer.append")
+        return whenReady({
+          realtimeInput: {
+            audio: { data: String(event.audio || ""), mimeType: `audio/pcm;rate=${inputRate}` },
+          },
+        });
+      if (event?.type === "input_audio_buffer.pause")
+        return whenReady({ realtimeInput: { audioStreamEnd: true } });
+      return [];
+    },
+    decode(message) {
+      const events = [];
+      const replies = [];
+      if (!message || typeof message !== "object") return { events, replies };
+      if (message.setupComplete !== undefined && !ready) {
+        ready = true;
+        events.push({ type: "session.created" });
+        replies.push(...queued.splice(0));
+      }
+      const live = message.serverContent?.interimInputTranscription?.text;
+      if (typeof live === "string" && live) events.push({ type: "partial", text: live });
+      const settled = message.serverContent?.inputTranscription?.text;
+      if (typeof settled === "string" && settled) events.push({ type: "final", text: settled });
+      if (message.goAway && typeof message.goAway === "object") events.push({ type: "go-away" });
+      if (message.error && typeof message.error === "object")
+        events.push({
+          type: "error",
+          fatal: true,
+          message: String(message.error.message || "the provider reported an error"),
+        });
+      return { events, replies };
+    },
+  };
+}
+
 module.exports = {
   createGeminiAdapter,
+  createGeminiTranscribeAdapter,
   MAX_QUEUED_AUDIO,
   GEMINI_VAD,
   MAX_VOCABULARY,

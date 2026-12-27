@@ -316,6 +316,19 @@ describe("a call is a program that holds the microphone", () => {
     });
   });
 
+  it("a program that is gone holds no microphone, whatever Windows still writes about it", async () => {
+    const chrome = "NonPackaged\\C:#Program Files#Google#Chrome#Application#chrome.exe";
+    // The browser crashed: the entry never got its end, but no such program runs.
+    expect(await status(reg([[chrome, "0x0"]]), tray)).toMatchObject({ meeting: false });
+    const running = `${tray}"Chrome.exe","200","Console","1","9 K"\r\n`;
+    expect(await status(reg([[chrome, "0x0"]]), running)).toMatchObject({ app: "Browser" });
+    // The list could not be read: the entry counts, as before. A Store app is not in that list by its package name.
+    expect(await status(reg([[chrome, "0x0"]]), null)).toMatchObject({ meeting: true });
+    expect(await status(reg([["MSTeams_8wekyb3d8bbwe", "0x0"]]), running)).toMatchObject({
+      app: "MSTeams",
+    });
+  });
+
   it("falls back to the known programs when Windows does not answer, and spawns nothing off Windows", async () => {
     expect(await status(null, tray)).toMatchObject({ ok: true, meeting: true });
     expect(await status(null, null)).toMatchObject({ ok: false, meeting: false });

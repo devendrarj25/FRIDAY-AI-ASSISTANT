@@ -271,6 +271,7 @@ describe("the stream ear: a slow feed is a soft miss (H8)", () => {
       return { id: msg.id, ok: true };
     };
     await stt.transcribe({ audioBytes: WAV, localOnly: true });
+    await stt.streamWarm(OPEN); // an open never loads: the warm-up did before the turn
     expect(await stt.streamOpen(OPEN)).toMatchObject({ ok: true, streamId: "s1" });
   }
 
@@ -399,6 +400,7 @@ describe("cancel, score, idle release and shutdown ride the same module", () => 
       return { id: msg.id, ok: true };
     };
     await stt.transcribe({ audioBytes: WAV, localOnly: true });
+    await stt.streamWarm({ streamEngine: "nemotron" });
     expect(await stt.streamOpen({ streamEngine: "nemotron", streamId: "m1" })).toMatchObject({
       ok: true,
     });

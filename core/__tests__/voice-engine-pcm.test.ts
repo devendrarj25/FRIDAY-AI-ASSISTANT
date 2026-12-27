@@ -753,7 +753,8 @@ describe("wiring of the two opt-in settings (source-pinned; the live path cannot
     const lib = source("src/lib/friday/voice-library.ts");
     expect(lib).toMatch(/hooks\.onFirstAudio\?\.\(\);\s*playback\.onStart\(\);/);
     // the raw sample path shares speakText's start, end, duck and stop hooks with the file path
-    expect(lib).toMatch(/return playPcmClip\(clip, plan\.volume, stale, plan\.plain, \{/);
+    expect(lib).toMatch(/return playPcmClip\(clip, plan\.volume, stale, plan\.shown, \{/);
+    expect(lib).toMatch(/playLiveClip\(clip\.live, plan\.volume, stale, plan\.shown, \{/);
     expect(lib).toMatch(/pcmPlayer\?\.stop\(\);/);
   });
 

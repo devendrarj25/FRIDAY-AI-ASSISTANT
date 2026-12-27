@@ -26,8 +26,8 @@ describe("voice task preferences", () => {
       sideQuestionLane: true,
     });
     expect(DEFAULT_VOICE_TASK_PREFS).toEqual(DEFAULT_PREFERENCES.voice.tasks);
-    expect(DEFAULT_PREFERENCES.voice.instantAck).toBe(false);
-    expect(DEFAULT_PREFERENCES.voice.eagerTurn).toBe(false);
+    expect(DEFAULT_PREFERENCES.voice.instantAck).toBe(true);
+    expect(DEFAULT_PREFERENCES.voice.eagerTurn).toBe(true);
     expect(DEFAULT_PREFERENCES.voice.echoReference).toBe(false);
   });
 
@@ -90,8 +90,8 @@ describe("voice task preferences", () => {
     let voice = preferences.getSnapshot().voice;
     expect(voice.wakeWord).toBe("jarvis");
     expect(voice.tasks).toEqual(DEFAULT_VOICE_TASK_PREFS);
-    expect(voice.instantAck).toBe(false);
-    expect(voice.eagerTurn).toBe(false);
+    expect(voice.instantAck).toBe(true);
+    expect(voice.eagerTurn).toBe(true);
     expect(voice.echoReference).toBe(false);
 
     preferences.importJson(

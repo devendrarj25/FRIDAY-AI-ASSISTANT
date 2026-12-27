@@ -33,6 +33,7 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const { diskWorker } = require("./disk-worker.cjs");
 const crypto = require("node:crypto");
 
 const FILE = "inventory.json";
@@ -925,10 +926,10 @@ function localSourceFor(id, entries, { root = null, verify = null, pinOf = confi
 }
 
 function withLocalSources(items, { localSources, verifyLocal, root = null, pinOf }) {
-  if (typeof localSources !== "function") return items;
+  if (typeof localSources !== "function" && !Array.isArray(localSources)) return items;
   let entries = [];
   try {
-    entries = localSources() || [];
+    entries = Array.isArray(localSources) ? localSources : localSources() || [];
   } catch {
     entries = [];
   }
@@ -1161,6 +1162,45 @@ function readIndex(root, { scan = null, rebuild = false, ...options } = {}) {
       ? "setup has not recorded anything in this FRIDAY folder"
       : "";
   return { inventory, fresh: Boolean(result.inventory), notice };
+}
+
+/** What a worker can be handed: the providers are asked here, and a toolkit keeps what its row shows. */
+function plainOptions({ localSources, toolkits, toolkitHealth, ...options }) {
+  const value = (given) => (typeof given === "function" ? safeCall(given) : given);
+  const listed = value(toolkits);
+  return {
+    ...options,
+    ...(localSources === undefined ? {} : { localSources: value(localSources) || [] }),
+    toolkitHealth: value(toolkitHealth) ?? null,
+    toolkits: Array.isArray(listed)
+      ? listed.map((item) => ({
+          id: item?.id,
+          name: item?.name,
+          category: item?.category,
+          healthy: item?.healthy,
+          actions: (Array.isArray(item?.actions) ? item.actions : []).map((action) => ({
+            enabled: Boolean(action?.enabled),
+          })),
+        }))
+      : null,
+  };
+}
+
+/**
+ * `writeInventory` and `readIndex` for the running app: the same work in a worker thread, one after the other, because it
+ * looks at every model, engine and package folder of the root.
+ */
+function writeInventoryAsync(root, scan, options = {}, { worker = diskWorker } = {}) {
+  if (!root || !scan) return Promise.resolve({ written: false });
+  const plain = plainOptions(options);
+  const rows = { tools: scan.tools || [], at: scan.at };
+  return worker.run({ job: "install-index", root, scan: rows, options: plain }, () =>
+    writeInventory(root, rows, plain),
+  );
+}
+function readIndexAsync(root, options = {}, { worker = diskWorker } = {}) {
+  const plain = plainOptions(options);
+  return worker.run({ job: "install-index", root, options: plain }, () => readIndex(root, plain));
 }
 
 /**
@@ -1464,6 +1504,8 @@ module.exports = {
   toolkitRows,
   writeInventory,
   readInventory,
+  readIndexAsync,
+  writeInventoryAsync,
   readIndex,
   scrubbedIndex,
   setupRecords,

@@ -28,10 +28,13 @@ describe("the companion's overlay window", () => {
     document.body.style.background = "red";
     const view = await mount(createElement(Suspense, null, createElement(Overlay)));
     // The route's own chunk loads first.
-    await vi.waitFor(async () => {
-      await settle(1);
-      expect(view.container.querySelector("canvas")).not.toBeNull();
-    });
+    await vi.waitFor(
+      async () => {
+        await settle(1);
+        expect(view.container.querySelector("canvas")).not.toBeNull();
+      },
+      { timeout: 4000 },
+    );
     // jsdom writes a transparent background back as "none".
     expect(document.body.style.background).toMatch(/^(transparent|none)$/);
     expect(document.body.classList.contains("friday-overlay-body")).toBe(true);

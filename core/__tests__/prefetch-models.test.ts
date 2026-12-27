@@ -2381,11 +2381,12 @@ describe("the run tally counts the bytes that arrived", () => {
 
   it("an owner-PC run: chat pulls, voice jobs and Core add up to the rows, inside the plan stages", async () => {
     const dir = temp();
-    const HELD = "qwen3.5:0.8b"; // already in Ollama: kept, counts nothing
+    const HELD = "qwen3.5:0.8b"; // already in Ollama: it stays the model that speaks and counts nothing
     const p = planOf([HELD]);
+    expect(p.chat.fastModel.tag).toBe(HELD);
+    expect(p.chat.bestModel.tag).not.toBe(HELD);
     // `sizeGb` is decimal GB, the unit the plan's chat stage is counted in
     const size: Record<string, number> = {
-      [p.chat.fastModel.tag]: Math.round(p.chat.fastModel.sizeGb * 1e9),
       [p.chat.bestModel.tag]: Math.round(p.chat.bestModel.sizeGb * 1e9),
     };
     const stage = (name: string) =>
@@ -2442,13 +2443,15 @@ describe("the run tally counts the bytes that arrived", () => {
       },
     });
 
-    // the pulls: each carries what Ollama reported, the held model carries nothing
+    // the pull carries what Ollama reported, the held model carries nothing
     const chat = rows.filter((row) => row.id in size);
-    expect(chat).toHaveLength(2);
+    expect(chat).toHaveLength(1);
     for (const row of chat) expect(row.bytes).toBe(size[row.id]);
     expect(rows.find((row) => row.id === HELD)?.bytes ?? 0).toBe(0);
     // every row that downloaded a voice file reports its bytes
-    const voice = rows.filter((row) => row.ok && row.downloaded && !(row.id in size));
+    const voice = rows.filter(
+      (row) => row.ok && row.downloaded && !(row.id in size) && row.id !== HELD,
+    );
     expect(voice.length).toBeGreaterThan(3);
     for (const row of voice) expect(row.bytes, row.id).toBeGreaterThan(0);
 

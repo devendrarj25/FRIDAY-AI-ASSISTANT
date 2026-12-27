@@ -2,7 +2,7 @@
  * FRIDAY · Settings, Voice: what the page says about a few actions (pure).
  *
  * `VoiceSettings.tsx` only draws these answers. `deleteVoiceDataOutcome` reads the answer of the desktop's
- * "Delete voice data" (`electron/voice-privacy.cjs` clearVoiceData: ok, removed, bytes, failed, enrolled) and
+ * "Delete voice data" (`electron/voice-privacy.cjs` deleteVoiceData: ok, removed, bytes, failed, enrolled, left) and
  * says what really happened; nothing here touches a file, a store or the clock.
  */
 
@@ -34,7 +34,10 @@ export function deleteVoiceDataOutcome(result: unknown): DeleteVoiceDataOutcome 
   if (!result || typeof result !== "object") {
     return failedOutcome("Voice data could not be deleted: no answer from the desktop");
   }
-  const answer = result as { ok?: unknown; removed?: unknown; failed?: unknown };
+  const answer = result as { ok?: unknown; removed?: unknown; failed?: unknown; left?: unknown };
+  const left = Array.isArray(answer.left) ? answer.left.map(String) : [];
+  if (left.length)
+    return failedOutcome(`Not everything could be deleted. Still there: ${left.join(", ")}`);
   if (answer.ok !== true) return failedOutcome("Voice data could not be deleted");
   const failed = count(answer.failed) ?? 0;
   const removed = count(answer.removed);
@@ -169,7 +172,7 @@ export function fixEverythingState(input: {
 export const RESET_VOICE_RESETS = [
   "wake word, language and reply language",
   "every engine back on Auto",
-  "the voice of each engine, mood and loudness trim",
+  "the voice of each engine, mood, spoken answer length and loudness trim",
   "timing: follow-up window, spoken-yes window, push-to-talk tail, idle end",
   "other-audio lowering",
 ] as const;
@@ -179,7 +182,7 @@ export const RESET_VOICE_KEEPS = [
   "your voice library and imported voices",
   "pronunciations and vocabulary",
   "Keep speech on this PC and cloud voice permissions",
-  "your saved voiceprint choices",
+  "your saved voice and who she answers",
 ] as const;
 
 /** The confirm text: names what is reset and what is kept, so the owner decides with the facts. */
@@ -212,8 +215,10 @@ export function resetVoicePatch(defaults: ResetDefaults): Record<string, unknown
     sttSize: "auto",
     engineVoices: {},
     voiceMood: "",
+    replyLength: "short",
     loudnessTrimDb: 0,
     earEngines: {},
+    ownEar: "",
     idleAutoEndSec: 0,
     pauseMediaWhileSpeaking: false,
     duckOthers: true,
@@ -231,7 +236,16 @@ export type KeyWriter = { files: readonly string[]; label: string } | { internal
 
 const SETTINGS = "src/components/friday/settings/";
 /** The tabs of the page; a switch stands in one of them. */
-const PAGE = ["Overview", "Hearing", "Speaking", "Library", "Microphone", "Turns", "Privacy"]
+const PAGE = [
+  "Overview",
+  "Hearing",
+  "Speaking",
+  "Library",
+  "Microphone",
+  "Turns",
+  "Engines",
+  "Privacy",
+]
   .map((tab) => `${SETTINGS}voice/Voice${tab}Tab.tsx`)
   .concat(
     ["LocalVoicePicker", "VoiceLibraryPanel", "VoiceTasksCard"].map(
@@ -242,6 +256,11 @@ const TIMING = [`${SETTINGS}VoiceTimingCard.tsx`, `${SETTINGS}voice-timing-model
 const IDENTITY = [
   `${SETTINGS}VoiceIdentityCard.tsx`,
   `${SETTINGS}voice-identity-model.ts`,
+] as const;
+/** Where voice runs: one control and one row for each part, the same in Settings and in Models. */
+const MODE = [
+  "src/components/friday/models/voice/StageModeControl.tsx",
+  "src/lib/friday/voice-engine/voice-setup.ts",
 ] as const;
 const MANUAL = [`${SETTINGS}VoiceEnginesManual.tsx`, `${SETTINGS}voice-engines-model.ts`] as const;
 
@@ -260,11 +279,15 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     label: "Noise suppression on the microphone",
   },
   ttsEngine: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Voice engine" },
+  defaultsRev: {
+    internal:
+      "counts the shipped defaults this install took over; every switch it sets has its own row",
+  },
   engineMode: {
     internal: "the fallback of the ear and speaker modes, which have their own pickers",
   },
-  earMode: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
-  speakerMode: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
+  earMode: { files: MODE, label: "Listening mode" },
+  speakerMode: { files: MODE, label: "Speaking mode" },
   speechLang: {
     files: [...IDENTITY.slice(0, 1), `${SETTINGS}voice-timing-model.ts`],
     label: "Reply language",
@@ -298,7 +321,7 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     files: PAGE,
     label: "Cancel her own voice from the microphone (experimental)",
   },
-  cloudVoice: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Voice mode" },
+  cloudVoice: { files: [`${SETTINGS}VoiceEngineSettings.tsx`], label: "Enable cloud AI" },
   pronunciations: { files: [`${SETTINGS}VoiceEngineSettings.tsx`], label: "said as" },
   tidyDictation: { files: PAGE, label: "Tidy the words shown for what I say" },
   liveWords: { files: PAGE, label: "Show words while I speak (experimental)" },
@@ -308,6 +331,12 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
   liveWake: { files: PAGE, label: "Listen for the wake word live (needs a wake model)" },
   recogniseMyVoice: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "Recognise my voice" },
   ownerVoiceOnly: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "Only answer my voice" },
+  strangerReply: { files: [`${SETTINGS}VoiceEnrollment.tsx`], label: "When somebody else talks" },
+  learnOwnerVoice: {
+    files: [`${SETTINGS}VoiceEnrollment.tsx`],
+    label: "Learn my voice from our talks",
+  },
+  replyLength: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Spoken answers" },
   personalWake: {
     files: [`${SETTINGS}VoiceEnrollment.tsx`],
     label: "Wake on my own recordings of the wake word",
@@ -316,8 +345,8 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     files: [`${SETTINGS}VoiceEnrollment.tsx`],
     label: "Words and names FRIDAY should expect (comma separated)",
   },
-  hindiVoice: { files: [`${SETTINGS}FridayVoice.tsx`], label: "Hindi voice" },
-  englishVoice: { files: [`${SETTINGS}FridayVoice.tsx`], label: "English voice" },
+  hindiVoice: { files: [`${SETTINGS}voice/OnlineVoices.tsx`], label: "Hindi voice" },
+  englishVoice: { files: [`${SETTINGS}voice/OnlineVoices.tsx`], label: "English voice" },
   voicePreset: {
     files: [`${SETTINGS}FridayVoice.tsx`, "src/lib/friday/voice-presets.ts"],
     label: "Speaking rate",
@@ -338,12 +367,19 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     label: "Keep my spoken clips for diagnostics",
   },
   utteranceWavDays: { files: [`${SETTINGS}VoicePrivacy.tsx`], label: "Keep clips for" },
-  localVoiceStyle: { files: PAGE, label: "Local voice" },
+  localVoiceStyle: {
+    files: [`${SETTINGS}FridayVoice.tsx`, "src/lib/friday/her-voice.ts"],
+    label: "Local voice",
+  },
   sttSize: { files: [`${SETTINGS}VoiceAudioPickers.tsx`], label: "Speech model size" },
   sttMultilingual: { files: PAGE, label: "Check the language on every phrase (experimental)" },
-  hinglishEar: { files: [`${SETTINGS}VoiceEarsSettings.tsx`], label: "Use the large Hinglish ear" },
+  hinglishEar: {
+    files: [`${SETTINGS}VoiceEnginesManual.tsx`],
+    label: "Use the large Hinglish ear",
+  },
   hinglishScript: { files: PAGE, label: "Hinglish script" },
-  stageModes: { files: [`${SETTINGS}VoiceModePicker.tsx`], label: "Brain for voice mode" },
+  captionScript: { files: PAGE, label: "Caption letters" },
+  stageModes: { files: MODE, label: "Brain for voice mode" },
   cloudVoiceByProvider: {
     files: [`${SETTINGS}VoiceModePicker.tsx`],
     label: "Cloud voice (Gemini speech)",
@@ -360,10 +396,14 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
     label: "Let her use what she overheard in a cloud prompt",
   },
   engineVoices: { files: IDENTITY, label: "Voice of each engine" },
-  voiceMood: { files: IDENTITY, label: "How she sounds (mood)" },
+  voiceMood: {
+    files: [`${SETTINGS}FridayVoice.tsx`, "src/lib/friday/voice-presets.ts"],
+    label: "How she sounds (mood)",
+  },
   loudnessTrimDb: { files: IDENTITY, label: "Loudness trim" },
   speakingEngine: { files: MANUAL, label: "Engines (manual)" },
   earEngines: { files: MANUAL, label: "Engines (manual)" },
+  ownEar: { files: ["src/components/friday/models/voice/OwnEar.tsx"], label: "Use as ear" },
   idleAutoEndSec: { files: TIMING, label: "End Auto mode when nothing happens" },
   pauseMediaWhileSpeaking: { files: TIMING, label: "Lower other audio while FRIDAY speaks" },
   audioPins: {
@@ -375,5 +415,8 @@ export const VOICE_KEY_WRITERS: Record<string, KeyWriter> = {
       "the measured-latency record the tuner writes (shown, and cleared, on the Measured tuning card); the owner pins values through audioPins",
   },
   models: { files: PAGE, label: "Voice Library" },
-  activeId: { files: PAGE, label: "Voice Library" },
+  activeId: {
+    files: [`${SETTINGS}voice/VoiceLibraryPanel.tsx`, "src/lib/friday/her-voice.ts"],
+    label: "Voice Library",
+  },
 };

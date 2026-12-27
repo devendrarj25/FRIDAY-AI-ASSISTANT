@@ -25,14 +25,20 @@ describe("capabilities:list off the main thread", () => {
   it("the IPC handler answers through listAsync, not the synchronous list", () => {
     const main = fs.readFileSync(path.join(root, "electron/main.cjs"), "utf8");
     const from = main.indexOf('ipcMain.handle("capabilities:list"');
-    const body = main.slice(from, main.indexOf("\n});", from));
-    expect(body).toContain("await capabilityIndex.listAsync(roots)");
-    expect(body).not.toContain("capabilityIndex.list(");
+    const body = main.slice(from, main.indexOf("\n);", from));
+    expect(body).toContain("capabilityFeed.list(ask.since)");
+    expect(body).toContain("listCapabilitiesWithRuns()");
+    const at = main.indexOf("const listCapabilitiesWithRuns = async");
+    const read = main.slice(at, main.indexOf("\n};", at));
+    expect(read).toContain("await capabilityIndex.listAsync(roots)");
+    expect(body + read).not.toContain("capabilityIndex.list(");
   });
 
   it("the renderer read goes through safeCall, which shares one call in flight per channel", () => {
+    const feed = fs.readFileSync(path.join(root, "src/lib/friday/capability-feed.ts"), "utf8");
+    expect(feed).toMatch(/safeCall<FeedAnswer \| CapabilityIndex \| null>\(\s*"capabilities:list"/);
     const trees = fs.readFileSync(path.join(root, "src/lib/friday/capability-trees.ts"), "utf8");
-    expect(trees).toMatch(/safeCall<CapabilityIndex \| null>\(\s*"capabilities:list"/);
+    expect(trees).not.toContain("api()?.listCapabilities");
     const desktop = fs.readFileSync(path.join(root, "src/lib/friday/desktop.ts"), "utf8");
     expect(desktop).toMatch(
       /const existing = inFlight\.get\(key\);\s*if \(existing\) return existing/,

@@ -6,9 +6,13 @@ What it does, in plain words:
   * A personal wake template says whether a short clip sounds like the owner saying "Friday". It is matched
     against the owner's own takes (dynamic time warping), so an accent the transcriber mishears still wakes her.
 
-What it is not: a trained neural speaker model. numpy only, no download, no torch. It was calibrated on the
-owner's recordings alone, so how well it rejects other people is measured only when the owner runs the guest test.
-`engine` and `evidence` say so in every answer.
+Two checks can answer "is this the owner?", and `engine` says which one did:
+  * the neural check (`speaker-neural-v2`): the WeSpeaker model FRIDAY downloads for this (kernel/ear_scene.py finds and
+    runs it) turns a sentence into 192 numbers, compared with the owner's by cosine. It also knows FRIDAY's own voice,
+    so her echo is never taken for him;
+  * the basic check (`dsp-mfcc-v1`, numpy only): used only while that model file is not on this PC. It lets about one
+    stranger in ten through, and the interface says so.
+An answer is `owner`, `other`, `herself` or `unsure`; unsure is never quietly read as the owner.
 
 The profile is built from WAV/WebM/OGG files the desktop saved (see electron/voice-enroll.cjs). The desktop keeps
 the profile encrypted with the Windows safe store and hands it to the worker with `load_profile`; this module never
@@ -30,8 +34,13 @@ from typing import Any
 import numpy as np
 from wake_features import FRAME, HOP, N_FFT, RATE, mel_filterbank, to_float
 
+PROFILE_VERSION = 2
 ENGINE = "dsp-mfcc-v1"
 EVIDENCE = "calibrated on the owner's recordings only; other speakers were not measured"
+NEURAL_ENGINE = "speaker-neural-v2"
+NEURAL_EVIDENCE = (
+    "measured on 22 other speakers with clean recordings; a real room, another microphone or a cold is harder"
+)
 
 N_MFCC = 20
 SPEAKER_CEPS = 19  # c1..c19 (c0 is loudness)
@@ -43,7 +52,7 @@ MIN_WAKE_TAKES = 5
 GOOD_WAKE_TAKES = 8
 MIN_SPEECH_CLIPS = 6
 MIN_OWNER_EMBED_CLIPS = 3
-MIN_SPEECH_SECONDS = 20.0
+MIN_SPEECH_SECONDS = 12.0  # six short sentences
 
 TARGET_WAKE_LOO_FRR = 0.15  # held-out takes the template would have refused
 WAKE_BAND = 0.35  # Sakoe-Chiba band as a fraction of the longer sequence
@@ -51,7 +60,28 @@ WAKE_SCALES = (0.8, 1.0, 1.25)
 WAKE_HOP_S = 0.05
 WAKE_BEST_K = 3
 
-SPEAKER_MATCH_AT = 0.75  # similarity at the calibrated edge, the value the app's speaker gate already uses
+SPEAKER_MATCH_AT = 0.75  # basic check: similarity at the calibrated edge
+BASIC_UNSURE_BELOW_BAR = 0.1  # basic check: this far under the bar is "unsure", lower is "other"
+
+# --- the neural check (cosines) ---------------------------------------------------------------------------------
+# Where his own line may sit after calibration. At 0.38 one stranger in a hundred passes (22 speakers, 2 s of speech); a
+# man with a very similar voice reached 0.48, so clear recordings earn a higher line.
+OWN_AT_MIN, OWN_AT_MAX = 0.38, 0.50
+OWN_AT_MARGIN = 0.35  # under the 5th percentile of his held-out recordings: a room is worse than a recording
+NEURAL_OTHER_BELOW = 0.30
+SHORT_VOICED_MS = 1200  # under this a clip is hard to judge: only a clear stranger is named
+SHORT_OTHER_BELOW = 0.22
+SCORE_SECONDS = 4.0  # the speech one answer reads: more adds nothing and costs time
+EMBED_SECONDS = 8.0  # of each recording, when the profile is built
+MAX_EXEMPLARS = 8
+BEST_EXEMPLARS = 3
+SELF_AT = 0.45  # FRIDAY's own voice: at or above this, and clearly nearer to her than to him
+SELF_MARGIN = 0.08
+MAX_SELF_CLIPS = 3  # per voice she speaks with
+MAX_SELF_VOICES = 6
+LEARN_ABOVE = 0.15  # over his own line, and enough speech, before a turn may teach the profile
+LEARN_VOICED_MS = 2000
+MAX_LEARNED = 20
 
 
 # --------------------------------------------------------------------------- features
@@ -204,10 +234,11 @@ def _to_pcm(clip) -> np.ndarray:
     return x
 
 
-def build_profile(clips: list[dict]) -> dict:
+def build_profile(clips: list[dict], voice_model: VoiceModel | None = None) -> dict:
     """Build the owner's profile from `[{id, kind: "wake"|"speech", pcm}]` (pcm: 16 kHz mono samples).
 
-    Never raises on thin data: a part that cannot be built says why in `reasons` and stays `ready: false`.
+    With `voice_model` the neural part is built too. Never raises on thin data: a part that cannot be built says why
+    in `reasons` and stays `ready: false`.
     """
     speech_vecs: list[np.ndarray] = []
     speech_ids: list[str] = []
@@ -239,20 +270,189 @@ def build_profile(clips: list[dict]) -> dict:
                 speech_seconds += len(trim_voiced(pcm)) / RATE
                 other_audio.append((cid, pcm))
     profile: dict = {
-        "version": 1,
+        "version": PROFILE_VERSION,
         "engine": ENGINE,
         "evidence": EVIDENCE,
         "speaker": _build_speaker(speech_vecs, speech_ids, speech_audio, len(other_audio), speech_seconds),
+        "neural": None,
         "wake": _build_wake(wake_seqs, wake_ids, other_audio),
         "baseline": owner_baseline([pcm for _cid, pcm in other_audio]),
     }
+    if voice_model is not None:
+        try:
+            profile["neural"] = _build_neural(speech_audio, voice_model, profile["speaker"]["reasons"])
+        except Exception:  # noqa: BLE001 — a bad model file leaves the basic check, and the summary says basic
+            profile["neural"] = None
+    if profile["neural"]:
+        profile["engine"], profile["evidence"] = NEURAL_ENGINE, NEURAL_EVIDENCE
     return profile
+
+
+# --------------------------------------------------------------------------- the neural check
+class VoiceModel:
+    """The speaker model on this PC: its id and `embed(pcm) -> unit vector or None`. Loaded once, on first use."""
+
+    def __init__(self, model_id: str, embed: Any):
+        self.id = model_id
+        self._embed = embed
+
+    def embed(self, pcm: np.ndarray, seconds: float = SCORE_SECONDS) -> np.ndarray | None:
+        import ear_scene
+
+        clip = np.asarray(pcm, dtype=np.float32)[: int(seconds * RATE)]
+        if len(clip) < MIN_VOICED_S * RATE:
+            return None
+        return ear_scene.clean_embedding([float(v) for v in np.asarray(self._embed(clip)).reshape(-1)])
+
+
+_model: VoiceModel | None = None
+_model_file = ""
+
+
+def load_voice_model() -> VoiceModel | None:
+    """The neural check's model, or None: no file, no runtime, or only the former slow file (which is too slow to
+    answer inside a turn; the streaming ear may still tag with it). A file that arrives later is picked up."""
+    global _model, _model_file
+    try:
+        import ear_scene
+
+        found = ear_scene.speaker_model()
+        if found is None or found[0] == ear_scene.SPEAKER_FORMER_ID:
+            _model, _model_file = None, ""
+            return None
+        key = f"{found[1]}|{found[1].stat().st_mtime_ns}"
+        if _model is None or _model_file != key:
+            _model, _model_file = VoiceModel(found[0], ear_scene.onnx_embedder(found[1])), key
+        return _model
+    except Exception:  # noqa: BLE001 — no runtime or a bad file: the basic check answers
+        _model, _model_file = None, ""
+        return None
+
+
+def _nearest(vec: np.ndarray, centroid: Any, exemplars: Any) -> float:
+    """The higher of the cosine to the centre and the mean of the best three single recordings."""
+    best = float(vec @ np.asarray(centroid, dtype=np.float64))
+    if exemplars is not None and len(exemplars):
+        rows = np.asarray(exemplars, dtype=np.float64) @ vec
+        best = max(best, float(np.mean(np.sort(rows)[-BEST_EXEMPLARS:])))
+    return best
+
+
+def _unit_mean(rows: np.ndarray) -> np.ndarray:
+    mean = rows.mean(axis=0)
+    return mean / max(1e-9, float(np.linalg.norm(mean)))
+
+
+def _spread_out(rows: np.ndarray, count: int) -> list[int]:
+    """The recordings that differ most from one another, so soft, loud and far takes are all kept."""
+    picked = [int(np.argmax(rows @ _unit_mean(rows)))]
+    while len(picked) < min(count, len(rows)):
+        nearest = (rows @ rows[picked].T).max(axis=1)
+        nearest[picked] = np.inf
+        picked.append(int(np.argmin(nearest)))
+    return picked
+
+
+def _build_neural(audio: list[np.ndarray], model: VoiceModel, reasons: list[str]) -> dict | None:
+    rows = [model.embed(trim_voiced(pcm), EMBED_SECONDS) for pcm in audio]
+    kept = [row for row in rows if row is not None]
+    if len(kept) < 4:
+        return None
+    data = np.stack(kept)
+    held_out = []
+    for i in range(len(data)):
+        rest = np.delete(data, i, axis=0)
+        held_out.append(_nearest(data[i], _unit_mean(rest), rest))
+    low = float(np.percentile(held_out, 5))
+    return {
+        "ready": not reasons,
+        "model": model.id,
+        "centroid": _unit_mean(data).tolist(),
+        "exemplars": data[_spread_out(data, MAX_EXEMPLARS)].tolist(),
+        "ownAt": round(min(OWN_AT_MAX, max(OWN_AT_MIN, low - OWN_AT_MARGIN)), 3),
+        "otherBelow": NEURAL_OTHER_BELOW,
+        "heldOutLow": round(low, 3),
+        "heldOutMedian": round(float(np.median(held_out)), 3),
+        "clips": len(data),
+        "self": {},
+        "learned": [],
+    }
+
+
+def set_self_voice(profile: dict | None, model: VoiceModel | None, voice: str, clips: list) -> bool:
+    """Teach the profile how FRIDAY sounds with one of her voices, from a few of her own spoken clips. The voices used
+    last are kept, so a changed voice, a mood or a made voice is known as hers after its first sentences."""
+    neural = (profile or {}).get("neural")
+    if not neural or model is None or neural.get("model") != model.id or not voice:
+        return False
+    rows = [model.embed(trim_voiced(_to_pcm(pcm)), EMBED_SECONDS) for pcm in clips[:MAX_SELF_CLIPS]]
+    kept = [row.tolist() for row in rows if row is not None]
+    if not kept:
+        return False
+    voices = {key: value for key, value in (neural.get("self") or {}).items() if key != voice}
+    voices[voice] = kept
+    neural["self"] = dict(list(voices.items())[-MAX_SELF_VOICES:])
+    return True
+
+
+def keep_self_voices(profile: dict, before: dict | None) -> None:
+    """A profile built again still knows her voices."""
+    old, new = (before or {}).get("neural") or {}, profile.get("neural")
+    if new and old.get("model") == new["model"] and not new["self"]:
+        new["self"] = dict(old.get("self") or {})
+
+
+def score_neural(neural: dict, model: VoiceModel, voiced: np.ndarray) -> tuple[dict, np.ndarray | None]:
+    """`(answer, embedding)` for one trimmed clip. The embedding stays in this process."""
+    ms = int(len(voiced) / RATE * 1000)
+    out: dict[str, Any] = {
+        "enrolled": True,
+        "engine": "neural",
+        "similarity": None,
+        "ownAt": neural["ownAt"],
+        "otherBelow": NEURAL_OTHER_BELOW if ms >= SHORT_VOICED_MS else SHORT_OTHER_BELOW,
+        "voicedMs": ms,
+        "match": False,
+        "verdict": "unsure",
+        "reason": "too-little-speech",
+    }
+    vec = model.embed(voiced)
+    if vec is None or vec.size != len(neural["centroid"]):
+        return out, None
+    similarity = _nearest(vec, neural["centroid"], [*neural["exemplars"], *(neural.get("learned") or [])])
+    out["similarity"] = round(similarity, 4)
+    hers = [row for rows in (neural.get("self") or {}).values() for row in rows]
+    herself = max((float(vec @ np.asarray(row)) for row in hers), default=-1.0)
+    if herself >= SELF_AT and herself >= similarity + SELF_MARGIN:
+        out.update(verdict="herself", reason="friday-herself")
+    elif similarity >= neural["ownAt"]:
+        out.update(verdict="owner", match=True, reason="speaker-match")
+    elif similarity < out["otherBelow"]:
+        out.update(verdict="other", reason="speaker-mismatch")
+    else:
+        out.update(reason="speaker-unsure")
+    return out, vec
+
+
+def learn_from(neural: dict, answer: dict, vec: np.ndarray | None) -> bool:
+    """Add one clearly-his turn to the profile (numbers only, no audio). Judged on his recordings alone, never on what
+    was learned before, so the profile cannot drift step by step to another voice."""
+    if vec is None or answer.get("verdict") != "owner" or answer.get("voicedMs", 0) < LEARN_VOICED_MS:
+        return False
+    if _nearest(vec, neural["centroid"], neural["exemplars"]) < neural["ownAt"] + LEARN_ABOVE:
+        return False
+    learned = neural.setdefault("learned", [])
+    if any(float(vec @ np.asarray(row)) > 0.95 for row in learned):
+        return False  # nothing new in it
+    learned.append([float(v) for v in vec])
+    del learned[:-MAX_LEARNED]
+    return True
 
 
 def owner_embedding(clips: list[dict], embed=None) -> list[float] | None:
     """The owner's WeSpeaker centroid (unit vector, speech clips only) for the streaming ear's speaker tag, or None.
 
-    ``embed`` is ``kernel/ear_scene.py`` ``onnx_embedder`` over the pinned int8 file by default. No model, no
+    ``embed`` is ``kernel/ear_scene.py`` ``onnx_embedder`` over the speaker file of this PC by default. No model, no
     onnxruntime or too few usable clips give None (the speaker then stays unknown). It never approves anything.
     """
     try:
@@ -412,36 +612,62 @@ def public_summary(profile: dict | None) -> dict:
     for hidden in ("centroid", "scale"):
         speaker.pop(hidden, None)
     wake.pop("templates", None)
+    neural = profile.get("neural")
+    speaker["check"] = "neural" if neural else "basic"
+    if neural:
+        speaker.update({key: neural[key] for key in ("model", "ownAt", "heldOutLow", "heldOutMedian")})
+        speaker["learned"] = len(neural.get("learned") or [])
+        speaker["knowsHerself"] = sorted(neural.get("self") or {})
+        low = neural["heldOutLow"]
+        speaker["quality"] = "strong" if low >= 0.6 else "good" if low >= 0.45 else "weak"
     return {
         "built": True,
-        "engine": ENGINE,
-        "evidence": EVIDENCE,
+        "version": int(profile.get("version") or 1),
+        "engine": NEURAL_ENGINE if neural else ENGINE,
+        "evidence": NEURAL_EVIDENCE if neural else EVIDENCE,
         "speaker": speaker,
         "wake": wake,
         "baseline": profile.get("baseline"),
     }
 
 
-def score_speaker(profile: dict | None, pcm) -> dict:
+def score_speaker(profile: dict | None, pcm, model: VoiceModel | None = None, learn: bool = False) -> dict:
+    """Whose voice this is. The neural check when the profile and the model on this PC agree, else the basic one."""
+    neural = (profile or {}).get("neural")
+    if neural and neural.get("ready") and model is not None and model.id == neural.get("model"):
+        answer, vec = score_neural(neural, model, trim_voiced(_to_pcm(pcm)))
+        if learn and learn_from(neural, answer, vec):
+            answer["learned"] = len(neural["learned"])
+        return answer
     speaker = (profile or {}).get("speaker") or {}
     if not speaker.get("ready"):
-        return {"enrolled": False, "similarity": None, "match": False, "reason": "no-voiceprint"}
-    vec = speaker_vector(_to_pcm(pcm))
+        return {"enrolled": False, "similarity": None, "match": False, "verdict": "unsure", "reason": "no-voiceprint"}
+    voiced = trim_voiced(_to_pcm(pcm))
+    vec = speaker_vector(voiced)
+    basic = {
+        "enrolled": True,
+        "engine": "basic",
+        "ownAt": SPEAKER_MATCH_AT,
+        "otherBelow": SPEAKER_MATCH_AT - BASIC_UNSURE_BELOW_BAR,
+        "voicedMs": int(len(voiced) / RATE * 1000),
+    }
     if vec is None:
-        return {"enrolled": True, "similarity": None, "match": False, "reason": "too-little-speech"}
+        return {**basic, "similarity": None, "match": False, "verdict": "unsure", "reason": "too-little-speech"}
     centroid = np.asarray(speaker["centroid"], dtype=np.float64)
     scale = np.asarray(speaker["scale"], dtype=np.float64)
     distance = float(np.sqrt(np.mean(((vec - centroid) / scale) ** 2)))
     edge = float(speaker["edge"])
     similarity = max(0.0, min(1.0, 1.0 - (1.0 - SPEAKER_MATCH_AT) * distance / edge))
     match = distance <= edge
+    other = similarity < basic["otherBelow"]
     return {
-        "enrolled": True,
+        **basic,
         "similarity": round(similarity, 4),
         "distance": round(distance, 4),
         "edge": round(edge, 4),
         "match": match,
-        "reason": "speaker-match" if match else "speaker-mismatch",
+        "verdict": "owner" if match else "other" if other else "unsure",
+        "reason": "speaker-match" if match else "speaker-mismatch" if other else "speaker-unsure",
     }
 
 
@@ -466,11 +692,13 @@ def score_wake(profile: dict | None, pcm) -> dict:
     }
 
 
-def score_clip(profile: dict | None, pcm) -> dict:
+def score_clip(profile: dict | None, pcm, model: VoiceModel | None = None, learn: bool = False) -> dict:
+    speaker = score_speaker(profile, pcm, model, learn)
+    neural = speaker.get("engine") == "neural"
     return {
-        "engine": ENGINE,
-        "evidence": EVIDENCE,
-        "speaker": score_speaker(profile, pcm),
+        "engine": NEURAL_ENGINE if neural else ENGINE,
+        "evidence": NEURAL_EVIDENCE if neural else EVIDENCE,
+        "speaker": speaker,
         "wake": score_wake(profile, pcm),
     }
 

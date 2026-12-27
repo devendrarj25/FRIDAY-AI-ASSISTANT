@@ -21,6 +21,7 @@ export type PhaseChipKey =
   | "confirm"
   | "stopped"
   | "paused"
+  | "muted"
   | "preparing";
 
 export type PhaseChipModel = {
@@ -48,7 +49,12 @@ export function phaseChipModel(input: {
 }): PhaseChipModel {
   const title = plainStateLabel(input.voiceState);
   const { phase } = input;
-  const idle = phase === "off" || phase === "unavailable" || phase === "listening";
+  // Muted in the middle of his words: the microphone is closed, whatever it last heard.
+  const idle =
+    phase === "off" ||
+    phase === "unavailable" ||
+    phase === "listening" ||
+    (phase === "hearing" && input.listening?.key === "muted");
   if (idle && input.listening)
     return {
       key: input.listening.key,

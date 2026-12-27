@@ -84,10 +84,19 @@ async def test_openai_usage_frame_is_reported_and_requested_only_where_it_is_doc
     ]
     assert client.bodies[0]["stream_options"] == {"include_usage": True}
 
-    other = Model(id="x", label="x", provider="openai", endpoint="http://127.0.0.1:8000/v1")
-    client.bodies.clear()
-    [c async for c in engine._stream_openai(other, [{"role": "user", "content": "hi"}])]
-    assert "stream_options" not in client.bodies[0]
+    for endpoint, asked in [
+        ("https://api.groq.com/openai/v1", True),
+        ("https://api.deepseek.com/v1", True),
+        # A server on this PC (llama.cpp and its kind) counts for itself.
+        ("http://127.0.0.1:8000/v1", True),
+        # Not in these providers' documents: an unknown field could be refused, so it is not sent.
+        ("https://generativelanguage.googleapis.com/v1beta/openai", False),
+        ("https://api.example.com/v1", False),
+    ]:
+        client.bodies.clear()
+        other = Model(id="x", label="x", provider="openai", endpoint=endpoint, options={"type": "cloud"})
+        [c async for c in engine._stream_openai(other, [{"role": "user", "content": "hi"}])]
+        assert ("stream_options" in client.bodies[0]) is asked, endpoint
 
 
 @pytest.mark.asyncio

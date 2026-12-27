@@ -15,10 +15,11 @@ import inspect
 import json
 import os
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +28,11 @@ import desktop_tools
 import gpu_budget
 import httpx
 import local_engines
+import local_runner
 import paths
 import privacy
 import reasoning_control
+import spoken_turn
 
 # Local engines come from kernel/local_engines.json (one table, also read by the desktop). "online" is the
 # generic wire label the desktop sends for a cloud model.
@@ -63,17 +66,35 @@ def _keep_alive_class(model) -> str:
     return "fast" if model is not None and is_voice_fast_model(model) else "best"
 
 
+#: What the desktop asked for on this turn (``clean_keep_alive``), or None. A ContextVar, so one turn's pin never
+#: reaches another one that runs beside it.
+KEEP_ALIVE: contextvars.ContextVar[str | int | None] = contextvars.ContextVar("friday_keep_alive", default=None)
+
+
+def clean_keep_alive(raw: object) -> str | int | None:
+    """The desktop's keep_alive for one turn: -1 (stay loaded) or a duration; anything else is dropped. A 0 is dropped
+    too: a chat turn never throws its own model out."""
+    value = _keep_alive_value(raw)
+    if isinstance(value, int) and (value == 0 or value < -1):
+        return None
+    return value
+
+
 def ollama_keep_alive(model=None) -> str | int:
     """How long Ollama keeps a model loaded after a turn; 0 unloads at once, -1 keeps it.
 
-    One table with the desktop (``ollamaKeepAliveFor`` in electron/models.cjs): FRIDAY_OLLAMA_KEEP_ALIVE wins; a model
-    the owner pinned (``options.pinned``) stays (-1); then ``ollamaSettings.keepAliveByClass[class]`` in
-    config/chat-tiers.json (class ``fast`` for the voice model, ``best`` for the rest); then
-    ``ollamaSettings.keep_alive`` there; then 20 minutes when that plan cannot be read.
+    One table with the desktop (``ollamaKeepAliveFor`` in electron/models.cjs): FRIDAY_OLLAMA_KEEP_ALIVE wins; then what
+    the desktop sent with this turn (``KEEP_ALIVE``: -1 while a voice session is live or the owner keeps the model
+    loaded, else the time of its class); a model the owner pinned (``options.pinned``) stays (-1); then
+    ``ollamaSettings.keepAliveByClass[class]`` in config/chat-tiers.json (class ``fast`` for the voice model, ``best``
+    for the rest); then ``ollamaSettings.keep_alive`` there; then 20 minutes when that plan cannot be read.
     """
     env = _keep_alive_value(os.environ.get("FRIDAY_OLLAMA_KEEP_ALIVE", ""))
     if env is not None:
         return env
+    asked = KEEP_ALIVE.get()
+    if asked is not None:
+        return asked
     options = getattr(model, "options", None)
     if isinstance(options, dict) and options.get("pinned") is True:
         return -1
@@ -223,6 +244,65 @@ def planned_chat_tag() -> str:
     return str(_PLANNED_TAG_CACHE["tag"] or "")
 
 
+_VOICE_ORDER_CACHE: dict = {"key": None, "tags": ()}
+
+
+def planned_voice_order() -> tuple[str, ...]:
+    """Who speaks on this PC, best first (runtime/chat-ctx.json ``voiceBrain.order``), or (). Re-read only when the
+    record changes. The rule stands in electron/setup-plan.cjs ``voiceBrainFor``; the desktop router walks one list."""
+    if paths.known_root() is None:
+        return ()
+    path = paths.place("runtime", "chat-ctx.json")
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return ()
+    if _VOICE_ORDER_CACHE["key"] != key:
+        rows = _list_at(_dict_at(_read_json_object(path) or {}, "voiceBrain"), "order")
+        tags = tuple(r["tag"].strip() for r in rows if isinstance(r, dict) and isinstance(r.get("tag"), str))
+        _VOICE_ORDER_CACHE.update(key=key, tags=tuple(t for t in tags if t))
+    return _VOICE_ORDER_CACHE["tags"]
+
+
+def planned_voice_rank(model) -> int:
+    """How early this PC's plan names a local model as its voice brain: higher is better, 0 when it does not."""
+    order = planned_voice_order()
+    for at, tag in enumerate(order):
+        if is_planned_chat_model(model, tag):
+            return len(order) - at
+    return 0
+
+
+_CHAT_ORDER_CACHE: dict = {"key": None, "tags": ()}
+
+
+def planned_chat_order() -> tuple[str, ...]:
+    """Who writes ordinary typed answers on this PC, first choice first (runtime/chat-ctx.json ``chatOrder``), or ()."""
+    if paths.known_root() is None:
+        return ()
+    path = paths.place("runtime", "chat-ctx.json")
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return ()
+    if _CHAT_ORDER_CACHE["key"] != key:
+        rows = _list_at(_read_json_object(path) or {}, "chatOrder")
+        _CHAT_ORDER_CACHE.update(key=key, tags=tuple(t.strip() for t in rows if isinstance(t, str) and t.strip()))
+    return _CHAT_ORDER_CACHE["tags"]
+
+
+def planned_chat_rank(model) -> int:
+    """How early the plan names a local model for typed answers: higher is better, 0 when it does not. A record without
+    the list ranks only its one planned model."""
+    order = planned_chat_order()
+    for at, tag in enumerate(order):
+        if is_planned_chat_model(model, tag):
+            return len(order) - at
+    return 0 if order else int(is_planned_chat_model(model))
+
+
 def is_planned_chat_model(model, tag: str | None = None) -> bool:
     """True for the local model setup planned as this PC's chat model. A hint only: it ranks a ready, installed
     local model first among equals; it never adds, unblocks or overrides the owner's own pick."""
@@ -282,6 +362,10 @@ def planned_num_ctx(model: str | None, chat: dict | None = None, tiers: dict | N
     fast = _dict_at(record, "fast")
     if _same_ctx_tag(fast.get("tag"), model) and _whole(fast.get("numCtx")):
         return max(_MIN_NUM_CTX, int(min(fast["numCtx"], _FAST_MAX_NUM_CTX, native(model))))
+    # A model that stands in for the planned voice brain has a window planned beside the ear (setup-plan voiceBrainFor).
+    for row in _list_at(_dict_at(record, "voiceBrain"), "order"):
+        if isinstance(row, dict) and _same_ctx_tag(row.get("tag"), model) and _whole(row.get("numCtx")):
+            return max(_MIN_NUM_CTX, int(min(row["numCtx"], _FAST_MAX_NUM_CTX, native(model))))
     voice = _dict_at(record, "voice")
     twins = [voice.get("tag"), *_voice_tags_of(cfg)]
     if any(_same_ctx_tag(tag, model) for tag in twins):
@@ -299,6 +383,32 @@ def _voice_tags_of(cfg: dict) -> list[str]:
         if isinstance(twin, dict) and isinstance(twin.get("tag"), str):
             tags.append(twin["tag"])
     return tags
+
+
+_DRAFT_CACHE: dict = {"key": None, "models": {}}
+
+
+def ollama_draft_depth(model: str | None) -> int | None:
+    """The draft depth measured for a model on this PC (runtime/draft-speed.json, written by electron/models.cjs
+    ``measureDraft``): 0 where its own draft head lost, None when it was not measured (the tag's own setting stands).
+    Ollama loads a model again when this value changes, so every request sends what the desktop's warm-up sent."""
+    key_tag = _ctx_tag_key(model)
+    if not key_tag or paths.known_root() is None:
+        return None
+    path = paths.place("runtime", "draft-speed.json")
+    try:
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
+    if _DRAFT_CACHE["key"] != key:
+        record = _read_json_object(path) or {}
+        _DRAFT_CACHE.update(key=key, models=_dict_at(record, "models") if record.get("schema") == 1 else {})
+    row = _dict_at(_DRAFT_CACHE["models"], key_tag)
+    depth = _whole(row.get("depth"))
+    if depth is None:
+        return None
+    return min(depth, 16) if row.get("enabled") is True else 0
 
 
 def ollama_num_ctx(ram_gb: float | None = None, model: str | None = None) -> int | None:
@@ -413,6 +523,10 @@ NO_TOOLS: contextvars.ContextVar[bool] = contextvars.ContextVar("friday_no_tools
 #: actions it may propose; everywhere else (the planner, the phone, background work) nobody could press the button.
 PROPOSALS: contextvars.ContextVar[bool] = contextvars.ContextVar("friday_tool_proposals", default=False)
 #: The desktop router's own picks for this turn (wire names or ``<toolkit id>#<action>``), offered first.
+# The providers whose own documents name `stream_options.include_usage` (OpenAI, OpenRouter, Groq and DeepSeek, read
+# 2026-12-27). Another one may refuse a field it does not know, so its use is estimated instead.
+USAGE_HOSTS = ("api.openai.com", "openrouter.ai", "api.groq.com", "api.deepseek.com")
+
 TOOL_HINTS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("friday_tool_hints", default=())
 
 
@@ -551,6 +665,8 @@ PROVIDER_SURFACES: dict[str, dict] = {
     "deepinfra": {"wire": "openai", "base": "https://api.deepinfra.com/v1/openai"},
     "cerebras": {"wire": "openai", "base": "https://api.cerebras.ai/v1"},
     "sambanova": {"wire": "openai", "base": "https://api.sambanova.ai/v1"},
+    # The account id is part of the address, so the desktop always sends the full base with the model.
+    "cloudflare": {"wire": "openai", "base": None},
     "moonshot": {"wire": "openai", "base": "https://api.moonshot.ai/v1"},
     "zhipu": {"wire": "openai", "base": "https://api.z.ai/api/paas/v4"},
     "huggingface": {"wire": "openai", "base": "https://router.huggingface.co/v1"},
@@ -1186,6 +1302,13 @@ def tools_tokens(tools: list[dict] | None) -> float:
     return estimate_tokens(json.dumps(tools, ensure_ascii=False)) if tools else 0.0
 
 
+def main_runner_route(model: Model) -> local_runner.Route | None:
+    """How llama.cpp serves this Ollama-tagged model of this PC now, or None (electron/llama-service.cjs decides)."""
+    if wire_for(model.provider) != "ollama" or not is_local_model(model):
+        return None
+    return local_runner.route(model.wire_model)
+
+
 def is_context_overflow(text: object) -> bool:
     """True when an engine refused a request for being longer than its window (Ollama, llama.cpp, a cloud API)."""
     return bool(_CONTEXT_OVERFLOW.search(str(text or "")))
@@ -1200,12 +1323,16 @@ def overflow_counts(text: object) -> tuple[int, int] | None:
 def model_window(model: Model) -> int:
     """The context window a request to ``model`` really runs in, in tokens.
 
-    Ollama: the num_ctx FRIDAY sends (``ollama_num_ctx``), never above the model's known context; FRIDAY Core: the
+    A model llama.cpp serves for its tag: the window it was started with. Ollama: the num_ctx FRIDAY sends
+    (``ollama_num_ctx``), never above the model's known context; FRIDAY Core: the
     plan's window it was started with (runtime/chat-ctx.json, electron/llama-runtime.cjs readChatPlan); any other
     engine or cloud model: its declared context.
     """
     native = int(model.context_k or 0) * 1024
     if wire_for(model.provider) == "ollama":
+        served = main_runner_route(model)
+        if served and served.ctx > 0:
+            return served.ctx
         sent = ollama_num_ctx(total_ram_gb(), model.wire_model) or OLLAMA_DEFAULT_NUM_CTX
         return min(sent, native) if native > 0 else sent
     if model.id == CORE_MODEL_ID:
@@ -1254,12 +1381,18 @@ def _protected_chars(text: str) -> int:
     return end
 
 
-def _tool_shortlist(tools: list[dict], prompt: str, limit: int) -> list[dict]:
+def _tool_shortlist(tools: list[dict], prompt: str, limit: int, *, matching: bool = False) -> list[dict]:
     """The ``limit`` tools that match the prompt best (``desktop_tools.rank_schemas``), in their own order. The model's
-    tool search is left out: a turn short of room or time keeps the tools themselves."""
+    tool search is left out: a turn short of room or time keeps the tools themselves. ``matching`` (a spoken turn) keeps
+    only tools that match at all, or that the desktop's own router named for this turn: small talk then carries none,
+    which is a third less to read before the first word and no odd tool call by a small model."""
     tools = [t for t in tools if _tool_name(t) != desktop_tools.FIND_TOOL]
     scores = desktop_tools.rank_schemas(tools, prompt)
-    ranked = sorted(range(len(tools)), key=lambda i: (-scores[i], i))[: max(0, limit)]
+    keep = range(len(tools))
+    if matching:
+        named = desktop_tools.hinted_names(TOOL_HINTS.get())
+        keep = [i for i in keep if scores[i] > 0 or _tool_name(tools[i]) in named]
+    ranked = sorted(keep, key=lambda i: (-scores[i], i))[: max(0, limit)]
     return [tools[i] for i in sorted(ranked)]
 
 
@@ -1348,7 +1481,7 @@ def fit_messages(
     tools (a shortlist of four, then none), the tail of the desktop's system text (the turn's evidence and notes; the
     identity and the owner's rules stay), then FRIDAY's persona to its short identity core. The owner's own message
     is never trimmed. ``compact`` is the retry after an engine refused the request: half the window, no tools and only
-    the last turn. A spoken turn carries a shortlist of tools; a window of 4096 or less carries none.
+    the last turn. A spoken turn carries at most four tools and only ones that match it; a window of 4096 or less none.
     """
     msgs = [dict(m) for m in messages if isinstance(m, dict)]
     kept_tools = list(tools or [])
@@ -1379,7 +1512,7 @@ def fit_messages(
     if kept_tools and (compact or window <= NO_TOOLS_WINDOW):
         kept_tools = []
     elif kept_tools and spoken:
-        kept_tools = _tool_shortlist(kept_tools, owner, FIT_TOOL_SHORTLIST)
+        kept_tools = _tool_shortlist(kept_tools, owner, FIT_TOOL_SHORTLIST, matching=True)
     if compact:
         msgs = [m for i, m in enumerate(msgs) if kind(i) not in ("turn", "gist")]
     trimmed_text = False
@@ -1440,6 +1573,77 @@ def fit_messages(
         "estimate": int(messages_tokens(msgs) + tools_tokens(kept_tools)),
     }
     return msgs, kept_tools, info
+
+
+#: Said wherever a model is handed tools. Small models describe an action instead of calling its tool: with this line
+#: Gemma 4 E2B called the right one in 11 of 12 Hinglish requests, without it in 3 (our own test, 2026-12-26).
+TOOL_RULE = (
+    "Tools: when he wants something done, or a fact one of your tools gives, answer with the call of that tool, at "
+    'once, with the values he said. A sentence like "I will do it" does nothing. Never say something is opened, set, '
+    "sent or done unless a tool result says so. For small talk and plain questions call no tool."
+)
+#: Said on an owner's turn that carries no tool: nothing can have happened, so nothing may be claimed.
+NO_TOOL_RULE = (
+    "You have no tool in this answer: never say you opened, set, sent or changed something unless the text above "
+    "says it was done."
+)
+_OWNER_SURFACES = frozenset({"chat", "voice", "phone"})
+
+#: A short answer that only says it will act, or has acted ("I will set an alarm", "alarm laga deti hoon", "कर दिया").
+_PROMISED_ACTION = re.compile(
+    r"\bI(?:'ll| will|'m going to| am going to| have|'ve)\s+(?:now\s+|just\s+)?"
+    r"(?:set|open|start|turn|play|send|search|check|look|find|remind|create|add|mute|lower|raise|close|run|do)\w*\b"
+    r"|\b(?:kar|khol|laga|chala|bhej|dhoo?ndh|dekh|bajaa?|bana|likh|yaad dila)\s*"
+    r"(?:deti|rahi|du+ngi|doongi|dungi|di|diya|leti|lu+ngi|loongi)\b"
+    r"|(?:कर|खोल|लगा|चला|भेज|ढूँढ|ढूंढ|देख|बजा|बना|लिख|दिला)\s*"
+    r"(?:देती|रही|दूँगी|दूंगी|दी|दिया|लेती|लूँगी|लूंगी)(?!\w)",
+    re.IGNORECASE,
+)
+_PROMISE_MAX_CHARS = 240
+#: The one hidden round after such an answer. The model's words were already heard; only a call counts now.
+PROMISE_NUDGE = (
+    "You said it, but no tool was called, so nothing has happened. Call the tool that does it now, with the values "
+    "from my request. If none of your tools does it, answer with one full stop."
+)
+
+
+def promises_action(text: str) -> bool:
+    """True for a short answer that says an action is done or coming. Small models often say it instead of calling the
+    tool (Gemma 4 E4B, our own test 2026-12-26); a long explanation that uses the same words is left alone."""
+    said = (text or "").strip()
+    return 0 < len(said) <= _PROMISE_MAX_CHARS and "?" not in said and bool(_PROMISED_ACTION.search(said))
+
+
+#: How the desktop opens the line that says which language and letters this answer uses (brain/turn-hints.ts).
+_TURN_LANGUAGE = "Reply language for this turn:"
+
+
+def with_tool_rule(messages: list[dict], has_tools: bool, surface: str | None) -> list[dict]:
+    """The messages with the tool rule at the end of the system text, where the fixed head before it stays cached. A
+    job that is no owner's turn (a planner, a summary) and carries no tools gets nothing. The caller's list is never
+    changed."""
+    rule = TOOL_RULE if has_tools else NO_TOOL_RULE if surface in _OWNER_SURFACES else ""
+    at = max((i for i, m in enumerate(messages) if m.get("role") == "system"), default=-1)
+    if not rule or at < 0 or not isinstance(messages[at].get("content"), str):
+        return messages
+    # The language of this one answer stays the very last line: small models follow what they read last.
+    lines = messages[at]["content"].rstrip().split("\n")
+    language = [line for line in lines if line.startswith(_TURN_LANGUAGE)]
+    text = "\n".join(line for line in lines if not line.startswith(_TURN_LANGUAGE)).rstrip()
+    out = list(messages)
+    out[at] = {**out[at], "content": "\n\n".join([text, rule, *language[-1:]])}
+    return out
+
+
+def one_system_message(messages: list[dict]) -> list[dict]:
+    """The same conversation with its system texts joined into one leading message, in their order. Small local models
+    are trained on one (Qwen3.5's own template refuses a second), and a fixed head is what an engine can keep read
+    between two turns. The caller's list is never changed."""
+    parts = [_content_text(m.get("content")).strip() for m in messages if m.get("role") == "system"]
+    if len(parts) < 2 and (not messages or not parts or messages[0].get("role") == "system"):
+        return list(messages)
+    rest = [m for m in messages if m.get("role") != "system"]
+    return [{"role": "system", "content": "\n\n".join(p for p in parts if p)}, *rest]
 
 
 def is_network_error(text: str) -> bool:
@@ -1714,6 +1918,13 @@ class ModelRouter:
         # models; only verified-free and local candidates remain.
         self._billing: dict = dict(billing.DEFAULT_BILLING)
         self._policy: str | None = "free-preferred"
+        # The owner's spending cap as the desktop last judged it, and the billable calls it has not collected yet. The
+        # desktop keeps the count (``take_uses``); the run id tells it that a restarted kernel numbers from one again.
+        self._budget: dict = billing.normalise_budget(None)
+        self._uses: list[dict] = []
+        self._use_seq = 0
+        self._use_run = secrets.token_hex(6)
+        self.on_billed_use: Callable[..., Any] | None = None
         # Guards the check-then-spend window around a billable request.
         self._billing_lock = asyncio.Lock()
         # Local engines/models that just failed to connect or load: tried last, not first,
@@ -1760,9 +1971,11 @@ class ModelRouter:
             pass
 
     # ---------------------------------------------------------- billing
-    def set_billing(self, state: dict | None, policy: str | None = None) -> dict:
+    def set_billing(self, state: dict | None, policy: str | None = None, budget: dict | None = None) -> dict:
         """The desktop pushes its authoritative billing record here."""
         self._billing = billing.normalise(state)
+        if budget is not None:
+            self._budget = billing.normalise_budget(budget)
         if policy is not None:
             self._policy = policy or None
         return {"billing": self._billing, "policy": self._policy}
@@ -1771,7 +1984,34 @@ class ModelRouter:
         return {"billing": dict(self._billing), "policy": self._policy}
 
     def guard(self, model: Model, explicit_paid: bool = False) -> dict:
-        return billing.guard(model, self._billing, explicit_paid=explicit_paid, policy=self._policy)
+        return billing.guard(
+            model, self._billing, explicit_paid=explicit_paid, policy=self._policy, budget=self._budget
+        )
+
+    def take_uses(self, run: str | None = None, ack: int = 0) -> dict:
+        """The billable calls the desktop has not counted yet. What it acknowledges is dropped, the rest sent again."""
+        if run == self._use_run:
+            self._uses = [row for row in self._uses if row["seq"] > ack]
+        return {"run": self._use_run, "uses": list(self._uses)}
+
+    def _count_use(self, model: Model, row: dict | None) -> None:
+        if row is None:
+            return
+        self._use_seq += 1
+        self._uses.append({**row, "seq": self._use_seq, "at": int(time.time() * 1000)})
+        # Until the desktop answers, this process holds the cap itself, so calls side by side cannot pass it together.
+        price, left = billing.usd_per_million(model), self._budget["leftUsd"]
+        if price and left is not None:
+            left -= (row["promptTokens"] * price[0] + row["completionTokens"] * price[1]) / 1e6
+            self._budget["leftUsd"] = left
+            if left <= 0 and self._budget["allows"]:
+                self._budget["allows"] = False
+                self._budget["reason"] = "the spending cap is reached"
+        if callable(self.on_billed_use):
+            try:
+                self.on_billed_use()
+            except Exception:  # noqa: BLE001,S110 — reporting must never break a request
+                pass
 
     def spendable(self, model: Model, explicit_paid: bool = False) -> bool:
         """Can this model be routed to at all right now?"""
@@ -1812,6 +2052,7 @@ class ModelRouter:
             "registryId",
             "providerId",
             "providerModelId",
+            "usdPerMillion",
             "displayName",
             "wireProtocol",
             "pricing",
@@ -2019,17 +2260,22 @@ class ModelRouter:
     def pick_voice_fast(
         self, meta: dict | None = None, *, surface: str | None = None, lane: str | None = None
     ) -> Model | None:
-        """A quick spoken side line goes to the small fast model when one is installed and ready.
+        """A spoken turn goes to this PC's voice brain, or without a plan a quick side line to the small fast model.
 
-        Only the voice surface in the quick lane, and only for a turn escalate() keeps on Core: a hard turn, a long
-        context or a heavy job never takes it. Local only, so both firewalls hold; it still goes through
-        ``_stream_one``. None means nothing changes: the usual pick follows.
+        Only the voice surface (without a planned voice brain only the quick lane), and only for a turn escalate()
+        keeps on Core: a hard turn, a long context or a heavy job never takes it. Local only, so both firewalls hold;
+        it still goes through ``_stream_one``. None means nothing changes: the usual pick follows.
         """
-        if surface != "voice" or lane != "quick":
+        if surface != "voice":
+            return None
+        planned = [m for m in self._models.values() if self._routable(m) and planned_voice_rank(m) > 0]
+        if not planned and lane != "quick":
             return None
         # The intent counts even when no bigger model is open right now: a hard turn is not a quick line.
         if escalate({**(meta if isinstance(meta, dict) else {}), "local_heavy": True}) != "core":
             return None
+        if planned:
+            return max(planned, key=planned_voice_rank)
         pool = [m for m in self._models.values() if self._routable(m) and is_voice_fast_model(m)]
         if not pool:
             return None
@@ -2128,12 +2374,12 @@ class ModelRouter:
             # a model with a long answer must not lose its voice rank for talking long.
             first_words = float(options.get("ttft_ms") or 0)
             voice_score = (1.0 / first_words) if first_words > 0 else latency_score
-            return (base[0], base[1], voice_score, reliability, base[4], base[5])
+            return (base[0], base[1], planned_voice_rank(model), voice_score, reliability, base[4], base[5])
         # The chat model setup planned for this PC (and installed) comes first among the local ones it ties with.
         planned = 1 if is_planned_chat_model(model) else 0
         if surface == "chat":
             quality = float(options.get("quality") or 0.0)
-            return (base[0], base[1], planned, quality, reliability, latency_score, base[4], base[5])
+            return (base[0], base[1], planned_chat_rank(model), quality, reliability, latency_score, base[4], base[5])
         return (base[0], base[1], planned, *base[2:])
 
     # How long a dead local engine (nothing listening) or a missing model stays last in line.
@@ -2167,6 +2413,9 @@ class ModelRouter:
         self._dead.pop(f"model:{model.id}", None)
 
     def _is_dead(self, model: Model) -> bool:
+        # An Ollama that is down says nothing about a model llama.cpp serves.
+        if main_runner_route(model):
+            return False
         now = self._dead_clock()
         for key in (self._engine_key(model), f"model:{model.id}"):
             until = self._dead.get(key)
@@ -2384,7 +2633,13 @@ class ModelRouter:
             # Escalation first (Core, or up to a heavy local or cloud model); best_available is the fallthrough.
             # Both then go through _stream_one, which runs the privacy and billing guards on whatever is picked.
             turn_meta = self._turn_meta(
-                escalation, prompt, history, context, privacy_mode, system=system, tool_tokens=self._tools_tokens()
+                escalation,
+                prompt,
+                history,
+                context,
+                privacy_mode,
+                system=system,
+                tool_tokens=self._tools_tokens(surface),
             )
             best = (
                 self.pick_voice_fast(turn_meta, surface=surface, lane=lane)
@@ -2453,6 +2708,8 @@ class ModelRouter:
         spoken_with_prompt = surface == "voice" and bool(system)
         if guest:
             context = None
+        elif spoken_with_prompt and str(system).lstrip()[:40] == persona.strip()[:40]:
+            pass  # the lean voice prompt already opens with the same identity, in fewer words
         elif not (system and persona.strip()[:200] in system):
             messages.append(
                 {"role": "system", "content": voice_identity_core(persona) if spoken_with_prompt else persona}
@@ -2695,6 +2952,10 @@ class ModelRouter:
             "anthropic": self._stream_anthropic,
             "openai": self._stream_openai,
         }[wire]
+        # A model of this PC runs on llama.cpp where the desktop says so; the same turn goes on to Ollama when that
+        # fails before the first word. The firewalls above, the lease and the fitted prompt count for both.
+        if main_runner_route(model):
+            handler = self._stream_main_runner
         # Firewalls already saw the full transcript. The model gets the tail.
         # Only the Ollama wire takes a per-request placement; the other wires keep their call shape.
         extra: dict = {"hardware_hint": hardware_hint} if wire == "ollama" and hardware_hint else {}
@@ -2705,8 +2966,23 @@ class ModelRouter:
         # A spent one-shot grant needs to know how many provider requests the wire sent: a round that completed may
         # have been billed even when nothing reached the owner (a tool-only round with no usage chunk).
         wire_progress: dict = {"requests": 0}
-        if grant_before is not None and _takes_keyword(handler, "wire_progress"):
+        meter = billing.UseMeter(model.id) if verdict.get("billingClass") != "free" else None
+        counts_requests = _takes_keyword(handler, "wire_progress")
+        if meter is not None and counts_requests:
             extra["wire_progress"] = wire_progress
+        failed, before_work = False, False
+
+        def metered(chunk: str) -> str:
+            """Hand a chunk on, and let the meter read it."""
+            if meter is not None:
+                piece = fold_stream_piece(model.id, chunk) or {}
+                used = piece.get("usage")
+                if used:
+                    meter.reported(used["promptTokens"], used["completionTokens"])
+                elif piece.get("delta"):
+                    meter.text(estimate_tokens(piece["delta"]))
+            return chunk
+
         streamed = False
         # A non-voice local generation takes the desktop governor's slot first (5 s cap). Refused: this candidate is
         # skipped (the caller tries the next one); no desktop: go on as before.
@@ -2727,7 +3003,7 @@ class ModelRouter:
                     handler, model, messages, all_tools, window, reasoning_effort, extra, max_tokens, surface, compact
                 ):
                     streamed = True
-                    yield chunk
+                    yield metered(chunk)
             except Exception as exc:
                 if streamed or compact or not is_context_overflow(exc):
                     raise
@@ -2742,7 +3018,7 @@ class ModelRouter:
                         handler, model, messages, all_tools, window, reasoning_effort, extra, max_tokens, surface, True
                     ):
                         streamed = True
-                        yield chunk
+                        yield metered(chunk)
                 except Exception as again:
                     if streamed or not is_context_overflow(again):
                         raise
@@ -2756,9 +3032,18 @@ class ModelRouter:
             if grant_before is not None and grant_after is not None and not streamed:
                 if wire_progress["requests"] <= 1 and refused_before_provider_work(exc):
                     await self._restore_grant(grant_before, grant_after)
+            failed, before_work = True, refused_before_provider_work(exc) or is_context_overflow(exc)
+            raise
+        except BaseException:
+            # A Stop closes the answer half way: what was read and written until then is billed.
+            failed = True
             raise
         finally:
             lease_release()
+            if meter is not None:
+                sent = wire_progress["requests"] if counts_requests else 1
+                estimate = self._last_fit_estimate.get(model.id, 0)
+                self._count_use(model, meter.close(estimate, sent, failed=failed, before_work=before_work))
 
     async def _fitted_attempt(
         self,
@@ -2774,9 +3059,15 @@ class ModelRouter:
         compact: bool,
     ) -> AsyncIterator[str]:
         """One request through ``handler`` with the turn fitted to ``window`` (``fit_messages``)."""
+        offered = all_tools
+        if surface == "voice" and spoken_turn.is_laid_out(messages) and is_local_model(model):
+            # Definitions void what the engine has read: only what the desktop's router named for his words is worth it.
+            named = desktop_tools.schemas("", spoken_turn.TOOL_LIMIT, hints=TOOL_HINTS.get(), proposals=PROPOSALS.get())
+            wanted = {_tool_name(t) for t in named}
+            offered = [t for t in all_tools if _tool_name(t) in wanted]
         fitted, kept, info = fit_messages(
-            model_view(messages),
-            all_tools,
+            model_view(messages, spoken_turn.TURN_LIMIT if surface == "voice" else 8),
+            offered,
             window,
             reply_cap=max_tokens,
             ratio=self._token_ratio.get(model.id, 1.0),
@@ -2796,6 +3087,11 @@ class ModelRouter:
         # A spoken turn's answer room is its reply cap exactly, so thinking never widens a voice reply past it.
         if surface == "voice" and max_tokens and _takes_keyword(handler, "answer_cap"):
             call["answer_cap"] = int(max_tokens)
+        if surface == "voice" and spoken_turn.is_laid_out(fitted):
+            rule = TOOL_RULE if kept else spoken_turn.NO_TOOL_RULE
+            fitted = spoken_turn.lay_out(fitted, rule, local=is_local_model(model))
+        else:
+            fitted = with_tool_rule(fitted, bool(kept), surface)
         async for chunk in handler(model, fitted, reasoning_effort, **call):
             yield chunk
 
@@ -2807,6 +3103,21 @@ class ModelRouter:
         seen = min(3.0, float(observed) / float(estimated))
         old = self._token_ratio.get(model.id, 1.0)
         self._token_ratio[model.id] = seen if seen > old else max(1.0, 0.9 * old + 0.1 * seen)
+
+    async def prime_spoken(self, model_id: str, head: str) -> bool:
+        """Let a loaded model of this PC read what every spoken turn begins with, ahead of the first one: the same head
+        in the same shape a real turn has, one token of answer, nothing kept or shown."""
+        model = self._models.get(str(model_id or ""))
+        text = str(head or "").strip()
+        if model is None or not text or not is_local_model(model) or not self.can_chat(model):
+            return False
+        turn = [
+            {"role": "system", "content": f"{text}\n\n{spoken_turn.NOTES_MARK}"},
+            {"role": "user", "content": "."},
+        ]
+        async for _ in self._stream_one(model, turn, reasoning_effort="none", max_tokens=1, surface="voice"):
+            pass
+        return True
 
     async def _restore_grant(self, before: dict, after: dict) -> None:
         """Give back the one-shot grant spent for a request that never reached the provider.
@@ -2990,9 +3301,10 @@ class ModelRouter:
             return schemas
         return [t for t in schemas if isinstance(t, dict) and _tool_name(t) in names]
 
-    def _tools_tokens(self) -> float:
+    def _tools_tokens(self, surface: str | None = None) -> float:
         """The size of the tool definitions a turn would carry, in estimated tokens (0 without tools). The desktop's
-        client tools count at their per-turn cap (the largest shortlist a turn can carry)."""
+        client tools count at their per-turn cap (the largest shortlist a turn can carry); a spoken turn carries at most
+        ``FIT_TOOL_SHORTLIST`` of all of them, so only those count."""
         registry = self.tools
         if registry is None or NO_TOOLS.get():
             return 0.0
@@ -3000,6 +3312,9 @@ class ModelRouter:
             desktop = sorted(desktop_tools.all_schemas(PROPOSALS.get()), key=lambda t: tools_tokens([t]), reverse=True)[
                 :DESKTOP_TOOL_LIMIT
             ]
+            if surface == "voice":
+                every = [*registry.model_schemas(), *desktop]
+                return sum(sorted((tools_tokens([t]) for t in every), reverse=True)[:FIT_TOOL_SHORTLIST])
             finder = [desktop_tools.find_schema()] if desktop else []
             return tools_tokens([*registry.model_schemas(), *desktop, *finder])
         except Exception:  # noqa: BLE001 — a tool problem never breaks chat
@@ -3180,6 +3495,61 @@ class ModelRouter:
                 exhausted = True
         return payloads, exhausted
 
+    async def _stream_main_runner(
+        self,
+        model: Model,
+        messages: list[dict],
+        reasoning_effort: str | None = None,
+        hardware_hint: dict | None = None,
+        max_tokens: int | None = None,
+        no_tools: bool = False,
+        wire_progress: dict | None = None,
+        tool_names: frozenset[str] | None = None,
+    ) -> AsyncIterator[str]:
+        """The turn on llama.cpp under the model's own name, and on Ollama when llama.cpp gives no first word.
+
+        When no other runner has it, llama.cpp loads it again and is asked once more.
+        A word that was shown is never followed by a second beginning, and a prompt that is too long keeps its own
+        retry (``_stream_one``). Tools that already ran are not run again: the second runner answers without them."""
+        rest = {"max_tokens": max_tokens, "wire_progress": wire_progress, "tool_names": tool_names}
+        ran = False
+        for first in (True, False):
+            served = main_runner_route(model)
+            if not served:
+                break
+            stand_in = replace(
+                model,
+                provider="llamacpp",
+                endpoint=served.base,
+                api_key=served.key,
+                options={**model.options, "model": served.name, "chat_path": None, "ends_with_done": True},
+            )
+            said = False
+            try:
+                async for chunk in self._stream_openai(stand_in, messages, reasoning_effort, no_tools=no_tools, **rest):
+                    piece = fold_stream_piece(model.id, chunk)
+                    ran = ran or bool(piece and ran_tools(piece))
+                    said = said or bool(piece and piece.get("delta"))
+                    yield chunk
+                return
+            except Exception as exc:
+                # A model that reads slowly here, or waits for another one's answer, is as slow on the next runner.
+                if said or is_context_overflow(exc) or isinstance(exc, httpx.ReadTimeout):
+                    raise
+                _turn_debug("router.runner_fallback", extra=f"{model.id} {type(exc).__name__}")
+                blocked = await local_runner.fall_back(model.wire_model, str(exc) or type(exc).__name__)
+                no_tools = no_tools or ran
+                if blocked == local_runner.AGAIN and first:
+                    continue
+                if blocked:
+                    why = "it failed twice" if blocked == local_runner.AGAIN else blocked
+                    raise RuntimeError(f"llama.cpp: {exc}; {why}") from exc
+                break
+        async for chunk in self._stream_ollama(
+            model, messages, reasoning_effort, hardware_hint=hardware_hint, no_tools=no_tools, **rest
+        ):
+            yield chunk
+
     async def _stream_openai(
         self,
         model: Model,
@@ -3205,13 +3575,19 @@ class ModelRouter:
         turn = ToolTurn(tools, model)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
-        convo = list(messages)
+        # A server on this PC gets one leading system text: small models are trained on one, their templates refuse a
+        # second, and a fixed head is what the server can keep read between two turns.
+        local = is_local_model(model)
+        convo = one_system_message(messages) if local else list(messages)
         tool_budget_t0: float | None = None
         # Bounded so a model that keeps asking for tools still finishes: after the last tool round one more round
         # runs with tools off, so the turn ends in text. The transcript then holds tool calls and tool results, which
         # some compatible servers refuse without a tools declaration, so "tools off" keeps the declaration and sets
         # tool_choice to none (no_tools still sends no tools at all).
         tools_off = False
+        first_estimate = messages_tokens(convo) + tools_tokens(tools)
+        # The round after a promise without a call is not heard: only a tool call may come of it (local models).
+        nudged = quiet = False
         for _round in range(MODEL_TOOL_ROUNDS + 1):
             final_round = _round == MODEL_TOOL_ROUNDS
             tools_off = tools_off or final_round
@@ -3229,8 +3605,8 @@ class ModelRouter:
             thinking = reasoning_control.spec_for(model.options, reasoning_effort)
             keeper = reasoning_control.ThinkingKeeper()
             if thinking.active:
-                reasoning_control.openai_fields(thinking, body)
-            if "api.openai.com" in url or "openrouter.ai" in url:
+                reasoning_control.openai_fields(thinking, body, ollama_think_setting() if local else None)
+            if local or any(host in url for host in USAGE_HOSTS):
                 body["stream_options"] = {"include_usage": True}
             if max_tokens:
                 if "api.openai.com" in url:
@@ -3242,6 +3618,8 @@ class ModelRouter:
             calls: dict[int, dict] = {}
             usage_seen: tuple[object, object] | None = None
             answered = False
+            finished = not model.options.get("ends_with_done")
+            content_parts: list[str] = []
             attempt = 0
             while True:
                 try:
@@ -3257,6 +3635,7 @@ class ModelRouter:
                                     continue
                                 payload = line[6:]
                                 if payload.strip() == "[DONE]":
+                                    finished = True
                                     break
                                 try:
                                     frame = _json.loads(payload)
@@ -3293,14 +3672,24 @@ class ModelRouter:
                                             extra=model.id,
                                         )
                                     answered = True
-                                    yield delta
+                                    if local:
+                                        content_parts.append(delta)
+                                    if not quiet:
+                                        yield delta
+                    if not finished:
+                        # Its process ended while it read or wrote: the server closes the stream without saying so.
+                        raise RuntimeError("the model stopped in the middle of the answer")
                     break
                 except Exception as exc:
-                    if answered or attempt >= 1 or not is_transient_http(exc):
+                    # A server on this PC that says no now says no again: the next runner or model is faster.
+                    if answered or local or attempt >= 1 or not is_transient_http(exc):
                         raise
                     attempt += 1
                     await asyncio.sleep(1.5)
             if usage_seen:
+                if local and _round == 0:
+                    # What the server counted for the first request corrects FRIDAY's token estimate for this model.
+                    self._learn_token_ratio(model, usage_seen[0], first_estimate)
                 yield usage_notice(*usage_seen)
             _turn_debug(
                 "openai.round",
@@ -3308,10 +3697,21 @@ class ModelRouter:
                 extra=f"{_round} tools={len(calls)}",
             )
             if not calls or final_round:
-                return
+                said = "".join(content_parts)
+                if calls or nudged or final_round or not tools or tools_off or turn.used:
+                    return
+                if not local or not promises_action(said):
+                    return
+                nudged = quiet = True
+                convo += [{"role": "assistant", "content": said}, {"role": "user", "content": PROMISE_NUDGE}]
+                continue
+            quiet = False
             # The model asked for tools: run them, feed the results back and
             # let it continue the same answer in the next round.
             requested = [calls[i] for i in sorted(calls)]
+            if local:
+                for call in requested:
+                    yield f"{TOOL_NOTICE}{call['name']}"
             kept_text = keeper.openai_text() if thinking.active and thinking.keep else ""
             convo.append(
                 {
@@ -3371,9 +3771,11 @@ class ModelRouter:
         turn = ToolTurn(tools, model)
         # Each model gets its own copy: `messages` is shared by every model in
         # a multi-model turn, so tool results must never leak between them.
-        convo = list(messages)
+        convo = one_system_message(messages)
         tool_budget_t0: float | None = None
         first_estimate = messages_tokens(convo) + tools_tokens(tools)
+        # The round after a promise without a call is not heard: only a tool call may come of it.
+        nudged = quiet = False
         for _round in range(MODEL_TOOL_ROUNDS + 1):
             final_round = _round == MODEL_TOOL_ROUNDS
             if final_round:
@@ -3396,6 +3798,9 @@ class ModelRouter:
             window = ollama_num_ctx(total_ram_gb(), model.wire_model)
             if window:
                 options["num_ctx"] = window
+            draft = ollama_draft_depth(model.wire_model)
+            if draft is not None:
+                options["draft_num_predict"] = draft
             if max_tokens:
                 options["num_predict"] = max_tokens
             if options:
@@ -3434,7 +3839,8 @@ class ModelRouter:
                         if text:
                             answered = True
                             content_parts.append(text)
-                            yield text
+                            if not quiet:
+                                yield text
                         for call in message.get("tool_calls") or []:
                             if isinstance(call, dict):
                                 raw_calls.append(call)
@@ -3445,7 +3851,13 @@ class ModelRouter:
                 yield usage_notice(*usage_seen)
             calls = ollama_calls_from_message({"tool_calls": raw_calls})
             if not calls or final_round:
-                return
+                said = "".join(content_parts)
+                if calls or nudged or final_round or not tools or turn.used or not promises_action(said):
+                    return
+                nudged = quiet = True
+                convo += [{"role": "assistant", "content": said}, {"role": "user", "content": PROMISE_NUDGE}]
+                continue
+            quiet = False
             for call in calls:
                 yield f"{TOOL_NOTICE}{call['name']}"
             convo.append(

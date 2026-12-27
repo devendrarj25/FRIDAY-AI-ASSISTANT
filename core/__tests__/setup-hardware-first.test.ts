@@ -136,7 +136,7 @@ describe("setup prints this PC's plan before it downloads", () => {
     expect(gets).toBeGreaterThan(first);
     expect(r.lines[gets + 1]).toMatch(/^ROLE +PICK +WHERE +SIZE$/);
     expect(r.lines[gets + 2]).toMatch(/^-+$/);
-    expect(r.text).toMatch(/\nChat fast +qwen3\.5:\S+ +(GPU|CPU|GPU\+CPU) +/);
+    expect(r.text).toMatch(/\nChat fast +gemma4:\S+ +(GPU|CPU|GPU\+CPU) +/);
     expect(r.text).toMatch(/\nChat best +\S+ +(GPU|CPU|GPU\+CPU) +/);
     expect(r.text).toMatch(/\nPlan total +download /);
     // a CPU-only PC gets no GPU row and no word about it
@@ -151,7 +151,7 @@ describe("setup prints this PC's plan before it downloads", () => {
     const r = await run(facts(16, 12), [], { FRIDAY_VERBOSE: "1" });
     expect(r.text).toContain("This PC");
     expect(r.text).toContain("[FRIDAY] INFO     this PC:");
-    expect(r.text).toMatch(/chat model: pull qwen3\.5:\S+/);
+    expect(r.text).toMatch(/chat model: pull gemma4:\S+/);
     // the long list names no GPU package this PC does not get either
     expect(r.text).not.toMatch(/CUDA libraries: skip|skipped|offered, not installed/);
   });
@@ -219,14 +219,14 @@ describe("the chat model follows the plan, not a fixed model", () => {
   it("pulls the tier tag for this PC and never the fixed qwen3:4b", async () => {
     const r = await run(facts(16, 12));
     // The light and fast model first, then the best this PC carries (the plan's pair); never the fixed qwen3:4b.
-    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b"]);
+    expect(r.pulled).toEqual(["gemma4:e2b-it-qat", "gemma4:e4b-it-qat"]);
     expect(r.pulled).not.toContain("qwen3:4b");
     expect(r.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(r.rows)).toEqual([]);
     // The printed window is the one the plan table prints as "Chat context" (the plan's, not the config default).
     const window = plans.buildSetupPlan(facts(16, 12), {}).chat.numCtx;
     expect(window).toBeGreaterThan(0);
-    expect(r.text).toContain(`Ollama settings for qwen3.5:9b: context ${window},`);
+    expect(r.text).toContain(`Ollama settings for gemma4:e4b-it-qat: context ${window},`);
   });
 
   it("an 8 GB PC (7.7 reported) is at the floor: it pulls its small pair and nothing is refused", async () => {
@@ -240,34 +240,34 @@ describe("the chat model follows the plan, not a fixed model", () => {
     const small = await run(facts(16, 12));
     const big = await run(facts(32, 24));
     expect(big.pulled).toHaveLength(2);
-    // the best model grows with the PC (the fast model is the same 2b from 12 GB)
+    // the best model grows with the PC
     expect(big.pulled[1]).not.toBe(small.pulled[1]);
   });
 
   it("keeps an installed model that is at least as good: nothing is pulled and nothing is deleted", async () => {
-    const r = await run(facts(16, 12), ["qwen3.5:9b", "qwen3.5:2b"]);
+    const r = await run(facts(16, 12), ["gemma4:e4b-it-qat", "gemma4:e2b-it-qat"]);
     expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/qwen3\.5:9b is already installed and stays the chat model/);
+    expect(r.text).toMatch(/gemma4:e4b-it-qat is already installed and stays the chat model/);
     // The installed tag is the picked one: the registry is asked whether it moved (no answer here, so it is kept),
     // and nothing is ever deleted.
     expect(r.text).toMatch(/the registry decides whether its tag moved, and nothing is deleted/);
     expect(r.text).toMatch(
-      /qwen3\.5:9b already in Ollama; the registry was not compared, not pulled again/,
+      /gemma4:e4b-it-qat already in Ollama; the registry was not compared, not pulled again/,
     );
     // The fast model of the pair is checked too (registry and test prompt), not only the model in use.
-    expect(r.text).toMatch(/qwen3\.5:2b is already installed \(fast chat model\)/);
+    expect(r.text).toMatch(/gemma4:e2b-it-qat is already installed \(fast chat model\)/);
     expect(r.text).toMatch(
-      /qwen3\.5:2b already in Ollama; the registry was not compared, not pulled again/,
+      /gemma4:e2b-it-qat already in Ollama; the registry was not compared, not pulled again/,
     );
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
   it("a keep plan whose fast model is gone pulls the fast model again, never over the kept model", async () => {
     const r = await run(facts(16, 12), ["qwen3.5:9b"]);
-    expect(r.pulled).toEqual(["qwen3.5:2b"]);
+    expect(r.pulled).toEqual(["gemma4:e2b-it-qat"]);
     expect(r.text).toMatch(/qwen3\.5:9b is already installed and stays the chat model/);
     expect(r.text).toMatch(
-      /qwen3\.5:2b \(fast chat model\) is not in Ollama; it is pulled beside qwen3\.5:9b, and nothing is deleted/,
+      /gemma4:e2b-it-qat \(fast chat model\) is not in Ollama; it is pulled beside qwen3\.5:9b, and nothing is deleted/,
     );
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
@@ -298,7 +298,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
 
   it("pulls the better model that fits and keeps the installed one on disk (never deleted, never an offer)", async () => {
     const r = await run(facts(16, 12), ["qwen3:4b"]);
-    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b"]);
+    expect(r.pulled).toEqual(["gemma4:e2b-it-qat", "gemma4:e4b-it-qat"]);
     expect(r.text).toMatch(/qwen3:4b stays on disk \(never deleted\)/);
     expect(r.text).not.toMatch(/to use it run: ollama pull|better fit for this PC/);
     expect(r.text).not.toMatch(/pull it from the Models page/);
@@ -312,7 +312,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
     ]) {
       const r = await run(facts(16, 12, { network: net }));
       expect(r.pulled).toEqual([]);
-      expect(r.text).toMatch(/chat model qwen3\.5:9b is not pulled now: /);
+      expect(r.text).toMatch(/chat model gemma4:e4b-it-qat is not pulled now: /);
       expect(prefetch.failureReport(r.rows)).toEqual([]);
     }
   });
@@ -357,7 +357,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       ok: false,
       error: "no route",
     }));
-    expect(prefetch.failureReport(floor.rows).join("\n")).toContain("qwen3.5:2b: no route");
+    expect(prefetch.failureReport(floor.rows).join("\n")).toContain("gemma4:e2b-it-qat: no route");
   });
 
   it("the fallback of a planned tier is its own pinned GGUF road inside the pull, whatever is free right now", async () => {
@@ -396,7 +396,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       },
     });
     // The kept 9b is never pulled over; the fast model of the pair, which Ollama lacks, is pulled beside it.
-    expect(pulled).toEqual(["qwen3.5:2b"]);
+    expect(pulled).toEqual(["gemma4:e2b-it-qat"]);
     expect(pulled).not.toContain("qwen3.5:9b");
     expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:9b/);
   });
@@ -597,7 +597,7 @@ describe("the Doctor reads the same required set", () => {
     expect(src).toMatch(/probes\.planSkippedFound\(/);
     expect(read("scripts/doctor-probes.cjs")).toMatch(/skipped by the plan: /);
     expect(src).toMatch(/compute \$\{known\(card\.computeCap\)\}, driver/);
-    expect(src).toMatch(/Chat model in Ollama: \$\{model\.id\}/);
+    expect(src).toMatch(/Chat model: \$\{model\.id\}/);
     expect(src).toMatch(/row\.id === "cuda-libs"/);
     expect(src).not.toMatch(
       /prefetchModels\.OLLAMA_MODELS\)\s*\{\s*if \(model\.minRamGb && ramGb < model\.minRamGb\) continue;[\s\S]{0,40}planData/,

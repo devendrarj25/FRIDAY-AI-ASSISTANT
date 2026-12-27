@@ -2,16 +2,11 @@
  * FRIDAY · the quick voice controls of the Auto bar (pure).
  *
  * The Auto bar's Listen and Speak groups carry a few one-tap controls: replay the last reply, speak replies on or off,
- * the voice mode (Auto, Local, Cloud, Hybrid), the microphone and the speaker, the recognition language and the
+ * the voice mode (Auto, Local, Cloud, Hybrid, Custom), the microphone and the speaker, the recognition language and the
  * push-to-talk key. Each one writes the same stored key its Settings > Voice row writes, so the two never disagree.
  * This module holds only the decisions (which words, which value, which hint); the components draw them.
  */
-import {
-  ENGINE_MODE_PICKS,
-  sanitizeEngineMode,
-  stageMode,
-  type EngineMode,
-} from "./voice-engine/voice-mode";
+import type { VoiceModeName } from "./voice-engine/voice-setup";
 
 /** The last finished line FRIDAY said, or "" when she has said none. Partial (still being spoken) lines do not count. */
 export function lastReplyText(
@@ -38,53 +33,27 @@ export function replayBlockedReason(input: {
   return "";
 }
 
-export const VOICE_MODE_LABEL: Record<EngineMode, string> = {
+export const VOICE_MODE_LABEL: Record<VoiceModeName, string> = {
   auto: "Auto",
   local: "Local",
   cloud: "Cloud",
   hybrid: "Hybrid",
+  custom: "Custom",
 };
 
-/**
- * The one voice-mode word for the chip. Listening and speaking each have their own stored mode; when the two agree the
- * chip shows that word, and when they differ it says "Mixed" and the Settings page shows each one.
- */
-export function quickVoiceMode(voice: {
-  earMode?: unknown;
-  speakerMode?: unknown;
-  engineMode?: unknown;
-}): { value: EngineMode | "mixed"; label: string } {
-  const ear = stageMode(voice, "ear");
-  const speaker = stageMode(voice, "speaker");
-  if (ear === speaker) return { value: ear, label: VOICE_MODE_LABEL[ear] };
-  return { value: "mixed", label: "Mixed" };
-}
-
-/** The stored patch for a chip pick: both stages take the word. An unknown word reads Auto. */
-export function quickVoiceModePatch(pick: unknown): {
-  earMode: EngineMode;
-  speakerMode: EngineMode;
-} {
-  const mode = sanitizeEngineMode(pick);
-  return { earMode: mode, speakerMode: mode };
-}
-
-export const QUICK_MODE_OPTIONS: ReadonlyArray<{ value: EngineMode; label: string }> =
-  ENGINE_MODE_PICKS.map((value) => ({ value, label: VOICE_MODE_LABEL[value] }));
-
-/** The hint under the chip: what the mode lets leave this PC (the words Settings > Voice shows). */
-export function quickVoiceModeTitle(value: EngineMode | "mixed"): string {
+/** The hint of the voice mode chip: what the mode lets leave this PC. It speaks for hearing, thinking and speaking. */
+export function voiceModeTitle(value: VoiceModeName): string {
   switch (value) {
     case "local":
-      return "Voice mode: Local. Everything stays on this PC.";
+      return "Voice mode: Local. Hearing, thinking and speaking stay on this PC.";
     case "cloud":
-      return "Voice mode: Cloud. An allowed lane with a saved key first, this PC when none passes. Privacy mode and sensitive lines always stay local.";
+      return "Voice mode: Cloud. Hearing, thinking and speaking go to an allowed cloud first, to this PC when none may. Privacy mode and sensitive lines always stay local.";
     case "hybrid":
-      return "Voice mode: Hybrid. This PC first, the cloud only for a clip it could not hear. Privacy mode and sensitive lines always stay local.";
-    case "mixed":
-      return "Voice mode: listening and speaking use different modes. Open Settings, Voice to see each.";
+      return "Voice mode: Hybrid. This PC first, the cloud where it does better. Privacy mode and sensitive lines always stay local.";
+    case "custom":
+      return "Voice mode: Custom. Hearing, thinking and speaking are set one by one. Press to see each.";
     default:
-      return "Voice mode: Auto. This PC decides, local by default.";
+      return "Voice mode: Auto. She hears and speaks on this PC, and the brain follows your model choice.";
   }
 }
 

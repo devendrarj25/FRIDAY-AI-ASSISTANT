@@ -118,7 +118,8 @@ describe("the voice chain and the large ears of the worker", () => {
     const chain = [...match![1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
     const ladderOf = (id: string) =>
       VOICE_ENGINES.find((row) => row.id === id || row.ladderId === id);
-    expect(chain).toEqual(["supertonic-3", "kokoro", "windows-sapi"]);
+    expect(chain).toEqual(["friday-live-voice", "supertonic-3", "kokoro", "windows-sapi"]);
+    expect(ladderOf("friday-live-voice")).toMatchObject({ role: "tts", ladderId: "supertonic" });
     expect(ladderOf("supertonic-3")?.role).toBe("tts");
     expect(ladderOf("kokoro")?.ladderId).toBe("kokoro");
     // The system voice is the registry's `sapi` row, named windows-sapi by the worker.

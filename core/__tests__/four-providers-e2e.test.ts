@@ -48,7 +48,9 @@ const fake = async (
   const host = new URL(u).hostname;
   if (reject[host]) return json({ error: { message: "Invalid API key" } }, reject[host]);
   if (u.startsWith("https://generativelanguage.googleapis.com/v1beta/openai/models"))
-    return json({ data: [{ id: "models/gemini-2.5-flash" }, { id: "models/text-embedding-004" }] });
+    return json({
+      data: [{ id: "models/gemini-3.5-flash-lite" }, { id: "models/text-embedding-004" }],
+    });
   if (u.startsWith("https://api.groq.com/openai/v1/models"))
     return json({
       data: [
@@ -109,7 +111,7 @@ describe("connect, list and classify", () => {
     expect(JSON.parse(chat!.body!).max_tokens).toBeLessThanOrEqual(8);
     // Gemini lists from the OpenAI-compatible base and strips `models/`.
     const gemini = inventory.providers.find((p: { id: string }) => p.id === "gemini");
-    expect(gemini.models.map((m: { id: string }) => m.id)).toContain("gemini-2.5-flash");
+    expect(gemini.models.map((m: { id: string }) => m.id)).toContain("gemini-3.5-flash-lite");
   });
 
   it("classifies from each provider's own evidence and offers chat models only", async () => {
@@ -127,7 +129,10 @@ describe("connect, list and classify", () => {
       ) as unknown as { row: { visibility: string; reason: string | null; model: unknown } };
       return { access: router.classifyAccess(row.row.model), ...row.row };
     };
-    expect(state("gemini:gemini-2.5-flash")).toMatchObject({ access: "free", visibility: "show" });
+    expect(state("gemini:gemini-3.5-flash-lite")).toMatchObject({
+      access: "free",
+      visibility: "show",
+    });
     expect(state("nvidia:meta/llama-3.1-8b-instruct")).toMatchObject({
       access: "free",
       visibility: "show",
@@ -201,7 +206,9 @@ describe("asking for one provider or one model", () => {
     expect(groq.models.length).toBeGreaterThan(0);
     for (const m of groq.models) expect(m.providerId ?? m.meta?.providerId).toBe("groq");
     const gemini = router.routeRequest(routable, { ...base, selectedProviderIds: ["gemini"] });
-    expect(gemini.models.map((m: { id: string }) => m.id)).toEqual(["gemini:gemini-2.5-flash"]);
+    expect(gemini.models.map((m: { id: string }) => m.id)).toEqual([
+      "gemini:gemini-3.5-flash-lite",
+    ]);
     const pinned = router.routeRequest(routable, {
       ...base,
       mode: "manual",

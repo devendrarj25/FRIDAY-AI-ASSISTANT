@@ -21,7 +21,6 @@ import { affect } from "./affect";
 import { identity } from "./identity";
 import { brainKnowledge } from "./knowledge-base";
 import { capabilityRegistry } from "./capability-registry";
-import { readSystemContext } from "../system-context";
 import { diagnoseError, formatEntry, searchExpertise } from "./expertise";
 import { saysNotTo } from "./capability-words";
 import { answerSelf, selfTopic } from "./self-questions";
@@ -74,7 +73,7 @@ import { readFlowIntent } from "../flow-tools";
 import { readSettingsIntent } from "./settings-intents";
 import { looksLikeLockedWiringSwitch, looksLikeWiringQuestion } from "../wiring-ask";
 import { socialLine, type SocialContext, type SocialKind } from "../conversation-style";
-import { backgroundNotice } from "../voice-session";
+import { backgroundNotice, replyForm } from "../voice-session";
 import { handleOwnerWork } from "../owner-work";
 import { personalDesk } from "../personal-desk";
 import { describeUserProfile } from "./user-profile";
@@ -338,13 +337,15 @@ const GREETING =
   /^(?:hi|hii+|hey|hello|yo|hola|namaste|namaskar|namaskaar|suprabhat|hlo|नमस्ते|नमस्कार|सुप्रभात|good\s+(?:morning|afternoon|evening))[\s!.,।]*$/i;
 const THANKS =
   /^(?:thanks|thank you|thx|ty|shukriya|dhanyavaad|dhanyavad|धन्यवाद|शुक्रिया|great|perfect|nice|awesome|good job|well done)[\s!.,।]*$/i;
-const HOW_ARE_YOU =
-  /^(?:how are you|how'?s it going|kaisi ho|kaise ho|kya haal hai|kya chal raha hai|कैसे हो|क्या हाल है|you (?:there|awake|up))(?:\s+(?:today|doing|now))?[\s!.,।]*$/i;
+export const HOW_ARE_YOU =
+  /^(?:(?:hey|hi|aur|and|और|friday|tum|tu|aap|तुम|तू|आप)[\s,]+){0,2}(?:how are you|how'?s it going|kaisi (?:ho|hain?)|kaise (?:ho|hain?)|kya haal hai|kya chal raha hai|कैसे (?:हो|हैं)|कैसी (?:हो|हैं)|क्या हाल है|you (?:there|awake|up))(?:[\s,]+(?:today|doing|now|friday|tum|aap|aaj|yaar|तुम|आप|आज|यार)){0,2}[\s!.,?।]*$/i;
 const WHO_ARE_YOU = /\b(who are you|what are you|your name|tum kaun ho|introduce yourself)\b/i;
 const WHO_OWNS =
   /\b(who owns (you|friday)|who made you|who created you|who (is|'s) your (owner|creator|maker)|kisne (banaya|banayi)|copyright|publisher)\b/i;
 const WHAT_CAN_YOU_DO =
   /\b(what can you do|what do you do|your (abilities|capabilities|features)|help me with|what are you able)\b/i;
+const WHAT_I_DO =
+  "I can talk with you, open and control things on this PC, look things up, remember what matters and work with your tools.";
 const BYE =
   /^(?:bye|goodbye|good\s*night|gn|see you|alvida|shubh ratri|अलविदा|शुभ रात्रि)[\s!.,।]*$/i;
 const ACK =
@@ -378,6 +379,36 @@ export function asksForClock(text: string): boolean {
     words.some((word) => CLOCK_CORE.test(word)) &&
     words.every((word) => CLOCK_CORE.test(word) || CLOCK_AROUND.has(word))
   );
+}
+
+const TIME_ASK = /(?:^|\s)(?:time|baje|samay|समय|बजे|टाइम)(?=\s|$)/iu;
+/** The part of the day a Hindi clock time is said with. */
+const partOfDay = (hour: number): [roman: string, hindi: string] =>
+  hour >= 4 && hour < 12
+    ? ["subah", "सुबह"]
+    : hour >= 12 && hour < 16
+      ? ["dopahar", "दोपहर"]
+      : hour >= 16 && hour < 20
+        ? ["shaam", "शाम"]
+        : ["raat", "रात"];
+
+/** The clock as a person says it, in his language: the time when he asked for the time, the day when he asked for that. */
+export function clockLine(asked: string, now: number): string {
+  const at = new Date(now);
+  const day = (locale: string) =>
+    at.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" });
+  const form = replyForm(asked);
+  if (form === "en") {
+    const time = at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    return `It's ${time} on ${day("en-GB").replace(",", "")} ${at.getFullYear()}.`;
+  }
+  const [roman, hindi] = partOfDay(at.getHours());
+  const time = `${at.getHours() % 12 || 12}:${String(at.getMinutes()).padStart(2, "0")}`;
+  if (form === "hi")
+    return TIME_ASK.test(asked) ? `अभी ${hindi} के ${time} बजे हैं।` : `आज ${day("hi-IN")} है।`;
+  return TIME_ASK.test(asked)
+    ? `Abhi ${roman} ke ${time} baje hain.`
+    : `Aaj ${at.toLocaleDateString("en-GB", { weekday: "long" })} hai, ${at.toLocaleDateString("en-GB", { day: "numeric", month: "long" })}.`;
 }
 
 const COUNTED: Record<string, number> = {
@@ -805,7 +836,9 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
     try {
       const live = describeLiveSelf(text);
       if (live.trim()) {
-        return reply("capabilities", live, 0.9);
+        // The plain sentence leads: in Voice only the first words are spoken, and a score list is no answer to hear.
+        const lead = WHAT_CAN_YOU_DO.test(text) ? `${WHAT_I_DO}\n\n` : "";
+        return reply("capabilities", `${lead}${live}`, 0.9);
       }
     } catch {
       /* live registries unavailable — keep the static summary as fallback */
@@ -891,18 +924,7 @@ export function baselineRespond(prompt: string, session?: BaselineContext): Base
   const elsewhere = clockElsewhere(chat);
   if (elsewhere) return reply("datetime", elsewhere, 0.95);
   if (asksForClock(chat)) {
-    const ctx = readSystemContext();
-    const now = new Date();
-    return reply(
-      "datetime",
-      `It's ${now.toLocaleTimeString()} on ${now.toLocaleDateString(undefined, {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      })}${ctx.timeZone ? ` (${ctx.timeZone})` : ""}.`,
-      0.95,
-    );
+    return reply("datetime", clockLine(chat, session?.now ?? Date.now()), 0.95);
   }
   const converted = convert(text);
   if (converted) return reply("convert", converted, 0.95);
@@ -1473,7 +1495,7 @@ export function handoffMessage(detail?: string): string {
     "I can't answer that one on my own — it needs a connected AI model, and none is reachable right now.",
     detail ? `\n${detail}` : "",
     "\nWhat I can still do: maths, conversions, date/time, anything already in my memory, and running your tools directly (open apps, list windows, check devices, run the FRIDAY terminal).",
-    "\nWant me to help you connect a model in Models, or start a local one with Ollama? Say the word and I'll walk you through it.",
+    "\nWant me to help you connect a model in Models, or get one that runs on this PC? Say the word and I'll walk you through it.",
   ]
     .filter(Boolean)
     .join("");

@@ -49,6 +49,9 @@ const LAZY_EDGE_MODULES = [
  */
 const QUIET_BOTH_WAYS_MODULES = [
   "src/components/friday/PermissionsPanel.tsx",
+  "src/components/friday/settings/VoiceAudioPickers.tsx",
+  "src/components/friday/settings/VoiceModePicker.tsx",
+  "src/components/friday/settings/voice/TurnTestCard.tsx",
   "src/lib/friday/ask.ts",
   "src/lib/friday/automations-awareness.ts",
   "src/lib/friday/automations-host.ts",
@@ -56,6 +59,7 @@ const QUIET_BOTH_WAYS_MODULES = [
   "src/lib/friday/brain/capability-results.ts",
   "src/lib/friday/brain/cognitive-baseline.ts",
   "src/lib/friday/brain/collection-evidence.ts",
+  "src/lib/friday/brain/core-brain.ts",
   "src/lib/friday/brain/module-router.ts",
   "src/lib/friday/brain/rule-book.ts",
   "src/lib/friday/brain/rule-match.ts",
@@ -78,7 +82,9 @@ const QUIET_BOTH_WAYS_MODULES = [
   "src/lib/friday/installer-awareness.ts",
   "src/lib/friday/learn-from-me.ts",
   "src/lib/friday/page-addresses.ts",
+  "src/lib/friday/personal-desk.ts",
   "src/lib/friday/prompt-library.ts",
+  "src/lib/friday/self/agent-run-store.ts",
   "src/lib/friday/self/bank-history.ts",
   "src/lib/friday/self/workflow-schedule.ts",
   "src/lib/friday/update-store.ts",

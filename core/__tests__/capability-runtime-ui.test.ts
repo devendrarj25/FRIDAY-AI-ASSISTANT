@@ -196,6 +196,14 @@ describe("every control is wired to a real channel", () => {
     }
     expect(read("src/routes/plugins.tsx")).toContain("RunButtons");
     expect(modelsSource()).toContain("KeepLoadedButton");
-    expect(read("src/components/friday/settings/AISettings.tsx")).toContain("ROUTE_STRATEGY_HINTS");
+    // How several models work together is picked in one place, on the Models page, each choice with what it does;
+    // Settings only reads it.
+    const routing = read("src/components/friday/models/RoutingModes.tsx");
+    expect(routing).toContain("setMultiStrategy(");
+    expect(routing).toContain("STRATEGY_CAPABILITIES[registry.strategy]");
+    expect(routing).toMatch(/\.description/);
+    const settings = read("src/components/friday/settings/AISettings.tsx");
+    expect(settings).toContain("ROUTE_STRATEGY_LABELS[registry.strategy]");
+    expect(settings).not.toContain("setRouteStrategy(");
   });
 });

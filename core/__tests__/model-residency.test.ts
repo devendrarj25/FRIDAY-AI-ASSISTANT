@@ -96,6 +96,27 @@ describe("pins", () => {
     expect(r.isPinned({ role: "fast", id: "a" })).toBe(false);
   });
 
+  it("the chat model that speaks now is the one that is held, whatever its place in the plan", () => {
+    const { r } = make({ ramGb: 32, vramGb: 24 });
+    // A 24 GB card speaks with its best model; an older install speaks with what it has.
+    r.setVoiceBrain("Big:27b");
+    const big = { id: "big:27b", role: "best" };
+    const light = { id: "light:2b", role: "fast" };
+    expect(r.keepAliveFor(big)).not.toBe(-1);
+    r.setVoiceSession(true);
+    expect(r.isPinned(big)).toBe(true);
+    expect(r.keepAliveFor(big)).toBe(-1);
+    // The light model beside it holds no memory for a job it does not have.
+    expect(r.isPinned(light)).toBe(false);
+    expect(r.isPinned({ id: "ear", role: "speech", kind: "voice-engine" })).toBe(true);
+    r.setVoiceSession(false);
+    expect(r.keepAliveFor(big)).not.toBe(-1);
+    // Nothing known: the light model of the plan is held, as before.
+    r.setVoiceBrain(null);
+    r.setVoiceSession(true);
+    expect(r.isPinned(light)).toBe(true);
+  });
+
   it("the owner's keep-loaded pins a model by tag, whatever its case or :latest", () => {
     const { r } = make();
     r.setOwnerPins(["Qwen3:8B:latest", "", null]);
@@ -460,7 +481,7 @@ describe("the evictor reaches the right engine", () => {
 });
 
 describe("engines start lazily and stop after their idle time", () => {
-  it("boots only Ollama, and nothing on a T0 PC; every other startable engine is lazy", () => {
+  it("boots only the main runner, Ollama where that one cannot start, and nothing on a T0 PC", () => {
     const engines = [
       { id: "ollama", canStart: true },
       { id: "llamacpp", canStart: true },
@@ -468,15 +489,19 @@ describe("engines start lazily and stop after their idle time", () => {
       { id: "jan", canStart: false },
     ];
     expect(res.bootEngines(engines, { autoStartEngines: true })).toEqual({
+      boot: ["llamacpp"],
+      lazy: ["ollama", "lmstudio"],
+    });
+    expect(res.bootEngines(engines.filter((e) => e.id !== "llamacpp"))).toEqual({
       boot: ["ollama"],
-      lazy: ["llamacpp", "lmstudio"],
+      lazy: ["lmstudio"],
     });
     expect(res.bootEngines(engines, { autoStartEngines: false })).toEqual({
       boot: [],
       lazy: ["ollama", "llamacpp", "lmstudio"],
     });
     expect(res.bootEngines(null)).toEqual({ boot: [], lazy: [] });
-    expect(res.BOOT_ENGINE).toBe("ollama");
+    expect(res.BOOT_ENGINE).toBe("llamacpp");
   });
 
   it("stops an engine FRIDAY started after its idle time, keeps one that is used or busy, never one it did not start", async () => {

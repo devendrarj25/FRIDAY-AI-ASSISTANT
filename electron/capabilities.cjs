@@ -81,12 +81,27 @@ function readJson(file) {
   }
 }
 
+/**
+ * The manifests of the last scans, by file. One changed file makes the index stale as a whole, and a start writes many:
+ * the next scan then opens only what changed, by the same marks (size, times, inode) the index itself is validated by.
+ */
+const manifestCache = new Map();
+const MANIFESTS_KEPT = 5000;
+
 /** The parsed manifest and the hash of its bytes, read once. `value` is null when it does not parse. */
 function readJsonHashed(file) {
   try {
+    const stat = fs.statSync(file);
+    const stamp = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
+    const held = manifestCache.get(file);
+    if (held?.stamp === stamp) return held.read;
     const raw = fs.readFileSync(file, "utf8");
-    return { value: JSON.parse(raw.replace(/^\uFEFF/, "")), hash: idx.sha1(raw) };
+    const read = { value: JSON.parse(raw.replace(/^\uFEFF/, "")), hash: idx.sha1(raw) };
+    if (manifestCache.size >= MANIFESTS_KEPT) manifestCache.clear();
+    manifestCache.set(file, { stamp, read });
+    return read;
   } catch {
+    manifestCache.delete(file);
     return { value: null, hash: null };
   }
 }
@@ -692,7 +707,47 @@ function decorateTool(item, overrides) {
   };
 }
 
-function normalize(
+/** The item made from a manifest that is still the same object: everything a manifest alone decides stays. */
+const madeItems = new WeakMap();
+
+/** What of an item the disk around its manifest decides, read at every scan. */
+function itemState(tree, segment, target, manifest, manifestFile, roots) {
+  const state = health(tree, segment, target, manifest, manifestFile, roots);
+  let updatedAt = 0;
+  try {
+    updatedAt = fs.statSync(target).mtimeMs;
+  } catch {
+    /* gone since the folder was listed */
+  }
+  return {
+    needs: needsOf(manifest || {}, state.missingDependencies),
+    requires: state.requires,
+    missingDependencies: state.missingDependencies,
+    problems: state.problems,
+    healthy: state.healthy,
+    // detected + registered + dependency-checked + health-checked
+    installed: Boolean(manifest) && state.healthy,
+    updatedAt,
+  };
+}
+
+function normalize(tree, segment, id, target, manifestFile, manifest, origin, roots = [], hash) {
+  const live = itemState(tree, segment, target, manifest, manifestFile, roots);
+  const place = [origin, id, segment, target, manifestFile].join("|");
+  const held = manifest && madeItems.get(manifest);
+  if (held?.place === place) {
+    const same = Object.keys(live).every(
+      (key) => JSON.stringify(held.item[key]) === JSON.stringify(live[key]),
+    );
+    if (!same) held.item = { ...held.item, ...live };
+    return held.item;
+  }
+  const item = itemOf(tree, segment, id, target, manifestFile, manifest, origin, live, hash);
+  if (manifest) madeItems.set(manifest, { place, item });
+  return item;
+}
+
+function itemOf(
   tree,
   segment,
   id,
@@ -700,11 +755,10 @@ function normalize(
   manifestFile,
   manifest,
   origin,
-  roots = [],
+  live,
   manifestHash = null,
 ) {
   const m = manifest || {};
-  const state = health(tree, segment, target, manifest, manifestFile, roots);
   // A pack in the owner's workspace that does not stand in for a built-in may not name kernel
   // tools: its code runs in the sandbox, never through the kernel. A fork or override of a
   // built-in keeps them (the kernel still checks its own tier, token and argument policy).
@@ -726,7 +780,7 @@ function normalize(
   // A module is an app with a title of its own; its `name` is often only the folder's.
   const name =
     tree === "modules" && m.title && /^[a-z0-9._-]+$/.test(plainName) ? String(m.title) : plainName;
-  const said = saidByManifest(tree, m, state.missingDependencies, origin);
+  const said = saidByManifest(tree, m, origin);
   // Up to 1.3.5.7 it lay in a folder of the owner's: that id finds it for good (friday-contract.cjs FORMER_HOMES).
   const former = formerIdOf(id);
   if (former && !said.aliases.includes(former)) said.aliases.push(former);
@@ -823,19 +877,7 @@ function normalize(
         }
       : {}),
     configured: Boolean(manifest),
-    requires: state.requires,
-    missingDependencies: state.missingDependencies,
-    problems: state.problems,
-    healthy: state.healthy,
-    // detected + registered + dependency-checked + health-checked
-    installed: Boolean(manifest) && state.healthy,
-    updatedAt: (() => {
-      try {
-        return fs.statSync(target).mtimeMs;
-      } catch {
-        return 0;
-      }
-    })(),
+    ...live,
   };
 }
 
@@ -870,15 +912,9 @@ const partsOf = (value) =>
 
 /**
  * The words every kind of item is found by, as its manifest says them: other names (`aliases`; a tool keeps its own map),
- * example phrases, trigger words, and what it needs that is not here (`needs`).
+ * example phrases and trigger words. What it needs that is not here (`needs`) is `needsOf`.
  */
-function saidByManifest(tree, m, missing, origin) {
-  const programs = [
-    ...words(m.requiresTools),
-    ...(isPlain(m.requires)
-      ? (normalizeRequires(m.requires)?.bins || []).map((row) => row.bin)
-      : []),
-  ];
+function saidByManifest(tree, m, origin) {
   return {
     // A big item may stand for dozens of small ones of before; `replaces` are those that shipped switched on.
     ...(tree === "tools"
@@ -905,8 +941,18 @@ function saidByManifest(tree, m, missing, origin) {
     ...(m.recommended === true && origin === "app" ? { recommended: true } : {}),
     // Trigger words of the other kinds; what starts a workflow (a time, an event) is read by workflow-model.cjs above.
     ...(tree === "workflows" ? {} : { triggers: words(m.triggers, 80) }),
-    needs: [...missing, ...programs.filter((name) => BIN_NAME.test(name) && !programHere(name))],
   };
+}
+
+/** What an item needs that is not on this PC: the other items it names, and programs. */
+function needsOf(m, missing) {
+  const programs = [
+    ...words(m.requiresTools),
+    ...(isPlain(m.requires)
+      ? (normalizeRequires(m.requires)?.bins || []).map((row) => row.bin)
+      : []),
+  ];
+  return [...missing, ...programs.filter((name) => BIN_NAME.test(name) && !programHere(name))];
 }
 
 /** What the last sandbox check of an installed pack found, kept with the pack. */
@@ -1426,9 +1472,40 @@ function scheduleSnapshot() {
   if (!index.cacheDir || index.snapshotTimer) return;
   index.snapshotTimer = setTimeout(() => {
     index.snapshotTimer = null;
-    flushSnapshot();
+    void saveSnapshot();
   }, SNAPSHOT_DELAY_MS);
   if (typeof index.snapshotTimer.unref === "function") index.snapshotTimer.unref();
+}
+
+/** The newest built entry that is not on disk yet, with the snapshot that would hold it; null when there is none. */
+function pendingSnapshot() {
+  let newest = null;
+  for (const [key, entry] of index.entries) {
+    if (entry.dirty && entry.fingerprint) newest = { key, entry };
+  }
+  if (!newest) return null;
+  const { key, entry } = newest;
+  const [appRoot, workspaceRoot] = key.split("\u0000");
+  return {
+    entry,
+    snapshot: {
+      appRoot: appRoot ? appRoot : null,
+      workspaceRoot: workspaceRoot ? workspaceRoot : null,
+      fingerprint: entry.fingerprint,
+      app: entry.app,
+      workspace: entry.workspace,
+      shadows: [...entry.shadowHashes],
+      savedAt: Date.now(),
+    },
+  };
+}
+
+function snapshotWritten(entry, wrote) {
+  if (wrote) {
+    entry.dirty = false;
+    index.stats.snapshotWrites += 1;
+  }
+  return wrote;
 }
 
 /** Writes the newest built entry to `index.cache.json` now. For quit and for tests. */
@@ -1437,27 +1514,25 @@ function flushSnapshot() {
     clearTimeout(index.snapshotTimer);
     index.snapshotTimer = null;
   }
-  if (!index.cacheDir) return false;
-  let newest = null;
-  for (const [key, entry] of index.entries) {
-    if (entry.dirty && entry.fingerprint) newest = { key, entry };
-  }
-  if (!newest) return false;
-  const [appRoot, workspaceRoot] = newest.key.split("\u0000");
-  const wrote = idx.writeSnapshot(index.cacheDir, {
-    appRoot: appRoot ? appRoot : null,
-    workspaceRoot: workspaceRoot ? workspaceRoot : null,
-    fingerprint: newest.entry.fingerprint,
-    app: newest.entry.app,
-    workspace: newest.entry.workspace,
-    shadows: [...newest.entry.shadowHashes],
-    savedAt: Date.now(),
+  const pending = index.cacheDir ? pendingSnapshot() : null;
+  if (!pending) return false;
+  return snapshotWritten(pending.entry, idx.writeSnapshot(index.cacheDir, pending.snapshot));
+}
+
+/** The same write while the app runs: in slices, the file asynchronously, so the window never waits for it. */
+let snapshotJob = null;
+function saveSnapshot() {
+  snapshotJob ??= (async () => {
+    const pending = index.cacheDir ? pendingSnapshot() : null;
+    if (!pending) return false;
+    return snapshotWritten(
+      pending.entry,
+      await idx.writeSnapshotAsync(index.cacheDir, pending.snapshot),
+    );
+  })().finally(() => {
+    snapshotJob = null;
   });
-  if (wrote) {
-    newest.entry.dirty = false;
-    index.stats.snapshotWrites += 1;
-  }
-  return wrote;
+  return snapshotJob;
 }
 
 function* build(key, appRoot, workspaceRoot, watched) {
@@ -1729,6 +1804,7 @@ function* refreshSteps(final, workspaceRoot) {
   // A workflow is as strong as what its steps start, and says which of them are not here.
   for (const [at, item] of items.entries()) {
     if (item.tree !== "workflows" || !item.steps.length) continue;
+    yield;
     const steps = workflows.deriveSteps(item.steps, items);
     const missing = workflowModel.flatten(steps).filter((step) => step?.missing);
     items[at] = {
@@ -1859,7 +1935,7 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
   }
   entry.shadowHashes = shadowHashes;
   const present = new Set(merged.map((item) => item.id));
-  const items = merged.map((item) => {
+  const switched = (item) => {
     if (item.tree === "tools" && Array.isArray(item.actions))
       return item.status === "unbuilt"
         ? decorateTool({ ...item, enabled: false }, { ...overrides, [item.id]: false })
@@ -1871,8 +1947,14 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
     return said === undefined
       ? inheritSwitch(item, overrides, present)
       : { ...item, enabled: Boolean(said) };
-  });
+  };
+  const items = [];
+  for (const item of merged) {
+    items.push(switched(item));
+    yield;
+  }
   items.sort(byPlace);
+  yield;
   index.stats.finals += 1;
   entry.final = {
     token,
@@ -1895,6 +1977,9 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
   return yield* refreshSteps(entry.final, workspaceRoot);
 }
 
+/** The rows `withRuns` made, by the list they were made from. */
+const ranItems = new WeakMap();
+
 /**
  * The listing with what the run log says about each item: `uses`, `lastRun`, `success` (percent) and `health` ("ok",
  * "warn", "error"; "error" too when it changed or misses something, null when nothing is known yet). For the pages; the
@@ -1902,9 +1987,11 @@ function* finalSteps(entry, appRoot, workspaceRoot, state) {
  */
 function withRuns(result, workspaceRoot) {
   const stats = runLog.stats(workspaceRoot);
-  return {
-    ...result,
-    items: result.items.map((item) => {
+  // The same list and the same log are the same rows, so a reader sees by the array alone that nothing changed.
+  const held = ranItems.get(result.items);
+  if (held?.stats === stats) return { ...result, items: held.items };
+  const items = Object.freeze(
+    result.items.map((item) => {
       const known = stats[item.id] || { uses: 0, lastRun: null, success: null, health: null };
       const broken = item.changedOnDisk || !item.healthy;
       return {
@@ -1915,7 +2002,9 @@ function withRuns(result, workspaceRoot) {
         health: broken ? "error" : item.needs?.length ? "warn" : known.health,
       };
     }),
-  };
+  );
+  ranItems.set(result.items, { stats, items });
+  return { ...result, items };
 }
 
 /**
@@ -4066,6 +4155,7 @@ module.exports = {
   configureIndex,
   invalidate,
   flushSnapshot,
+  saveSnapshot,
   revalidate,
   resetIndex,
   indexStats,

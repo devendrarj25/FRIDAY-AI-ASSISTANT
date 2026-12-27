@@ -60,6 +60,8 @@ export type PrewarmIO = {
   warmTurn: () => Promise<PrewarmResult>;
   /** Make one acknowledgement line; the caller keeps the samples. */
   makeAck: (line: AckLine) => Promise<PrewarmResult>;
+  /** Resolves when nobody has spoken for a moment: a turn that runs needs the processor more than a line for later. */
+  turnOver?: () => Promise<void>;
 };
 
 export type PrewarmPlan = {
@@ -89,8 +91,8 @@ export const WARM_SPEECH_TEXT = "Good to go";
 
 /** Each engine call is given this long; a step that runs past it fails and is retried once. */
 export const STEP_TIMEOUT_MS = 25_000;
-/** Several short syntheses in a row need longer than one. */
-export const ACKS_TIMEOUT_MS = 60_000;
+/** Several short syntheses in a row need longer than one, and they wait while a turn runs. */
+export const ACKS_TIMEOUT_MS = 180_000;
 export const RETRY_DELAY_MS = 1_500;
 
 const STEP_NAME: Record<PrewarmStep, string> = {
@@ -263,6 +265,7 @@ export class Prewarm {
     let skipped = "";
     for (const line of ACK_LINES) {
       if (this.cancelled) return { ok: false, reason: "stopped" };
+      await this.io.turnOver?.();
       const result = await this.io.makeAck(line);
       if (result.ok && result.skipped) skipped = result.reason || "nothing to make";
       else if (result.ok) made += 1;

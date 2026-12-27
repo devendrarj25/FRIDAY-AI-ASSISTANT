@@ -18,6 +18,7 @@ import { budgetView, paidView, policyLabel, voicePaidView } from "@/lib/friday/m
 import { useBilling } from "@/lib/friday/use-billing";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import { sanitizeCloudPrefs } from "@/lib/friday/voice-engine/voice-cloud-settings";
+import { SpendingCap } from "./limits/SpendingCap";
 import { useBudget } from "./limits/use-budget";
 import { useClock } from "./limits/use-clock";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
@@ -37,7 +38,7 @@ export function BillingPanel() {
   const state = useBilling();
   const { budget, phase, error: budgetError, reload } = useBudget();
   const prefs = usePreferences();
-  const openVoice = useOpenVoiceSettings();
+  const openVoice = useOpenVoiceSettings("cloud");
   const [ask, setAsk] = useState<Ask>(null);
   const [note, setNote] = useState<Note | null>(null);
   const desktop = state.bridge === "desktop";
@@ -83,8 +84,8 @@ export function BillingPanel() {
           >
             <ShieldAlert className="size-4 shrink-0 text-warning" aria-hidden="true" />
             <span className="min-w-0 flex-1">
-              Paid models can answer now and can bill your account. The emergency kill switch and
-              the budget still apply.
+              Paid models can answer now and can bill your account. The emergency kill switch still
+              applies{budget?.configured ? ", and so does your spending cap" : ""}.
             </span>
           </div>
         ) : null}
@@ -197,6 +198,8 @@ export function BillingPanel() {
           </Button>
         </div>
 
+        <SpendingCap budget={phase === "ready" ? budget : null} desktop={desktop} />
+
         <dl
           className="grid gap-x-4 gap-y-1.5 text-meta @2xl:grid-cols-[8rem_minmax(0,1fr)]"
           data-billing-facts=""
@@ -257,8 +260,11 @@ export function BillingPanel() {
               {ask === "grant" ? "Allow paid models for 1 hour?" : "Turn paid AI access on?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Paid models can answer and can bill your account. Your budget and the emergency kill
-              switch still apply, and you can turn this off at any time.
+              Paid models can answer and can bill your account. The emergency kill switch still
+              applies, and you can turn this off at any time.{" "}
+              {budget?.configured
+                ? "Your spending cap still applies."
+                : "No spending cap is set; you can set one on this page."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

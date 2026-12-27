@@ -37,10 +37,13 @@ describe("chat history in the dock", () => {
 
 describe("attachments, edit and the kernel notice", () => {
   it("Send waits for a file that is still being read and a cut is said out loud", () => {
-    expect(dock).toMatch(/reading > 0/);
+    expect(dock).toMatch(/readingNow > 0/);
     expect(dock).toMatch(/READING_MESSAGE/);
-    expect(dock).toMatch(/droppedNotice\(dropped\)/);
-    expect(dock).toMatch(/fitAttachments\(/);
+    // Picked, pasted and dropped files take one road (composer-draft.test.ts drives it).
+    expect(dock.match(/composer\.addFiles\(/g)!.length).toBeGreaterThanOrEqual(3);
+    const store = read("src/lib/friday/composer.ts");
+    expect(store).toMatch(/droppedNotice\(dropped\)/);
+    expect(store).toMatch(/fitAttachments\(/);
   });
 
   it("the last typed message can be edited and sent again", () => {

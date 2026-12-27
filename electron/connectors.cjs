@@ -4262,18 +4262,21 @@ function writeStateFile(root, value) {
 const EXTRA_SECRETS = ["accessToken", "refreshToken"];
 
 /** Public (non-secret) fields from disk + secret fields from the secret store. */
-function loadFields(root, id) {
+/** What the stores hold for one call: the state file and the secrets, each read once however many services are asked. */
+const readStores = (root) => ({ state: readState(root), secret: credentials.secretReader(root) });
+
+function loadFields(root, id, stores = readStores(root)) {
   const spec = CONNECTORS[id];
   if (!spec) return null;
-  const stored = readState(root)[id] || {};
+  const stored = stores.state[id] || {};
   const fields = {};
   for (const field of spec.fields) {
     fields[field.id] = field.secret
-      ? credentials.getSecret(root, SECRET_ID(id, field.id))
+      ? stores.secret(SECRET_ID(id, field.id))
       : text(stored.fields?.[field.id]);
   }
   for (const extra of EXTRA_SECRETS) {
-    const value = credentials.getSecret(root, SECRET_ID(id, extra));
+    const value = stores.secret(SECRET_ID(id, extra));
     if (value) fields[extra] = value;
   }
   return fields;
@@ -4383,10 +4386,10 @@ async function probe(id, fields, fetchImpl = fetchCompat) {
 
 /* -------------------------------------------------------------- public api */
 
-function describe(root, id) {
+function describe(root, id, stores = root ? readStores(root) : { state: {} }) {
   const spec = CONNECTORS[id];
-  const stored = readState(root)[id] || {};
-  const fields = root ? loadFields(root, id) : null;
+  const stored = stores.state[id] || {};
+  const fields = root ? loadFields(root, id, stores) : null;
   const mcpTools = Array.isArray(stored.mcpTools) ? stored.mcpTools : [];
   const actions = Object.entries(spec.actions).map(([actionId, action]) => ({
     id: actionId,
@@ -4428,10 +4431,11 @@ function describe(root, id) {
 
 /** Every connector with its real, last-verified state. Never guesses. */
 function listConnectors(root) {
+  const stores = root ? readStores(root) : undefined;
   return {
     ok: true,
     root: root || null,
-    connectors: Object.keys(CONNECTORS).map((id) => describe(root, id)),
+    connectors: Object.keys(CONNECTORS).map((id) => describe(root, id, stores)),
     // The MCP servers he added, in the same shape, so chat, workflows and approvals use their tools the same way.
     servers: root ? mcpServers.list(root).map((server) => describeServer(root, server)) : [],
   };

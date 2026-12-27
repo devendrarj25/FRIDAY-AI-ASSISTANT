@@ -1,4 +1,4 @@
-import { Trash2 } from "lucide-react";
+import { ExternalLink, Trash2 } from "lucide-react";
 import { StatusPill } from "@/components/friday/ui";
 import { Badge } from "@/components/ui/badge";
 import { fitChip, fitFromSupport } from "@/lib/friday/model-chips";
@@ -39,6 +39,9 @@ export function FoundOnline() {
           </Button>
         ) : null}
       </div>
+      {foundWindow.rows[0]?.noRunner ? (
+        <p className="mb-1.5 text-meta text-muted-foreground">{foundWindow.rows[0].noRunner}</p>
+      ) : null}
       <div className="max-h-56 space-y-1 overflow-y-auto">
         {foundWindow.rows.map((d) => (
           <div
@@ -71,9 +74,29 @@ export function FoundOnline() {
               {engine.isDiscoveredInstalled(d) ? (
                 <StatusPill label="Installed" tone="primary" />
               ) : null}
-              <Button size="sm" variant="outline" onClick={() => engine.installDiscovered(d)}>
-                {engine.isDiscoveredInstalled(d) ? "Refresh" : "Install"}
-              </Button>
+              {d.noRunner ? (
+                <a
+                  href={d.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={d.noRunner}
+                  className="inline-flex items-center gap-1 rounded-ctl px-2 py-1 text-meta text-primary hover:underline"
+                >
+                  Official page
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                </a>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title={
+                    engine.isDiscoveredInstalled(d) ? "Download it again" : "Get it on this PC"
+                  }
+                  onClick={() => engine.installDiscovered(d)}
+                >
+                  {engine.isDiscoveredInstalled(d) ? "Refresh" : "Install"}
+                </Button>
+              )}
               {engine.isDiscoveredInstalled(d) ? (
                 <Button
                   size="sm"

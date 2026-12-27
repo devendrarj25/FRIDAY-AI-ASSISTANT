@@ -236,23 +236,19 @@ describe("the start plan uses the PC, not only the graphics card", () => {
     expect(startPlanFromGpu({ accelerated: true }, { cores: 2 }).tier).toBe("lean");
   });
 
-  it("the decorative loops stop in the balanced tier, not only in lean", () => {
+  it("holds the ambient light and the flow lines in the balanced tier, and no loop of the HUD", () => {
     const css = fs.readFileSync(path.join(__dirname, "..", "..", "src", "styles.css"), "utf8");
     const block = css.slice(
       css.indexOf("html.friday-perf-balanced body::before"),
       css.indexOf("html.friday-perf-lean"),
     );
-    for (const name of [
-      ".circuit-flicker",
-      ".orb-halo",
-      ".orb-sweep",
-      ".react-flow__edge.animated",
-    ])
-      expect(block).toContain(name);
-    // The owner keeps the HUD current running in balanced (a transform-only layer); lean still stops it. An active
-    // card's glow is status (an opacity layer) and keeps breathing too.
-    expect(block.slice(0, block.indexOf("{"))).not.toContain(".circuit-flow");
-    expect(block.slice(0, block.indexOf("{"))).not.toContain(".node-glow");
+    const selectors = block.slice(0, block.indexOf("{"));
+    expect(selectors).toContain(".react-flow__edge.animated");
+    // The HUD's loops are layers the compositor draws without the page: no tier gains anything from holding them.
+    for (const loop of [".circuit-", ".orb-", ".node-glow", ".pulse-dot"])
+      expect(selectors).not.toContain(loop);
+    // Held, never removed: it goes on from the same frame.
+    expect(block).toContain("animation-play-state: paused !important");
   });
 });
 

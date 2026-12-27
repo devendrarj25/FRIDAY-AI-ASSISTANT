@@ -47,7 +47,7 @@ const INSTALL_STEPS: readonly {
   },
   {
     title: "4 · Install the runtime pieces",
-    body: "Open Install Manager and install Python kernel deps, the local model runtime (Ollama or llama.cpp) and the vector database. FRIDAY verifies each one.",
+    body: "Open Install Manager and install Python kernel deps, the local model runtime (llama.cpp first, then Ollama) and the vector database. FRIDAY verifies each one.",
     issue: "Port 8765 already in use → change bridge.port in config/kernel.yaml and restart.",
     open: { label: "Open Install Manager", to: "/install-manager" },
     done: (checks) => well(checks, "kernel"),

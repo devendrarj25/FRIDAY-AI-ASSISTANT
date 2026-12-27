@@ -17,6 +17,7 @@ import {
   type ModelJobGroup,
   type ModelJobId,
 } from "./model-jobs";
+import { replacedCatalogId } from "./cloud-models";
 
 export type ProviderKind = "local" | "cloud";
 
@@ -52,6 +53,7 @@ export type ProviderId =
   | "deepinfra"
   | "cerebras"
   | "sambanova"
+  | "cloudflare"
   | "moonshot"
   | "zhipu"
   | "huggingface"
@@ -118,6 +120,9 @@ export type ModelSpec = {
    * Cloud entries need it because the catalog id is a short human handle.
    */
   apiId?: string;
+  /** A model on this PC that the catalogue does not list: the tag its engine serves it by, and how it came here. */
+  engineTag?: string;
+  origin?: "imported" | "found";
 };
 
 /* ---------------------------------------------------------------- providers */
@@ -192,14 +197,14 @@ export const providers: Provider[] = [
   ),
   P(
     "onnx",
-    "ONNX Runtime",
+    "ONNX runner",
     "local",
-    "runtime",
-    "python://onnxruntime",
-    "https://onnxruntime.ai",
+    "openai",
+    "http://127.0.0.1:8084/v1",
+    "https://onnxruntime.ai/docs/genai/",
     "none",
-    "python -c 'import onnxruntime'",
-    "CPU/DirectML/CUDA execution providers for ONNX graphs.",
+    "GET /v1/models",
+    "Runs own models in the ONNX format, started by FRIDAY when one is used.",
   ),
   P(
     "gpt4all",
@@ -502,6 +507,17 @@ export const providers: Provider[] = [
     "api-key",
     "GET /models",
     "RDU-accelerated open-weight serving.",
+  ),
+  P(
+    "cloudflare",
+    "Cloudflare Workers AI",
+    "cloud",
+    "openai",
+    "https://api.cloudflare.com/client/v4/accounts",
+    "https://developers.cloudflare.com/workers-ai/get-started/rest-api/",
+    "api-key",
+    "GET /ai/models/search",
+    "Paste the account id and the token as one key: account id, a colon, then the token.",
   ),
   P(
     "moonshot",
@@ -809,7 +825,7 @@ export const modelCatalog: ModelSpec[] = [
     128,
     20,
     "GLM License",
-    HF("THUDM/glm-4-9b-chat"),
+    HF("zai-org/glm-4-9b-chat-hf"),
     "4.0",
     ["stream", "tools"],
     { format: "Safetensors", quant: "FP16" },
@@ -1163,7 +1179,7 @@ export const modelCatalog: ModelSpec[] = [
   ),
   M(
     "glm-ocr",
-    "GLM-OCR (OCR role)",
+    "GLM-OCR (English and other Latin text, not Hindi)",
     "ollama",
     "Vision",
     "1.3B",
@@ -1172,6 +1188,20 @@ export const modelCatalog: ModelSpec[] = [
     3,
     "MIT (card metadata, to confirm on the HF card)",
     OL("glm-ocr:latest"),
+    "1.0",
+    ["vision"],
+  ),
+  M(
+    "dots-ocr",
+    "dots.ocr (Hindi and English text in pictures, from an 8 GB card)",
+    "ollama",
+    "Vision",
+    "1.8B",
+    3.2,
+    32,
+    6,
+    "MIT",
+    HF("ggml-org/dots.ocr-GGUF"),
     "1.0",
     ["vision"],
   ),
@@ -1276,10 +1306,40 @@ export const modelCatalog: ModelSpec[] = [
     0,
     6,
     "CreativeML OpenRAIL-M",
-    HF("runwayml/stable-diffusion-v1-5"),
+    HF("stable-diffusion-v1-5/stable-diffusion-v1-5"),
     "1.5",
     [],
     { format: "Safetensors", quant: "FP16" },
+  ),
+  M(
+    "z-image-turbo",
+    "Z-Image Turbo",
+    "transformers",
+    "Image",
+    "6B",
+    12.2,
+    0,
+    6,
+    "Apache-2.0",
+    HF("Comfy-Org/Z-Image-Turbo"),
+    "1.0",
+    [],
+    { format: "Safetensors", quant: "INT8" },
+  ),
+  M(
+    "flux2-klein-4b",
+    "FLUX.2 [klein] 4B",
+    "transformers",
+    "Image",
+    "4B",
+    10,
+    0,
+    6,
+    "Apache-2.0",
+    HF("black-forest-labs/FLUX.2-klein-4B"),
+    "2.0",
+    [],
+    { format: "Safetensors", quant: "FP8" },
   ),
   M(
     "sdxl",
@@ -1302,14 +1362,14 @@ export const modelCatalog: ModelSpec[] = [
     "transformers",
     "Image",
     "12B",
-    23.8,
+    17.2,
     0,
-    24,
+    16,
     "Apache-2.0",
     HF("black-forest-labs/FLUX.1-schnell"),
     "1.0",
     [],
-    { format: "Safetensors", quant: "FP16" },
+    { format: "Safetensors", quant: "FP8" },
   ),
   M(
     "kandinsky3",
@@ -1571,6 +1631,21 @@ export const modelCatalog: ModelSpec[] = [
     { format: "ONNX", quant: "FP32", ramGb: 1 },
   ),
   M(
+    "friday-live-voice",
+    "FRIDAY Voice Live",
+    "onnx",
+    "Text to Speech",
+    "100M",
+    0.15,
+    0,
+    0,
+    "CC-BY-4.0",
+    HF("btxev3/pocket-tts-onnx"),
+    "4",
+    ["audio"],
+    { format: "ONNX", quant: "INT8", ramGb: 1 },
+  ),
+  M(
     "supertonic-3",
     "FRIDAY Voice",
     "onnx",
@@ -1707,18 +1782,18 @@ export const modelCatalog: ModelSpec[] = [
   ),
   M(
     "speaker-wespeaker",
-    "FRIDAY Speaker (candidate)",
+    "FRIDAY Speaker",
     "onnx",
     "Speech to Text",
-    "ResNet34",
-    0.007,
+    "ECAPA512",
+    0.025,
     0,
     0,
     "CC-BY-4.0",
-    HF("onnx-community/wespeaker-voxceleb-resnet34-LM"),
-    "int8",
+    HF("Wespeaker/wespeaker-ecapa-tdnn512-LM"),
+    "LM",
     ["audio"],
-    { format: "ONNX", quant: "INT8", ramGb: 1 },
+    { format: "ONNX", quant: "FP32", ramGb: 1 },
   ),
   M(
     "hindi-vaani-ear",
@@ -1936,18 +2011,31 @@ export const modelCatalog: ModelSpec[] = [
   ),
   M(
     "embeddinggemma-2",
-    "EmbeddingGemma 2 (multimodal only)",
-    "transformers",
+    "EmbeddingGemma 2 (small, strong on Roman Hindi)",
+    "ollama",
     "Embedding",
-    "740M",
-    1.5,
+    "270M",
+    0.31,
     8,
-    2,
+    1,
     "Apache-2.0",
-    HF("google/embeddinggemma-2"),
+    OL("embeddinggemma-2:270m-q8_0-text"),
     "2.0",
     [],
-    { format: "Safetensors", quant: "BF16" },
+  ),
+  M(
+    "qwen3-embedding-4b",
+    "Qwen3 Embedding 4B (from a 12 GB card)",
+    "ollama",
+    "Embedding",
+    "4B",
+    2.5,
+    32,
+    4,
+    "Apache-2.0",
+    OL("qwen3-embedding:4b"),
+    "3.0",
+    [],
   ),
   M(
     "bge-large-en",
@@ -2029,17 +2117,17 @@ export const modelCatalog: ModelSpec[] = [
   M(
     "bge-reranker-v2",
     "BGE Reranker v2 M3",
-    "transformers",
+    "llamacpp",
     "Reranking",
     "568M",
-    1.1,
+    0.44,
     8,
-    2,
+    0,
     "Apache-2.0",
-    HF("BAAI/bge-reranker-v2-m3"),
+    HF("gpustack/bge-reranker-v2-m3-GGUF"),
     "2.0",
     [],
-    { format: "Safetensors", quant: "FP16" },
+    { quant: "Q4_K_M" },
   ),
   M(
     "qwen3-reranker-0.6b",
@@ -2089,60 +2177,46 @@ export const modelCatalog: ModelSpec[] = [
 
   /* ------------------------------------------------------------ cloud chat */
   M(
-    "gpt-4o",
-    "GPT-4o",
+    "gpt-6.2-sol",
+    "GPT-6.2 Sol",
     "openai",
     "Multimodal",
     "hosted",
     0,
-    128,
+    272,
     0,
     "Commercial",
-    "https://platform.openai.com/docs/models",
-    "2024-11",
-    ["stream", "tools", "vision", "audio", "json"],
+    "https://developers.openai.com/api/docs/models",
+    "6.2",
+    ["stream", "tools", "vision", "json"],
   ),
   M(
-    "gpt-4o-mini",
-    "GPT-4o mini",
+    "gpt-6-luna",
+    "GPT-6 Luna",
     "openai",
     "Chat",
     "hosted",
     0,
-    128,
+    272,
     0,
     "Commercial",
-    "https://platform.openai.com/docs/models",
-    "2024-07",
+    "https://developers.openai.com/api/docs/models",
+    "6",
     ["stream", "tools", "vision", "json"],
   ),
   M(
-    "gpt-5",
-    "GPT-5",
+    "gpt-6.3-astra",
+    "GPT-6.3 Astra",
     "openai",
     "Reasoning",
     "hosted",
     0,
-    400,
+    272,
     0,
     "Commercial",
-    "https://platform.openai.com/docs/models",
-    "2025-08",
+    "https://developers.openai.com/api/docs/models",
+    "6.3",
     ["stream", "tools", "vision", "json"],
-  ),
-  M(
-    "o-vision",
-    "GPT Vision",
-    "openai",
-    "Vision",
-    "hosted",
-    0,
-    128,
-    0,
-    "Commercial",
-    "https://platform.openai.com/docs/guides/vision",
-    "2024-11",
-    ["stream", "vision"],
   ),
   M(
     "text-embedding-3-large",
@@ -2173,8 +2247,8 @@ export const modelCatalog: ModelSpec[] = [
     ["audio"],
   ),
   M(
-    "claude-sonnet-4",
-    "Claude Sonnet 4",
+    "claude-sonnet-5-6",
+    "Claude Sonnet 5.6",
     "anthropic",
     "Multimodal",
     "hosted",
@@ -2182,13 +2256,13 @@ export const modelCatalog: ModelSpec[] = [
     200,
     0,
     "Commercial",
-    "https://docs.anthropic.com/en/docs/about-claude/models",
-    "4.0",
+    "https://platform.claude.com/docs/en/about-claude/models",
+    "5.6",
     ["stream", "tools", "vision", "json"],
   ),
   M(
-    "claude-opus-4",
-    "Claude Opus 4",
+    "claude-opus-5-6",
+    "Claude Opus 5.6",
     "anthropic",
     "Reasoning",
     "hosted",
@@ -2196,13 +2270,13 @@ export const modelCatalog: ModelSpec[] = [
     200,
     0,
     "Commercial",
-    "https://docs.anthropic.com/en/docs/about-claude/models",
-    "4.0",
+    "https://platform.claude.com/docs/en/about-claude/models",
+    "5.6",
     ["stream", "tools", "vision"],
   ),
   M(
-    "claude-haiku-3.5",
-    "Claude Haiku 3.5",
+    "claude-haiku-5-5",
+    "Claude Haiku 5.5",
     "anthropic",
     "Chat",
     "hosted",
@@ -2210,27 +2284,55 @@ export const modelCatalog: ModelSpec[] = [
     200,
     0,
     "Commercial",
-    "https://docs.anthropic.com/en/docs/about-claude/models",
-    "3.5",
+    "https://platform.claude.com/docs/en/about-claude/models",
+    "5.5",
     ["stream", "tools", "vision"],
   ),
   M(
-    "gemini-2.5-pro",
-    "Gemini 2.5 Pro",
+    "gemini-helium",
+    "Gemini Helium",
     "gemini",
-    "Multimodal",
+    "Reasoning",
     "hosted",
     0,
     1000,
     0,
     "Commercial",
     "https://ai.google.dev/gemini-api/docs/models",
-    "2.5",
+    "4",
     ["stream", "tools", "vision", "audio", "json"],
   ),
   M(
-    "gemini-2.5-flash",
-    "Gemini 2.5 Flash",
+    "gemini-4-hydrogen",
+    "Gemini Hydrogen",
+    "gemini",
+    "Multimodal",
+    "hosted",
+    0,
+    1000,
+    0,
+    "Commercial",
+    "https://ai.google.dev/gemini-api/docs/models",
+    "4",
+    ["stream", "tools", "vision", "audio", "json"],
+  ),
+  M(
+    "gemini-3.8-flash",
+    "Gemini 3.8 Flash",
+    "gemini",
+    "Multimodal",
+    "hosted",
+    0,
+    1000,
+    0,
+    "Commercial",
+    "https://ai.google.dev/gemini-api/docs/models",
+    "3.8",
+    ["stream", "tools", "vision", "audio", "json"],
+  ),
+  M(
+    "gemini-3.5-flash-lite",
+    "Gemini 3.5 Flash-Lite",
     "gemini",
     "Chat",
     "hosted",
@@ -2239,50 +2341,50 @@ export const modelCatalog: ModelSpec[] = [
     0,
     "Commercial",
     "https://ai.google.dev/gemini-api/docs/models",
-    "2.5",
+    "3.5",
     ["stream", "tools", "vision", "json"],
   ),
   M(
-    "gemini-vision",
-    "Gemini Vision",
+    "gemma-4-31b-it",
+    "Gemma 4 31B (Gemini API)",
     "gemini",
     "Vision",
+    "31B",
+    0,
+    128,
+    0,
+    "Apache-2.0",
+    "https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api",
+    "4",
+    ["stream", "tools", "vision"],
+  ),
+  M(
+    "deepseek-flash",
+    "DeepSeek Flash",
+    "deepseek",
+    "Chat",
     "hosted",
     0,
     1000,
     0,
     "Commercial",
-    "https://ai.google.dev/gemini-api/docs/vision",
-    "2.5",
-    ["stream", "vision"],
+    "https://api-docs.deepseek.com/quick_start/pricing",
+    "4.1",
+    ["stream", "tools", "vision", "json"],
   ),
   M(
-    "deepseek-chat",
-    "DeepSeek Chat",
-    "deepseek",
-    "Chat",
-    "hosted",
-    0,
-    128,
-    0,
-    "Commercial",
-    "https://api-docs.deepseek.com",
-    "3.0",
-    ["stream", "tools", "json"],
-  ),
-  M(
-    "deepseek-reasoner",
-    "DeepSeek R1",
+    "deepseek-v4-pro",
+    "DeepSeek V4 Pro",
     "deepseek",
     "Reasoning",
     "hosted",
     0,
-    128,
+    1000,
     0,
     "Commercial",
-    "https://api-docs.deepseek.com",
-    "1.0",
-    ["stream", "json"],
+    "https://api-docs.deepseek.com/quick_start/pricing",
+    "4",
+    ["stream", "tools", "json"],
   ),
   M(
     "mistral-large",
@@ -2313,8 +2415,8 @@ export const modelCatalog: ModelSpec[] = [
     ["stream", "tools"],
   ),
   M(
-    "command-r-plus",
-    "Command R+",
+    "command-a-plus",
+    "Command A+",
     "cohere",
     "Chat",
     "hosted",
@@ -2323,8 +2425,8 @@ export const modelCatalog: ModelSpec[] = [
     0,
     "Commercial",
     "https://docs.cohere.com/docs/models",
-    "1.5",
-    ["stream", "tools", "json"],
+    "05-2026",
+    ["stream", "tools", "vision", "json"],
   ),
   M(
     "cohere-rerank-3",
@@ -2341,8 +2443,8 @@ export const modelCatalog: ModelSpec[] = [
     [],
   ),
   M(
-    "grok-4",
-    "Grok 4",
+    "grok-4.7",
+    "Grok 4.7",
     "xai",
     "Reasoning",
     "hosted",
@@ -2351,21 +2453,21 @@ export const modelCatalog: ModelSpec[] = [
     0,
     "Commercial",
     "https://docs.x.ai/docs/models",
-    "4.0",
+    "4.7",
     ["stream", "tools", "vision"],
   ),
   M(
-    "groq-llama-70b",
-    "Llama 3.3 70B (Groq)",
+    "groq-gpt-oss-120b",
+    "gpt-oss 120B (Groq)",
     "groq",
     "Chat",
-    "hosted",
+    "120B MoE",
     0,
     128,
     0,
-    "Llama Community",
+    "Apache-2.0",
     "https://console.groq.com/docs/models",
-    "3.3",
+    "1.0",
     ["stream", "tools"],
   ),
   M(
@@ -2383,18 +2485,18 @@ export const modelCatalog: ModelSpec[] = [
     ["stream", "tools", "vision"],
   ),
   M(
-    "together-llama",
-    "Llama 3.1 405B (Together)",
+    "together-deepseek-v4.1-flash",
+    "DeepSeek V4.1 Flash (Together)",
     "together",
     "Chat",
     "hosted",
     0,
-    128,
+    1000,
     0,
-    "Llama Community",
-    "https://docs.together.ai/docs/inference-models",
-    "3.1",
-    ["stream", "tools"],
+    "MIT",
+    "https://docs.together.ai/docs/serverless/models",
+    "4.1",
+    ["stream", "tools", "json"],
   ),
   M(
     "sonar-pro",
@@ -2468,45 +2570,45 @@ export const modelCatalog: ModelSpec[] = [
   ),
   /* ------------------------------------------------------------ NVIDIA */
   M(
-    "nemotron-super-49b",
-    "Llama 3.3 Nemotron Super 49B",
+    "nemotron-3.5-super-vl",
+    "Nemotron 3.5 Super VL 120B",
     "nvidia",
-    "Reasoning",
-    "49B",
+    "Vision",
+    "120B MoE",
     0,
     128,
     0,
     "NVIDIA Open Model",
-    "https://build.nvidia.com/nvidia/llama-3_3-nemotron-super-49b-v1_5",
-    "1.5",
-    ["stream", "tools", "json"],
+    "https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "3.5",
+    ["stream", "tools", "vision", "json"],
   ),
   M(
-    "nemotron-nano-9b",
-    "Nemotron Nano 9B v2",
+    "nemotron-3.5-lightning",
+    "Nemotron 3.5 Lightning 30B",
     "nvidia",
     "Chat",
-    "9B",
+    "30B MoE",
     0,
     128,
     0,
     "NVIDIA Open Model",
-    "https://build.nvidia.com/nvidia/nvidia-nemotron-nano-9b-v2",
-    "2.0",
+    "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b",
+    "3.5",
     ["stream", "tools", "json"],
   ),
   M(
-    "nemotron-ultra-253b",
-    "Llama 3.1 Nemotron Ultra 253B",
+    "nemotron-3-ultra",
+    "Nemotron 3 Ultra 550B",
     "nvidia",
     "Reasoning",
-    "253B",
+    "550B MoE",
     0,
     128,
     0,
     "NVIDIA Open Model",
-    "https://build.nvidia.com/nvidia/llama-3_1-nemotron-ultra-253b-v1",
-    "1.0",
+    "https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b",
+    "3.0",
     ["stream", "tools", "json"],
   ),
   M(
@@ -2766,45 +2868,45 @@ export const modelCatalog: ModelSpec[] = [
     ["stream", "tools", "json"],
   ),
   M(
-    "cerebras-llama3.3-70b",
-    "Llama 3.3 70B (Cerebras)",
+    "cerebras-gpt-oss-120b",
+    "gpt-oss 120B (Cerebras)",
     "cerebras",
     "Chat",
-    "70B",
+    "120B MoE",
     0,
     128,
     0,
-    "Llama 3.3 Community",
-    "https://inference-docs.cerebras.ai",
-    "3.3",
+    "Apache-2.0",
+    "https://inference-docs.cerebras.ai/models/overview",
+    "1.0",
     ["stream", "tools", "json"],
   ),
   M(
-    "sambanova-llama3.3-70b",
-    "Llama 3.3 70B (SambaNova)",
+    "sambanova-gpt-oss-120b",
+    "gpt-oss 120B (SambaNova)",
     "sambanova",
     "Chat",
-    "70B",
+    "120B MoE",
     0,
     128,
     0,
-    "Llama 3.3 Community",
-    "https://cloud.sambanova.ai",
-    "3.3",
-    ["stream", "json"],
+    "Apache-2.0",
+    "https://docs.sambanova.ai",
+    "1.0",
+    ["stream", "tools", "json"],
   ),
   M(
-    "moonshot-kimi-k2",
-    "Kimi K2",
+    "moonshot-kimi-k3.1-pro",
+    "Kimi K3.1 Pro",
     "moonshot",
     "Reasoning",
-    "1T MoE",
+    "hosted",
     0,
-    256,
+    1000,
     0,
-    "Modified MIT",
-    "https://platform.moonshot.ai/docs",
-    "k2",
+    "Commercial",
+    "https://platform.kimi.ai/docs/pricing/chat",
+    "3.1",
     ["stream", "tools", "json"],
   ),
   M(
@@ -2820,6 +2922,90 @@ export const modelCatalog: ModelSpec[] = [
     "https://docs.z.ai",
     "4.6",
     ["stream", "tools", "json"],
+  ),
+  M(
+    "zhipu-glm-4.7-flash",
+    "GLM-4.7 Flash (free)",
+    "zhipu",
+    "Chat",
+    "hosted",
+    0,
+    128,
+    0,
+    "Commercial",
+    "https://docs.z.ai/guides/overview/pricing",
+    "4.7",
+    ["stream", "tools", "json"],
+  ),
+  M(
+    "zhipu-glm-4.6v-flash",
+    "GLM-4.6V Flash (free)",
+    "zhipu",
+    "Vision",
+    "hosted",
+    0,
+    128,
+    0,
+    "Commercial",
+    "https://docs.z.ai/guides/overview/pricing",
+    "4.6",
+    ["stream", "vision", "json"],
+  ),
+  M(
+    "zhipu-glm-5.4",
+    "GLM-5.4",
+    "zhipu",
+    "Reasoning",
+    "hosted",
+    0,
+    128,
+    0,
+    "Commercial",
+    "https://docs.z.ai/guides/overview/pricing",
+    "5.4",
+    ["stream", "tools", "json"],
+  ),
+  M(
+    "cloudflare-gpt-oss-120b",
+    "gpt-oss 120B (Cloudflare)",
+    "cloudflare",
+    "Chat",
+    "120B MoE",
+    0,
+    128,
+    0,
+    "Apache-2.0",
+    "https://developers.cloudflare.com/workers-ai/models/gpt-oss-120b/",
+    "1.0",
+    ["stream", "tools"],
+  ),
+  M(
+    "cloudflare-gemma-4-26b",
+    "Gemma 4 26B (Cloudflare)",
+    "cloudflare",
+    "Vision",
+    "26B MoE",
+    0,
+    128,
+    0,
+    "Apache-2.0",
+    "https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/",
+    "4",
+    ["stream", "tools", "vision"],
+  ),
+  M(
+    "cloudflare-flux-2-klein-4b",
+    "FLUX.2 klein 4B (Cloudflare)",
+    "cloudflare",
+    "Image",
+    "4B",
+    0,
+    0,
+    0,
+    "Apache-2.0",
+    "https://developers.cloudflare.com/workers-ai/models/flux-2-klein-4b/",
+    "2",
+    [],
   ),
   M(
     "hf-router-qwen3-coder",
@@ -2906,20 +3092,6 @@ export const modelCatalog: ModelSpec[] = [
     ["stream", "tools", "json"],
   ),
   M(
-    "hf-router-mistral-small",
-    "Mistral Small 3.2 24B (HF Router)",
-    "huggingface",
-    "Chat",
-    "24B",
-    0,
-    128,
-    0,
-    "Apache-2.0",
-    "https://huggingface.co/mistralai/Mistral-Small-3.2-24B-Instruct-2506",
-    "3.2",
-    ["stream", "tools", "json"],
-  ),
-  M(
     "hf-router-qwen2.5-vl-72b",
     "Qwen2.5 VL 72B (HF Router)",
     "huggingface",
@@ -2935,74 +3107,74 @@ export const modelCatalog: ModelSpec[] = [
   ),
   /* --------------------------------------------------- NVIDIA NIM (hosted) */
   M(
-    "nvidia-llama3.3-70b",
-    "Llama 3.3 70B (NVIDIA NIM)",
+    "nvidia-qwen4-35b",
+    "Qwen4 35B (NVIDIA NIM)",
     "nvidia",
-    "Chat",
-    "70B",
+    "Coding",
+    "35B MoE",
     0,
     128,
     0,
-    "Llama 3.3 Community",
-    "https://build.nvidia.com/meta/llama-3_3-70b-instruct",
-    "3.3",
+    "Apache-2.0",
+    "https://build.nvidia.com/qwen/qwen4-35b-a3b",
+    "4.0",
     ["stream", "tools", "json"],
   ),
   M(
-    "nvidia-deepseek-r1",
-    "DeepSeek R1 (NVIDIA NIM)",
+    "nvidia-kimi-k3.1-pro",
+    "Kimi K3.1 Pro (NVIDIA NIM)",
     "nvidia",
     "Reasoning",
-    "671B MoE",
+    "hosted",
+    0,
+    128,
+    0,
+    "Modified MIT",
+    "https://build.nvidia.com/moonshotai/kimi-k3.1-pro",
+    "3.1",
+    ["stream", "tools", "json"],
+  ),
+  M(
+    "nvidia-glm-5.3-flash",
+    "GLM-5.3 Flash (NVIDIA NIM)",
+    "nvidia",
+    "Chat",
+    "hosted",
     0,
     128,
     0,
     "MIT",
-    "https://build.nvidia.com/deepseek-ai/deepseek-r1",
-    "1.0",
-    ["stream", "json"],
-  ),
-  M(
-    "nvidia-qwen2.5-coder-32b",
-    "Qwen2.5 Coder 32B (NVIDIA NIM)",
-    "nvidia",
-    "Coding",
-    "32B",
-    0,
-    128,
-    0,
-    "Apache-2.0",
-    "https://build.nvidia.com/qwen/qwen2_5-coder-32b-instruct",
-    "2.5",
+    "https://build.nvidia.com/z-ai/glm-5.3-flash",
+    "5.3",
     ["stream", "tools", "json"],
   ),
   M(
-    "nvidia-nemotron-nano-vl",
-    "Nemotron Nano VL 8B (NVIDIA NIM)",
+    "nvidia-minimax-m3.1-flash",
+    "MiniMax M3.1 Flash (NVIDIA NIM)",
+    "nvidia",
+    "Chat",
+    "hosted",
+    0,
+    128,
+    0,
+    "MiniMax",
+    "https://build.nvidia.com/minimaxai/minimax-m3.1-flash",
+    "3.1",
+    ["stream", "tools", "json"],
+  ),
+  M(
+    "nvidia-nemotron-nano-omni",
+    "Nemotron 3 Nano Omni 30B (NVIDIA NIM)",
     "nvidia",
     "Vision",
-    "8B",
+    "30B MoE",
     0,
     128,
     0,
     "NVIDIA Open Model",
-    "https://build.nvidia.com/nvidia/llama-3_1-nemotron-nano-vl-8b-v1",
-    "1.0",
+    "https://build.nvidia.com/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "3.0",
     ["stream", "vision", "json"],
-  ),
-  M(
-    "nvidia-gpt-oss-120b",
-    "gpt-oss 120B (NVIDIA NIM)",
-    "nvidia",
-    "Reasoning",
-    "120B MoE",
-    0,
-    128,
-    0,
-    "Apache-2.0",
-    "https://build.nvidia.com/openai/gpt-oss-120b",
-    "1.0",
-    ["stream", "tools", "json"],
   ),
 ];
 
@@ -3102,9 +3274,14 @@ const TURN_MEMBER: VoicePackMember = {
   role: "Knows when you have finished a sentence",
   bytes: 8679182,
 };
+const LIVE_VOICE_MEMBER: VoicePackMember = {
+  id: "friday-live-voice",
+  role: "FRIDAY Voice Live, her own voice, heard while it is being made",
+  bytes: 145558317,
+};
 const NEURAL_VOICE_MEMBER: VoicePackMember = {
   id: "supertonic-3",
-  role: "FRIDAY Voice, the fast neural voice that speaks back",
+  role: "FRIDAY Voice, takes over when the live voice cannot speak",
   bytes: 401276918,
 };
 const HINDI_EAR_MEMBER: VoicePackMember = {
@@ -3126,7 +3303,7 @@ export const voicePacks: VoicePack[] = [
     description:
       "Everything to hear and answer in English on this PC: the FRIDAY Ear English ear, the listen gate and turn helpers, and the fast FRIDAY Voice. One action downloads what is missing.",
     recognitionLang: "en-IN",
-    members: [VAD_MEMBER, TURN_MEMBER, ENGLISH_EAR_MEMBER, NEURAL_VOICE_MEMBER],
+    members: [VAD_MEMBER, TURN_MEMBER, ENGLISH_EAR_MEMBER, LIVE_VOICE_MEMBER, NEURAL_VOICE_MEMBER],
   },
   {
     kind: "voice-pack",
@@ -3143,6 +3320,7 @@ export const voicePacks: VoicePack[] = [
         role: "FRIDAY Voice Lite",
         bytes: 91024663,
       },
+      LIVE_VOICE_MEMBER,
       NEURAL_VOICE_MEMBER,
       {
         id: "hindi-fallback-ear",
@@ -3169,6 +3347,7 @@ export const voicePacks: VoicePack[] = [
       VAD_MEMBER,
       TURN_MEMBER,
       ENGLISH_EAR_MEMBER,
+      LIVE_VOICE_MEMBER,
       NEURAL_VOICE_MEMBER,
     ],
   },
@@ -3347,10 +3526,10 @@ export const voiceModelFacts: Record<string, VoiceModelFacts> = {
     minRamGb: 0.2,
     recommendedRamGb: 0.3,
     minVramGb: 0,
-    diskBytes: 6685532,
+    diskBytes: 24861931,
     cpuOk: true,
     gpuOk: false,
-    quantization: "int8 (ONNX)",
+    quantization: "fp32 (ONNX)",
     fallbackPriority: "experimental",
     basis: "measured",
   },
@@ -3455,6 +3634,17 @@ export const voiceModelFacts: Record<string, VoiceModelFacts> = {
       "int8 on CPU, int8 or float16 on GPU (CTranslate2, converted from the BF16 source)",
     fallbackPriority: "experimental",
     basis: "estimated",
+  },
+  "friday-live-voice": {
+    minRamGb: 0.5,
+    recommendedRamGb: 0.8,
+    minVramGb: 0,
+    diskBytes: 145558317,
+    cpuOk: true,
+    gpuOk: false,
+    quantization: "int8 (ONNX)",
+    fallbackPriority: "primary",
+    basis: "measured",
   },
   "supertonic-3": {
     minRamGb: 0.5,
@@ -3761,6 +3951,7 @@ export const supportedFormats: { format: ModelFormat; note: string }[] = [
  * catalog id itself.
  */
 export function registryTag(model: ModelSpec): string | null {
+  if (model.engineTag) return model.provider === "ollama" ? model.engineTag : null;
   if (model.provider === "ollama") {
     const slug = /ollama\.com\/library\/([^/?#]+)/i.exec(model.url)?.[1];
     if (!slug) return null;
@@ -3825,6 +4016,88 @@ export const UNSUPPORTED_CLOUD: ReadonlySet<string> = new Set([
   "custom",
 ]);
 
+/* --------------------------------------------- models the catalogue does not know */
+
+/** The id of a model on this PC that the catalogue does not list: its engine and the tag that engine serves it by. */
+const OWN_PREFIX = "own:";
+
+export const ownModelId = (provider: ProviderId, tag: string): string =>
+  `${OWN_PREFIX}${provider}:${tag}`;
+
+export const isOwnModelId = (id: string): boolean => id.startsWith(OWN_PREFIX);
+
+const EMBED_NAME = /embed|(?:^|[-_/])(?:bge|e5|gte|minilm)(?:[-_.]|$)/i;
+
+/**
+ * A row for a model an engine on this PC reports and the catalogue does not know (added by the owner, or found online),
+ * so it can be loaded, tested, given a job and deleted like every other one. What is not known stays empty.
+ */
+export function ownModelSpec(input: {
+  provider: ProviderId;
+  tag: string;
+  name?: string | undefined;
+  sizeGb?: number | undefined;
+  /** The kind the import read from the file (config/model-runners.json `kinds`). */
+  kind?: string | undefined;
+  origin?: "imported" | "found" | undefined;
+}): ModelSpec {
+  const { provider, tag } = input;
+  const words = tag.replace(/:latest$/, "");
+  const sizeGb = Math.max(0, input.sizeGb ?? 0);
+  const embedding = input.kind === "embedding" || (!input.kind && EMBED_NAME.test(words)) || false;
+  const rerank = input.kind === "rerank" || /rerank/i.test(words);
+  const vision = input.kind === "vision";
+  return {
+    id: ownModelId(provider, tag),
+    name: input.name?.trim() || words,
+    provider,
+    category: rerank
+      ? "Reranking"
+      : embedding
+        ? "Embedding"
+        : input.kind === "ear"
+          ? "Speech to Text"
+          : vision
+            ? "Vision"
+            : "Chat",
+    kind: "local",
+    params: /(\d+(?:\.\d+)?)\s*b\b/i.exec(words)?.[0]?.toUpperCase() ?? "",
+    quant:
+      /(?:^|[-_:.])(q\d(?:_[a-z0-9]+)*|bf16|f16)(?=[-_:.]|$)/i.exec(words)?.[1]?.toUpperCase() ??
+      "",
+    format:
+      provider === "onnx"
+        ? "ONNX"
+        : provider === "transformers" || provider === "vllm"
+          ? "Safetensors"
+          : "GGUF",
+    sizeGb,
+    ctxK: 0,
+    vramGb: Math.round(sizeGb * 12) / 10,
+    ramGb: Math.round(sizeGb * 12) / 10,
+    license: "",
+    source: input.origin === "imported" ? "Your own" : "On this PC",
+    url: "",
+    version: "own",
+    caps: vision ? ["stream", "vision"] : ["stream"],
+    engineTag: tag,
+    origin: input.origin ?? "found",
+  };
+}
+
+/**
+ * The catalogue row of an id: its own, the row that follows a cloud model the vendor shut down, or an own model rebuilt
+ * from its id.
+ */
+export function specById(id: string): ModelSpec | undefined {
+  const known = modelById.get(id) ?? modelById.get(replacedCatalogId(id) ?? "");
+  if (known || !isOwnModelId(id)) return known;
+  const rest = id.slice(OWN_PREFIX.length);
+  const cut = rest.indexOf(":");
+  if (cut < 1 || cut === rest.length - 1) return undefined;
+  return ownModelSpec({ provider: rest.slice(0, cut) as ProviderId, tag: rest.slice(cut + 1) });
+}
+
 /** The parts of a live router row needed to tell which catalog entry it is. */
 export type RegistryRowRef = {
   id: string;
@@ -3843,6 +4116,13 @@ export function registryRowMatches(spec: ModelSpec, row: RegistryRowRef): boolea
   if (row.id === spec.id || row.modelName === spec.id) return true;
   const names = [row.modelName, row.providerModelId].filter((n): n is string => Boolean(n));
   if (spec.kind === "local") {
+    if (spec.engineTag) {
+      const own = spec.engineTag;
+      return (
+        (!row.providerId || row.providerId === spec.provider) &&
+        names.some((name) => tagMatches(name, own))
+      );
+    }
     const tag = registryTag(spec);
     return tag !== null && names.some((name) => tagMatches(name, tag));
   }
@@ -3857,47 +4137,36 @@ export function registryRowMatches(spec: ModelSpec, row: RegistryRowRef): boolea
  * string, so routing must translate before a request leaves the app.
  */
 const API_IDS: Record<string, string> = {
-  // OpenAI
-  "gpt-4o": "gpt-4o",
-  "gpt-4o-mini": "gpt-4o-mini",
-  "gpt-5": "gpt-5",
-  "o-vision": "gpt-4o",
-  "text-embedding-3-large": "text-embedding-3-large",
-  "whisper-api": "whisper-1",
-  // Anthropic
-  "claude-sonnet-4": "claude-sonnet-4-20250514",
-  "claude-opus-4": "claude-opus-4-20250514",
-  "claude-haiku-3.5": "claude-3-5-haiku-20241022",
-  // Google
-  "gemini-2.5-pro": "gemini-2.5-pro",
-  "gemini-2.5-flash": "gemini-2.5-flash",
-  "gemini-vision": "gemini-2.5-flash",
-  // DeepSeek / Mistral / Cohere / xAI / Groq
-  "deepseek-chat": "deepseek-chat",
-  "deepseek-reasoner": "deepseek-reasoner",
+  // A row whose id is already the provider's own string needs no line here.
+  "whisper-api": "gpt-transcribe",
   "mistral-large": "mistral-large-latest",
   "codestral-api": "codestral-latest",
-  "command-r-plus": "command-r-plus-08-2024",
-  "grok-4": "grok-4",
-  "groq-llama-70b": "llama-3.3-70b-versatile",
+  "command-a-plus": "command-a-plus-05-2026",
+  "groq-gpt-oss-120b": "openai/gpt-oss-120b",
   "openrouter-auto": "openrouter/auto",
-  "together-llama": "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo",
-  "sonar-pro": "sonar-pro",
+  "together-deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash",
   // NVIDIA NIM
-  "nemotron-super-49b": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
-  "nemotron-nano-9b": "nvidia/nvidia-nemotron-nano-9b-v2",
-  "nemotron-ultra-253b": "nvidia/llama-3.1-nemotron-ultra-253b-v1",
-  "nvidia-llama3.3-70b": "meta/llama-3.3-70b-instruct",
-  "nvidia-deepseek-r1": "deepseek-ai/deepseek-r1",
-  "nvidia-qwen2.5-coder-32b": "qwen/qwen2.5-coder-32b-instruct",
-  "nvidia-nemotron-nano-vl": "nvidia/llama-3.1-nemotron-nano-vl-8b-v1",
-  "nvidia-gpt-oss-120b": "openai/gpt-oss-120b",
+  "nemotron-3.5-super-vl": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "nemotron-3.5-lightning": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "nemotron-3-ultra": "nvidia/nemotron-3-ultra-550b-a55b",
+  "nvidia-qwen4-35b": "qwen/qwen4-35b-a3b",
+  "nvidia-kimi-k3.1-pro": "moonshotai/kimi-k3.1-pro",
+  "nvidia-glm-5.3-flash": "z-ai/glm-5.3-flash",
+  "nvidia-minimax-m3.1-flash": "minimaxai/minimax-m3.1-flash",
+  "nvidia-nemotron-nano-omni": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+  // Cloudflare Workers AI
+  "cloudflare-gpt-oss-120b": "@cf/openai/gpt-oss-120b",
+  "cloudflare-gemma-4-26b": "@cf/google/gemma-4-26b-a4b-it",
+  "cloudflare-flux-2-klein-4b": "@cf/black-forest-labs/flux-2-klein-4b",
   // Other hosted fleets
   "fireworks-llama3.3-70b": "accounts/fireworks/models/llama-v3p3-70b-instruct",
   "deepinfra-qwen3-235b": "Qwen/Qwen3-235B-A22B-Instruct-2507",
-  "cerebras-llama3.3-70b": "llama-3.3-70b",
-  "sambanova-llama3.3-70b": "Meta-Llama-3.3-70B-Instruct",
-  "moonshot-kimi-k2": "kimi-k2-0711-preview",
+  "cerebras-gpt-oss-120b": "gpt-oss-120b",
+  "sambanova-gpt-oss-120b": "gpt-oss-120b",
+  "moonshot-kimi-k3.1-pro": "kimi-k3.1-pro",
+  "zhipu-glm-4.7-flash": "glm-4.7-flash",
+  "zhipu-glm-4.6v-flash": "glm-4.6v-flash",
+  "zhipu-glm-5.4": "glm-5.4",
   "zhipu-glm-4.6": "glm-4.6",
   // Hugging Face router (provider-agnostic repo ids)
   "nebius-qwen3-235b": "Qwen/Qwen3-235B-A22B-Instruct-2507",
@@ -3906,7 +4175,6 @@ const API_IDS: Record<string, string> = {
   "hf-router-deepseek-v3": "deepseek-ai/DeepSeek-V3-0324",
   "hf-router-qwen3-235b": "Qwen/Qwen3-235B-A22B-Instruct-2507",
   "hf-router-gpt-oss-120b": "openai/gpt-oss-120b",
-  "hf-router-mistral-small": "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
   "hf-router-qwen2.5-vl-72b": "Qwen/Qwen2.5-VL-72B-Instruct",
 };
 
@@ -3932,7 +4200,10 @@ export function routeRefs(ids: string[]): string[] {
   for (const id of ids) {
     const model = modelById.get(id);
     if (!model) {
+      // A stored id of a model that was shut down goes first as it is: while the provider still lists it, it answers.
       add(id);
+      const next = modelById.get(replacedCatalogId(id) ?? "");
+      if (next) add(apiIdFor(next));
       continue;
     }
     if (model.kind === "cloud") add(apiIdFor(model));

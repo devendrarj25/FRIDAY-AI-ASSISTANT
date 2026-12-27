@@ -74,7 +74,7 @@ describe("voice ears wiring", () => {
   });
 
   it("the Doctor and the settings page both read the measured stats", () => {
-    expect(read("src/lib/friday/doctor-engine.ts")).toMatch(
+    expect(read("src/lib/friday/doctor-voice.ts")).toMatch(
       /voiceLayerChecks\(voiceDoctorMarks\(\), earsDoctorInput\(\)\)/,
     );
     expect(voiceSettingsSource()).toContain("<VoiceEarsSettings readStats={readEarsStats} />");

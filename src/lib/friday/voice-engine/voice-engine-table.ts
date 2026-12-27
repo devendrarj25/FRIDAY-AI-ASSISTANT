@@ -606,6 +606,28 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     ],
   }),
   row({
+    id: "gemini-ear",
+    needsScript: "any",
+    label: "Gemini speech to text (cloud ear, your Models key)",
+    role: "stt",
+    languages: L("yes", "yes", "unverified"),
+    code: "proprietary service",
+    weights: "hosted by the provider",
+    runtime: "cloud",
+    torchFree: true,
+    streaming: true,
+    status: "cloud-lane",
+    lane: { id: "gemini", stage: "ear", connected: true },
+    lat: "cloud",
+    wrapper: "electron/gemini-ear.cjs",
+    blockedBy:
+      "a cloud lane, never a local engine: electron/gemini-ear.cjs streams his words to Gemini (electron/voice-cloud.cjs sends one clip when no stream is open) only while Cloud voice is on, the provider is allowed, a Gemini key is saved in Models, privacy mode is off, FRIDAY is being spoken to and the turn is not SENSITIVE; the billing firewall is asked per model; output script follows the speech, so the script policy runs after it",
+    evidence: [
+      "electron/voice-mode.cjs CLOUD_LANES",
+      "aistudio.google.com/docs/live-api/live-transcribe, /docs/transcribe and the pricing page (Free of charge on the Free tier), read 2026-12-26 (never run on a live account)",
+    ],
+  }),
+  row({
     id: "openai-transcribe",
     needsScript: "any",
     label: "OpenAI speech to text (cloud ear, your own key)",
@@ -717,7 +739,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     lane: { id: "cloudflare", stage: "ear", connected: false },
     lat: "cloud",
     blockedBy:
-      "listed only: no connection is built for Cloudflare here (a call needs an account id as well as a token) and it has no free-allowance proof, so it stays hidden until paid access is on and a connection exists",
+      "listed only: Cloudflare is connected for chat and pictures, and its Whisper is not built as an ear here, so it stays hidden",
     evidence: [
       "electron/voice-mode.cjs CLOUD_LANES",
       "src/lib/friday/voice-engine/voice-provider-router.ts PROVIDERS",
@@ -909,26 +931,26 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
   /* ------------------------------------------------------------------ speaker */
   row({
     id: "speaker-wespeaker",
-    label: "FRIDAY Speaker (ResNet34-LM, speaker verification candidate)",
+    label: "FRIDAY Speaker (ECAPA-TDNN512-LM, the owner check)",
     role: "speaker",
-    repo: "onnx-community/wespeaker-voxceleb-resnet34-LM",
-    pinRepo: "onnx-community/wespeaker-voxceleb-resnet34-LM",
+    repo: "Wespeaker/wespeaker-ecapa-tdnn512-LM",
+    pinRepo: "Wespeaker/wespeaker-ecapa-tdnn512-LM",
     languages: L("unverified", "yes", "unverified"),
     code: "Apache-2.0 (WeSpeaker)",
     weights: "CC-BY-4.0",
     runtime: "onnxruntime",
     torchFree: true,
     status: "optional-pinned",
-    flags: ["cc-by-credit", "community-conversion"],
+    flags: ["cc-by-credit"],
     wrapper: null,
     selfTest: true,
     lat: "fast",
     blockedBy:
-      "pinned and self-tested (opens, 256-number embedding); kernel/ear_scene.py computes the 80-bin Kaldi filterbank and scores a voiceprint with it only while a stream with ears is open, so the registry does not offer it as a pick; a speaker match never approves an action in any case",
+      "it is used by itself, so the registry does not offer it as a pick: kernel/ear_scene.py computes the 80-bin Kaldi filterbank, kernel/voice_enroll.py compares every finished sentence with the owner's saved voice, and the streaming ear tags its windows with it; a speaker match never approves an action in any case",
     evidence: [
       HF(
-        "onnx-community/wespeaker-voxceleb-resnet34-LM",
-        "revision 6a61a183, model_int8.onnx 6685123 bytes",
+        "Wespeaker/wespeaker-ecapa-tdnn512-LM",
+        "revision a2f3dcb1, voxceleb_ECAPA512_LM.onnx 24861931 bytes",
       ),
     ],
   }),
@@ -946,7 +968,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     lat: "fast",
     wrapper: "kernel/voice_runtime.py",
     blockedBy:
-      "kernel/voice_runtime.py finds the pinned speaker-wespeaker/onnx/model_int8.onnx first and still accepts a hand-placed wespeaker-ecapa.onnx, which has no pinned source, revision or SHA-256, so nothing installs it",
+      "kernel/voice_runtime.py finds the pinned speaker-wespeaker/voxceleb_ECAPA512_LM.onnx first and still accepts a hand-placed wespeaker-ecapa.onnx, which has no pinned source, revision or SHA-256, so nothing installs it",
     evidence: ["kernel/voice_runtime.py speaker_status"],
   }),
 
@@ -1087,6 +1109,31 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     ],
   }),
   row({
+    id: "friday-live-voice",
+    label: "FRIDAY Voice Live (her own voice, streamed; Hinglish and English)",
+    role: "tts",
+    ladderId: "supertonic",
+    repo: "btxev3/pocket-tts-onnx",
+    pinRepo: "btxev3/pocket-tts-onnx",
+    languages: L("yes", "yes", "yes"),
+    code: "own runner (kernel/tts_pocket.py)",
+    weights: "CC-BY-4.0",
+    runtime: "onnxruntime",
+    torchFree: true,
+    streaming: true,
+    status: "installed-by-default",
+    flags: ["cc-by-credit", "community-conversion"],
+    wrapper: "kernel/tts_pocket.py",
+    selfTest: true,
+    lat: "fast",
+    evidence: [
+      HF(
+        "btxev3/pocket-tts-onnx",
+        "folder indic-thanushttk, the int8 export of Thanushttk/pocket-tts-multilingual; first sound 60 to 180 ms and 1.3 to 3 times real time on a busy 4-core Linux PC, 2026-12-26",
+      ),
+    ],
+  }),
+  row({
     id: "supertonic-3",
     label: "FRIDAY Voice (the standard local voice, 31 languages)",
     role: "tts",
@@ -1198,7 +1245,7 @@ export const VOICE_ENGINE_TABLE: VoiceEngine[] = [
     lat: "cloud",
     wrapper: "electron/voice-cloud.cjs",
     blockedBy:
-      "a cloud lane, never a local engine: electron/voice-cloud.cjs speaks through Gemini only when Cloud voice is on, the provider is allowed, a Gemini key is saved in Models, privacy mode is off and the reply is not SENSITIVE; the billing firewall is asked per model (a speech model free on the official pricing page passes, any other needs paid access); FRIDAY's default voice there is Kore",
+      "a cloud lane, never a local engine: electron/voice-cloud.cjs speaks through Gemini only when Cloud voice is on, the provider is allowed, a Gemini key is saved in Models, privacy mode is off and the reply is not SENSITIVE; the billing firewall is asked per model (a speech model free on the official pricing page passes, any other needs paid access); FRIDAY's default voice there is Laomedeia",
     evidence: [
       "electron/voice-mode.cjs CLOUD_LANES",
       "electron/voice-cloud.cjs MODEL_KEY_SPEAKERS",
@@ -1390,6 +1437,7 @@ export const VOICE_CHAINS: Partial<Record<VoiceRole, Partial<Record<VoiceLang, s
     hi: [
       "edge-tts",
       "hindi-light-tts",
+      "friday-live-voice",
       "supertonic-3",
       "chatterbox-multilingual-onnx",
       "chatterbox-multilingual-gguf",
@@ -1397,10 +1445,18 @@ export const VOICE_CHAINS: Partial<Record<VoiceRole, Partial<Record<VoiceLang, s
       "sapi",
       "formant",
     ],
-    en: ["edge-tts", "supertonic-3", "chatterbox-multilingual-onnx", "sapi", "formant"],
+    en: [
+      "edge-tts",
+      "friday-live-voice",
+      "supertonic-3",
+      "chatterbox-multilingual-onnx",
+      "sapi",
+      "formant",
+    ],
     hinglish: [
       "edge-tts",
       "hindi-light-tts",
+      "friday-live-voice",
       "supertonic-3",
       "chatterbox-multilingual-onnx",
       "chatterbox-multilingual-gguf",

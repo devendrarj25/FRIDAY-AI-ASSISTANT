@@ -29,11 +29,17 @@ import {
   visibleLanes,
   type Need,
 } from "@/lib/friday/voice-engine/voice-provider-router";
+import { useVoiceFacts } from "@/components/friday/models/voice/use-voice-facts";
+import { earCard, voiceCard } from "@/lib/friday/models-voice";
+import { useVoiceBrain } from "@/components/friday/models/chat/use-chat-selection";
+import { voiceBrainRouteMode } from "@/lib/friday/brain/cognitive-route";
+import { pickCloudRoad } from "@/lib/friday/voice-engine/voice-setup";
 import { laneBacksNeed } from "@/lib/friday/voice-engine/voice-engine-registry";
 import {
   prepareForSpeech,
   sanitizePronunciations,
 } from "@/lib/friday/voice-engine/text-normalizer";
+import { playPreviewClip, speakingNowWith, speechBlockedReason } from "@/lib/friday/voice-library";
 import { speakWithCloud } from "@/lib/friday/voice-engine/voice-cloud-client";
 import { saveLedger } from "@/lib/friday/voice-engine/voice-cloud-settings";
 
@@ -61,19 +67,34 @@ function storage(): Storage | null {
   }
 }
 
+/** Which provider keys are saved, from the chat and the speech store (names only, never a key). */
+function useCloudKeys() {
+  const [keys, setKeys] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    let live = true;
+    const api = desktopApi();
+    void Promise.all([
+      api?.providerKeys?.() ?? Promise.resolve({}),
+      api?.voiceCloudKeyStatus?.() ?? Promise.resolve({}),
+    ])
+      .then(([chat, speech]) => live && setKeys({ ...(chat ?? {}), ...(speech ?? {}) }))
+      .catch(() => live && setKeys({}));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return [keys, setKeys] as const;
+}
+
 /**
  * Cloud realtime voice (paid, experimental). It needs Auto mode, paid use allowed and approved here and in the
  * billing firewall, a saved key, privacy mode off, a realtime model the owner names, and a yes for this session
  * because microphone audio leaves this PC. Unverified against a live provider.
  */
-function RealtimeCloudSession({
-  prefs: cloud,
-  keys,
-}: {
-  prefs: VoiceCloudPrefs;
-  keys: Record<string, boolean>;
-}) {
+export function RealtimeCloudSession() {
   const prefs = usePreferences();
+  const cloud = sanitizeCloudPrefs(prefs.voice.cloudVoice);
+  const [keys] = useCloudKeys();
   const billing = useBilling();
   const mode = useAssistantMode();
   const [provider, setProvider] = useState<"openai" | "xai" | "gemini">("openai");
@@ -147,10 +168,10 @@ function RealtimeCloudSession({
     <div className="grid gap-1">
       <p className="text-foreground">Cloud realtime voice (paid, experimental)</p>
       <p>
-        Needs Auto mode ({autoOn ? "on" : "off now"}), paid use allowed and approved above, a saved
-        key for the chosen provider ({keys[provider] ? "saved" : "none"}), and privacy mode off.
-        Microphone audio leaves this PC while it runs. It is a separate chat with the provider: it
-        has no FRIDAY tools, memory or approvals, and it is not part of Auto mode.
+        Needs Auto mode ({autoOn ? "on" : "off now"}), paid use allowed and approved in Cloud voice,
+        a saved key for the chosen provider ({keys[provider] ? "saved" : "none"}), and privacy mode
+        off. Microphone audio leaves this PC while it runs. It is a separate chat with the provider:
+        it has no FRIDAY tools, memory or approvals, and it is not part of Auto mode.
       </p>
       <label className="flex items-center gap-2">
         <span>Provider</span>
@@ -218,6 +239,54 @@ function RealtimeCloudSession({
 }
 
 /**
+ * A name he types letter by letter. The store keeps whole names only, so a half-typed one stands here until he leaves
+ * the field or presses Enter; a name of the wrong shape is said, not silently emptied.
+ */
+function NameField({
+  label,
+  value,
+  placeholder,
+  wide = false,
+  onKeep,
+}: {
+  label: string;
+  value: string;
+  placeholder: string;
+  wide?: boolean;
+  /** Stores the name; false when it is no name. */
+  onKeep: (name: string) => boolean;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [wrong, setWrong] = useState(false);
+  const keep = () => {
+    if (draft === null) return;
+    const kept = draft.trim() === value || onKeep(draft.trim());
+    setWrong(!kept);
+    if (kept) setDraft(null);
+  };
+  return (
+    <label className="flex items-center gap-2">
+      <span>{label}</span>
+      <input
+        className={`${inputClass}${wide ? " w-44" : ""}`}
+        value={draft ?? value}
+        placeholder={placeholder}
+        aria-invalid={wrong || undefined}
+        onChange={(e) => {
+          setWrong(false);
+          setDraft(e.target.value);
+        }}
+        onBlur={keep}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") keep();
+        }}
+      />
+      {wrong ? <span className="text-warning">Not kept: this is not a valid name.</span> : null}
+    </label>
+  );
+}
+
+/**
  * Cloud speech keys and a spoken sample. Keys are written to the encrypted store through the main process and
  * are never shown or read back. A sample goes through the same router and quota as any cloud speech.
  */
@@ -253,6 +322,22 @@ function CloudSpeechTest({
     if (status) setKeys({ ...keys, ...status });
   };
 
+  /** Writes a name when the store takes it. A voice named here wins over one picked under "Voice of each engine". */
+  const keepName = (
+    patch: Partial<Pick<VoiceCloudPrefs, "azureRegion" | "azureVoice" | "sarvamSpeaker">>,
+    engine?: "azure-speech" | "sarvam",
+  ): boolean => {
+    const next = sanitizeCloudPrefs({ ...cloud, ...patch });
+    for (const [key, name] of Object.entries(patch))
+      if (next[key as "azureRegion"] !== name) return false;
+    set(patch);
+    if (engine) {
+      const { [engine]: _picked, ...engineVoices } = prefs.voice.engineVoices ?? {};
+      preferences.setVoice({ engineVoices });
+    }
+    return true;
+  };
+
   const SAMPLES = {
     hindi: {
       label: "Hindi",
@@ -273,6 +358,9 @@ function CloudSpeechTest({
 
   const sample = async (id: "sarvam" | "azure-speech", kind: keyof typeof SAMPLES = "hindi") => {
     const chosen = SAMPLES[kind];
+    // Nothing is asked of the provider for a sample that may not be played now.
+    const blocked = speechBlockedReason();
+    if (blocked) return setLine(`${id}: not spoken — ${blocked}.`);
     const out = await speakWithCloud(
       id,
       {
@@ -294,13 +382,8 @@ function CloudSpeechTest({
       return setLine(`${id}: not spoken — ${out.error}`);
     }
     setLine(`${id}: playing a sample (counted against your quota).`);
-    try {
-      await new Audio(`data:${out.mime};base64,${out.audioBase64}`).play();
-    } catch (error) {
-      setLine(
-        `${id}: the audio could not play (${error instanceof Error ? error.message : "blocked"}).`,
-      );
-    }
+    if (!(await playPreviewClip(out.audioBase64, out.mime)))
+      setLine(`${id}: the audio could not play.`);
   };
 
   return (
@@ -340,42 +423,35 @@ function CloudSpeechTest({
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2">
-          <span>Azure region</span>
-          <input
-            className={inputClass}
-            value={cloud.azureRegion}
-            placeholder="centralindia"
-            onChange={(e) => set({ azureRegion: e.target.value.trim() })}
-          />
-        </label>
-        <label className="flex items-center gap-2">
-          <span>Azure voice</span>
-          <input
-            className={`${inputClass} w-44`}
-            value={cloud.azureVoice}
-            placeholder="name from Azure's voice list"
-            onChange={(e) => set({ azureVoice: e.target.value.trim() })}
-          />
-        </label>
-        <label className="flex items-center gap-2">
-          <span>Sarvam voice</span>
-          <input
-            className={inputClass}
-            value={cloud.sarvamSpeaker}
-            placeholder="default"
-            onChange={(e) => set({ sarvamSpeaker: e.target.value.trim() })}
-          />
-        </label>
+        <NameField
+          label="Azure region"
+          value={cloud.azureRegion}
+          placeholder="centralindia"
+          onKeep={(azureRegion) => keepName({ azureRegion })}
+        />
+        <NameField
+          label="Azure voice"
+          value={cloud.azureVoice}
+          placeholder="name from Azure's voice list"
+          wide
+          onKeep={(azureVoice) => keepName({ azureVoice }, "azure-speech")}
+        />
+        <NameField
+          label="Sarvam voice"
+          value={cloud.sarvamSpeaker}
+          placeholder="default"
+          onKeep={(sarvamSpeaker) => keepName({ sarvamSpeaker }, "sarvam")}
+        />
       </div>
       <label className="flex flex-wrap items-center gap-2">
         <span className="text-foreground">Speak replies with</span>
         <select
-          className={`${inputClass} w-64`}
+          className={`${inputClass} w-80`}
           value={cloud.speakWith}
           onChange={(e) => set({ speakWith: e.target.value as VoiceCloudPrefs["speakWith"] })}
         >
           <option value="">This PC and the free Neural voice (default)</option>
+          <option value="gemini">Gemini speech (your Models key, cloud)</option>
           <option value="sarvam">Sarvam AI (Indian female voice, cloud)</option>
           <option value="azure-speech">Azure Speech (the voice named above, cloud)</option>
         </select>
@@ -422,9 +498,14 @@ function CloudSpeechTest({
       ) : null}
       {cloud.speakWith ? (
         <p>
-          Each clause of a reply is sent to {cloud.speakWith === "sarvam" ? "Sarvam" : "Azure"} and
-          counted against your quota. It needs cloud voice on, the provider allowed, a saved key,
-          and privacy mode off. Anything that looks sensitive is never sent, and when the cloud
+          Each clause of a reply is sent to{" "}
+          {cloud.speakWith === "sarvam"
+            ? "Sarvam"
+            : cloud.speakWith === "gemini"
+              ? "Google"
+              : "Azure"}{" "}
+          and counted against your quota. It needs cloud voice on, the provider allowed, a saved
+          key, and privacy mode off. Anything that looks sensitive is never sent, and when the cloud
           refuses or fails the normal voice speaks.
         </p>
       ) : null}
@@ -552,28 +633,31 @@ export function VoiceEngineSettings() {
   const prefs = usePreferences();
   const billing = useBilling();
   const sample = useSystemSample();
-  const [keys, setKeys] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    let live = true;
-    const api = desktopApi();
-    void Promise.all([
-      api?.providerKeys?.() ?? Promise.resolve({}),
-      api?.voiceCloudKeyStatus?.() ?? Promise.resolve({}),
-    ])
-      .then(([chat, speech]) => live && setKeys({ ...(chat ?? {}), ...(speech ?? {}) }))
-      .catch(() => live && setKeys({}));
-    return () => {
-      live = false;
-    };
-  }, []);
+  const [keys, setKeys] = useCloudKeys();
 
   const cloud = sanitizeCloudPrefs(prefs.voice.cloudVoice);
   const set = (patch: Partial<VoiceCloudPrefs>) =>
     preferences.setVoice({ cloudVoice: sanitizeCloudPrefs({ ...cloud, ...patch }) });
   const ledger = useMemo(() => loadLedger(storage()), []);
   const settings = toRouterSettings(cloud, keys, prefs.voice.earMode);
+  const online = typeof navigator === "undefined" ? true : navigator.onLine;
+  const brain = useVoiceBrain(voiceBrainRouteMode(prefs.voice, "voice"), !online);
+  // Hearing and speaking are read through the same rule a turn uses, each with its own mode: one part in the cloud must
+  // not name a cloud voice for another that stays here.
+  const road = pickCloudRoad(prefs.voice, {
+    keys,
+    online,
+    billingAllowsPaid: billing.billing.paidAccess,
+    ledger,
+    liveReady: false,
+  }).parts;
   const facts = factsFromSample(sample);
+  // The router knows one generic engine of this PC for each need; the page names the one that really runs.
+  const { facts: voiceFacts } = useVoiceFacts();
+  const onThisPc: Partial<Record<Need, string>> = {
+    stt: earCard(voiceFacts).name,
+    tts: voiceCard(voiceFacts).name,
+  };
   const profile = facts ? selectProfile(facts) : null;
   const cloudProviders = visibleLanes(PROVIDERS, {
     paidAllowed: settings.paidAllowed || billing.billing.paidAccess,
@@ -675,28 +759,53 @@ export function VoiceEngineSettings() {
       <div className="grid gap-1">
         <p className="text-foreground">What would be used right now</p>
         {NEEDS.map(({ need, label }) => {
+          if (need === "text") {
+            // The model router decides this one, not the voice router: its own preview.
+            const lead = brain?.order[0];
+            return (
+              <p key={need}>
+                <span className="text-foreground">{label}:</span>{" "}
+                {lead
+                  ? `${lead.label} (${lead.place === "Cloud" ? "cloud" : "local"})`
+                  : brain
+                    ? "no model is ready yet"
+                    : "not read yet"}
+              </p>
+            );
+          }
+          const part = need === "stt" ? road.ear : need === "tts" ? road.speaker : null;
+          if (part?.where === "cloud")
+            return (
+              <p key={need}>
+                <span className="text-foreground">{label}:</span>{" "}
+                {PROVIDERS.find((p) => p.id === part.provider)?.label ?? part.provider} (cloud)
+              </p>
+            );
           const d = routeVoice(
             {
               need,
               sensitive: false,
               privacyMode: prefs.voice.privacyMode === true,
               billingAllowsPaid: billing.billing.paidAccess,
-              online: typeof navigator === "undefined" ? true : navigator.onLine,
+              online,
               lanes: laneBacksNeed,
             },
             settings,
             ledger,
           );
+          const here = (part || d.active === "local") && onThisPc[need];
+          const why = part ? part.why || "its mode keeps it on this PC" : d.reason;
           return (
             <p key={need}>
-              <span className="text-foreground">{label}:</span> {d.provider?.label ?? "nothing"} (
-              {d.active}) — {d.reason}
+              <span className="text-foreground">{label}:</span>{" "}
+              {here
+                ? `${here} (local) — ${why.replace(`${d.provider?.label}: `, "")}`
+                : `${d.provider?.label ?? "nothing"} (${d.active}) — ${d.reason}`}
             </p>
           );
         })}
       </div>
       <CloudSpeechTest cloud={cloud} keys={keys} ledger={ledger} setKeys={setKeys} set={set} />
-      <RealtimeCloudSession prefs={cloud} keys={keys} />
       <div className="grid gap-1">
         <p className="text-foreground">Cloud use counted so far</p>
         {Object.keys(ledger.snapshot()).length === 0 ? (
@@ -718,10 +827,10 @@ export function VoiceEngineSettings() {
               {profile.name} — {profile.reasons.join("; ")}.
             </p>
             <p>
-              Listening: faster-whisper {profile.stt.model} on {profile.stt.device} (
+              Listening: a {profile.stt.model} ear on {profile.stt.device} (
               {profile.stt.computeType}, {profile.stt.threads} threads). Answers: the chat model
-              Setup chose for this PC on {profile.llm.device}, context {profile.llm.context}.
-              Speech: Supertonic on the CPU. One background worker.
+              Setup chose for this PC on {profile.llm.device}, context {profile.llm.context}.{" "}
+              {speakingNowWith().line} One background worker.
             </p>
             <p>
               A suggestion only; nothing is changed or downloaded. Models it would use that may need

@@ -505,7 +505,7 @@ describe("the gate refuses a paid provider while paid access is off", () => {
     }
     const main = fs.readFileSync("electron/main.cjs", "utf8");
     expect(main).toMatch(
-      /createVoiceCloud\(\{\s*paidUnlocked: \(\) => billingPolicy\.paidUnlocked\(billingState\(\)\)\.allowed === true,/,
+      /createVoiceCloud\(\{\s*paidUnlocked: \(\) => paidSpeechUnlocked\(\)\.allowed === true,\s*paidReason: \(\) => paidSpeechUnlocked\(\)\.reason,/,
     );
   });
 });

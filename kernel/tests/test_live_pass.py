@@ -234,12 +234,17 @@ def test_hindi_is_read_by_the_ear_when_it_is_sure_and_never_by_whisper(monkeypat
     assert model.calls == []
 
 
-def test_an_unsure_ear_in_auto_hands_the_pass_to_whisper_with_the_language_free(monkeypatch, tmp_path):
+def test_an_unsure_ear_in_auto_hands_the_pass_to_whisper_in_the_language_of_the_clip(monkeypatch, tmp_path):
     model = _resident(monkeypatch, FakeModel([_seg("send the report today", 0.1, 1.5)]))
     _ear(monkeypatch, [{"text": "सेंड", "start": 0.1, "end": 0.5}], confidence=-0.9)
+    monkeypatch.setattr(stt, "live_language_cue", lambda samples: {"en": 0.95, "hi": 0.01})
     out = _ask(tmp_path)  # no language chosen: auto
     assert out["engine"] == "faster-whisper" and out["text"] == "send the report today"
-    assert model.calls[0]["language"] is None
+    assert model.calls[0]["language"] == "en"
+    # an unclear clip is Hindi, never left to whisper's own guess
+    monkeypatch.setattr(stt, "live_language_cue", lambda samples: {"en": 0.4, "hi": 0.3})
+    _ask(tmp_path)
+    assert model.calls[1]["language"] == "hi"
 
 
 def test_a_missing_ear_leaves_hindi_to_whisper_locked_to_hindi(monkeypatch, tmp_path):

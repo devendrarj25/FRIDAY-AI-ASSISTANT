@@ -693,6 +693,11 @@
       "about": "which model answers which question"
     },
     {
+      "path": "config/cloud-models.json",
+      "kind": "shipped",
+      "about": "what follows a cloud model a vendor shut down, and the order of the free cloud models"
+    },
+    {
       "path": "config/cmd-chain-lock.json",
       "kind": "shipped",
       "about": "lock of setup, Doctor and build"
@@ -857,6 +862,11 @@
       "path": "config/memory-cues.json",
       "kind": "shipped",
       "about": "words that point to a memory"
+    },
+    {
+      "path": "config/model-runners.json",
+      "kind": "shipped",
+      "about": "which program runs an added or downloaded model"
     },
     {
       "path": "config/models.json",
@@ -1472,6 +1482,12 @@
       "store": false
     },
     {
+      "path": "models/chat/",
+      "kind": "download",
+      "about": "chat models for llama.cpp, the main runner",
+      "by": "electron/chat-files.cjs"
+    },
+    {
       "path": "models/embedders/",
       "kind": "data",
       "about": "trained on your data",
@@ -1510,6 +1526,12 @@
       "about": "models of Ollama that FRIDAY downloads",
       "env": "OLLAMA_MODELS",
       "by": "electron/tool-places.cjs"
+    },
+    {
+      "path": "models/voice-designer/",
+      "kind": "download",
+      "about": "the model that makes new voices",
+      "by": "electron/voice-designer.cjs"
     },
     {
       "path": "modules/",
@@ -1925,6 +1947,12 @@
       "retired": true
     },
     {
+      "path": "runtime/FRIDAY_Voice_Designer/",
+      "kind": "install",
+      "about": "the kit that makes new voices",
+      "by": "electron/voice-designer.cjs"
+    },
+    {
       "path": "runtime/Hugging_Face_runner/",
       "kind": "install",
       "about": "runner for models of Hugging Face",
@@ -1935,6 +1963,12 @@
       "kind": "install",
       "about": "installers and packages that were fetched",
       "by": "electron/engine-install.cjs"
+    },
+    {
+      "path": "runtime/llama/",
+      "kind": "install",
+      "about": "what llama.cpp is told and what it could run",
+      "by": "electron/llama-service.cjs"
     },
     {
       "path": "runtime/logs/",
@@ -2562,6 +2596,11 @@
       "id": "hf-runner",
       "name": "Hugging Face runner",
       "place": "runtime/Hugging_Face_runner/"
+    },
+    {
+      "id": "voice-designer",
+      "name": "Voice designer",
+      "place": "runtime/FRIDAY_Voice_Designer/"
     },
     {
       "id": "training",

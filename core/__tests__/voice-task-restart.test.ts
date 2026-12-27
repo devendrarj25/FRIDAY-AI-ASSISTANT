@@ -461,6 +461,7 @@ type Driver = {
   announceReady: () => void;
   offerRestartRedo: () => void;
   noteApprovalSpoken: () => void;
+  lastOwnerLine: string;
   playingItem: { priority: string; taskId?: string } | null;
   approvalAsked: unknown;
   approvalSpoken: unknown;
@@ -508,6 +509,7 @@ describe("after a restart she asks once, and a yes redoes the tasks", () => {
     autonomy.reset();
     preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice } });
     Object.assign(d.state, { mode: "auto", paused: false, muted: false });
+    d.lastOwnerLine = "please summarise the plan for me";
     d.callHold = false;
     d.restartAsked = false;
     d.restartAsk = null;

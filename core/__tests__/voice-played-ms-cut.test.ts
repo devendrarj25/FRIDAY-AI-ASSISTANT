@@ -369,7 +369,11 @@ describe("wiring (source-pinned; the speaker cannot run here)", () => {
   const voiceLibrary = source("src/lib/friday/voice-library.ts");
   it("every raw-sample clause registers its span, and the cut reads the player's clock", () => {
     expect(voiceLibrary).toMatch(
-      /startClip\(\s*heardText,\s*playing\.durationMs,[\s\S]{0,160}playing\.span,\s*pcm\.wordTimes \?\? estimateWordTimes\(heardText, speechMs\),\s*\)/,
+      /trackClause\(\s*heardText,\s*playing\.durationMs,[\s\S]{0,120}span: playing\.span, times: pcm\.wordTimes \?\? estimateWordTimes\(heardText, speechMs\)/,
+    );
+    // one door for the record of what was heard and for the live caption: the same clock and the same word times
+    expect(voiceLibrary).toMatch(
+      /playedTracker\.startClip\(\s*shown,\s*durMs,\s*probe,[\s\S]{0,500}spokenCaptions\.open\(/,
     );
     expect(voiceLibrary).toMatch(/playedTracker\.heardAtMs\(pcmPlayer\.playedMs\(\)\)/);
     expect(voiceLibrary).toContain("export function playedReplyCut()");

@@ -22,15 +22,15 @@ const ROOT = path.resolve(__dirname, "../..");
 describe("wave 7 free evidence", () => {
   it("keeps GitHub retired and Cloudflare split by documented ids", () => {
     expect(models.CLOUD.github).toBeUndefined();
-    expect(models.CLOUD.cloudflare).toBeUndefined();
+    expect(models.CLOUD.cloudflare.wire).toBe("online");
     const retired = access.classifyModel({ providerId: "github", modelId: "gpt-4o" });
     expect(retired.eligibility).toBe("NOT_ELIGIBLE");
     expect(retired.billingMode).not.toBe("FREE_QUOTA");
-    for (const id of access.PROVIDER_EVIDENCE.cloudflare.freeIds) {
+    for (const id of access.CLOUDFLARE_FREE.ids) {
       const row = access.classifyModel({ providerId: "cloudflare", modelId: id });
       expect(row.billingMode, id).toBe("FREE_QUOTA");
     }
-    for (const id of access.PROVIDER_EVIDENCE.cloudflare.paidIds) {
+    for (const id of access.CLOUDFLARE_FREE.paidIds) {
       const row = access.classifyModel({ providerId: "cloudflare", modelId: id });
       expect(row.billingMode, id).toBe("PAID");
     }
@@ -39,7 +39,7 @@ describe("wave 7 free evidence", () => {
       modelId: "@cf/example/unknown",
     });
     expect(unknown.billingMode).toBe("UNKNOWN");
-    expect(access.PROVIDER_EVIDENCE.cloudflare.sourceUrl).toContain("developers.cloudflare.com");
+    expect(access.CLOUDFLARE_FREE.source).toContain("developers.cloudflare.com");
     expect(access.PROVIDER_EVIDENCE.github.checkedAt).toBeGreaterThan(0);
   });
 

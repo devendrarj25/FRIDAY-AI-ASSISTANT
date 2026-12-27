@@ -24,7 +24,9 @@ import {
   type FitFilter,
 } from "@/lib/friday/model-sections";
 import { models as engine } from "@/lib/friday/models-engine";
-import { catalogPool } from "@/lib/friday/models-local";
+import type { ModelKind } from "@/lib/friday/model-sections";
+import { runnerFor } from "@/lib/friday/model-runners";
+import { catalogPool, inModelKind } from "@/lib/friday/models-local";
 import { VOICE_IDS } from "./local/voice-ids";
 import { useModelsPage } from "./use-models-page";
 
@@ -37,7 +39,14 @@ export const CATALOG_PAGE = 40;
 export const CATALOG_FIRST = 12;
 
 function useCatalogScopeState(scope: CatalogScopeName) {
-  const { state } = useModelsPage();
+  const { state, kind: asked } = useModelsPage();
+  /** What the owner is looking for; a link can name it (/models?open=get&kind=ears). */
+  const [kind, setKind] = useState<ModelKind | "all">(asked ?? "all");
+  const [seenAsk, setSeenAsk] = useState(asked);
+  if (asked !== seenAsk) {
+    setSeenAsk(asked);
+    if (asked) setKind(asked);
+  }
   const [category, setCategory] = useState<"all" | ModelCategory>("all");
   const [modality, setModality] = useState("all");
   const [query, setQuery] = useState("");
@@ -52,9 +61,10 @@ function useCatalogScopeState(scope: CatalogScopeName) {
 
   const pool = useMemo(() => catalogPool(modelCatalog, scope, VOICE_IDS), [scope]);
 
-  const { filtered, tooBig } = useMemo(() => {
+  const { filtered, unwired, tooBig } = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
     const matching = pool.filter((m) => {
+      if (scope === "local" && !inModelKind(m, kind)) return false;
       if (category !== "all" && m.category !== category) return false;
       if (modality !== "all" && modalityOf(m).key !== modality) return false;
       if (!q) return true;
@@ -63,15 +73,26 @@ function useCatalogScopeState(scope: CatalogScopeName) {
         .includes(q);
     });
     // What is installed always stays; the rest is ordered by how well it runs here.
-    const arranged = arrangeByFit(matching, (m) => checkSupport(m, state.system).level, {
-      fit,
-      measured: Boolean(state.system.probedAt),
-      installed: (m) => Boolean(state.installed[m.id]) && m.kind === "local",
-    });
-    return { filtered: arranged.shown, tooBig: arranged.hidden };
-  }, [pool, deferredQuery, category, modality, fit, state.system, state.installed]);
+    // A model nothing on this PC runs is no answer to "what can I get": it stands apart, with the reason.
+    const stuck = (m: (typeof pool)[number]) =>
+      scope === "local" && !state.installed[m.id] && !runnerFor(m).runner;
+    const arranged = arrangeByFit(
+      matching.filter((m) => !stuck(m)),
+      (m) => checkSupport(m, state.system).level,
+      {
+        fit,
+        measured: Boolean(state.system.probedAt),
+        installed: (m) => Boolean(state.installed[m.id]) && m.kind === "local",
+      },
+    );
+    return {
+      filtered: arranged.shown,
+      unwired: matching.filter(stuck),
+      tooBig: arranged.hidden,
+    };
+  }, [scope, pool, kind, deferredQuery, category, modality, fit, state.system, state.installed]);
 
-  const catalogKey = `${query}\u001f${scope}\u001f${category}\u001f${modality}\u001f${fit}`;
+  const catalogKey = `${query}\u001f${scope}\u001f${kind}\u001f${category}\u001f${modality}\u001f${fit}`;
   const foundKey = `${state.discoveryAt ?? 0}:${state.discovered.length}`;
   const catalogWindow = firstPage(
     filtered,
@@ -92,6 +113,9 @@ function useCatalogScopeState(scope: CatalogScopeName) {
     (foundStamp === foundKey ? foundPages : 1) * CATALOG_PAGE,
   );
 
+  // The public index is asked for the same kind; "all" means chat models, what a plain search is for.
+  const searchKind = kind === "all" ? undefined : kind;
+
   // Nothing in the catalogue matches what was typed: look online without another click.
   // Only the Get models list does this, so the cloud list never starts a search.
   useEffect(() => {
@@ -99,14 +123,19 @@ function useCatalogScopeState(scope: CatalogScopeName) {
     const text = deferredQuery.trim();
     if (text.length < 3 || filtered.length > 0 || state.discovering) return;
     if (!desktopApi()?.searchModels) return;
-    const timer = window.setTimeout(() => void engine.discover(text), 700);
+    const timer = window.setTimeout(() => void engine.discover(text, "downloads", searchKind), 700);
     return () => window.clearTimeout(timer);
-  }, [scope, deferredQuery, filtered.length, state.discovering]);
+  }, [scope, deferredQuery, filtered.length, state.discovering, searchKind]);
 
   return {
     scope,
     /** Rows in this list before any search or filter. */
     poolSize: pool.length,
+    kind,
+    setKind,
+    searchKind,
+    /** Known models nothing on this PC runs. */
+    unwired,
     category,
     setCategory,
     modality,

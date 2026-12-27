@@ -19,7 +19,8 @@ Interface contract
   sample. The compressor and the de-esser read their level once per millisecond hop on a fixed global grid and move
   their gain with a linear ramp between hops, which keeps them causal and independent of the chunk size.
 * ``pitch_shift(x, rate, semitones)`` moves a clause by at most ``PITCH_MAX_ST`` semitones and keeps its length
-  (a WSOLA time stretch followed by a resample). ``Finisher`` is the shared finishing step of every engine that has
+  (a WSOLA time stretch followed by a resample). ``StreamStretch`` is the same for a voice that is heard while it is
+  being made, and it sets the speed too. ``Finisher`` is the shared finishing step of every engine that has
   no chain of its own (the light Hindi voice, Kokoro, the package fallback): a high-pass, a small tilt toward the
   FRIDAY reference, a loudness gain read from a K-weighted level and smoothed from clause to clause, and a peak
   limiter. ``measure_loudness`` is that level (an estimate of BS.1770, not a certified meter).
@@ -655,6 +656,104 @@ def pitch_shift(x: Any, sample_rate: Any, semitones: Any) -> np.ndarray:
     where = np.minimum(where, stretched.size - 1)
     shifted = np.interp(where, np.arange(stretched.size, dtype=np.float64), stretched)
     return np.nan_to_num(shifted, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
+class StreamStretch:
+    """Speed (0.5 to 2.5, pitch kept) and pitch (+-``PITCH_MAX_ST``, length kept) of a voice while it is being made.
+
+    The same WSOLA stretch and resample as ``pitch_shift``, on a running stream: ``push`` takes the next samples (any
+    number of them) and returns what is ready, ``flush`` returns the rest. The first call that carries sound answers
+    with sound, so nothing is added to the first word. Speed 1 with pitch 0 hands the samples through untouched, and
+    the result does not depend on how the samples were cut. One per stream; not thread-safe."""
+
+    def __init__(self, sample_rate: Any, speed: Any = 1.0, semitones: Any = 0.0) -> None:
+        rate = _rate(sample_rate)
+        self.speed = _number(speed, 1.0, 0.5, 2.5)
+        self._factor = 2.0 ** (clamp_pitch(semitones) / 12.0)
+        self._stretch = self._factor / self.speed
+        self._repitch = abs(self._factor - 1.0) >= 1e-3
+        self.identity = not self._repitch and abs(self._stretch - 1.0) < 1e-3
+        self._frame = max(4, int(rate * _STRETCH_FRAME_S) // 2 * 2)
+        self._hop = self._frame // 2
+        self._search = int(rate * _STRETCH_SEARCH_S)
+        self._step = max(1, int(rate // _STRETCH_DECIMATE_TO))
+        self._window = np.hanning(self._frame + 2)[1:-1]
+        self._keep = rate // 5
+        self._buffer = np.zeros(0)
+        self._base = 0  # where the buffer starts in the input
+        self._count = 0  # output hops made
+        self._last = 0  # where the last frame was read
+        self._tail = np.zeros(self._hop)
+        self._taken = 0
+        self._pending = np.zeros(0)  # stretched samples the resampler has not used yet
+        self._phase = 0.0
+
+    def _seam(self, nominal: int) -> int:
+        """The start near ``nominal`` whose frame continues the last one best."""
+        base, last = self._base, self._last
+        low = max(base, nominal - self._search)
+        high = max(low + 1, nominal + self._search)
+        target = self._buffer[last + self._hop - base : last + self._hop - base + self._frame : self._step]
+        region = self._buffer[low - base : high + self._frame - base : self._step]
+        score = np.correlate(region, target, "valid")
+        energy = np.sqrt(np.convolve(region * region, np.ones(target.size), "valid")[: score.size] + 1e-9)
+        return low + int(np.argmax(score / energy)) * self._step
+
+    def _stretched(self, final: bool) -> np.ndarray:
+        out: list[np.ndarray] = []
+        hop_in = self._hop / self._stretch
+        while True:
+            nominal = int(round(self._count * hop_in))
+            need = nominal + self._search + self._frame if self._count else self._frame
+            need = max(need, self._last + self._hop + self._frame)
+            held = self._base + self._buffer.size
+            if final:
+                if nominal >= self._taken:
+                    break
+                if held < need:
+                    self._buffer = np.concatenate([self._buffer, np.zeros(need - held)])
+            elif held < need:
+                break
+            at = self._seam(nominal) if self._count else 0
+            read = self._buffer[at - self._base : at - self._base + self._frame]
+            shaped = read * self._window
+            out.append(shaped[: self._hop] + self._tail if self._count else read[: self._hop].copy())
+            self._tail = shaped[self._hop :]
+            self._last = at
+            self._count += 1
+            keep = min(at + self._hop, int(round(self._count * hop_in)) - self._search) - 1
+            if keep > self._base + self._keep:
+                self._buffer = self._buffer[keep - self._base :]
+                self._base = keep
+        return np.concatenate(out) if out else np.zeros(0)
+
+    def _resampled(self, y: np.ndarray) -> np.ndarray:
+        if not self._repitch:
+            return y
+        self._pending = np.concatenate([self._pending, y])
+        count = int((self._pending.size - 1 - self._phase) / self._factor)
+        if count <= 0:
+            return np.zeros(0)
+        where = self._phase + np.arange(count) * self._factor
+        out = np.interp(where, np.arange(self._pending.size), self._pending)
+        end = self._phase + count * self._factor
+        used = int(end)
+        self._pending = self._pending[used:]
+        self._phase = end - used
+        return out
+
+    def push(self, x: Any) -> np.ndarray:
+        chunk = np.nan_to_num(np.asarray(x, dtype=np.float64).reshape(-1), nan=0.0, posinf=0.0, neginf=0.0)
+        if self.identity:
+            return chunk.astype(np.float32)
+        self._taken += chunk.size
+        self._buffer = np.concatenate([self._buffer, chunk])
+        return self._resampled(self._stretched(False)).astype(np.float32)
+
+    def flush(self) -> np.ndarray:
+        if self.identity or self._taken == 0:
+            return np.zeros(0, dtype=np.float32)
+        return self._resampled(self._stretched(True)).astype(np.float32)
 
 
 # ---- the shared finishing step ----------------------------------------------------------------------------------

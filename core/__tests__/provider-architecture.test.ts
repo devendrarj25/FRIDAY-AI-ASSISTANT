@@ -190,20 +190,20 @@ describe("protocol adapters and provider modules", () => {
   it("parses a documented Gemini page pair without moving the chat URL", () => {
     const first = geminiProtocol.page({
       models: [
-        { name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
       ],
       nextPageToken: "page-2",
     });
-    const second = geminiProtocol.page({ models: [{ name: "models/gemini-2.5-pro" }] });
+    const second = geminiProtocol.page({ models: [{ name: "models/gemini-3.8-flash" }] });
     expect(first.models.map((row: { nativeId: string }) => row.nativeId)).toEqual([
-      "gemini-2.5-flash",
+      "gemini-3.5-flash-lite",
     ]);
     expect(first.nextPageToken).toBe("page-2");
     expect(second.nextPageToken).toBeNull();
     expect(first.models[0].supportedActions).toEqual(["generateContent"]);
     const built = handlers
       .getHandler("gemini")
-      .buildRequest({ model: "gemini-2.5-flash", messages: [] });
+      .buildRequest({ model: "gemini-3.5-flash-lite", messages: [] });
     expect(built.url).toBe(
       "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     );
@@ -308,7 +308,9 @@ describe("protocol adapters and provider modules", () => {
   it("does not add providers whose pages were not re-read", () => {
     const ids = coverage.notAdded().map((row: { id: string }) => row.id);
     expect(ids).toContain("github-models");
-    expect(ids).toContain("cloudflare-workers-ai");
+    // Added on 2026-12-26: its page was read, and it has a module of its own.
+    expect(ids).not.toContain("cloudflare-workers-ai");
+    expect(handlers.getHandler("cloudflare").kind).toBe("cloud");
     expect(ids).toContain("ollama-cloud");
     for (const id of ids) expect(modelsApi.CLOUD[id]).toBeUndefined();
   });
@@ -342,7 +344,7 @@ describe("side routers and egress", () => {
   it("shares the decision trace between chat and voice", () => {
     const pool = [
       local,
-      cloud("gemini", "gemini-2.5-flash", "free"),
+      cloud("gemini", "gemini-3.5-flash-lite", "free"),
       cloud("groq", "openai/gpt-oss-20b", "paid"),
     ];
     const chat = router.routeRequest(pool, {

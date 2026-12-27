@@ -18,12 +18,12 @@ const ui = source("src/components/friday/AutoMode.tsx");
 
 describe("capture never latches itself deaf", () => {
   it("only marks speech as captured when a segment really started", () => {
-    expect(dictation).toContain("this.speaking = this.beginSegment()");
+    expect(dictation).toContain("this.speaking = this.beginSegment(snapshot.heardAt)");
     expect(dictation).not.toMatch(/this\.speaking = true;\s*\n\s*this\.options\.onSpeechStart/);
   });
 
   it("beginSegment reports failure instead of pretending", () => {
-    expect(dictation).toContain("private beginSegment(): boolean");
+    expect(dictation).toContain("private beginSegment(heardAt?: number): boolean");
     expect(dictation).toContain("still transcribing the previous utterance");
   });
 
@@ -54,14 +54,21 @@ describe("the whole pipeline is observable", () => {
   });
 
   it("gives Whisper enough time before calling a short command noise", () => {
-    expect(assistant).toContain("voiceGate.heardSpeechWithin(6000)");
+    // Six seconds, counted from the moment he began to speak: a cold reader may need longer than that alone.
+    expect(assistant).toContain(
+      "voiceGate.heardSpeechWithin(6000 + Math.max(this.begunAgo(), this.lastClipAgeMs))",
+    );
     expect(assistant).not.toContain("voiceGate.heardSpeechWithin(1500)");
   });
 
   it("keeps barge-in and shows it in the trace", () => {
     expect(assistant).toContain("barge-in — pausing playback, listening to what is said");
     expect(assistant).toContain("this.holdForInterruption();");
-    expect(assistant).toContain("if (this.state.speaking) {");
+    // Her voice counts as on while a line plays or the next one waits, whatever the state reads.
+    expect(assistant).toContain("else if (this.replyInPlay()) {");
+    expect(assistant).toContain(
+      "return this.state.speaking || Boolean(this.playingItem) || this.arbiter.size() > 0;",
+    );
     expect(assistant).toContain("this.cancelSpeech();");
     expect(assistant).toContain("brain.stop()");
     expect(assistant).toContain('result.reason === "busy"');

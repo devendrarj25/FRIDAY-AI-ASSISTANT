@@ -97,6 +97,8 @@ export const RENAMES: Record<string, string> = {
   // "{name} · v{version} · {status}" label; they are now FilterTabs whose
   // label is built from the same three fields, above the Pipeline panel.
   "· v ·": "Pipeline",
+  // Cloud: the cards of the connected keys and the list of every provider are one list now (owner's request, 2026-12).
+  "Cloud keys": "All cloud providers",
   // The Models import panel became a real picker with drop, retry and a test
   // answer; it is the same control under a plainer name, with a neutral example path.
   "Import a local model": "Add your own model",
@@ -119,8 +121,8 @@ export const RENAMES: Record<string, string> = {
   "say “FRIDAY …”": "Hands-free off",
   // Settings → Voice: the row on the tray pause is "Pause listening"; "Mute voice and microphone" is its own row on the mute store.
   "Mute microphone": "Pause listening",
-  "Speaker match threshold":
-    "Speaker match bar (0.30 to 0.99; 0.75 is what your saved voice was measured at)",
+  // The raw number is a three-step pick beside "Only answer my voice" (Relaxed, Normal, Strict).
+  "Speaker match threshold": "Speaker match bar",
   // Voice diagnostics: the actions are the shared ghost Button with sentence-case labels (they were small
   // upper-cased text), same meaning.
   "copy diagnostics": "Copy diagnostics",

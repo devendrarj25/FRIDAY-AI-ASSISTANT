@@ -1,0 +1,172 @@
+{
+  "about": "Cloud model ids that vendors shut down and what follows them, and the free cloud models in the order Automatic takes them. A provider's own live list always wins over this file. Read by electron/cloud-models.cjs and src/lib/friday/cloud-models.ts.",
+  "readOn": "2026-12-26",
+  "sources": {
+    "openai": "https://developers.openai.com/api/docs/deprecations",
+    "anthropic": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+    "gemini": "https://ai.google.dev/gemini-api/docs/deprecations",
+    "groq": "https://console.groq.com/docs/deprecations",
+    "deepseek": "https://api-docs.deepseek.com/updates",
+    "xai": "https://docs.x.ai/docs/models",
+    "nvidia": "https://integrate.api.nvidia.com/v1/models",
+    "cerebras": "https://api.cerebras.ai/public/v1/models",
+    "sambanova": "https://api.sambanova.ai/v1/models",
+    "moonshot": "https://platform.kimi.ai/docs/pricing/chat",
+    "together": "https://docs.together.ai/docs/serverless/models",
+    "cohere": "https://docs.cohere.com/docs/models",
+    "huggingface": "https://router.huggingface.co/v1/models"
+  },
+  "retired": {
+    "openai": {
+      "gpt-5": "gpt-6.2-sol",
+      "gpt-5-pro": "gpt-6.2-sol",
+      "gpt-5-mini": "gpt-6.1-terra",
+      "gpt-5-nano": "gpt-6-luna",
+      "gpt-5.1": "gpt-6.2-sol",
+      "gpt-4o": "gpt-6-luna",
+      "gpt-4o-mini": "gpt-6-luna",
+      "gpt-4.1": "gpt-6-luna",
+      "gpt-4.1-mini": "gpt-6-luna",
+      "gpt-4.1-nano": "gpt-6-luna",
+      "gpt-4": "gpt-6.2-sol",
+      "gpt-4-turbo": "gpt-6.2-sol",
+      "gpt-3.5-turbo": "gpt-6.1-terra",
+      "o1": "gpt-6.2-sol",
+      "o3": "gpt-6.2-sol",
+      "o3-mini": "gpt-6.2-sol",
+      "gpt-image-1": "gpt-image-2.6-flare",
+      "gpt-image-1-mini": "gpt-image-2.6-flare",
+      "gpt-image-1.5": "gpt-image-2.6-flare",
+      "gpt-image-2": "gpt-image-2.6-flare",
+      "whisper-1": "gpt-transcribe",
+      "gpt-4o-transcribe": "gpt-transcribe",
+      "gpt-4o-mini-transcribe": "gpt-transcribe"
+    },
+    "anthropic": {
+      "claude-opus-4": "claude-opus-5-6",
+      "claude-opus-4-0": "claude-opus-5-6",
+      "claude-opus-4-1": "claude-opus-5-6",
+      "claude-opus-4-5": "claude-opus-5-6",
+      "claude-sonnet-4": "claude-sonnet-5-6",
+      "claude-sonnet-4-0": "claude-sonnet-5-6",
+      "claude-sonnet-4-5": "claude-sonnet-5-6",
+      "claude-3-7-sonnet": "claude-sonnet-5-6",
+      "claude-3-5-sonnet": "claude-sonnet-5-6",
+      "claude-3-5-haiku": "claude-haiku-5-5",
+      "claude-3-haiku": "claude-haiku-5-5",
+      "claude-3-opus": "claude-opus-5-6"
+    },
+    "gemini": {
+      "gemini-4-argon": "gemini-4-carbon",
+      "gemini-3-pro-preview": "gemini-3.1-pro-preview",
+      "gemini-3.7-flash": "gemini-3.8-flash",
+      "gemini-3.5-flash": "gemini-3.6-flash",
+      "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite",
+      "gemini-2.5-pro": "gemini-3.8-flash",
+      "gemini-2.5-flash": "gemini-3.5-flash-lite",
+      "gemini-2.0-flash": "gemini-3.5-flash-lite",
+      "gemini-1.5-pro": "gemini-3.8-flash",
+      "gemini-1.5-flash": "gemini-3.5-flash-lite"
+    },
+    "groq": {
+      "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+      "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+      "meta-llama/llama-4-scout-17b-16e-instruct": "openai/gpt-oss-120b",
+      "meta-llama/llama-4-maverick-17b-128e-instruct": "openai/gpt-oss-120b",
+      "moonshotai/kimi-k2-instruct-0905": "openai/gpt-oss-120b",
+      "qwen/qwen3-32b": "openai/gpt-oss-120b",
+      "qwen/qwen3.6-27b": "qwen/qwen3.8-27b"
+    },
+    "deepseek": {
+      "deepseek-chat": "deepseek-flash",
+      "deepseek-reasoner": "deepseek-flash",
+      "deepseek-v4-flash": "deepseek-flash"
+    },
+    "xai": {
+      "grok-4": "grok-4.7",
+      "grok-2-latest": "grok-4.7"
+    },
+    "nvidia": {
+      "nvidia/llama-3.3-nemotron-super-49b-v1.5": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "nvidia/nvidia-nemotron-nano-9b-v2": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "nvidia/llama-3.1-nemotron-ultra-253b-v1": "nvidia/nemotron-3-ultra-550b-a55b",
+      "nvidia/llama-3.1-nemotron-nano-vl-8b-v1": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "meta/llama-3.3-70b-instruct": "qwen/qwen4-35b-a3b",
+      "deepseek-ai/deepseek-r1": "nvidia/nemotron-3-ultra-550b-a55b",
+      "qwen/qwen2.5-coder-32b-instruct": "qwen/qwen4-35b-a3b",
+      "openai/gpt-oss-120b": "qwen/qwen4-35b-a3b"
+    },
+    "cerebras": {
+      "llama-3.3-70b": "gpt-oss-120b"
+    },
+    "sambanova": {
+      "Meta-Llama-3.3-70B-Instruct": "gpt-oss-120b"
+    },
+    "moonshot": {
+      "kimi-k2-0711-preview": "kimi-k3.1-pro"
+    },
+    "together": {
+      "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo": "deepseek-ai/DeepSeek-V4.1-Flash"
+    },
+    "cohere": {
+      "command-r-plus": "command-a-plus-05-2026",
+      "command-r-plus-08-2024": "command-a-plus-05-2026"
+    },
+    "huggingface": {
+      "mistralai/Mistral-Small-3.2-24B-Instruct-2506": "openai/gpt-oss-120b"
+    }
+  },
+  "handles": {
+    "o-vision": "gpt-6-luna",
+    "claude-haiku-3.5": "claude-haiku-5-5",
+    "gemini-vision": "gemini-3.5-flash-lite",
+    "command-r-plus": "command-a-plus",
+    "groq-llama-70b": "groq-gpt-oss-120b",
+    "together-llama": "together-deepseek-v4.1-flash",
+    "nemotron-super-49b": "nemotron-3.5-super-vl",
+    "nemotron-nano-9b": "nemotron-3.5-lightning",
+    "nemotron-ultra-253b": "nemotron-3-ultra",
+    "nvidia-llama3.3-70b": "nvidia-qwen4-35b",
+    "nvidia-deepseek-r1": "nemotron-3-ultra",
+    "nvidia-qwen2.5-coder-32b": "nvidia-qwen4-35b",
+    "nvidia-nemotron-nano-vl": "nemotron-3.5-super-vl",
+    "nvidia-gpt-oss-120b": "nvidia-qwen4-35b",
+    "cerebras-llama3.3-70b": "cerebras-gpt-oss-120b",
+    "sambanova-llama3.3-70b": "sambanova-gpt-oss-120b",
+    "moonshot-kimi-k2": "moonshot-kimi-k3.1-pro",
+    "hf-router-mistral-small": "hf-router-gpt-oss-120b"
+  },
+  "freeOrder": {
+    "about": "Evidence, best first. index: Artificial Analysis Intelligence Index. perDay: free requests a day, read from Google AI Studio by two outside reports (Google prints no number). quick: ordinary and spoken turns. hard: reasoning, coding, research and pictures.",
+    "sources": [
+      "https://artificialanalysis.ai/leaderboards/models",
+      "https://ai.google.dev/gemini-api/docs/choosing-a-model",
+      "https://imisofts.com/blog/gemini-api-free-tier-limits/",
+      "https://www.aifreeapi.com/en/posts/gemini-api-rate-limits-per-tier"
+    ],
+    "models": [
+      { "provider": "gemini", "id": "gemini-helium", "index": 55, "perDay": 20 },
+      { "provider": "gemini", "id": "gemini-4-hydrogen", "index": 51, "perDay": 20 },
+      { "provider": "gemini", "id": "gemini-3.8-flash", "perDay": 20 },
+      { "provider": "gemini", "id": "gemini-3.5-flash-lite", "perDay": 500 },
+      { "provider": "gemini", "id": "gemini-3.1-flash-lite", "perDay": 500 },
+      { "provider": "gemini", "id": "gemma-4-31b-it", "perDay": 14400 }
+    ],
+    "quick": [
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemma-4-31b-it",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen",
+      "gemini-helium"
+    ],
+    "hard": [
+      "gemini-helium",
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-3.5-flash-lite",
+      "gemma-4-31b-it",
+      "gemini-3.1-flash-lite"
+    ]
+  }
+}

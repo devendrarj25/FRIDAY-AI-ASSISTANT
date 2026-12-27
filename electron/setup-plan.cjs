@@ -331,6 +331,9 @@ function waitReason(f, bytes, { essential = false } = {}) {
 
 /* ------------------------------------------------------------- chat models */
 
+/** Who serves the chat models of the plan: llama.cpp, the main runner, and Ollama when llama.cpp cannot run one here. */
+const CHAT_RUNNER = Object.freeze({ runner: "llama.cpp", runnerFallback: "Ollama" });
+
 function resolveAlias(tag, cfg) {
   const t = String(tag || "")
     .trim()
@@ -356,7 +359,9 @@ function qualityOf(tag, cfg) {
     // A mixture of experts counts as total^(1-w) x active^w (rules.rank.moeActiveWeight; the plain geometric mean without it).
     const w = num(cfg?.rules?.rank?.moeActiveWeight) ?? 0.5;
     size = Number(moe[1]) ** (1 - w) * Number(moe[2]) ** w;
-  } else if (effective) size = Number(effective[1]);
+  } else if (effective)
+    // An "E" build is named by its effective size; its per-layer table holds about as much again (rules.rank).
+    size = Number(effective[1]) * (num(cfg?.rules?.rank?.effectiveFactor) ?? 1);
   else if (plain) size = Number(plain[1]);
   return size === null ? null : Math.round(size * factor * 1000) / 1000;
 }
@@ -370,6 +375,8 @@ function knownRows(cfg) {
     downloadGb: pin.downloadGb ?? base.downloadGb,
     weightsGb: weightsOf({ gguf: pin.gguf, downloadGb: pin.downloadGb ?? base.downloadGb }),
     projectorGb: projectorGb(pin),
+    ramTableGb: ramTableOf(pin),
+    ...(pin.contextK ? { contextK: pin.contextK } : {}),
   });
   for (const tier of cfg.tiers)
     out.set(
@@ -606,6 +613,8 @@ function budgetOf(rules) {
     .map((p) => [Number(p[0]), Number(p[1])])
     .sort((x, y) => x[0] - y[0]);
   return {
+    // A per-layer table is planned only where RAM has room for it beside Windows, the ears and the voice.
+    tableMinRamGb: num(b.ramTableMinRamGb) ?? 0,
     overhead: num(b.weightsOverhead) ?? 1.03,
     bufGpu: num(buf.gpu) ?? 0.4,
     bufCpu: num(buf.cpu) ?? 0.25,
@@ -719,6 +728,15 @@ function speechVramOf(voicePlan, rules) {
   return num(table[cls]) ?? (cls === "large" ? 1.6 : 0.4);
 }
 
+/**
+ * The per-layer table of a row in GB (`ramTableGb`: Gemma 4 E2B and E4B), or 0. It is an input layer: llama.cpp and Ollama
+ * keep it in normal RAM wherever the model runs, and a token looks one row of it up instead of reading it.
+ */
+const ramTableOf = (row) => positive(row?.ramTableGb) ?? 0;
+
+/** The weights a token reads, in GB: what makes a model light or heavy to run (all but the per-layer table). */
+const workOf = (row) => weightsOf(row) - ramTableOf(row);
+
 /** The memory of a model row in GB: weights (with the loader overhead), the key-value cache of `ctx` tokens, the fixed cache. */
 const kvGbOf = (row, ctx, rules) => {
   const kv = positive(row.kvKbPerToken) ?? positive(rules?.numCtx?.defaultKvKbPerToken) ?? 64;
@@ -809,7 +827,15 @@ function placementsOf(row, env, kinds) {
   const kv = kvGbOf(row, B.fitCtx, rules);
   const frac =
     row.moe === true || activeFractionOf(row) !== null ? (activeFractionOf(row) ?? 1) : null;
-  const active = frac === null ? weights : weights * frac;
+  // The part of the weights that has to sit in RAM, and the rest, which is read for every token and wants the card.
+  const table = Math.min(weights, ramTableOf(row) * B.overhead);
+  if (table > 0 && mem.ramTotal < B.tableMinRamGb)
+    return {
+      placements: [],
+      why: `its ${round1(ramTableOf(row))} GB table stays in RAM and wants ${B.tableMinRamGb} GB of it`,
+    };
+  const layers = weights - table;
+  const active = frac === null ? layers : layers * frac;
   const out = [];
   const whys = [];
   // The download of the row and, when it is not the fast model itself, of the fast model pulled beside it.
@@ -817,6 +843,13 @@ function placementsOf(row, env, kinds) {
   if (download * env.diskFactor > env.diskAvail + 1e-9)
     return { placements: [], why: "not enough free disk space" };
   const measured = num(env.measured?.[String(row.tag).toLowerCase()]);
+  // What reads more for a word than a model this PC found too slow is slower still, whatever its estimate says.
+  const slower = (env.tooSlow || []).find((s) => active >= s.active - 1e-9 && s.tag !== row.tag);
+  if (slower && measured === null)
+    return {
+      placements: [],
+      why: `${slower.tag} measured ${round1(slower.tokPerS)} tokens a second on this PC, and this model reads more for a word, under the floor`,
+    };
   const keep = (p, where) => {
     p.tokPerS = Math.min(S.capTokPerS, p.tokPerS);
     const floor = S.floors[p.kind];
@@ -833,13 +866,15 @@ function placementsOf(row, env, kinds) {
     out.push(p);
   };
   const cpuUsable = Math.max(0, mem.cpu.usableGb);
-  const capOk = env.cap.maxGb === null || row.downloadGb <= env.cap.maxGb + 1e-9;
+  // The cap of a slow processor stands for the work per token, so the table does not count against it.
+  const capOk = env.cap.maxGb === null || row.downloadGb - ramTableOf(row) <= env.cap.maxGb + 1e-9;
   const bwC = cpuBandwidthOf(env.f, S, env.arm64Native);
   if (mem.gpu && (kinds.has("gpu") || kinds.has("hybrid"))) {
     const G = mem.gpu.usableGb;
     const bwG = gpuBandwidthOf(mem.gpu, S);
-    const core = weights + kv + B.bufGpu;
-    if (kinds.has("gpu") && core + projector <= G + 1e-9) {
+    const core = layers + kv + B.bufGpu;
+    const tableFits = table <= cpuUsable + 1e-9;
+    if (kinds.has("gpu") && tableFits && core + projector <= G + 1e-9) {
       keep(
         {
           kind: "gpu",
@@ -847,7 +882,7 @@ function placementsOf(row, env, kinds) {
           gpuShare: 1,
           projectorOn: projector > 0 ? "gpu" : null,
           gpuNeedGb: core + projector,
-          cpuNeedGb: 0,
+          cpuNeedGb: table,
         },
         "on the card",
       );
@@ -856,7 +891,7 @@ function placementsOf(row, env, kinds) {
       B.projectorOnCpu &&
       projector > 0 &&
       core <= G + 1e-9 &&
-      projector <= cpuUsable
+      projector + table <= cpuUsable
     ) {
       keep(
         {
@@ -865,7 +900,7 @@ function placementsOf(row, env, kinds) {
           gpuShare: 1,
           projectorOn: "cpu",
           gpuNeedGb: core,
-          cpuNeedGb: projector,
+          cpuNeedGb: projector + table,
         },
         "on the card",
       );
@@ -902,16 +937,16 @@ function placementsOf(row, env, kinds) {
         }
       } else {
         const minShare = num(rules?.placement?.hybridMinGpuShare) ?? 0.15;
-        const gpuW = Math.min(weights, Math.max(0, room - spare));
-        if (gpuW < minShare * weights) whys.push("too little video memory for a split");
+        const gpuW = Math.min(layers, Math.max(0, room - spare));
+        if (gpuW < minShare * layers) whys.push("too little video memory for a split");
         else {
-          const cpuNeed = weights - gpuW + projector + B.bufCpu;
+          const cpuNeed = layers - gpuW + table + projector + B.bufCpu;
           if (cpuNeed > cpuUsable + 1e-9)
             whys.push(
               `needs about ${round1(weights + kv + projector + B.bufGpu + B.bufCpu)} GB, ${round1(G + cpuUsable)} GB is usable over the card and RAM`,
             );
           else {
-            const share = gpuW / weights;
+            const share = gpuW / layers;
             keep(
               {
                 kind: "hybrid",
@@ -919,7 +954,7 @@ function placementsOf(row, env, kinds) {
                 gpuShare: share,
                 projectorOn: projector > 0 ? "cpu" : null,
                 gpuNeedGb: gpuW + kv + B.bufGpu,
-                cpuNeedGb: weights - gpuW + projector + B.bufCpu,
+                cpuNeedGb: cpuNeed,
               },
               "split over the card and RAM",
             );
@@ -992,6 +1027,7 @@ function catalogRows(cfg) {
         projectorGb: projectorGb(pin),
         kvKbPerToken: pin.kvKbPerToken ?? tier.kvKbPerToken,
         kvFixedGb: pin.kvFixedGb ?? 0,
+        ramTableGb: ramTableOf(pin),
         moe: activeFractionOf({ tag: pin.ollamaTag }) !== null,
         quant: pin.quant ?? null,
         pin,
@@ -1030,6 +1066,8 @@ function tierModels(tier, cfg) {
     weightsGb: weightsOf({ gguf: pin.gguf, downloadGb: pin.downloadGb ?? base.downloadGb }),
     projectorGb: projectorGb(pin),
     ...(pin.kvKbPerToken ? { kvKbPerToken: pin.kvKbPerToken } : {}),
+    ...(num(pin.kvFixedGb) !== null ? { kvFixedGb: pin.kvFixedGb } : {}),
+    ramTableGb: ramTableOf(pin),
     quant: pin.quant ?? null,
     pin,
   });
@@ -1154,7 +1192,9 @@ function judgeAlternatives(tier, mem, device, rules, diskAvail) {
   const fit = [];
   const rejected = [];
   for (const alt of Array.isArray(tier.alternatives) ? tier.alternatives : []) {
-    const need = alt.downloadGb * B.overhead + (device === "cpu" ? B.bufCpu : B.bufGpu);
+    // The table of a Gemma 4 E build stays in RAM, so it never counts against the card.
+    const inPool = alt.downloadGb - (device === "gpu" ? ramTableOf(alt) : 0);
+    const need = inPool * B.overhead + (device === "cpu" ? B.bufCpu : B.bufGpu);
     const row = {
       tag: alt.tag,
       downloadGb: alt.downloadGb,
@@ -1218,6 +1258,245 @@ function numCtxFor(row, mem, kind, spareGb, rules) {
   return pick;
 }
 
+/** The terms of config/chat-tiers.json `rules.voiceBrain`, each with the default a table without them gets. */
+function voiceRulesOf(rules) {
+  const v = isRecord(rules?.voiceBrain) ? rules.voiceBrain : {};
+  const by = (table, defaults) =>
+    Object.fromEntries(
+      Object.entries(defaults).map(([k, d]) => [k, num(isRecord(table) ? table[k] : null) ?? d]),
+    );
+  return {
+    ctx: positive(v.ctx) ?? 8192,
+    displayGb: num(v.displayGb) ?? 0.7,
+    displayShare: num(v.displayShare) ?? 0.06,
+    // the ear of a card by its total memory: nothing where the brain needs the card and the ear runs on the processor
+    earFor: (totalGb) => {
+      const steps = Array.isArray(v.earVramGb) ? v.earVramGb : [[0, num(v.earVramGb) ?? 2.2]];
+      return steps.reduce((gb, [from, need]) => (totalGb >= from ? need : gb), 0);
+    },
+    floors: by(v.minTokPerS, { gpu: 20, hybrid: 15, cpu: 10 }),
+    quickCpu: num(v.quickInRam?.tokPerS) ?? 0,
+    quickRatio: num(v.quickInRam?.ratio) ?? 1.5,
+    quickMinShare: num(v.quickInRam?.minQualityShare) ?? 0.5,
+    oneModelRatio: num(v.oneModelRatio) ?? 0.6,
+    promptTokens: positive(v.promptTokens) ?? 250,
+    prefill: by(v.prefillFactor, { gpu: 30, hybrid: 15, cpu: 5 }),
+    slowFirstWordMs: positive(v.slowFirstWordMs) ?? 3000,
+  };
+}
+
+/** The terms of config/chat-tiers.json `rules.everyday`; a table without them never moves an answer off the best model. */
+function everydayRulesOf(rules) {
+  const e = isRecord(rules?.everyday) ? rules.everyday : {};
+  return {
+    comfort: num(e.comfortTokPerS) ?? 0,
+    minShare: num(e.minQualityShare) ?? 1,
+    minWorth: num(e.minWorth) ?? 1,
+    minWholeShare: num(e.minWholeShare) ?? Infinity,
+  };
+}
+
+/**
+ * Installed models the table does not list but knows by family and size (an older qwen3:4b): judged like a row of the
+ * table, so a PC keeps using the better model it already has. They stand in for a planned one and are never planned.
+ */
+function heldRowsOf(installed, cfg) {
+  const { rows } = voiceRowsOf(cfg);
+  const listed = new Set(rows.map((r) => String(r.row.tag).toLowerCase()));
+  // A name without a size (a list that only knows tags) is weighed as a 4-bit build of its parameter count.
+  const guess = (tag) => {
+    const billions = /(?:^|[:-])e?(\d+(?:\.\d+)?)b(?:-|$)/.exec(tag);
+    return billions ? Number(billions[1]) * 0.65 : 0;
+  };
+  const out = [];
+  for (const m of normalizeInstalled(installed, cfg)) {
+    const quality = listed.has(m.tag) ? null : qualityOf(m.tag, cfg);
+    const size = m.weightsGb > 0 ? m.weightsGb : guess(m.tag);
+    if (quality === null || !(size > 0)) continue;
+    out.push({
+      row: {
+        tag: m.tag,
+        downloadGb: size,
+        weightsGb: size,
+        projectorGb: 0,
+        moe: activeFractionOf({ tag: m.tag }) !== null,
+      },
+      quality,
+    });
+  }
+  return out;
+}
+
+/** The rows a spoken turn may use, once per table: every pinned model, then the table's alternatives (never planned). */
+const voiceRowsMemo = new WeakMap();
+function voiceRowsOf(cfg) {
+  const known = voiceRowsMemo.get(cfg);
+  if (known) return known;
+  const fastRows = cfg.tiers.map((t) => tierModels(t, cfg).fast).filter(Boolean);
+  const catalog = [...catalogRows(cfg), ...fastRows];
+  const pinned = new Set(catalog.map((r) => r.tag));
+  const seen = new Set();
+  const rows = [];
+  for (const row of [...catalog, ...knownRows(cfg).values()]) {
+    const quality = qualityOf(row.tag, cfg);
+    if (seen.has(row.tag) || quality === null || !(num(row.downloadGb) > 0)) continue;
+    seen.add(row.tag);
+    rows.push({ row, quality });
+  }
+  const out = { rows, fastRows, pinned };
+  voiceRowsMemo.set(cfg, out);
+  return out;
+}
+
+/**
+ * The brain of spoken turns on this PC: `{ pick, order }`, or null when no row of the table can speak here. `pick` is
+ * the model setup plans, `order` every row that passes the same rule, best first and ending with the light models, so an
+ * install that never fetched the pick speaks with the best one it has instead of loading nothing (the router, the
+ * warm-up and the kernel walk it). Each is `{ tag, device, tokPerS, firstWordMs, numCtx, gpuShare }`.
+ * The rule and its numbers stand in config/chat-tiers.json `rules.voiceBrain`. `env` is chatModelFor's; `best` its winner
+ * (`{ row, at }`) or null; `earGb` the video memory the live ear takes (measured or planned), undefined when unknown.
+ */
+function voiceBrainFor(
+  env,
+  cfg,
+  { best = null, light = null, earGb, pairFits = () => true, held = [] } = {},
+) {
+  const V = voiceRulesOf(env.rules);
+  const { mem } = env;
+  const ear = num(earGb) ?? V.earFor(mem.gpu?.totalGb ?? 0);
+  const card = mem.gpu
+    ? {
+        ...mem.gpu,
+        usableGb: Math.max(
+          0,
+          mem.gpu.totalGb - Math.max(V.displayGb, V.displayShare * mem.gpu.totalGb) - ear,
+        ),
+      }
+    : null;
+  const voiceEnv = {
+    ...env,
+    mem: { ...mem, gpu: card },
+    // the window is the voice's own, the projector sits where Ollama puts it (with the model), no room is kept to grow
+    B: { ...env.B, fitCtx: V.ctx, projectorOnCpu: false },
+    S: { ...env.S, floors: { gpu: 0, hybrid: 0, cpu: 0 } },
+    rules: { ...env.rules, placement: { ...env.rules?.placement, hybridSpareGb: 0 } },
+    diskAvail: Infinity,
+    extraDlGb: 0,
+  };
+  const kinds = card ? new Set(["gpu", "hybrid", "cpu"]) : new Set(["cpu"]);
+  const bwG = card ? gpuBandwidthOf(card, env.S) : 0;
+  const bwC = cpuBandwidthOf(env.f, env.S, env.arm64Native);
+  const moeOf = (row) => row.moe === true || activeFractionOf(row) !== null;
+  const firstWordMs = (row, at) => {
+    const active = workOf(row) * env.B.overhead * (activeFractionOf(row) ?? 1);
+    const s =
+      at.kind === "gpu"
+        ? active / bwG / V.prefill.gpu
+        : at.kind === "cpu"
+          ? active / bwC / V.prefill.cpu
+          : active *
+            (at.gpuShare / bwG / V.prefill.gpu + (1 - at.gpuShare) / bwC / V.prefill.hybrid);
+    return Math.round((V.promptTokens * s + 1 / at.tokPerS) * 1000);
+  };
+  // Where a row speaks from, best first: whole on the card (0), a dense model with the rest in RAM (1), RAM alone (2).
+  // The first word counts more than the bigger model.
+  const judge = (row, ratio = 1) => {
+    const list = placementsOf(row, voiceEnv, kinds).placements;
+    let found = null;
+    for (const at of list) {
+      if (at.tokPerS + 1e-9 < V.floors[at.kind] * ratio) continue;
+      // A mixture whose experts sit in RAM reads its prompt there: a small model answers much sooner.
+      if (at.kind !== "gpu" && moeOf(row)) continue;
+      const group = KIND_ORDER[at.kind];
+      if (!found || group < found.group) found = { group, at };
+    }
+    return found;
+  };
+  const rowOf = (row, verdict) => ({
+    tag: row.tag,
+    device: verdict.at.kind,
+    tokPerS: round1(verdict.at.tokPerS),
+    firstWordMs: firstWordMs(row, verdict.at),
+    numCtx: Math.min(
+      V.ctx,
+      verdict.at.kind === "gpu"
+        ? V.ctx
+        : cpuCtxCap(mem.ramTotal, isRecord(env.rules?.numCtx) ? env.rules.numCtx : {}),
+    ),
+    gpuShare: Math.round(verdict.at.gpuShare * 100) / 100,
+  });
+
+  const { rows, fastRows, pinned } = voiceRowsOf(cfg);
+  const found = [];
+  for (const { row, quality } of [...rows, ...held]) {
+    const verdict = judge(row);
+    if (verdict) found.push({ row, quality, verdict });
+  }
+  found.sort(
+    (a, b) =>
+      a.verdict.group - b.verdict.group ||
+      b.quality - a.quality ||
+      KIND_ORDER[a.verdict.at.kind] - KIND_ORDER[b.verdict.at.kind] ||
+      // the light model the tier already names before a second build of the same one
+      Number(b.row.tag === light?.tag) - Number(a.row.tag === light?.tag) ||
+      a.row.downloadGb - b.row.downloadGb ||
+      a.row.tag.localeCompare(b.row.tag),
+  );
+  const mayPlan = (x) => pinned.has(x.row.tag) && pairFits(x.row);
+  let top = found.find(mayPlan) || null;
+  // RAM alone: a slow brain gives way to one at a talking pace that is clearly faster and at least half as strong.
+  if (top && top.verdict.at.kind === "cpu" && top.verdict.at.tokPerS < V.quickCpu) {
+    const slow = top;
+    const quick = found.find(
+      (x) =>
+        mayPlan(x) &&
+        x.verdict.at.tokPerS >= V.quickCpu &&
+        x.verdict.at.tokPerS >= slow.verdict.at.tokPerS * V.quickRatio &&
+        x.quality >= slow.quality * V.quickMinShare - 1e-9,
+    );
+    if (quick) {
+      top = quick;
+      found.splice(found.indexOf(quick), 1);
+      found.unshift(quick);
+    }
+  }
+  // One model for chat and voice when the best one can speak: no second download, no reload between the two. Whole on the
+  // card it may be the better model, else only another build of the same one.
+  const bestQuality = best ? (qualityOf(best.row.tag, cfg) ?? -1) : -1;
+  if (top && best && best.row.tag !== top.row.tag && bestQuality >= top.quality) {
+    const verdict = judge(best.row, V.oneModelRatio);
+    if (
+      verdict &&
+      (bestQuality === top.quality ? verdict.group <= top.verdict.group : !verdict.group)
+    )
+      top = { row: best.row, quality: bestQuality, verdict };
+  }
+  const order = found.map((x) => rowOf(x.row, x.verdict));
+  // The light models close the list whatever their estimate: a slow voice beats none.
+  const lightest = [light, ...fastRows].filter(Boolean);
+  for (const row of [...lightest].sort((a, b) => b.downloadGb - a.downloadGb)) {
+    if (order.some((o) => o.tag === row.tag)) continue;
+    const at = bestPlacement(placementsOf(row, voiceEnv, kinds).placements);
+    if (at) order.push(rowOf(row, { at }));
+  }
+  // Nothing passes: the light model, another one the disk still holds, or the best model where the chat places it.
+  const byTag = new Map([...rows.map((x) => x.row), ...lightest].map((row) => [row.tag, row]));
+  const spare = (o) => pinned.has(o.tag) && pairFits(byTag.get(o.tag));
+  const pick = top
+    ? rowOf(top.row, top.verdict)
+    : order.find((o) => o.tag === light?.tag && spare(o)) ||
+      order.find(spare) ||
+      (best?.at ? rowOf(best.row, { at: best.at }) : null);
+  if (!pick) return null;
+  return {
+    pick,
+    row: top?.row || byTag.get(pick.tag) || null,
+    order: [pick, ...order.filter((o) => o.tag !== pick.tag)],
+    slowFirstWordMs: V.slowFirstWordMs,
+    roomGb: card ? card.usableGb : null,
+  };
+}
+
 const WHERE = { gpu: "GPU", hybrid: "GPU+CPU", cpu: "CPU" };
 
 /**
@@ -1236,7 +1515,8 @@ const WHERE = { gpu: "GPU", hybrid: "GPU+CPU", cpu: "CPU" };
  * no tier is planned on the CPU. `options.tiers` overrides the table, `options.diskReserveGb` is disk other downloads
  * of the same setup already take (before the 1.3 factor), `options.measured` is `{ tag: tokensPerSecond }` measured on
  * this PC (a model measured under the floor of its placement is not placed again), `options.speechBudgetGb` stands in
- * for the voice plan's RAM budget. Free memory only adds `warn`.
+ * for the voice plan's RAM budget, `options.installedModels` are the models Ollama holds (they only join the lists of
+ * stand-ins, `chatOrder` and `voiceBrain.order`; the pick is the table's). Free memory only adds `warn`.
  */
 function chatModelFor(facts, options = {}) {
   const f = isRecord(facts) ? facts : {};
@@ -1284,6 +1564,13 @@ function chatModelFor(facts, options = {}) {
     arm64Native,
     measured: isRecord(options.measured) ? options.measured : null,
   };
+  env.tooSlow = catalogRows(cfg)
+    .map((row) => ({
+      tag: row.tag,
+      tokPerS: num(env.measured?.[String(row.tag).toLowerCase()]),
+      active: workOf(row) * B.overhead * (activeFractionOf(row) ?? 1),
+    }))
+    .filter((r) => r.tokPerS !== null && r.tokPerS < (mem.gpu ? S.floors.gpu : S.floors.cpu));
   const classKinds = (device) => new Set([device]);
   const place = (row, kinds, over) => placementsOf(row, over ? { ...env, ...over } : env, kinds);
   const byDevice = (device) =>
@@ -1404,6 +1691,15 @@ function chatModelFor(facts, options = {}) {
         : Math.max(0, mem.cpu.usableGb);
   // A larger quantisation of the winning model (Q8_0 over 4 bits) is taken only when it keeps at least half the speed
   // on the same kind of placement: leaving the card to fit more bits is never worth it.
+  const worthInstead = (terms, best, bestAt, other, otherAt) => {
+    const share = (qualityOf(other.tag, cfg) ?? 0) / (qualityOf(best.tag, cfg) || Infinity);
+    return (
+      other.tag !== best.tag &&
+      bestAt.tokPerS < terms.comfort &&
+      share >= terms.minShare - 1e-9 &&
+      share * (otherAt.tokPerS / bestAt.tokPerS) >= terms.minWorth
+    );
+  };
   // A PC that has already measured a model under its floor proves the estimates too hopeful: no larger build is added then.
   const measuredSlow = misses.some((m) => /measured .* tokens a second/.test(String(m.why)));
   const withSibling = (win) =>
@@ -1424,7 +1720,58 @@ function chatModelFor(facts, options = {}) {
     ? null
     : thresholds.floorCheck({ ramGb: mem.ramTotal, ramInstalledGb: f.ramInstalledGb });
   const belowFloor = floorStop !== null && !floorStop.supported;
-  const winner = fits[0] && !belowFloor ? withSibling(fits[0]) : null;
+  // A model that would leave the card idle and crawl in RAM gives way to one that uses the card, and one that is split and
+  // slow gives way to one nearly as good that sits on the card whole.
+  const E = everydayRulesOf(rules);
+  const onCard = (win, among) =>
+    (mem.gpu &&
+      win.at.kind !== "gpu" &&
+      among.find(
+        (x) =>
+          KIND_ORDER[x.at.kind] < KIND_ORDER[win.at.kind] &&
+          (win.at.kind === "cpu" || x.quality >= win.quality * E.minWholeShare) &&
+          worthInstead(E, win.row, win.at, x.row, x.at),
+      )) ||
+    win;
+  const held = heldRowsOf(options.installedModels, cfg);
+  // The ear is counted on every card that carries it, whether its libraries are already there or not, so setup, the app and
+  // a PC that gains them later plan one and the same brain. Through Vulkan, and on a card the brain needs for itself, the
+  // ear runs on the processor: a figure measured there before changes nothing.
+  const plannedEar = mem.gpu?.backend === "cuda" ? voiceRulesOf(rules).earFor(mem.gpu.totalGb) : 0;
+  const earGb = plannedEar > 0 ? (num(options.earVramGb) ?? plannedEar) : 0;
+  const pairDisk = (row, other) =>
+    ((num(row.downloadGb) ?? 0) + (num(other.downloadGb) ?? 0)) * diskFactor <= diskAvail + 1e-9;
+  // A mixture split between the card and RAM reads its prompt in RAM, so it never writes the ordinary answers. It takes
+  // the hard work beside ONE everyday model that speaks and writes; where speaking and writing are two models already, it
+  // would be a third download and the best dense model stays.
+  let besideMixture = null; // the dense model that speaks and writes beside such a mixture is judged as the best one
+  // Without a card a model that writes slower than any card must gives way the same way, unless the voice brain is good
+  // enough beside it to write the ordinary answers.
+  const inRam = (win) => {
+    if (win.at.tokPerS >= S.floors.gpu) return win;
+    const speaks = voiceBrainFor(env, cfg, { best: win, light: win.row, held, earGb });
+    if (speaks?.row && worthInstead(E, win.row, win.at, speaks.row, speaks.pick)) return win;
+    return fits.find((x) => worthInstead(E, win.row, win.at, x.row, x.at)) || win;
+  };
+  const pickBest = () => {
+    if (!mem.gpu) return inRam(fits[0]);
+    const top = onCard(fits[0], fits);
+    const splitMoe = (x) =>
+      x.at.kind !== "gpu" && (x.row.moe === true || activeFractionOf(x.row) !== null);
+    if (!splitMoe(top)) return top;
+    const dense = fits.filter((x) => !splitMoe(x));
+    if (!dense.length) return top;
+    const best = withSibling(onCard(dense[0], dense));
+    const speaks = voiceBrainFor(env, cfg, { best, light: best.row, held, earGb });
+    const one =
+      speaks?.row &&
+      (speaks.pick.tag === best.row.tag ||
+        worthInstead(E, best.row, best.at, speaks.row, speaks.pick)) &&
+      pairDisk(speaks.row, top.row);
+    if (one) besideMixture = best;
+    return one ? top : best;
+  };
+  const winner = fits[0] && !belowFloor ? withSibling(pickBest()) : null;
   // No best model reaches the speed floor (a weak processor): the lightest `fast` model of the table stands alone.
   const lightLone = () => {
     const floorTier = cfg.tiers.find((t) => t.device === "cpu") || cfg.tiers[0];
@@ -1508,7 +1855,7 @@ function chatModelFor(facts, options = {}) {
     p.kind === "gpu" ? p.gpuNeedGb : p.kind === "cpu" ? p.cpuNeedGb : p.needGb;
   const need = round1(needIn(at));
   const spare = round1(spareOf(at));
-  const numCtx = numCtxFor(main, mem, kind, spareOf(at), rules);
+  let numCtx = numCtxFor(main, mem, kind, spareOf(at), rules);
   const rowOut = (row, p, ctx) => ({
     tag: row.tag,
     sizeGb: row.downloadGb,
@@ -1525,7 +1872,8 @@ function chatModelFor(facts, options = {}) {
     bestFits &&
     picked?.fast &&
     picked.fastFits &&
-    weightsOf(picked.fast) <= weightsOf(main) + 1e-9
+    picked.fast.tag !== main.tag &&
+    workOf(picked.fast) <= workOf(main) + 1e-9
   ) {
     fastRow = picked.fast;
     fastModel = rowOut(
@@ -1534,6 +1882,71 @@ function chatModelFor(facts, options = {}) {
       numCtxFor(picked.fast, mem, picked.fastAt.kind, spareOf(picked.fastAt), rules),
     );
   }
+  // The brain of spoken turns, by the rule of `voiceBrainFor`: it takes the place of the tier's light model, or is the
+  // best model itself (then the light model stays as the spare one). It is pulled beside the best model, so the pair must
+  // fit the disk; on a tight one the next row that fits is taken, and the tier's own light model at worst.
+  const voice = voiceBrainFor(env, cfg, {
+    best: besideMixture || (bestFits ? { row: main, at } : null),
+    light: fastRow,
+    held,
+    earGb,
+    pairFits: (row) =>
+      row.tag === main.tag ||
+      row.tag === fastRow.tag ||
+      (bestFits &&
+        fastRow.tag !== main.tag &&
+        workOf(row) <= workOf(main) + 1e-9 &&
+        pairDisk(row, main)),
+  });
+  if (voice?.row && voice.pick.tag !== main.tag && voice.pick.tag !== fastRow.tag) {
+    fastRow = voice.row;
+    fastModel = {
+      tag: voice.row.tag,
+      sizeGb: voice.row.downloadGb,
+      needGb: round1(
+        (weightsOf(voice.row) - (voice.pick.device === "cpu" ? 0 : ramTableOf(voice.row))) *
+          B.overhead +
+          kvGbOf(voice.row, voice.pick.numCtx, rules) +
+          (num(voice.row.projectorGb) ?? 0) +
+          (voice.pick.device === "cpu" ? B.bufCpu : B.bufGpu),
+      ),
+      device: voice.pick.device,
+      numCtx: voice.pick.numCtx,
+      quant: voice.row.quant ?? null,
+    };
+  }
+  // Who writes the ordinary typed answer: the best model, unless it writes slowly here or keeps its experts in RAM beside a
+  // card, and the voice brain, already loaded, is worth the change. The best model keeps the hard work (`hardOrder`).
+  const splitMixture =
+    mem.gpu && kind !== "gpu" && (main.moe === true || activeFractionOf(main) !== null);
+  const everyday =
+    bestFits && voice?.row && (splitMixture || worthInstead(E, main, at, voice.row, voice.pick))
+      ? voice.pick.tag
+      : main.tag;
+  // The voice brain that writes too gets a window for typed answers, out of half of what the ear and the display leave.
+  if (
+    voice?.row &&
+    everyday === voice.pick.tag &&
+    everyday !== main.tag &&
+    voice.pick.device === "gpu" &&
+    voice.roomGb !== null
+  ) {
+    const left = voice.roomGb - fastModel.needGb;
+    voice.pick.numCtx = Math.max(voice.pick.numCtx, numCtxFor(voice.row, mem, "gpu", left, rules));
+    if (fastModel.tag === voice.pick.tag) fastModel.numCtx = voice.pick.numCtx;
+  }
+  // A best model that also speaks keeps ONE window for both surfaces, sized beside the ear: a larger one would push
+  // layers into RAM as soon as the ear is loaded, and a second one would make Ollama load the model again.
+  if (voice && voice.pick.tag === main.tag && kind === "gpu" && voice.roomGb !== null) {
+    // The ear and the display are already held back, so all of what is left may be the window.
+    const beside = numCtxFor(main, mem, kind, voice.roomGb - at.gpuNeedGb, {
+      ...rules,
+      numCtx: { ...(isRecord(rules.numCtx) ? rules.numCtx : {}), spareShare: 1 },
+    });
+    numCtx = Math.min(numCtx, Math.max(voiceRulesOf(rules).ctx, beside));
+    mainOut.numCtx = numCtx;
+  }
+  if (voice && voice.pick.tag === main.tag) voice.pick.numCtx = numCtx;
   const oneModelClass = picked || lone;
   // The true blocker of the better model: memory (or speed), the free disk, or both, from the flags that decided the pick.
   const pairWhy = (() => {
@@ -1578,7 +1991,7 @@ function chatModelFor(facts, options = {}) {
         : "";
 
   // The next best placement that would run here: the step down when the measured speed is under the floor.
-  const down = fits.find((x) => x.row.tag !== main.tag && weightsOf(x.row) < weightsOf(main));
+  const down = fits.find((x) => x.row.tag !== main.tag && workOf(x.row) < workOf(main));
   // The step down is the lighter build of the next model (a larger quantisation is slower: speed is the reason to step down).
   const nextFit = down || null;
   const gate = isRecord(tier.speedGate) ? tier.speedGate : null;
@@ -1653,7 +2066,7 @@ function chatModelFor(facts, options = {}) {
       pick: fastRow.tag,
       where: WHERE[fastModel.device],
       sizeBytes: sizeBytes(fastRow),
-      note: "the quick lane (voice and short turns)",
+      note: "speaks in Auto mode, and answers short turns",
     });
   chosen.push({
     role: bestFits ? "best" : "fast",
@@ -1669,6 +2082,33 @@ function chatModelFor(facts, options = {}) {
       .join("; "),
   });
 
+  // A model that is already here costs no disk, and one a little under the floor of a new download still beats a small one.
+  const standIn = {
+    diskAvail: Infinity,
+    extraDlGb: 0,
+    S: {
+      ...S,
+      floors: { gpu: S.floors.gpu * 0.7, hybrid: S.floors.hybrid * 0.7, cpu: S.floors.cpu * 0.7 },
+    },
+  };
+  const standIns = [
+    ...catalogRows(cfg).map((row) => ({ row, quality: qualityOf(row.tag, cfg) ?? -1 })),
+    ...held,
+  ]
+    .map((x) => ({ ...x, at: bestPlacement(place(x.row, kinds, standIn).placements) }))
+    .filter((x) => x.at)
+    .sort((a, b) => b.quality - a.quality);
+  const hardOrder = [...new Set([main.tag, ...standIns.map((x) => x.row.tag), fastRow.tag])];
+  // Until the everyday writer is here, one that writes at a comfortable pace stands in before a bigger, slow one.
+  const everydayQuality = qualityOf(everyday, cfg) ?? 0;
+  const comfortable = standIns
+    .filter(
+      (x) =>
+        x.at.tokPerS >= E.comfort &&
+        x.quality >= everydayQuality * E.minShare &&
+        !(mem.gpu && x.at.kind !== "gpu" && activeFractionOf(x.row) !== null),
+    )
+    .map((x) => x.row.tag);
   // A tier lowered by a processor cap (ARM64, no AVX2) says so: the label alone names the RAM, which is not the cause.
   const capText =
     classDevice !== "gpu" && cap.maxGb !== null && cap.causes?.length
@@ -1695,12 +2135,27 @@ function chatModelFor(facts, options = {}) {
       diskGb: round1(main.downloadGb * diskFactor),
       memoryGb: need,
       memoryKind: kind === "gpu" ? "vram" : kind === "cpu" ? "ram" : "vram+ram",
-      runner: "ollama",
+      ...CHAT_RUNNER,
     },
     contextK: main.contextK,
     numCtx,
     // Only two chat models per PC: there is no separate third voice model (the voice lane uses the fast model of the pair, `fastModel`).
     voice: null,
+    // Which of the two answers a spoken turn, and what an install that lacks it speaks with (voiceBrainFor).
+    voiceBrain: voice
+      ? {
+          ...voice.pick,
+          sizeGb:
+            num((voice.row || (voice.pick.tag === main.tag ? main : fastRow))?.downloadGb) ?? null,
+          estimated: true,
+          slowFirstWordMs: voice.slowFirstWordMs,
+          order: voice.order,
+        }
+      : null,
+    // Every model that writes well here: the router and the warm-up take the first one that is installed. `hardOrder` is
+    // best first (reasoning, code, research, pictures); `chatOrder` opens with the one that writes ordinary answers.
+    chatOrder: [...new Set([everyday, ...comfortable, ...hardOrder])],
+    hardOrder,
     fastModel,
     bestModel,
     fastPin: pinOf2(fastRow),
@@ -1736,6 +2191,11 @@ function chatModelFor(facts, options = {}) {
     notes: [
       ...mem.notes,
       ...(gpuNote ? [gpuNote] : []),
+      ...(kind !== "cpu" && ramTableOf(main) > 0
+        ? [
+            `${main.tag} keeps its per-layer table (${ramTableOf(main)} GB) in RAM, only the rest of its weights needs the card`,
+          ]
+        : []),
       ...npuNote,
       ...(kind !== "gpu" ? cap.notes : []),
       ...(warn ? [warn] : []),
@@ -1825,20 +2285,74 @@ function normalizeInstalled(list, cfg) {
   return out;
 }
 
+/**
+ * A PC that already holds a model that can speak keeps it as its voice brain: a better one is named in `voiceBrain.offer`
+ * for the Models page and never pulled beside it by itself. `installed` is normalizeInstalled's list.
+ */
+function keepInstalledVoice(pick, installed, cfg) {
+  const brain = pick.voiceBrain;
+  if (!brain || !pick.fastModel) return pick;
+  const have = new Set(installed.map((m) => m.tag));
+  const held = brain.order.find((o) => have.has(o.tag));
+  if (!held || held.tag === brain.tag) return pick;
+  const { order, slowFirstWordMs, estimated, ...planned } = brain;
+  const row = knownRows(cfg).get(held.tag.toLowerCase());
+  const size = (tag) => num(knownRows(cfg).get(String(tag).toLowerCase())?.downloadGb);
+  const voiceBrain = {
+    ...held,
+    estimated,
+    slowFirstWordMs,
+    order,
+    sizeGb: size(held.tag),
+    offer: planned,
+  };
+  // The best model speaks itself, or the held one is the best model: the light one of the pair stays as planned.
+  if (planned.tag === pick.tag || held.tag === pick.tag) return { ...pick, voiceBrain };
+  return {
+    ...pick,
+    voiceBrain,
+    fastModel: {
+      tag: held.tag,
+      sizeGb: size(held.tag) ?? pick.fastModel.sizeGb,
+      needGb: pick.fastModel.needGb,
+      device: held.device,
+      numCtx: held.numCtx,
+      quant: row?.quant ?? null,
+    },
+    fastPin: null,
+    chosen: pick.chosen.map((c) =>
+      c.role === "fast" && c.pick === pick.fastModel.tag
+        ? {
+            ...c,
+            pick: held.tag,
+            where: WHERE[held.device],
+            sizeBytes: Math.round((size(held.tag) ?? 0) * DISK_GB),
+          }
+        : c,
+    ),
+  };
+}
+
 /** The chat step of the plan: the tier choice, what is installed, and what setup does about it. */
 function planChat(f, deps, ctx) {
   const cfg = loadTiers(deps);
-  const pick = chatModelFor(f, {
+  const planned = chatModelFor(f, {
     ...(cfg ? { tiers: cfg } : {}),
     ...(deps.llamaPin !== undefined ? { llamaPin: deps.llamaPin } : {}),
     ...(isRecord(deps.measured) ? { measured: deps.measured } : {}),
     ...(num(deps.speechBudgetGb) !== null ? { speechBudgetGb: deps.speechBudgetGb } : {}),
     ...(num(ctx.speechVramGb) > 0 ? { speechVramGb: ctx.speechVramGb } : {}),
+    ...(Array.isArray(deps.installedModels) ? { installedModels: deps.installedModels } : {}),
+    // the ear's real use on this card, once it was measured (hardware-plan.json)
+    ...(num(deps.earVramGb) > 0 ? { earVramGb: deps.earVramGb } : {}),
     // what this setup's own downloads take, plus the room the CMD build needs after it (deps.buildReserveGb)
     diskReserveGb: (num(ctx.diskReserveGb) ?? 0) + buildReserveGbOf(deps),
   });
+  const pick = cfg
+    ? keepInstalledVoice(planned, normalizeInstalled(deps.installedModels, cfg), cfg)
+    : planned;
   const base = {
-    runner: "ollama",
+    ...CHAT_RUNNER,
     ...pick,
     settings: ollamaSettingsFor(pick, cfg, f),
     installed: null,
@@ -1854,12 +2368,14 @@ function planChat(f, deps, ctx) {
 
   // The best installed chat model that fits this PC's memory right now.
   const usable = pick.memory?.usableGb;
+  const rowsByTag = knownRows(cfg);
+  const inPool = (m) =>
+    m.weightsGb - (pick.memory?.mode === "gpu" ? ramTableOf(rowsByTag.get(m.tag)) : 0);
   const candidates = installed
     .map((m) => ({ ...m, quality: qualityOf(m.tag, cfg) }))
     .filter((m) => m.quality !== null)
     .filter(
-      (m) =>
-        m.weightsGb === null || usable === undefined || m.weightsGb * overhead <= usable + 1e-9,
+      (m) => m.weightsGb === null || usable === undefined || inPool(m) * overhead <= usable + 1e-9,
     )
     // A model measured under the floor on this PC is not the one to keep (the pick already moved one step down).
     .filter((m) => {
@@ -2739,7 +3255,7 @@ function exePackBytes(opt) {
 }
 
 /**
- * The Ollama chat models setup pulls (as scripts/prefetch-models.cjs `chatPullPlan`) that Ollama does not hold yet.
+ * The chat models setup fetches (as scripts/prefetch-models.cjs `chatPullPlan`) that this PC does not hold yet.
  * `real` is what the registry and the disk said (scripts/prefetch-models.cjs): `sizes` the real layer bytes of a tag (the
  * manifest's own sum, so a projector or a Q8 file the table's `sizeGb` leaves out is counted), and `partialBytes` what
  * Ollama's `-partial` blobs already hold, which an ask resumes and so is not fetched again. Without it the tier table's size.
@@ -3168,13 +3684,19 @@ function specsFromPlan(plan, options = {}) {
         ? facts.kvFixedBytes + (facts.recurrent ? Math.round(fixedGb * GIB) : 0)
         : Math.round(fixedGb * GIB);
       const share = activeFractionOf({ tag: model.tag });
+      // The per-layer table stays in RAM and is not read for a token (Gemma 4 E2B and E4B).
+      const ramBytes = Math.min(weights, Math.round(ramTableOf(pin) * 1e9));
       const ctxPlanned = positive(model.numCtx) ?? positive(chat.numCtx) ?? 0;
       const p = isRecord(chat.placement) ? chat.placement : {};
       let placement = {
         kind: model.device === "gpu" ? "gpu" : model.device === "hybrid" ? "hybrid" : "cpu",
       };
       if (placement.kind === "hybrid") {
-        const gpuShare = positive(p.gpuShare);
+        // The plan's placement is the best model's; the voice brain beside the ear has a split of its own.
+        const own = model.tag === chat.tag;
+        const gpuShare = positive(
+          own ? p.gpuShare : chat.voiceBrain?.tag === model.tag ? chat.voiceBrain.gpuShare : null,
+        );
         placement = {
           kind: "hybrid",
           ...(gpuShare !== null ? { gpuShare } : {}),
@@ -3184,7 +3706,7 @@ function specsFromPlan(plan, options = {}) {
                 gpuLayers: Math.min(facts.layers, Math.round(gpuShare * facts.layers)),
               }
             : {}),
-          ...(chat.runtime?.nCpuMoe
+          ...(own && chat.runtime?.nCpuMoe
             ? { nCpuMoe: facts ? facts.layers : chat.runtime.nCpuMoe }
             : {}),
         };
@@ -3202,7 +3724,12 @@ function specsFromPlan(plan, options = {}) {
             ? Math.min(ctxPlanned, facts.contextLength)
             : ctxPlanned,
         placement,
-        ...(share !== null && share < 1 ? { activeWeightBytes: Math.round(weights * share) } : {}),
+        ...(share !== null && share < 1
+          ? { activeWeightBytes: Math.round(weights * share) }
+          : ramBytes > 0
+            ? { activeWeightBytes: weights - ramBytes }
+            : {}),
+        ...(ramBytes > 0 ? { ramBytes } : {}),
         pinned: false,
         estimated: resolved === null,
         kvEstimated: !facts,
@@ -3354,9 +3881,9 @@ function buildSetupPlan(facts, deps = {}) {
   }
   // A big GPU build and a tight disk: when the chat model comes out worse than the same PC would get on the CPU build, the
   // CPU build is planned and the GPU build waits for the Install Manager (a bigger PC is never planned a worse pick).
-  const chatBlockedByDisk = (run.chatPlan.decisions || []).some((d) =>
-    /free disk space/.test(String(d.reason)),
-  );
+  const chatBlockedByDisk =
+    run.chatPlan.diskBlocked === true ||
+    (run.chatPlan.decisions || []).some((d) => /free disk space/.test(String(d.reason)));
   if (
     run.llama.action === "install" &&
     run.llama.install?.backend !== "cpu" &&
@@ -3940,7 +4467,7 @@ function toJSON(plan) {
       need(
         p.chat.use || p.chat.tag,
         "chat-model",
-        { runner: "ollama", action: p.chat.action },
+        { ...CHAT_RUNNER, action: p.chat.action },
         p.chat,
       );
   }

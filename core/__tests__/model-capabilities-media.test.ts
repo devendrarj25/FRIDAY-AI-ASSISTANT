@@ -123,3 +123,45 @@ describe("Nemotron: chat models stay chat, the streaming ear stays audio", () =>
     },
   );
 });
+
+describe("what Ollama itself declares", () => {
+  const ollama = (id: string, capabilities: string[]) =>
+    of(id, { providerId: "ollama", meta: { providerId: "ollama", modelName: id, capabilities } });
+
+  it("a model that chats and also hears (gemma4 e2b, e4b) is a chat model", () => {
+    for (const id of ["gemma4:e2b", "gemma4:e4b-it-qat"]) {
+      const c = ollama(id, ["completion", "vision", "audio", "tools", "thinking"]);
+      expect(c, id).toMatchObject({ chat: true, tools: true, vision: true, audio: true });
+      expect(c["reasoning"], id).toBe(true);
+    }
+  });
+
+  it("the same word on a speech tool does not make it chat", () => {
+    for (const id of ["whisper-large-v3", "orpheus-3b-tts"]) {
+      const c = ollama(id, ["completion", "audio"]);
+      expect(c["chat"], id).toBe(false);
+      expect(c["tools"], id).toBe(false);
+    }
+  });
+
+  it("a cloud model with text and sound in and text out chats; a transcriber does not", () => {
+    const row = (input: string[]) =>
+      of("vendor/omni", {
+        meta: {
+          catalogue: { architecture: { input_modalities: input, output_modalities: ["text"] } },
+        },
+      });
+    expect(row(["text", "image", "audio"])["chat"]).toBe(true);
+    expect(row(["audio"])["chat"]).toBe(false);
+  });
+
+  it("the thinking switch is sent to every Ollama model that can think, or it thinks before it speaks", () => {
+    const control = (id: string, names: string[]) =>
+      (ollama(id, names)["reasoningControl"] as { control: string }).control;
+    expect(control("gemma4:12b", ["completion", "thinking"])).toBe("enable_thinking");
+    expect(control("llama3.2:3b", ["completion", "tools"])).toBe("none");
+    // The reviewed table still knows better than the plain word.
+    expect(control("deepseek-r1:8b", ["completion", "thinking"])).toBe("always");
+    expect(control("gpt-oss:20b", ["completion", "thinking"])).toBe("effort");
+  });
+});

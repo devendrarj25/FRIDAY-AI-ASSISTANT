@@ -389,7 +389,7 @@ describe("the speaker and the room never reach approval code", () => {
       if (/\bturnRecord\b|\blastTurn\(|\blastInterruptedPlayedMs\b/.test(line)) owners.add(current);
     }
     expect([...owners].sort()).toEqual(
-      ["acceptFinalUtterance", "lastTurn", "trimReplyToHeard", "turnHints"].sort(),
+      ["lastTurn", "takeUtterance", "trimReplyToHeard", "turnHints"].sort(),
     );
   });
 
@@ -403,7 +403,10 @@ describe("the speaker and the room never reach approval code", () => {
       "brain.adoptDraft(this.draftId, this.speculative, this.turnHints())",
     );
     expect(modeSource).toContain("...this.turnHintsOption(),");
-    expect(modeSource).toContain("viaTurn ? { onlyLocal: true } : {}");
+    // Every guess stays on this PC, unless the owner set the brain itself to Cloud and it is no turn guess.
+    expect(modeSource).toMatch(
+      /viaTurn \|\| [^?]*stageModes\.brain !== "cloud"\s*\? \{ onlyLocal: true \}/,
+    );
   });
 
   it("a room tag only reaches the wake guard's observeScene, and a clarify is a question, not a failure", () => {

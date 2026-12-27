@@ -37,12 +37,13 @@ const RESOLVED = [
   "nikh360pro/capsbro-hinglish-ct2",
   "istupakov/parakeet-tdt-0.6b-v2-onnx",
   "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8",
-  "onnx-community/wespeaker-voxceleb-resnet34-LM",
+  "Wespeaker/wespeaker-ecapa-tdnn512-LM",
   "TigreGotico/audiosronnx-gtcrn",
   "Ceva-IP/DPDFNet",
   "collabora/faster-whisper-small-hindi",
   "MSpider3/whisper-hindi2hinglish-swift-ct2",
   "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx",
+  "btxev3/pocket-tts-onnx",
   "Supertone/supertonic-3",
 ];
 
@@ -277,12 +278,13 @@ describe("the pins of the ears and voices the tiers choose", () => {
     "nikh360pro/capsbro-hinglish-ct2",
     "istupakov/parakeet-tdt-0.6b-v2-onnx",
     "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8",
-    "onnx-community/wespeaker-voxceleb-resnet34-LM",
+    "Wespeaker/wespeaker-ecapa-tdnn512-LM",
     "TigreGotico/audiosronnx-gtcrn",
     "Ceva-IP/DPDFNet",
     "collabora/faster-whisper-small-hindi",
     "MSpider3/whisper-hindi2hinglish-swift-ct2",
     "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx",
+    "btxev3/pocket-tts-onnx",
     "Supertone/supertonic-3",
   ];
 

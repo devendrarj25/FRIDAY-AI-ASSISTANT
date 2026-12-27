@@ -9,7 +9,6 @@ import { sttChoices } from "@/lib/friday/voice-engine/voice-choices";
 import { speakingPickOf } from "@/components/friday/settings/voice-engines-model";
 import { autoVoice, voicePickOptions, voicePickPatch, earOrder } from "@/lib/friday/models-voice";
 import type { SpeakingEngineId } from "@/lib/friday/tts-ladder";
-import { useModelsJump } from "./use-models-jump";
 import { useOpenVoiceSettings } from "./voice/use-open-voice-settings";
 import { useVoiceFacts } from "./voice/use-voice-facts";
 
@@ -17,17 +16,17 @@ const SELECT =
   "friday-select h-8 w-full min-w-0 rounded-ctl border border-border bg-surface px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring @md:w-80";
 
 /**
- * Voice > Voice jobs: the two voice jobs. Speech to text picks the speech size voice mode loads (the stored
- * `voice.sttSize`, the same value as Settings > Voice, written through the model store exactly as the old task list
- * did); Text to speech picks the speaking voice (the same manual pick as Voices (speak)). Which ear or voice is used
- * for each language is chosen in the Ears and Voices lists above.
+ * The one model pick at the head of each voice list. Ears: the speech size voice mode loads (the stored
+ * `voice.sttSize`, written through the model store). Voices: the speaking voice (the same manual pick as `Use` in the
+ * list under it). Which ear hears each language is chosen in the list.
  */
-export function VoiceJobs() {
+export function VoiceJobs({ section }: { section: "ears" | "voices" }) {
   const { facts, budget, refresh } = useVoiceFacts();
   const prefs = usePreferences();
-  const jump = useModelsJump();
-  const openSettings = useOpenVoiceSettings();
-  const jobs = jobsInGroup("voice");
+  const openSettings = useOpenVoiceSettings(section === "ears" ? "hearing" : "overview");
+  const jobs = jobsInGroup("voice").filter(
+    (job) => job.id === (section === "ears" ? "speech" : "voice"),
+  );
   const choices = useMemo(
     () => sttChoices({ budget, installed: facts.installed }),
     [budget, facts.installed],
@@ -41,10 +40,10 @@ export function VoiceJobs() {
 
   return (
     <HudPanel
-      title="Voice jobs"
-      hint="Speech to text and text to speech: the same choices as Settings > Voice"
+      title={section === "ears" ? "Speech to text" : "Text to speech"}
+      hint={section === "ears" ? "how large her ear is" : "which voice speaks"}
     >
-      <div className="space-y-3" data-voice-jobs="">
+      <div className="space-y-3" data-voice-jobs={section}>
         <ul aria-label="Voice jobs" className="divide-y divide-border/60">
           {jobs.map((job) => {
             const effect = jobEffectLabel(job);
@@ -84,7 +83,7 @@ export function VoiceJobs() {
                         {size === "auto"
                           ? "Auto uses the size measured for this PC. "
                           : "A fixed size: it loads even when Auto would pick another. "}
-                        Which ear listens for each language is chosen in Ears (hear you)
+                        Which ear listens for each language is chosen in the list below
                         {ears.length ? `; today's order is ${ears.join(" > ")}` : ""}.
                       </p>
                     </>
@@ -115,7 +114,7 @@ export function VoiceJobs() {
                         {speaking === "auto"
                           ? `Auto uses: ${auto ? auto.label.replace(/\s*\(.*$/, "") : "FRIDAY's own voice first, then the others"}. `
                           : "A pinned voice: it speaks first when it can. "}
-                        Same choice as Voices (speak).
+                        Use in the list below sets the same choice.
                       </p>
                     </>
                   )}
@@ -125,24 +124,8 @@ export function VoiceJobs() {
           })}
         </ul>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label="Go to Ears (hear you)"
-            onClick={() => jump({ section: "voice", open: "ears" })}
-          >
-            Go to Ears
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label="Go to Voices (speak)"
-            onClick={() => jump({ section: "voice", open: "voices" })}
-          >
-            Go to Voices
-          </Button>
           <Button size="sm" variant="ghost" onClick={openSettings}>
-            Open Settings &gt; Voice
+            {section === "ears" ? "Open Settings > Voice" : "Make or upload a voice"}
           </Button>
         </div>
       </div>

@@ -10,7 +10,7 @@ export const Route = createFileRoute("/models")({
       {
         name: "description",
         content:
-          "Detect, download, import, connect, benchmark and route every local and cloud AI model FRIDAY uses — Ollama, LM Studio, llama.cpp, vLLM, OpenAI, Claude, Gemini and more.",
+          "Detect, download, import, connect, benchmark and route every local and cloud AI model FRIDAY uses — llama.cpp, Ollama, LM Studio, vLLM, OpenAI, Claude, Gemini and more.",
       },
       { property: "og:title", content: "Models Manager — FRIDAY" },
       {
@@ -26,7 +26,13 @@ export const Route = createFileRoute("/models")({
   // search, so a key left out would let ?section=bogus through to the page.
   validateSearch: (search: Record<string, unknown>): ModelsLink & { tab?: undefined } => {
     const link = parseModelsSearch(search);
-    return { section: link.section, view: link.view, open: link.open, tab: undefined };
+    return {
+      section: link.section,
+      view: link.view,
+      open: link.open,
+      kind: link.kind,
+      tab: undefined,
+    };
   },
   component: ModelsPage,
 });

@@ -838,7 +838,7 @@ _owner_profile: dict | None = None
 
 
 def enroll_op(req: dict) -> dict:
-    """Ops of the owner's voice profile: load, build, score, summary, clear. Never raises."""
+    """Ops of the owner's voice profile: load, build, score, self (her own voice), summary, clear. Never raises."""
     global _owner_profile
     op = str(req.get("op") or "")
     try:
@@ -849,7 +849,16 @@ def enroll_op(req: dict) -> dict:
     if op == "enroll_load":
         profile = req.get("profile")
         _owner_profile = profile if isinstance(profile, dict) else None
+        ve.load_voice_model()  # opened now, so the first sentence is answered in time
         return {"ok": True, "op": op, "summary": ve.public_summary(_owner_profile)}
+    if op == "enroll_self":
+        # A few clips FRIDAY just spoke: her own echo is then "herself", never the owner.
+        clips = [decode_pcm16(str(item)) for item in req.get("audio") or []]
+        heard = [np.asarray(pcm) for pcm in clips if pcm is not None and len(pcm) >= 1600]
+        taught = ve.set_self_voice(_owner_profile, ve.load_voice_model(), str(req.get("voice") or ""), heard)
+        if not taught:
+            return {"ok": False, "op": op, "reason": "not-taught"}
+        return {"ok": True, "op": op, "profile": _owner_profile, "summary": ve.public_summary(_owner_profile)}
     if op == "enroll_clear":
         _owner_profile = None
         return {"ok": True, "op": op}
@@ -873,7 +882,8 @@ def enroll_op(req: dict) -> dict:
                 skipped.append(str(item.get("id") or item.get("path") or "?"))
                 continue
             clips.append({"id": item.get("id"), "kind": item.get("kind"), "pcm": np.asarray(pcm)})
-        profile = ve.build_profile(clips)
+        profile = ve.build_profile(clips, ve.load_voice_model())
+        ve.keep_self_voices(profile, _owner_profile)
         _owner_profile = profile
         # The speaker-model centroid goes back to the desktop only (stored in the safe store); never in the summary.
         return {
@@ -882,13 +892,16 @@ def enroll_op(req: dict) -> dict:
             "profile": profile,
             "summary": ve.public_summary(profile),
             "skipped": skipped,
-            "ownerEmbedding": ve.owner_embedding(clips),
+            "ownerEmbedding": (profile["neural"] or {}).get("centroid") or ve.owner_embedding(clips),
         }
     if op == "enroll_score":
         pcm = decode_pcm16(str(req.get("audio") or ""))
         if pcm is None or len(pcm) < 1600:
             return {"ok": False, "reason": "no-audio", "error": "the clip could not be decoded"}
-        return {"ok": True, "op": op, **ve.score_clip(_owner_profile, np.asarray(pcm))}
+        scored = ve.score_clip(_owner_profile, np.asarray(pcm), ve.load_voice_model(), req.get("learn") is True)
+        # A turn that taught the profile sends it back once, for the desktop to save it encrypted (never the interface).
+        grown = {"profile": _owner_profile, "summary": ve.public_summary(_owner_profile)}
+        return {"ok": True, "op": op, **scored, **(grown if scored["speaker"].get("learned") else {})}
     return {"ok": False, "reason": "unknown-op", "error": f"unknown op {op!r}"}
 
 

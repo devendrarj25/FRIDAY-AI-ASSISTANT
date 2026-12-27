@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { engineChips, type EngineChipTone } from "@/lib/friday/models-local";
+import { entryOf, installer } from "@/lib/friday/installer-engine";
+import { runnerPackage } from "@/lib/friday/model-sections";
+import { engineChips, withInstallScan, type EngineChipTone } from "@/lib/friday/models-local";
+import { inChainOrder } from "@/lib/friday/runners-view";
+import { useInstaller } from "@/lib/friday/use-installer";
 import { cn } from "@/lib/utils";
 import { useModelsJump } from "../use-models-jump";
 import { useRunnerFlow, type Runner } from "./use-runner-flow";
@@ -29,7 +33,12 @@ export function EngineChips() {
   const runners = useRunnerStatus();
   const flow = useRunnerFlow();
   const [all, setAll] = useState(false);
-  const chips = engineChips(runnersFile.runners, runners.status);
+  useInstaller();
+  const live = runners.status?.runners.map((row) => {
+    const entry = entryOf(runnerPackage(row.id));
+    return withInstallScan(row, entry ? installer.statusOf(entry) : null);
+  });
+  const chips = engineChips(inChainOrder(runnersFile.runners), live ? { runners: live } : null);
   const shown = all ? chips : chips.slice(0, SHOWN);
   const hidden = chips.length - shown.length;
   const noteLine = chips.map((chip) => flow.notes[chip.id]).find(Boolean);
@@ -59,7 +68,8 @@ export function EngineChips() {
                 <span aria-hidden="true" className={cn("size-2 rounded-full", DOT[chip.tone])} />
                 <span className="font-medium text-foreground">{chip.name}</span>
                 <span className="text-muted-foreground">{chip.label}</span>
-                {chip.canStart ? (
+                {chip.canStart &&
+                !runners.status?.runners.some((row) => row.id === chip.id && row.needsModel) ? (
                   <Button
                     size="sm"
                     variant="ghost"

@@ -16,24 +16,30 @@
 import type { ModelChip, RowChips } from "./model-chips";
 import type { ModelRowData, MoreActionId, RowPrimaryKind } from "./model-row-data";
 import type { ModelSpec } from "./model-catalog";
+import type { ModelKind } from "./model-sections";
+import type { RunnerModel } from "./desktop";
+import { isProgramRow } from "./model-runners";
+import { canRetryMain, placeOf, runnerChoices, runnerName } from "./runners-view";
 
 /* ------------------------------------------------------------- installed list */
 
-export type InstalledKind = "all" | "chat" | "embedding" | "image";
+export type InstalledKind = "all" | "chat" | "vision" | "embedding" | "image" | "own";
 
 /** The kind filter of the installed list. Ears and voices are not here: they live in the Voice tab. */
 export const INSTALLED_KINDS: ReadonlyArray<{ key: InstalledKind; label: string }> = [
   { key: "all", label: "All" },
   { key: "chat", label: "Chat" },
+  { key: "vision", label: "Vision" },
   { key: "embedding", label: "Embedding" },
   { key: "image", label: "Image" },
+  { key: "own", label: "Your own" },
 ];
 
 export const EARS_VOICES_LINE = "Ears and voices are in Voice.";
 
 /** The Local tab does not pin an engine per model: say what really decides it. */
 export const ENGINE_CHOICE_LINE =
-  "FRIDAY serves each model from the engine it was installed in. To pin one model for chat, use Chat, Manual.";
+  "FRIDAY runs each model on llama.cpp when it can, else on the next runner that fits. To pin one model for chat, use Chat, Manual.";
 
 export type ListedKind = "chat" | "embedding" | "image" | "voice";
 
@@ -64,6 +70,16 @@ export const isVoiceStackModel = (
   category?: ModelSpec["category"],
 ): boolean => voiceIds.has(id) || (category !== undefined && installedKindOf(category) === "voice");
 
+/** Whether an installed model belongs under a filter: a vision model also chats, and "Your own" is what he added. */
+function inKind(spec: ModelSpec, kind: InstalledKind): boolean {
+  if (kind === "all") return true;
+  if (kind === "own") return spec.origin === "imported";
+  if (kind === "vision") return spec.category === "Vision" || spec.caps.includes("vision");
+  const listed = installedKindOf(spec.category);
+  // An own speech model is no part of FRIDAY's voice stack, so it is listed here and nowhere else.
+  return listed === kind;
+}
+
 /**
  * The installed models the list shows: what is on this PC, without the speech stack, narrowed by kind and search.
  * The order is the catalogue's, so the list does not jump while something loads.
@@ -80,8 +96,8 @@ export function installedModels(
   const q = input.query.trim().toLowerCase();
   return catalog.filter((spec) => {
     if (spec.kind !== "local" || !input.installed[spec.id]) return false;
-    if (isVoiceStackModel(spec.id, input.voiceIds, spec.category)) return false;
-    if (input.kind !== "all" && installedKindOf(spec.category) !== input.kind) return false;
+    if (!spec.origin && isVoiceStackModel(spec.id, input.voiceIds, spec.category)) return false;
+    if (!inKind(spec, input.kind)) return false;
     if (!q) return true;
     return `${spec.name} ${spec.provider} ${spec.category} ${spec.params} ${spec.format} ${spec.license}`
       .toLowerCase()
@@ -96,13 +112,14 @@ export function installedCounts(
   voiceIds: ReadonlySet<string>,
 ): Record<InstalledKind, number> {
   const all = installedModels(catalog, { installed, voiceIds, kind: "all", query: "" });
-  const count = (kind: ListedKind) =>
-    all.filter((spec) => installedKindOf(spec.category) === kind).length;
+  const count = (kind: InstalledKind) => all.filter((spec) => inKind(spec, kind)).length;
   return {
     all: all.length,
     chat: count("chat"),
+    vision: count("vision"),
     embedding: count("embedding"),
     image: count("image"),
+    own: count("own"),
   };
 }
 
@@ -177,10 +194,12 @@ export type PlannedMenuItem = {
   reason?: string;
   checked?: boolean;
   label?: string;
+  /** One more line of the delete question. */
+  ask?: string;
 };
 
 export type InstalledPlanInput = {
-  spec: Pick<ModelSpec, "id" | "name" | "category" | "url">;
+  spec: Pick<ModelSpec, "id" | "name" | "category" | "url" | "origin">;
   /** `models.statusOf(id)`. */
   status: "Installed" | "Connected" | "Update available" | "Not installed" | "Available";
   downloading: boolean;
@@ -190,7 +209,7 @@ export type InstalledPlanInput = {
   keepSupported: boolean;
   /** Real desktop app, or the preview with simulated numbers. */
   bridge: "desktop" | "simulated";
-  /** The engine has a command to load and probe this model (an Ollama tag). */
+  /** Its runner has a command to load and probe this model (an engine tag of the chain). */
   hasTag: boolean;
   /** The desktop exposes the probe call. */
   canProbe: boolean;
@@ -199,13 +218,17 @@ export type InstalledPlanInput = {
   runnerStopped: boolean;
   hidden: boolean;
   voiceStack: boolean;
+  /** Why Delete cannot run here (another program holds the model), or nothing. */
+  deleteReason?: string;
+  /** The model as its runner reports it (`runners:state`), when a runner of the chain serves it. */
+  served?: RunnerModel | null;
 };
 
 export const NO_LOAD_COMMAND =
   "This engine loads the model when a turn needs it. There is no load command here.";
 export const NEEDS_DESKTOP = "This runs in the FRIDAY desktop app on this PC.";
 
-/** Whether Load, Test and Benchmark are real for this model: the desktop probes an Ollama tag, the preview simulates. */
+/** Whether Load, Test and Benchmark are real for this model: the desktop probes an engine tag, the preview simulates. */
 function loadIssue(input: Pick<InstalledPlanInput, "bridge" | "hasTag" | "canProbe">): string {
   if (input.bridge === "simulated") return "";
   if (!input.canProbe) return NEEDS_DESKTOP;
@@ -280,8 +303,10 @@ export function planInstalledMenu(input: InstalledPlanInput): PlannedMenuItem[] 
       ...(input.keptLoaded ? { label: "Release after idle" } : {}),
     });
   }
+  if (input.served) items.push(...planRunnerItems(input.served, input.loaded));
   items.push({ id: "benchmark", ...(issue ? { disabled: true, reason: issue } : {}) });
-  items.push({ id: "official-source" });
+  // A model the owner added or found has no page of its own in the catalogue.
+  if (input.spec.url) items.push({ id: "official-source" });
   items.push({
     id: "hide",
     label: input.hidden ? "Show in pickers" : "Hide from pickers",
@@ -292,9 +317,35 @@ export function planInstalledMenu(input: InstalledPlanInput): PlannedMenuItem[] 
       ? { disabled: true, reason: "Part of the voice stack. Manage voice files in the Voice tab." }
       : input.downloading
         ? { disabled: true, reason: "A download is running for this model." }
-        : {}),
+        : input.deleteReason
+          ? { disabled: true, reason: input.deleteReason }
+          : input.served?.source === "ollama"
+            ? { ask: "Its file lies in Ollama's folder, so it is removed from Ollama too." }
+            : {}),
   });
   return items;
+}
+
+/** The runner items of a row: the next runner that can take the model, and another try on the main one after a failure. */
+export function planRunnerItems(served: RunnerModel, loaded = false): PlannedMenuItem[] {
+  const items: PlannedMenuItem[] = [];
+  const fits = runnerChoices(served);
+  const next = fits[(fits.indexOf(served.runner) + 1) % fits.length];
+  if (next && next !== served.runner)
+    items.push({
+      id: "runner",
+      label: `Run on ${runnerName(next)}`,
+      ...(loaded ? { reason: "It is unloaded first and loads there when a turn needs it." } : {}),
+    });
+  if (canRetryMain(served)) items.push({ id: "retry-runner", label: "Try llama.cpp again" });
+  return items;
+}
+
+/** The runner the "Run on ..." item moves a model to: "" when it goes back to FRIDAY's own order. */
+export function nextRunnerPick(served: RunnerModel, main = "llamacpp"): string {
+  const fits = runnerChoices(served);
+  const next = fits[(fits.indexOf(served.runner) + 1) % fits.length] ?? main;
+  return next === main ? "" : next;
 }
 
 export type CatalogPlanInput = {
@@ -305,6 +356,8 @@ export type CatalogPlanInput = {
   providerConnected: boolean;
   /** Local rows: the desktop can download at all (a real source or the preview). */
   fit: "fits" | "slow" | "wont-fit" | null;
+  /** Local rows: why nothing on this PC runs the model (config/model-runners.json), or nothing. */
+  noRunner?: string;
 };
 
 /** The primary button of a catalogue row: Download or Update for a local model, Connect for a hosted one. */
@@ -319,7 +372,7 @@ export function planCatalogPrimary(input: CatalogPlanInput): PlannedPrimary | nu
       ...(input.downloading ? { disabled: true, reason: "A download is running." } : {}),
     };
   }
-  if (input.status === "Installed") return null;
+  if (input.status === "Installed" || input.noRunner) return null;
   return {
     kind: "download",
     action: "download",
@@ -360,11 +413,16 @@ export type RunnerLive = {
   id: string;
   name: string;
   running: boolean;
+  /** Is the program on this PC? Null or absent when the desktop has no way to see it. */
+  installed?: boolean | null;
   canStart: boolean;
   servable: number;
   models: number;
   state: "serving" | "not-loaded" | "runner-stopped" | "runner-not-installed" | "failed";
   line: string;
+  /** The models it can be started with, when there are several, and whether one has to be named. */
+  startModels?: readonly { path: string; name: string }[];
+  needsModel?: boolean;
 };
 
 export type EngineChipTone = "accent" | "primary" | "warning" | "destructive" | "muted";
@@ -372,12 +430,27 @@ export type EngineChipTone = "accent" | "primary" | "warning" | "destructive" | 
 export type EngineChip = {
   id: string;
   name: string;
-  /** The words on the chip: "serving", "stopped", "not found", "no model loaded", "failed", or "unknown". */
+  /** The words on the chip: "serving", "stopped", "not running" (nobody can see whether it is installed), "not found", "no model loaded", "failed", or "unknown". */
   label: string;
   tone: EngineChipTone;
   /** A Start button belongs on it: the engine is installed, stopped and can be launched. */
   canStart: boolean;
 };
+
+/**
+ * What the desktop cannot see itself (Jan, KoboldCpp: programs with no command) the Install Manager's scan knows: an
+ * engine it did not find is not installed, and never "stopped".
+ */
+export function withInstallScan(live: RunnerLive, scan: string | null | undefined): RunnerLive {
+  if (scan !== "Not installed" || live.running || live.canStart || live.installed != null)
+    return live;
+  return {
+    ...live,
+    installed: false,
+    state: "runner-not-installed",
+    line: `${live.name} is not installed on this PC.`,
+  };
+}
 
 /** One chip per launcher in the config, from the status the desktop read. Unknown until the first read. */
 export function engineChips(
@@ -410,8 +483,8 @@ export function engineChips(
         return {
           id: runner.id,
           name: runner.name,
-          label: "stopped",
-          tone: "warning",
+          label: row.canStart || row.installed ? "stopped" : "not running",
+          tone: row.canStart || row.installed ? "warning" : "muted",
           canStart: row.canStart,
         };
       case "failed":
@@ -438,23 +511,26 @@ export type RunnerActionId =
   "download" | "check" | "install" | "start" | "stop" | "open" | "uninstall";
 
 /**
- * Which launcher buttons a tile shows. With no live status (the preview, or before the first read) every button is
- * there, as before. With a status, the tile shows what makes sense: a running engine can be opened, checked and
- * stopped; a stopped one started; one that is not installed installed (or downloaded, when no installer is pinned).
+ * Which launcher buttons a tile shows. With no live status (the preview, or before the first read) nothing is known, so
+ * only what is always true is offered: its page, its newest release and its install. With a status, the tile shows what makes sense: a running engine can be opened, checked and
+ * stopped; a stopped one started when FRIDAY can start it; one that is not installed is installed, or downloaded from its page when FRIDAY has no
+ * installer for it.
  */
 export function runnerActionsFor(live: RunnerLive | null, hasInstaller: boolean): RunnerActionId[] {
-  if (!live) return ["download", "check", "install", "start", "stop", "open", "uninstall"];
+  if (!live) return hasInstaller ? ["open", "check", "install"] : ["download", "open", "check"];
   switch (live.state) {
     case "serving":
     case "not-loaded":
       return ["open", "check", "stop", "uninstall"];
     case "runner-stopped":
     case "failed":
-      return ["start", "open", "check", "uninstall"];
+      return live.canStart
+        ? ["start", "open", "check", "uninstall"]
+        : live.installed
+          ? ["open", "check", "uninstall"]
+          : ["open", "check"];
     default:
-      return hasInstaller
-        ? ["install", "download", "open", "check"]
-        : ["download", "open", "check"];
+      return hasInstaller ? ["install", "open", "check"] : ["download", "open", "check"];
   }
 }
 
@@ -488,6 +564,8 @@ export type LoadedRow = {
   idle: string;
   kept: boolean;
   tokensPerSec: number;
+  /** "llama.cpp", "Ollama" ..., or "" when no runner reports it. */
+  runner: string;
 };
 
 const gbText = (n: number) =>
@@ -523,6 +601,8 @@ export function loadedRows(input: {
   keptIds: readonly string[];
   nameOf: (id: string) => string;
   ctxOf: (id: string) => number;
+  /** The model as its runner reports it, when one of the chain serves it. */
+  servedOf?: (id: string) => RunnerModel | null;
   matchResident: (id: string, resident: readonly ResidentRow[]) => ResidentRow | null;
   isKnownResident: (resident: ResidentRow) => boolean;
 }): LoadedRow[] {
@@ -534,15 +614,18 @@ export function loadedRows(input: {
     if (res) seen.add(res);
     const kept = input.keptIds.includes(rt.modelId) || res?.pinned === true;
     const ctx = input.ctxOf(rt.modelId);
+    const served = input.servedOf?.(rt.modelId) ?? null;
     rows.push({
       id: rt.modelId,
       name: input.nameOf(rt.modelId),
       size: rt.state === "Loading" ? "loading" : gbText(rt.vramGb + rt.ramGb),
-      device: rt.state === "Loading" ? "" : deviceOf(rt.vramGb, rt.ramGb),
+      device:
+        rt.state === "Loading" ? "" : placeOf(served?.placement) || deviceOf(rt.vramGb, rt.ramGb),
       ctx: ctx > 0 ? `ctx ${Math.round(ctx * 1024)}` : "",
       idle: kept ? "kept loaded" : unloadsInLine(res?.idleMs, res?.ttlMs),
       kept,
       tokensPerSec: rt.tokensPerSec,
+      runner: served ? runnerName(served.runner) : "",
     });
   }
   for (const res of input.resident) {
@@ -553,6 +636,7 @@ export function loadedRows(input: {
       size: "",
       device: "",
       ctx: "",
+      runner: "",
       idle: res.pinned ? "kept loaded" : unloadsInLine(res.idleMs, res.ttlMs),
       kept: res.pinned === true,
       tokensPerSec: 0,
@@ -675,9 +759,59 @@ export function catalogPool(
   return catalog.filter(
     (spec) =>
       spec.kind === scope &&
+      !isProgramRow(spec.id) &&
       !(scope === "local" && isVoiceStackModel(spec.id, voiceIds, spec.category)),
   );
 }
 
+/** Whether a catalogue model belongs under one of the kinds of Get models (`MODEL_KINDS`). Ears and voices have lists of their own. */
+export function inModelKind(spec: ModelSpec, kind: ModelKind | "all"): boolean {
+  switch (kind) {
+    case "all":
+      return true;
+    case "chat":
+      return spec.category === "Chat" || spec.category === "Multimodal";
+    case "coding":
+      return spec.category === "Coding" || spec.category === "Reasoning";
+    case "vision":
+      return (
+        spec.category === "Vision" || spec.category === "Multimodal" || spec.caps.includes("vision")
+      );
+    case "memory":
+      return spec.category === "Embedding" || spec.category === "Reranking";
+    case "images":
+      return spec.category === "Image";
+    default:
+      return false;
+  }
+}
+
 /** The summary of an empty catalogue search: it points at the one next step. */
 export const CATALOG_EMPTY_LINE = "No model matches. Press Enter to search online.";
+
+/** What FRIDAY Core is doing, in one sentence: the Engines panel shows it and Settings > Brain reads it out. */
+export function coreLine(input: {
+  desktop: boolean;
+  error: string | null | undefined;
+  status: {
+    installed: boolean;
+    running: boolean;
+    ready: boolean;
+    fridayName?: string | null | undefined;
+    variant?: string | null | undefined;
+  } | null;
+  on: boolean;
+}): string {
+  const { status } = input;
+  if (!input.desktop)
+    return "Offline: open the FRIDAY desktop app to apply this switch and see Core status.";
+  if (input.error && !status) return `Core status could not be read: ${input.error}`;
+  if (!status) return "Reading Core status…";
+  if (!status.installed)
+    return "Not installed yet. Until Core is installed, FRIDAY keeps using her current brain.";
+  const name = status.fridayName || "FRIDAY Core";
+  const variant = status.variant ? ` (${status.variant})` : "";
+  if (status.ready) return `${name}${variant}: running and ready`;
+  if (status.running) return `${name}${variant}: starting`;
+  return `${name}${variant}: installed, ${input.on ? "starting soon" : "off"}`;
+}

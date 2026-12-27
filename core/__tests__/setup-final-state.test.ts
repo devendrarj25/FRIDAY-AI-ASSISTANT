@@ -814,17 +814,17 @@ describe("G11: the owner PC listens on the GPU with the turbo model, whatever th
     },
   });
 
-  it("the plan, the JS budget and the Models page budget agree: turbo int8_float16 on the GPU", () => {
+  it("the plan, the JS budget and the Models page budget agree: the ears run on the processor, the 6 GB belong to the brain", () => {
     const p = ownerPlan();
     expect(p.voice).toMatchObject({
       planned: true,
-      sttSize: "large-v3-turbo",
-      sttDevice: "cuda",
-      sttCompute: "int8_float16",
+      sttSize: "small",
+      sttDevice: "cpu",
+      sttCompute: "int8",
     });
-    // two chat models: fast 2b whole on the card and best 9b split over the card and RAM
+    // two chat models: E4B speaks whole on the card, and the best 9b is split over the card and RAM
     const chat = plan.chatModelFor(owner());
-    expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
+    expect(chat.fastModel).toMatchObject({ tag: "gemma4:e4b-it-qat", device: "gpu" });
     expect(chat.bestModel).toMatchObject({ tag: "qwen3.5:9b", device: "hybrid" });
     // the plan keeps no chat-share figure any more: the speech size follows the card's TOTAL video memory only
     expect(plan).not.toHaveProperty("chatVramGb");
@@ -834,9 +834,9 @@ describe("G11: the owner PC listens on the GPU with the turbo model, whatever th
     const probe = probeOf(15.8, 6);
     const js = weights.budgetForProbe(probe, { llmResidentVramGb: held });
     expect(js).toMatchObject({
-      sttSize: "large-v3-turbo",
-      sttDevice: "cuda",
-      sttCompute: "int8_float16",
+      sttSize: "small",
+      sttDevice: "cpu",
+      sttCompute: "int8",
     });
     // the chat models never take video memory off speech
     expect(js).toEqual(weights.budgetForProbe(probe));
@@ -847,12 +847,12 @@ describe("G11: the owner PC listens on the GPU with the turbo model, whatever th
     expect(ts).toEqual(js);
   });
 
-  it("the shared kernel fixture has the 6 GB card row, and a chat share never moves it to the CPU", () => {
+  it("the shared kernel fixture has the 6 GB card row, and a chat share never moves it", () => {
     const row = table.rows.find((r) => r.vramGb === 6 && r.ramGb === 16)!;
     expect(row).toMatchObject({
-      size: "large-v3-turbo",
-      device: "cuda",
-      compute: "int8_float16",
+      size: "small",
+      device: "cpu",
+      compute: "int8",
     });
     const budget = weights.budgetForProbe(probeOf(row.ramGb, row.vramGb));
     expect(budget).toMatchObject({

@@ -26,7 +26,8 @@ describe("main process: what the probes are given", () => {
     expect(fn).toContain("allowNetwork = !egressLocalOnly() && !netStatus.isOffline();");
     expect(fn).toMatch(/catch \{\s*allowNetwork = false;/);
     expect(main).toContain(
-      'function egressLocalOnly() {\n  return voicePrivacyOn() || modelRouteMode() === "local-only";',
+      // Everything stays here only when privacy mode is on or chat AND voice are both kept local.
+      'voicePrivacyOn() ||\n    (modelRouteMode() === "local-only" && routeChoice("voice").mode === "local-only")',
     );
     expect(main).toContain(
       'require("./net-fetch.cjs").setEgressPolicy(() => ({ localOnly: egressLocalOnly() }));',
@@ -76,7 +77,7 @@ describe("main process: leases at the heavy load sites", () => {
     expect(fn).toContain("options: [option],");
     expect(fn).not.toContain('hint: "cpu"');
     expect(fn).not.toContain('hardwareOffload?.set(model.id, "cpu")');
-    expect(fn).toContain("loadLeases.runLoad(priority, () => modelsApi.ollamaWarm(tag");
+    expect(fn).toMatch(/loadLeases\.runLoad\(priority, \(\) =>\s*modelsApi\.ollamaWarm\(tag/);
     expect(fn).toContain('if (!governor || model?.type !== "local") return nothing;');
     const once = /async function streamOnce\(args\) \{[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
     expect(once).toContain("const held = await leaseLocalModel(args);");
@@ -102,18 +103,21 @@ describe("main process: leases at the heavy load sites", () => {
   it("warms the fast chat model only through the prefetch slot", () => {
     // The warm is a prewarm request; the prewarm's own `warm` goes through the prefetch slot and never waits on a real load.
     expect(main).toMatch(
-      /warm: \(\{ tag \}\) => \{[\s\S]{0,200}loadLeases\s*\.runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\), \{\s*\/\/[^\n]*\n\s*cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
+      /warm: \(\{ tag(?:, trigger)? \}\) => \{[\s\S]{0,200}loadLeases\s*\.runLoad\("prefetch", \(\) => warmAndPrime\(tag(?:, trigger)?\), \{\s*\/\/[^\n]*\n\s*cancel: \(\) => modelsApi\.ollamaUnload\(tag\),/,
     );
     expect(main).toMatch(
       /void stt\s*\.afterEarWarm\(\(\) => localChatTag\(\)\)\s*\.then\(\(tag\) => \{\s*if \(tag\) modelPrewarm\.request\(\{ trigger: "voice-mode"[\s\S]{0,120}\.catch\(\(\) => \{/,
     );
-    // The prefetch slot is the only fire-and-forget warm; the one other call is the lease's own load, which
-    // uses the shared plan keep_alive, never a hard-coded duration.
-    expect(
-      main.match(/runLoad\("prefetch", \(\) => modelsApi\.ollamaWarm\(tag\), \{/g)?.length,
-    ).toBe(1);
-    expect(main.match(/modelsApi\.ollamaWarm\(tag\)/g)?.length).toBe(2);
-    expect(main).not.toMatch(/ollamaWarm\(tag, /);
+    // The prefetch slot is the only fire-and-forget warm; the one other call is the lease's own load. Both ask for the
+    // keep_alive the residency gives that model, never a hard-coded duration.
+    // Its definition, the prefetch slot, and the voice brain that comes back after llama.cpp ended by itself (voice slot).
+    expect(main.match(/warmAndPrime\(tag[,)]/g)?.length).toBe(3);
+    expect(main).toContain('rewarm: (tag) => loadLeases.runLoad("voice", () => warmAndPrime(tag))');
+    expect(main).toMatch(
+      /const keepAlive = residency\.keepAliveFor\(residencySpecOf\(tag\)\);\s*const loaded = await modelsApi\.ollamaWarm\(tag, keepAlive\);/,
+    );
+    expect(main.match(/modelsApi\.ollamaWarm\(/g)?.length).toBe(2);
+    expect(main).not.toMatch(/ollamaWarm\(tag(?:\)|, (?!keepAlive\)|residency\.keepAliveFor\())/);
     expect(main).not.toMatch(/void modelsApi\.ollamaWarm\(tag\)/);
   });
 

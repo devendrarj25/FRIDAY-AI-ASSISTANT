@@ -55,6 +55,7 @@ const VOICE_IDS = {
     "coqui-tts",
     "xtts-v2",
     "silero-vad",
+    "friday-live-voice",
     "supertonic-3",
     "smart-turn",
     "hindi-ear",
@@ -77,6 +78,7 @@ const EXPECTED_NAME: Record<string, RegExp> = {
   "hinglish-ear": /^FRIDAY Ear Hinglish\b/,
   "hinglish-ear-trelis": /^FRIDAY Ear Hinglish Large\b/,
   "faster-whisper-small": /^FRIDAY Ear small$/,
+  "friday-live-voice": /^FRIDAY Voice Live$/,
   "supertonic-3": /^FRIDAY Voice$/,
   "hindi-light-tts": /^FRIDAY Voice Lite\b/,
   "denoise-dpdfnet": /^FRIDAY Denoise\b/,
@@ -89,7 +91,7 @@ const EXPECTED_NAME: Record<string, RegExp> = {
 
 describe("the Models page names every voice model as FRIDAY", () => {
   it("starts each voice row with FRIDAY and carries no upstream name and no credit text", () => {
-    expect(VOICE_IDS.catalog.length).toBe(26);
+    expect(VOICE_IDS.catalog.length).toBe(27);
     for (const id of VOICE_IDS.catalog) {
       const row = modelById.get(id);
       expect(row, id).toBeTruthy();
@@ -122,7 +124,7 @@ describe("the Models page names every voice model as FRIDAY", () => {
   it("shows no author or licence credit in the rows (the origins table is in the voice engine document)", () => {
     expect(modelById.get("hindi-light-tts")!.name).toBe("FRIDAY Voice Lite");
     expect(modelById.get("hindi-fallback-ear")!.name).toBe("FRIDAY Ear Hindi Backup");
-    expect(modelById.get("speaker-wespeaker")!.name).toBe("FRIDAY Speaker (candidate)");
+    expect(modelById.get("speaker-wespeaker")!.name).toBe("FRIDAY Speaker");
     expect(modelById.get("hinglish-ear-trelis")!.name).not.toMatch(CREDIT_TEXT);
     for (const row of VOICE_ENGINE_TABLE) expect(row, row.id).not.toHaveProperty("credit");
   });
@@ -150,6 +152,7 @@ describe("the voice registry table, the installer and the Doctor use the same na
     "denoise-dpdfnet",
     "denoise-gtcrn",
     "hindi-light-tts",
+    "friday-live-voice",
     "supertonic-3",
   ];
 

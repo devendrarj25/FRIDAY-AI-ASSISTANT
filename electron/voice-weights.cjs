@@ -30,6 +30,9 @@ const STT_FALLBACK_REPOS = {
   "large-v3-turbo": ["dropbox-dash/faster-whisper-large-v3-turbo"],
 };
 
+/** FRIDAY Voice Live, her voice while it is being made (kernel/tts_pocket.py); its folder is `<root>/models/friday-live-voice`. */
+const LIVE_VOICE_REPO = "btxev3/pocket-tts-onnx";
+
 /** The neural voice repository; its folder is `<root>/models/supertonic-3`. */
 const TTS_REPO = "Supertone/supertonic-3";
 
@@ -60,8 +63,8 @@ const DENOISE_REPO = "Ceva-IP/DPDFNet";
 /** The tiny streaming denoiser (FRIDAY Denoise Lite) in `<root>/models/denoise-gtcrn`; setup fetches it on every profile, and it is used only when the listening plan or `ears.denoise` names it. */
 const GTCRN_REPO = "TigreGotico/audiosronnx-gtcrn";
 
-/** The optional speaker-verification candidate in `<root>/models/speaker-wespeaker`. */
-const SPEAKER_REPO = "onnx-community/wespeaker-voxceleb-resnet34-LM";
+/** The speaker model of the owner check in `<root>/models/speaker-wespeaker` (the folder keeps its name from the file before). */
+const SPEAKER_REPO = "Wespeaker/wespeaker-ecapa-tdnn512-LM";
 
 /** The optional Hindi large-v3 fine-tune (a candidate, never a default) in `<root>/models/hindi-vaani-ear`. */
 const HINDI_VAANI_REPO = "bjollans/whisper-large-v3-vaani-hindi-ct2";
@@ -113,17 +116,17 @@ const STREAM_EAR_FALLBACK = "the turn-by-turn ears (the speech model and the Hin
  *     the listening plan picks it for a loud room, and the batch reader and the streaming ear read it when `ears.denoise` names it;
  *   · denoise-dpdfnet (FRIDAY Denoise, 10 MB) goes on the balanced and quality profiles (a strong PC picks it first); the
  *     lite profile leaves it on demand;
- *   · speaker-wespeaker (FRIDAY Speaker, 6.7 MB) is the speaker model kernel/ear_scene.py and the voice check read;
+ *   · speaker-wespeaker (FRIDAY Speaker, 25 MB) is the speaker model kernel/ear_scene.py and the owner check (kernel/voice_enroll.py) read;
  */
 const OPTIONAL_PLAN_FALLBACKS = {
+  "friday-live-voice": "FRIDAY Voice (Supertonic)",
   "hinglish-ear": "the Hindi ear and the speech model of today (Roman Hinglish is read by them)",
   "hindi-fallback-ear": "the Hindi ear and the speech model of today",
   "hindi-light-tts": "FRIDAY Voice (Supertonic) in Hindi",
   "denoise-gtcrn": "FRIDAY Denoise when it is installed, else the browser's own noise filter",
   "denoise-dpdfnet":
     "FRIDAY Denoise Lite, else the browser's own noise filter, until it is installed",
-  "speaker-wespeaker":
-    "no speaker check (every voice is heard as the owner's) until it is installed",
+  "speaker-wespeaker": "the basic owner check (weaker, no download) until it is installed",
   "faster-whisper-large-v3-turbo": "the live speech model of this PC (small) for the final pass",
   "parakeet-ear": "the speech model of today for English",
   "hinglish-ear-pro": "the Hinglish ear (Swift) and the speech model of today",
@@ -187,6 +190,13 @@ const EXTRA_MODELS = [
     rowId: "hindi-punct-pin",
     label: "FRIDAY Punctuate Hindi",
     kind: "stt",
+  },
+  {
+    catalogId: "friday-live-voice",
+    repo: LIVE_VOICE_REPO,
+    rowId: "friday-live-voice-pin",
+    label: "FRIDAY Voice Live",
+    kind: "tts",
   },
   {
     catalogId: "hindi-light-tts",
@@ -806,8 +816,8 @@ function sttPlan(model, root) {
  * A second road to the same pinned weights: ModelScope holds copies of the five Systran faster-whisper repositories under
  * the same names (tiny, base, small, medium, large-v3). All 21 pinned files were compared on 2026-11-28 against the
  * pins: the SHA-256 and byte count ModelScope lists for each equal the pin, and a download of three files was hashed
- * here and matched. The same day every file of Supertone/supertonic-3 (17), onnx-community/wespeaker-voxceleb-resnet34-LM
- * (3) and the turbo speech model (5, under its old publisher name) was downloaded from ModelScope and hashed: all equal the pin. The mirror is NOT part of `sttPlan().sources` (the first road stays Hugging Face, exactly as it
+ * here and matched. The same day every file of Supertone/supertonic-3 (17)
+ * and the turbo speech model (5, under its old publisher name) was downloaded from ModelScope and hashed: all equal the pin. The mirror is NOT part of `sttPlan().sources` (the first road stays Hugging Face, exactly as it
  * was); `sttSourcesWithMirror` is the one place that adds it, behind Hugging Face, and moves it first only when the
  * Doctor reach probe says Hugging Face is down. A file is accepted only when it matches the pinned SHA-256 and size,
  * so a wrong or moved mirror file is refused like any other source. `Revision=master` is a moving name on purpose:
@@ -820,7 +830,6 @@ const HUGGING_FACE_HOST = "huggingface.co";
 const MODELSCOPE_REPOS = new Set([
   ...["tiny", "base", "small", "medium", "large-v3"].map((size) => STT_REPOS[size]),
   "Supertone/supertonic-3",
-  "onnx-community/wespeaker-voxceleb-resnet34-LM",
   // The turbo pin is the renamed repository; ModelScope still holds it under the first publisher name.
   "dropbox-dash/faster-whisper-large-v3-turbo",
 ]);
@@ -1659,6 +1668,7 @@ const VOICE_PACKS = [
       { id: "silero-vad" },
       { id: "smart-turn" },
       { id: "faster-whisper-small", swap: "english-ear" },
+      { id: "friday-live-voice" },
       { id: "supertonic-3" },
     ],
   },
@@ -1669,6 +1679,7 @@ const VOICE_PACKS = [
       { id: "hindi-ear" },
       { id: "hindi-punct" },
       { id: "hindi-light-tts" },
+      { id: "friday-live-voice" },
       { id: "supertonic-3" },
       { id: "hindi-fallback-ear" },
     ],
@@ -1683,6 +1694,7 @@ const VOICE_PACKS = [
       { id: "silero-vad" },
       { id: "smart-turn" },
       { id: "faster-whisper-small", swap: "english-ear" },
+      { id: "friday-live-voice" },
       { id: "supertonic-3" },
     ],
   },
@@ -1786,6 +1798,7 @@ const FRIDAY_IDENTITY = {
   "moonshine-ear": ["friday-ear-quick", "FRIDAY Ear Quick"],
   "moonshine-ear-vocab": ["friday-ear-quick-vocab", "FRIDAY Ear Quick Vocabulary"],
   "hinglish-ear-pro": ["friday-ear-hinglish-pro", "FRIDAY Ear Hinglish Pro"],
+  "friday-live-voice": ["friday-voice-live", "FRIDAY Voice Live"],
   "supertonic-3": ["friday-voice", "FRIDAY Voice"],
   "silero-vad": ["friday-listen-gate", "FRIDAY Listen Gate"],
   "smart-turn": ["friday-turn", "FRIDAY Turn"],
@@ -2086,17 +2099,23 @@ async function folderChecks(root, deps = {}) {
  */
 const SPEECH_CAP_GB = 4;
 /**
- * The card's TOTAL video memory from which large-v3-turbo runs on the GPU at int8_float16 (small 1.2 GB, see below). Only
- * the model's own need and the card's total decide: the chat models of this PC are never subtracted (owner rule).
+ * The card's TOTAL video memory from which large-v3-turbo runs on the GPU beside the brain, at int8_float16. Only the card's
+ * total decides, never what is free or loaded right now. Up to here the brain, its window and the display fill the card, so
+ * the ears run on the processor (config/chat-tiers.json `rules.voiceBrain.earVramGb` has the same lines); turbo stays the
+ * owner's own pick there.
  */
-const GPU_SPEECH_MIN_VRAM_GB = 3;
+const GPU_SPEECH_MIN_VRAM_GB = 11;
+/** From this much video memory a card carries a brain (config/chat-tiers.json `gpuMinTotalGb`), so no ear is planned on it below the line above. */
+const GPU_BRAIN_MIN_VRAM_GB = 3.5;
+/** The video memory from which the small ear runs at float16. */
+const GPU_SMALL_FP16_MIN_VRAM_GB = 3;
 /**
  * The TOTAL video memory from which the SMALL ear runs on the GPU at int8_float16 (about 1 GB of weights and buffers).
  * Below it speech stays on the CPU.
  */
 const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
-/** The total video memory from which large-v3-turbo runs at float16; from 3 GB up to here it runs at int8_float16. */
-const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
+/** The total video memory from which large-v3-turbo runs at float16; below it int8_float16 leaves the room to the brain's window. */
+const GPU_TURBO_FP16_MIN_VRAM_GB = 30;
 /** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
 const SIXTEEN_GB_TIER = 15;
 /**
@@ -2133,7 +2152,7 @@ const LARGE_V3_MIN_VRAM_GB = 8;
 function residentNeedGb(size) {
   const gbOf = (id) => manifestOf(id)?.minRamGb || 0;
   return round1(
-    gbOf(STT_CATALOG[size]) + gbOf("supertonic-3") + gbOf("silero-vad") + gbOf("smart-turn"),
+    gbOf(STT_CATALOG[size]) + gbOf("friday-live-voice") + gbOf("silero-vad") + gbOf("smart-turn"),
   );
 }
 const LANGUAGE_PACKS = ["voice-pack-english", "voice-pack-hindi", "voice-pack-hinglish"];
@@ -2168,7 +2187,7 @@ function listeningPcClass({ cpuClass = null, threads = null, ramGb = null, gpu =
  *   Roman Hinglish ear   hinglish-ear-pro when the tier plans it and the speech budget carries it, else hinglish-ear (Swift)
  *   noise clean-up       the cleaner the listening plan picks first for this PC class (audio-plan.ts): DPDFNet2 on a strong
  *                        PC, GTCRN (0.5 MB) on every other
- *   speaker check        speaker-wespeaker (owner versus another voice, kernel/ear_scene.py)
+ *   speaker check        speaker-wespeaker (owner versus another voice, kernel/voice_enroll.py and kernel/ear_scene.py)
  *   English final        the tier's English ear (parakeet on the CPU tiers; the live Whisper ear on G6), never on the lite
  *                        profile, where the tiny English ear of voiceInstallPlan serves instead
  *   CPU promotion        the large-v3-turbo weights the bench opens, only while the bench is pending
@@ -2202,17 +2221,15 @@ function optionalPlanFor(
 /* ---------------------------------------------------------------- the speech plan per language and tier
  * One table, decided by TOTAL RAM and TOTAL video memory only (never a free reading, never what the chat models hold):
  *   T8   CPU, 8 to 15 GB (the floor)      T16  CPU, 15 to 30 GB      T32  CPU, 30 GB and up
- *   G6   a verified NVIDIA card (CUDA 12 libraries found) with 6 GB or more of video memory
- *   AMD and Intel cards, a card below 6 GB and an NVIDIA card without the verified runtime follow the CPU tier of their RAM
+ *   G6   a verified NVIDIA card (CUDA 12 libraries found) with 11 GB or more of video memory (the ear beside the brain)
+ *   AMD and Intel cards, a card below 11 GB and an NVIDIA card without the verified runtime follow the CPU tier of their RAM
  *   (whisper.cpp with Vulkan has no runner yet), and a failed CUDA load still retries on the CPU (kernel/stt.py).
  * Every cell is `{ id, device, compute }`: `id` is the catalog id of the pinned model (`STT_CATALOG` for the Whisper sizes).
  * `hardware-profile.ts` `speechTierPlan` is the same table; core/__tests__/voice-tier-plan.test.ts keeps them equal.
  */
 const T16_MIN_RAM_GB = SIXTEEN_GB_TIER;
 const T32_MIN_RAM_GB = 30;
-const G6_MIN_VRAM_GB = 6;
-/** The float16 line of a CT2 large model (large-v3 shaped, 3.09 GB of weights): below it int8_float16 keeps it on the card. */
-const LARGE_FP16_MIN_VRAM_GB = 8;
+const G6_MIN_VRAM_GB = GPU_SPEECH_MIN_VRAM_GB;
 const NO_GPU_TEXT = "no GPU available";
 
 const cell = (id, device = "cpu", compute = "int8") => ({ id, device, compute });
@@ -2236,7 +2253,7 @@ function gpuSkipReason(vram, gpuInfo) {
 
 /** The tier code in the words of the PC it stands for (the code itself is plan data, never printed). */
 const SPEECH_TIER_WORDS = {
-  G6: "an NVIDIA card with 6 GB of video memory or more",
+  G6: `an NVIDIA card with ${G6_MIN_VRAM_GB} GB of video memory or more`,
   T32: "30 GB of memory or more",
   T16: "15 to 30 GB of memory",
   T8: "8 to 15 GB of memory",
@@ -2250,7 +2267,9 @@ function speakingVoiceLine(speechTier) {
   const chain = Array.isArray(speechTier?.tts?.chain) ? speechTier.tts.chain : [];
   const [first, ...rest] = chain;
   const name = (link) =>
-    link.id === "windows-sapi" ? `${link.id} (the Windows voice)` : `${link.id} (FRIDAY Voice)`;
+    link.id === "windows-sapi"
+      ? `${link.id} (the Windows voice)`
+      : `${link.id} (${fridayNameOf(link.id) || "FRIDAY Voice"})`;
   const why = SPEECH_TIER_WORDS[speechTier?.tier];
   return `speaking voice: ${first ? name(first) : "none"}${
     rest.length ? `; ${rest.map(name).join(", then ")} takes over only if it cannot speak` : ""
@@ -2295,7 +2314,7 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
     mixedHinglish: {
       fast: swift,
       best: g6
-        ? gpuCell("hinglish-ear-trelis", vram, LARGE_FP16_MIN_VRAM_GB, cc)
+        ? gpuCell("hinglish-ear-trelis", vram, GPU_TURBO_FP16_MIN_VRAM_GB, cc)
         : big
           ? cell("hinglish-ear-trelis")
           : collabora,
@@ -2303,11 +2322,12 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
     streaming: cell(STREAM_EAR_ID),
     languageAuto: { id: "script-ratio-lid", streamingLid: STREAM_EAR_ID },
   };
-  // The voice chain this PC plans: FRIDAY Voice (Supertonic 3), then Windows SAPI. Kokoro and its eSpeak NG data are not
+  // The voice chain this PC plans: FRIDAY Voice Live, then FRIDAY Voice (Supertonic 3), then Windows SAPI. Kokoro and its eSpeak NG data are not
   // planned (no working runner: `budgetFor` records that in `decisions`); their pins and the product code stay.
   const tts = {
     chain: [
-      { id: "supertonic-3", role: "first", label: "Roman Hinglish default" },
+      { id: "friday-live-voice", role: "first", label: "Hinglish and English, live" },
+      { id: "supertonic-3", role: "second", label: "Roman Hinglish" },
       { id: "windows-sapi", role: "last resort" },
     ],
     fastVoice: "hindi-light-tts",
@@ -2320,7 +2340,7 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
         "roman Hindi words to Devanagari",
         "numbers and dates read out",
       ],
-      note: "kernel/voice_text_frontend.py converts Roman Hinglish text before Supertonic speaks it",
+      note: "kernel/voice_text_frontend.py converts Roman Hinglish text before a voice speaks it",
     },
   };
   // Slow or heavy voices are never fetched by setup: the owner installs them from the Models page.
@@ -2346,7 +2366,7 @@ function speechTierPlan(total, vram, gpuInfo, choice) {
   return {
     tier: g6 ? "G6" : ramTier,
     ramTier,
-    gpuClass: g6 ? "nvidia-6gb-plus" : vram > 0 || gpuInfo?.name ? "other-gpu" : "none",
+    gpuClass: g6 ? "nvidia-ear-and-brain" : vram > 0 || gpuInfo?.name ? "other-gpu" : "none",
     stt,
     tts,
     onDemand,
@@ -2426,9 +2446,9 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     `memory policy: about ${round1(baselineGb)} GB for Windows, Electron and FRIDAY, up to ${capGb} GB for speech (${speechBudgetGb} GB here), ${round1(headroomGb)} GB kept free`,
   );
 
-  // The card's TOTAL video memory decides, never a free reading and never what the chat models hold (owner rule): from
-  // 3 GB turbo (int8_float16 up to 7 GB, float16 from 7 GB) on a PC with 8 GB of RAM or more, from 1.2 GB the small ear
-  // at int8_float16, below that the CPU table. The compute type follows the card's compute capability (CTranslate2:
+  // The card's TOTAL video memory decides, never a free reading: from 11 GB turbo beside the brain (int8_float16, float16
+  // from 30 GB) on a PC with 8 GB of RAM or more; from 3.5 to 11 GB the brain needs the card and the ears run on the
+  // processor; from 1.2 to 3.5 GB the small ear at int8_float16, below that the CPU table. The compute type follows the card's compute capability (CTranslate2:
   // float16 and int8_float16 need 7.0; 6.1 to 6.9 run int8_float32; below 6.1 the card is not used).
   const vram =
     Number(vramGb) > 0 ? Number(vramGb) : Number(gpuInfo?.vramGb) > 0 ? Number(gpuInfo.vramGb) : 0;
@@ -2438,14 +2458,17 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
   // NVIDIA driver can run CUDA 12 and the libraries are on their way (setup installs them from PyPI with SHA-256 checks),
   // the GPU row is planned and marked deferred: it applies as soon as they load. A proof that failed never defers.
   const verified = gpuInfo?.cudaRuntimeReady === true;
+  // A card that carries the brain and has no room for an ear beside it: the ears run on the processor.
+  const brainsCard = vram >= GPU_BRAIN_MIN_VRAM_GB && vram < GPU_SPEECH_MIN_VRAM_GB;
   const deferred =
     !verified &&
+    !brainsCard &&
     !gpuInfo?.proofFailed &&
     gpuInfo?.cudaDriverReady === true &&
     vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB &&
     (cc === null || cc >= CC_LIBS_MIN);
   const usable = verified || deferred;
-  const gpuFits = usable && ccOk && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB;
+  const gpuFits = usable && ccOk && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB && !brainsCard;
   const turboFits = usable && ccOk && vram >= GPU_SPEECH_MIN_VRAM_GB;
   const weakCpu = options.cpuClass === "low";
   let device = "cpu";
@@ -2460,7 +2483,7 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     size = "small";
     if (gpuFits) {
       device = "cuda";
-      compute = gpuComputeFor(vram, GPU_SPEECH_MIN_VRAM_GB, cc);
+      compute = gpuComputeFor(vram, GPU_SMALL_FP16_MIN_VRAM_GB, cc);
     }
     if (device === "cpu" && weakCpu && size === "small") {
       size = "base";
@@ -2510,6 +2533,10 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     notes.push(
       `${gpuInfo?.name || "a GPU"} was found but ${gpuInfo.proofFailed}, so speech stays on the CPU in int8`,
     );
+  } else if (brainsCard && ccOk && (verified || gpuInfo?.cudaDriverReady === true)) {
+    notes.push(
+      `the card's ${vram} GB of video memory go to the brain, so the ears run on the processor`,
+    );
   } else if (deferred) {
     notes.push(
       `${gpuInfo?.name || "the GPU"} carries speech (${size} ${compute}) as soon as the CUDA 12 libraries (cuBLAS 12, cuDNN 9) are installed; setup installs them from PyPI with SHA-256 checks and this plan applies when they load; until then speech runs on the CPU`,
@@ -2555,6 +2582,7 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     "silero-vad",
     "smart-turn",
     ear,
+    "friday-live-voice",
     "supertonic-3",
     "hindi-ear",
     ...(hindiPunct ? ["hindi-punct"] : []),
@@ -2597,7 +2625,8 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
   });
   const residents = [
     { role: "live-ear", id: ear, gb: manifestOf(ear)?.minRamGb ?? 0 },
-    { role: "voice", id: "supertonic-3", gb: manifestOf("supertonic-3")?.minRamGb ?? 0 },
+    // One voice is held at a time: Supertonic is loaded only when it has to speak.
+    { role: "voice", id: "friday-live-voice", gb: manifestOf("friday-live-voice")?.minRamGb ?? 0 },
     {
       role: "helpers",
       id: "silero-vad+smart-turn",
@@ -2622,6 +2651,8 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     sttSize: size,
     sttDevice: device,
     sttCompute: compute,
+    // The brain has this card, but a large size the owner picks himself still opens on it when there is room.
+    ...(brainsCard && ccOk && verified ? { ownPickOnCard: true } : {}),
     ttsEngine: "supertonic",
     packs,
     install,
@@ -2947,7 +2978,7 @@ function budgetForProbe(probe, options = {}) {
 
 /**
  * The live streaming ear under `voice.streamEngine` "auto" (the shipped default): on only when this PC has at least
- * 12 GB of RAM and 4 cores AND a first-run self-bench of the ear (10 synthetic chunks of 320 ms, kernel/stream_ear.py
+ * 4 cores AND a self-bench of the ear (10 synthetic chunks of 320 ms, kernel/stream_ear.py
  * `self_bench`) computes a chunk in 160 ms or less at the 95th percentile, half of real time. A named engine is the
  * owner's choice and is never gated; "off" is always off. electron/stt.cjs stores the bench and re-runs it when the
  * hardware facts change.
@@ -3143,6 +3174,10 @@ function bigSizeReason(size, probe, budget) {
     return `not loaded automatically on a CPU-only PC (no usable GPU); ${tail}`;
   if (gpu.cudaRuntimeReady !== true)
     return `not loaded automatically: the CUDA 12 libraries (cuBLAS 12, cuDNN 9) are not verified on ${gpu.name || "this GPU"}; ${tail}`;
+  if (size === "large-v3" && vram < LARGE_V3_MIN_VRAM_GB)
+    return `large-v3 needs ${LARGE_V3_MIN_VRAM_GB} GB of video memory, this GPU has ${vram} GB; ${tail}`;
+  if (vram >= GPU_BRAIN_MIN_VRAM_GB && vram < GPU_SPEECH_MIN_VRAM_GB)
+    return `not loaded automatically: the brain needs the ${vram} GB of this card (from ${GPU_SPEECH_MIN_VRAM_GB} GB both fit); ${tail}`;
   if (vram < GPU_SPEECH_MIN_VRAM_GB)
     return `not loaded automatically: it needs ${GPU_SPEECH_MIN_VRAM_GB} GB of video memory, this GPU has ${vram} GB; ${tail}`;
   if (total < SIXTEEN_GB_TIER)
@@ -3505,6 +3540,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
   const ROLE = {
     "silero-vad": "voice activity",
     "smart-turn": "turn detection",
+    "friday-live-voice": "live voice",
     "supertonic-3": "voice",
     "hindi-ear": "Hindi ear",
     "hindi-punct": "Hindi punctuation",

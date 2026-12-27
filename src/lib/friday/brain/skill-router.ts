@@ -198,7 +198,8 @@ function matchedWords(prompt: string, skill: SkillRow): string[] {
 /** True when the phrase appears as whole words (so "fd" does not match "fdisk"). */
 function hasPhrase(text: string, phrase: string): boolean {
   const p = foldScript(phrase).trim();
-  if (p.length < 2) return false;
+  // The word rule costs milliseconds to build, and a turn asks for every phrase of every skill: the letters come first.
+  if (p.length < 2 || !text.includes(p)) return false;
   return new RegExp(
     `(?<![\\p{L}\\p{M}\\p{N}])${escaped(p)}(?:e?s)?(?![\\p{L}\\p{M}\\p{N}])`,
     "u",

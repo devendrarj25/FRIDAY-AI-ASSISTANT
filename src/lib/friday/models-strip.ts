@@ -84,6 +84,8 @@ export type BrainInput = {
   resolution: ModeResolution | null;
   routeMode: keyof typeof ROUTE_MODE_LABELS;
   models: readonly Pick<RegistryModel, "id" | "label" | "choiceLabel" | "type">[];
+  /** Voice has a choice of its own: the model that leads there, or "" while it follows chat. */
+  voiceLead?: string;
 };
 
 const shortMode = (mode: keyof typeof ROUTE_MODE_LABELS) =>
@@ -117,6 +119,14 @@ export function brainTile(input: BrainInput): StripTile {
   }
   const lead = r.order[0]!;
   const mode = shortMode(input.routeMode);
+  if (input.voiceLead && input.voiceLead !== lead.label) {
+    return tile("brain", "Brain", {
+      value: `Chat: ${r.fansOut ? `${r.order.length} models` : lead.label}`,
+      sub: `Voice: ${input.voiceLead}`,
+      tone: "accent",
+      dot: true,
+    });
+  }
   if (r.fansOut) {
     return tile("brain", "Brain", {
       value: `${r.order.length} models`,
@@ -209,6 +219,8 @@ export function earTile(input: VoiceStripInput): StripTile {
 
 /** Local voice engine ids -> the words the Voice tab uses. */
 const VOICE_NAMES: Record<string, string> = {
+  "friday-live": "FRIDAY Voice Live",
+  "friday-live-voice": "FRIDAY Voice Live",
   supertonic: "FRIDAY Voice",
   "supertonic-3": "FRIDAY Voice",
   "hindi-light": "Hindi light voice",
@@ -419,6 +431,8 @@ export type AttentionInput = {
   noChatModel: boolean;
   noCloudProvider: boolean;
   runnersStopped: readonly { id: string; name: string }[];
+  /** The main runner in words when it cannot serve (missing, too old, did not start), else nothing. */
+  mainRunner?: { text: string; detail: string } | null;
   keyProblems: readonly { id: string; name: string }[];
   quarantined: number;
   cooling: number;
@@ -465,6 +479,18 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
       });
     }
   }
+  if (input.mainRunner)
+    items.push({
+      id: "main-runner",
+      text: input.mainRunner.text,
+      detail: input.mainRunner.detail,
+      tone: "warning",
+      fix: {
+        kind: "jump",
+        label: "Open engines",
+        target: { section: "local", open: "engines" },
+      },
+    });
   const stopped = input.runnersStopped.map((runner) => runner.name);
   if (stopped.length > 0) {
     items.push({

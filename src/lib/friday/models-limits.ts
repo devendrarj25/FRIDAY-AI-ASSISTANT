@@ -7,7 +7,7 @@
  * settings: chat privacy comes from the quality target, voice privacy from the voice preferences. Nothing here can
  * switch privacy off or write a paid flag.
  */
-import type { BillingState, KnowledgeStatusRow } from "./desktop";
+import type { BillingState, KnowledgeStatusRow, ModelBudget } from "./desktop";
 import { cachedAgeLabel } from "./model-chips";
 import { providerById } from "./model-catalog";
 import type { RegistryModel, UsagePolicy } from "./model-registry";
@@ -135,11 +135,39 @@ export function voicePaidView(
   };
 }
 
-export type BudgetRead = { allows: boolean; reason: string; configured: boolean };
+export type BudgetRead = ModelBudget;
+
+/** What he typed as a cap: an amount, null for none (empty), undefined for something that is no amount. */
+export function capAmount(text: string): number | null | undefined {
+  const value = text.trim().replace(/^\$\s*/, "");
+  if (!value) return null;
+  return /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : undefined;
+}
+
+export const capText = (cap: number | null | undefined): string =>
+  typeof cap === "number" ? String(cap) : "";
+
+const dollars = (value: number) =>
+  `$${value > 0 && value < 0.01 ? value.toFixed(4) : value.toFixed(2)}`;
+
+/** What the main process counted, in plain words; nothing before it has been read. */
+export function spentLines(budget: BudgetRead | null): string[] {
+  if (typeof budget?.spentDayUsd !== "number" || typeof budget.spentMonthUsd !== "number")
+    return [];
+  const unpriced = budget.unpricedMonth ?? 0;
+  return [
+    `Spent today: ${dollars(budget.spentDayUsd)}. This month: ${dollars(budget.spentMonthUsd)}.`,
+    ...(unpriced > 0
+      ? [
+          `Not in this sum: ${unpriced} paid ${unpriced === 1 ? "call" : "calls"} this month with no price FRIDAY can read.`,
+        ]
+      : []),
+  ];
+}
 
 export type BudgetView = { value: string; tone: Tone; line: string; warn: boolean };
 
-/** The budget in words. The page reads only the router's verdict (no amount is exposed), so it never invents a figure. */
+/** The budget in words: the router's own verdict, so the page never invents a figure. */
 export function budgetView(budget: BudgetRead | null, desktop: boolean): BudgetView {
   if (!desktop) {
     return {
@@ -171,7 +199,7 @@ export function budgetView(budget: BudgetRead | null, desktop: boolean): BudgetV
   return {
     value: "Within cap",
     tone: "accent",
-    line: `A spending cap is set and ${budget.reason}.`,
+    line: "A spending cap is set. A paid call that would pass it is refused.",
     warn: false,
   };
 }
@@ -211,7 +239,7 @@ export const COST_POLICY_CHOICES: readonly PolicyChoice[] = [
   {
     key: "allow-paid",
     label: "Paid",
-    hint: "Paid models may answer when Paid AI access is on and a budget allows it.",
+    hint: "Paid models may answer when Paid AI access is on; your spending cap still stops them.",
   },
   {
     key: "paid-only",

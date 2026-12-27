@@ -165,15 +165,16 @@ describe("the pins read from the Hugging Face API on 2026-11-23", () => {
       bytes: 535638,
       sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
-    const speaker = pins.pinForRepo("onnx-community/wespeaker-voxceleb-resnet34-LM")!;
+    const speaker = pins.pinForRepo("Wespeaker/wespeaker-ecapa-tdnn512-LM")!;
     expect(speaker.license).toBe("CC-BY-4.0");
     expect(speaker.revision).toBe(COMMIT);
-    expect(speaker.files["onnx/model_int8.onnx"]).toMatchObject({
-      sizeHint: 6685123,
-      bytes: 6685123,
+    // One file, the full-precision network of its own publisher: the int8 network before it was 30 times slower.
+    expect(Object.keys(speaker.files)).toEqual(["voxceleb_ECAPA512_LM.onnx"]);
+    expect(speaker.files["voxceleb_ECAPA512_LM.onnx"]).toMatchObject({
+      sizeHint: 24861931,
+      bytes: 24861931,
       sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
-    expect(Object.keys(speaker.files)).not.toContain("onnx/model.onnx");
     const vaani = pins.pinForRepo("bjollans/whisper-large-v3-vaani-hindi-ct2")!;
     expect(vaani.license).toBe("Apache-2.0");
     expect(vaani.revision).toBe(COMMIT);
@@ -208,7 +209,7 @@ describe("the Models rows and the Install Manager rows", () => {
       expect(row.installed ?? null).toBeNull();
       expect(VOICE_MODEL_IDS).toContain(id);
     }
-    expect(modelById.get("speaker-wespeaker")!.name).toBe("FRIDAY Speaker (candidate)");
+    expect(modelById.get("speaker-wespeaker")!.name).toBe("FRIDAY Speaker");
     expect(modelById.get("speaker-wespeaker")!.license).toBe("CC-BY-4.0");
     expect(modelById.get("hindi-vaani-ear")!.name).toMatch(/candidate/);
     expect(modelById.get("hinglish-ear-trelis")!.name).toMatch(/candidate/);
@@ -388,6 +389,7 @@ describe("the Doctor self-test rows", () => {
   it("offer the install button for an engine that is not installed, and never require it", async () => {
     const rows = await weights.pinSelfTests(temp(), { exists: () => false });
     expect(rows.map((row) => row.id)).toEqual([
+      "optional-friday-live-voice",
       "optional-denoise-dpdfnet",
       "optional-denoise-gtcrn",
       "optional-speaker-wespeaker",
@@ -427,6 +429,7 @@ describe("the Doctor self-test rows", () => {
       },
     });
     expect(rows.map((row) => row.id)).toEqual([
+      "optional-friday-live-voice", // not staged here; its own words are checked below
       "selftest-denoise-dpdfnet",
       "selftest-denoise-gtcrn",
       "selftest-speaker-wespeaker",
@@ -435,7 +438,7 @@ describe("the Doctor self-test rows", () => {
       "selftest-hinglish-ear-trelis",
       "optional-hinglish-ear-pro",
     ]);
-    for (const row of rows.filter((entry) => entry.id !== "optional-hinglish-ear-pro")) {
+    for (const row of rows.filter((entry) => entry.id.startsWith("selftest-"))) {
       expect(row).toMatchObject({ ok: true, required: false, installId: "" });
       expect(row.detail).toMatch(/no live wrapper runs it yet/);
     }
@@ -443,6 +446,36 @@ describe("the Doctor self-test rows", () => {
       PINNED.map(({ id }) => path.join(root, "models", id)),
     );
     expect(seen[0]!.spec).toBe(pins.SELF_TESTS["Ceva-IP/DPDFNet"]);
+  });
+
+  it("the live voice says a word: a pass is the voice in use, a failure offers its repair", async () => {
+    const root = temp();
+    const repo = "btxev3/pocket-tts-onnx";
+    for (const name of Object.keys(pins.pinForRepo(repo)!.files)) {
+      const file = path.join(root, "models", "friday-live-voice", ...name.split("/"));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "x");
+    }
+    const run = async (ok: boolean) =>
+      (
+        await weights.pinSelfTests(root, {
+          exists: (file) => fs.existsSync(file),
+          runSelfTest: async ({ spec }) => {
+            expect(spec).toMatchObject({ kind: "speaks", folder: "indic-thanushttk" });
+            return {
+              ok,
+              reason: ok ? "" : "cannot-speak",
+              detail: ok ? "said one word" : "broken",
+            };
+          },
+        })
+      )[0]!;
+    expect(await run(true)).toMatchObject({
+      id: "selftest-friday-live-voice",
+      ok: true,
+      detail: "said one word",
+    });
+    expect(await run(false)).toMatchObject({ ok: false, installId: "friday-live-voice" });
   });
 
   it("go red with the reason and a repair button when the engine does not open, or the runner breaks", async () => {
@@ -456,20 +489,20 @@ describe("the Doctor self-test rows", () => {
       },
     });
     // The derived ear is not staged here (its files are the community conversion's, see voice-engine-registry.test.ts).
-    for (const row of rows.filter((entry) => entry.id !== "optional-hinglish-ear-pro")) {
+    for (const row of rows.filter((entry) => entry.id.startsWith("selftest-"))) {
       expect(row.ok, row.id).toBe(false);
       expect(row.required, row.id).toBe(false);
       expect(row.installId, row.id).toBe(row.id.replace("selftest-", ""));
     }
-    expect(rows[0]!.detail).toBe("inputs-differ: graph inputs are ['x']");
     expect(rows[1]!.detail).toBe("inputs-differ: graph inputs are ['x']");
+    expect(rows[2]!.detail).toBe("inputs-differ: graph inputs are ['x']");
     expect(rows.find((row) => row.id === "selftest-speaker-wespeaker")!.detail).toMatch(
       /run-failed: python is gone/,
     );
     const noRunner = await weights.pinSelfTests(root, { exists: (file) => fs.existsSync(file) });
     expect(
       noRunner
-        .filter((row) => row.id !== "optional-hinglish-ear-pro")
+        .filter((row) => row.id.startsWith("selftest-"))
         .every((row) => !row.ok && /no-runner/.test(row.detail)),
     ).toBe(true);
   });

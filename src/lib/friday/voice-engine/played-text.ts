@@ -30,8 +30,11 @@ export type PlayedClip = {
   startedAtMs: number;
 };
 
-/** The elapsed and total time of a clip as its player reports them, or null when the player cannot say. */
-export type ClipProbe = () => { elapsedMs: number; durMs?: number } | null;
+/**
+ * The elapsed and total time of a clip as its player reports them, or null when the player cannot say. `open` says the
+ * clip is still being made: its length is not known yet and it has not ended, however much of it was played.
+ */
+export type ClipProbe = () => { elapsedMs: number; durMs?: number; open?: boolean } | null;
 
 export type PlayedReply = {
   runId: string;
@@ -61,6 +64,8 @@ type Entry = PlayedClip & {
   span: ClipSpan | null;
   /** Real word timings from the voice engine, or null (the weighted estimate is used then). */
   wordTimes: readonly WordTime[] | null;
+  /** `wordTimes` holds one entry per word, measured by the voice itself. */
+  exact: boolean;
 };
 
 const WORD = /\S+/g;
@@ -264,7 +269,9 @@ export class PlayedTextTracker {
   /**
    * A clause started playing now. `durMs` is its length; an unknown length is estimated from its words. `end` says it
    * played to its end; `drop` says it never made a sound (a failed clip), so it is not counted as heard. `wordTimes`
-   * are the voice engine's own word timings when it has them; without them the words are timed by weight.
+   * are the voice engine's own word timings when it has them; without them the words are timed by weight. `exact` says
+   * the list holds one entry per word of `text`, in its order: it is kept as the caller's own list, so a voice that is
+   * heard while it is made can go on filling it.
    */
   startClip(
     text: string,
@@ -273,9 +280,10 @@ export class PlayedTextTracker {
     startedAtMs?: number,
     span?: ClipSpan | null,
     wordTimes?: readonly WordTime[] | null,
-  ): { end: () => void; drop: () => void } {
+    exact = false,
+  ): { end: () => void; drop: () => void; keep: (words: number) => void } {
     const wordCount = countWords(text);
-    const none = { end: () => undefined, drop: () => undefined };
+    const none = { end: () => undefined, drop: () => undefined, keep: () => undefined };
     if (!wordCount || this.entries.length >= MAX_PLAYED_CLIPS) return none;
     const entry: Entry = {
       text: text.trim(),
@@ -286,7 +294,8 @@ export class PlayedTextTracker {
       done: false,
       probe,
       span: span && Number.isFinite(span.startMs) && Number.isFinite(span.endMs) ? span : null,
-      wordTimes: cleanWordTimes(wordTimes),
+      wordTimes: exact ? (wordTimes ?? null) : cleanWordTimes(wordTimes),
+      exact: exact && Boolean(wordTimes),
     };
     this.entries.push(entry);
     return {
@@ -295,6 +304,12 @@ export class PlayedTextTracker {
       },
       drop: () => {
         this.entries = this.entries.filter((item) => item !== entry);
+      },
+      // The voice broke off after this many words: they are the whole of this clause.
+      keep: (words) => {
+        entry.text = firstWords(entry.text, words);
+        entry.wordCount = countWords(entry.text);
+        if (!entry.wordCount) this.entries = this.entries.filter((item) => item !== entry);
       },
     };
   }
@@ -330,8 +345,8 @@ export class PlayedTextTracker {
    * The heard part cut at the last clause boundary at or before `playedMs`, the milliseconds the speaker really
    * played (the sample player's clock minus its output buffer). A clause that carries its chunk span is whole when
    * its end is at or before `playedMs`; one with no span (the audio element, the system voice) is whole when its own
-   * progress says so. The clause in progress is never part of it: the model is told only what was heard to the end
-   * of a clause. Does not change the record.
+   * progress says so. Of the clause in progress only a voice that times its own words adds the words heard; for any
+   * other it is left out, because an estimate must not put words into the record. Does not change the record.
    */
   heardAtMs(playedMs: number): PlayedCut {
     const at = Number.isFinite(playedMs) && playedMs > 0 ? playedMs : 0;
@@ -347,6 +362,15 @@ export class PlayedTextTracker {
         : this.progress(entry, now).fraction >= 1;
       if (!complete) {
         interrupted = true;
+        if (entry.exact) {
+          // The voice says where each word is: the cut falls between two words, the same ones the caption shows.
+          const state = this.progress(entry, now);
+          const heard = this.heardWords(entry, state.elapsedMs, state.durMs);
+          if (heard > 0) {
+            parts.push(firstWords(entry.text, heard));
+            words += heard;
+          }
+        }
         break;
       }
       parts.push(entry.text);
@@ -392,6 +416,14 @@ export class PlayedTextTracker {
 
   /** Whole words of the clause said by `elapsedMs`: its real word times, else the weighted estimate over `durMs`. */
   private heardWords(entry: Entry, elapsedMs: number, durMs: number): number {
+    if (entry.exact && entry.wordTimes) {
+      let heard = 0;
+      for (const item of entry.wordTimes) {
+        if (!(item.endMs <= elapsedMs)) break;
+        heard += 1;
+      }
+      return Math.min(entry.wordCount, heard);
+    }
     const times = entry.wordTimes ?? estimateWordTimes(entry.text, durMs);
     return heardWordCount(times, elapsedMs, entry.wordCount);
   }
@@ -408,6 +440,9 @@ export class PlayedTextTracker {
         : entry.durMs;
     const elapsed =
       probed && Number.isFinite(probed.elapsedMs) ? probed.elapsedMs : now - entry.startedAtMs;
+    // Still being made: whatever was played, it is not the end.
+    if (probed?.open)
+      return { fraction: Math.min(0.999, elapsed > 0 ? 0.999 : 0), elapsedMs: elapsed, durMs: dur };
     if (!(dur > 0)) return { fraction: 0, elapsedMs: 0, durMs: 0 };
     return { fraction: Math.min(1, Math.max(0, elapsed / dur)), elapsedMs: elapsed, durMs: dur };
   }

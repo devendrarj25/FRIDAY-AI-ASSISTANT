@@ -100,10 +100,10 @@ describe("ARM64 Windows is judged by the installer's own backend chain", () => {
     expect(plan.chat.tag).toBe("qwen3.5:4b");
     expect(plan.chat.notes.join(" ")).not.toMatch(/x64 emulation/);
   });
-  it("a caller pin without the arm64 zip still plans on that pin (emulation, 2b)", () => {
+  it("a caller pin without the arm64 zip still plans on that pin (emulation, E2B: the work of a 2b)", () => {
     const plan = planOf(arm());
     expect(plan.llama.install.assetId).toBe("cpu-x64");
-    expect(plan.chat.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(plan.chat.tag).toBe("gemma4:e2b-it-qat");
   });
 });
 

@@ -27,6 +27,7 @@ import embedder
 import folder_access
 import folder_watch
 import glossary_learn
+import local_runner
 import parent_watch
 import paths
 import privacy
@@ -51,10 +52,11 @@ from http_contract import HealthBody, VersionBody, product_version
 from memory_mirror import MemoryMirror
 from memory_store import MemoryStore
 from planner import Planner
+from router import KEEP_ALIVE as router_keep_alive
 from router import NO_TOOLS as router_no_tools
 from router import PROPOSALS as router_proposals
 from router import TOOL_HINTS as router_tool_hints
-from router import ModelRouter, clean_tool_hints, describe_failure, is_local_model
+from router import ModelRouter, clean_keep_alive, clean_tool_hints, describe_failure, is_local_model
 from runner import ProjectRunner
 from runtimes import RuntimeManager
 from workspace import Workspace
@@ -485,6 +487,33 @@ def settle_lease_ask(ask_id: str, granted: bool, reason: str = "") -> None:
     fut = _LEASE_ASKS.get(str(ask_id or ""))
     if fut is not None and not fut.done():
         fut.set_result((bool(granted), str(reason or "")))
+
+
+_RUNNER_ASKS: dict[str, asyncio.Future] = {}
+
+
+async def ask_desktop_runner(kind: str, tag: str, reason: str, wait_s: float) -> dict | None:
+    """Ask the desktop about the runners of the local models (kernel/local_runner.py): have the next one ready
+    ("fallback") or start the server of the memory model ("embed"). None with no desktop, or no answer in time."""
+    if not DESKTOP_CLIENTS:
+        return None
+    ask_id = secrets.token_hex(8)
+    fut: asyncio.Future = asyncio.get_running_loop().create_future()
+    _RUNNER_ASKS[ask_id] = fut
+    data = {"id": ask_id, "kind": kind, "tag": tag, "reason": reason, "waitMs": int(wait_s * 1000)}
+    await broadcast({"type": "runner.ask", "data": data})
+    try:
+        return await asyncio.wait_for(fut, timeout=wait_s)
+    except TimeoutError:
+        return None
+    finally:
+        _RUNNER_ASKS.pop(ask_id, None)
+
+
+def settle_runner_ask(ask_id: str, answer: dict) -> None:
+    fut = _RUNNER_ASKS.get(str(ask_id or ""))
+    if fut is not None and not fut.done():
+        fut.set_result(answer)
 
 
 async def send_desktop_tool_call(frame: dict) -> int:
@@ -1047,6 +1076,9 @@ async def dispatch(method: str, params: dict, send) -> dict:
     if method == "model.sync":
         # Idempotent: the desktop sends everything it can actually reach.
         return router.sync(params.get("models", []))
+    if method == "runner.sync":
+        # Where llama.cpp serves the models of this PC now. Its key stays in memory: never stored, never logged.
+        return local_runner.sync(params)
     if method == "model.remove":
         return {"removed": router.unregister(params["id"])}
     if method == "model.route_generation":
@@ -1057,6 +1089,10 @@ async def dispatch(method: str, params: dict, send) -> dict:
             explicit_paid=params.get("explicitPaid") is True,
             privacy_mode=str(params.get("privacyMode") or ""),
         )
+
+    if method == "chat.prime":
+        # The voice brain is loaded and nobody speaks yet: it reads the fixed head of every spoken prompt now.
+        return {"ok": await router.prime_spoken(str(params.get("modelId") or ""), str(params.get("system") or ""))}
 
     if method == "chat.stream":
         # Fans out to one or many models; streams partial deltas back.
@@ -1103,6 +1139,8 @@ async def dispatch(method: str, params: dict, send) -> dict:
         # A phone turn has no such button, so nothing is proposed there.
         proposals_token = router_proposals.set(params.get("toolProposals") is True and not phone_cognize)
         hints_token = router_tool_hints.set(clean_tool_hints(params.get("toolHints")))
+        # How long Ollama holds this turn's model: the desktop knows what is pinned (live voice, "keep loaded").
+        keep_token = router_keep_alive.set(clean_keep_alive(params.get("keepAlive")))
         # Sent down only when the desktop set them, so a caller that does not keeps the old call shape.
         # maxTokens caps this reply; ownerText is what the owner brought in (attachments, screen text) and is
         # read by the privacy firewall only.
@@ -1145,7 +1183,7 @@ async def dispatch(method: str, params: dict, send) -> dict:
                 surface=params.get("routingSurface") if params.get("routingSurface") in ("voice", "chat") else None,
                 lane=params.get("lane") if params.get("lane") in ("quick", "full") else None,
                 reasoning_effort=params.get("reasoningEffort")
-                if params.get("reasoningEffort") in ("low", "medium", "high")
+                if params.get("reasoningEffort") in ("none", "low", "medium", "high")
                 else None,
                 history=history,
                 hardware_hints=params.get("hardwareHints"),
@@ -1186,6 +1224,7 @@ async def dispatch(method: str, params: dict, send) -> dict:
                 router_no_tools.reset(no_tools_token)
             router_proposals.reset(proposals_token)
             router_tool_hints.reset(hints_token)
+            router_keep_alive.reset(keep_token)
         await persist_replies()
         if not replies:
             return {
@@ -1307,7 +1346,9 @@ async def dispatch(method: str, params: dict, send) -> dict:
     if method == "billing.set":
         # The desktop is the single billing authority; the kernel mirrors it
         # and enforces the same rules at its own provider boundary.
-        return router.set_billing(params.get("billing"), params.get("policy"))
+        return router.set_billing(params.get("billing"), params.get("policy"), params.get("budget"))
+    if method == "billing.uses":
+        return router.take_uses(str(params.get("run") or ""), int(params.get("ack") or 0))
     if method == "billing.get":
         return router.billing_state()
     if method == "tool.list":
@@ -1592,6 +1633,11 @@ async def bridge(ws: WebSocket) -> None:
                 )
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
                 return
+            if incoming == "runner.decide":
+                payload = params if isinstance(params, dict) else {}
+                settle_runner_ask(str(payload.get("askId") or ""), payload)
+                await send({"id": req_id, "type": "result", "data": {"ok": True}})
+                return
             if incoming == "companion.cognize_ack":
                 settle_phone_cognize_ack(str((params or {}).get("sessionId") or ""))
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
@@ -1702,10 +1748,18 @@ async def on_startup() -> None:
         reports.add(task)
         task.add_done_callback(reports.discard)
 
+    def _report_use() -> None:
+        # Only a nudge: the desktop fetches the rows itself (billing.uses), so one lost on the way is not a lost cost.
+        task = loop.create_task(broadcast({"type": "billing.used", "data": {}}))
+        reports.add(task)
+        task.add_done_callback(reports.discard)
+
     router.on_billing_spent = _report_spend
+    router.on_billed_use = _report_use
     router.on_privacy_ask = ask_desktop_privacy
     embedder.lease_hook = ask_desktop_lease
     router_module.lease_hook = ask_desktop_lease
+    local_runner.ask_hook = ask_desktop_runner
     # Everything that is not needed to answer /health (the vector store, task recovery, the first folder scan)
     # warms after the socket is listening, in stages, so the desktop sees the kernel as soon as it can talk.
     _spawn_boot_task(_warm_after_listen(), "warm")

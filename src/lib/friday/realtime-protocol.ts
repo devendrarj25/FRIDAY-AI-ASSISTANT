@@ -55,14 +55,27 @@ export function pcm16Base64(samples: Float32Array): string {
 export type SessionSettings = {
   instructions: string;
   voice?: string;
-  /** Server-side turn detection. FRIDAY's own endpointing stays the default; this is for engines that insist. */
+  /**
+   * Who ends the owner's turn: the server (the default; it hears the pause and answers by itself) or, with `false`, the
+   * caller, who then sends `commit` and `respond`. With neither the engine would listen and never answer.
+   */
   serverVad?: boolean;
+  /** Write down what the owner said. Off after an engine refused the field: the talk itself works without it. */
+  transcribe?: boolean;
   /** The turn's speaking language (hi-IN, en-IN); only the Gemini shape sends it, and only where the model takes it. */
   language?: string;
   /** Words the ear should expect (the owner's name, the wake word, FRIDAY); Gemini shape only. */
   vocabulary?: string[];
   /** Functions the provider may ask FRIDAY to run; every call goes through FRIDAY's own tool gate and approvals. */
   tools?: { name: string; description?: string; parameters?: Record<string, unknown> }[];
+};
+
+/** FRIDAY's answer to one function call. `WHEN_IDLE`: she finishes her sentence before she uses it. */
+export type RealtimeToolAnswer = {
+  id: string;
+  name: string;
+  response: Record<string, unknown>;
+  scheduling?: "WHEN_IDLE";
 };
 
 /** One function call a realtime provider asked for (Gemini `toolCall.functionCalls`). */
@@ -90,18 +103,43 @@ export type SessionDialect = "beta" | "ga";
 export const openaiDialect = (model: string): SessionDialect =>
   /preview/i.test(model) ? "beta" : "ga";
 
+/**
+ * OpenAI's realtime models that end on 2027-01-20 (its deprecations page, read 2026-12-26) and what it names in their
+ * place. A name the owner typed before is asked for by its successor, so the session does not end with the old one.
+ */
+const RETIRED_REALTIME: readonly (readonly [RegExp, string])[] = [
+  [/^gpt-realtime-mini(-\d{4}.*)?$/, "gpt-realtime-2.1-mini"],
+  [/^gpt-4o-mini-realtime-preview/, "gpt-realtime-2.1-mini"],
+  [/^gpt-realtime(-\d{4}.*)?$/, "gpt-realtime-2.1"],
+  [/^gpt-4o-realtime-preview/, "gpt-realtime-2.1"],
+];
+export function currentRealtimeModel(provider: string, model: string): string {
+  if (provider !== "openai") return model;
+  return RETIRED_REALTIME.find(([old]) => old.test(model.trim()))?.[1] ?? model;
+}
+
+/** The words of the owner's turn, written by OpenAI beside the talk (whisper-1 ends on 2027-02-26). */
+const OPENAI_LISTENER = "gpt-live-transcribe";
+/** How long an instruction may be: Gemini takes more, so the memory digest fits behind the persona. */
+const INSTRUCTIONS_MAX = 4000;
+export const GEMINI_INSTRUCTIONS_MAX = 8000;
+const turnDetection = (settings: SessionSettings) =>
+  settings.serverVad === false ? null : { type: "server_vad" };
+
 export const clientEvents = {
   /** The older flat shape (preview models, xAI, Gemini through its adapter, a local engine). */
   start: (settings: SessionSettings) => ({
     type: "session.update",
     session: {
       modalities: ["audio", "text"],
-      instructions: settings.instructions.slice(0, 4000),
+      instructions: settings.instructions.slice(0, INSTRUCTIONS_MAX),
       ...(settings.voice ? { voice: settings.voice } : {}),
       input_audio_format: "pcm16",
       output_audio_format: "pcm16",
-      input_audio_transcription: { model: "whisper-1" },
-      turn_detection: settings.serverVad ? { type: "server_vad" } : null,
+      ...(settings.transcribe === false
+        ? {}
+        : { input_audio_transcription: { model: OPENAI_LISTENER } }),
+      turn_detection: turnDetection(settings),
     },
   }),
   /** The current OpenAI shape: a `realtime` session with nested audio input and output (24 kHz PCM). */
@@ -110,12 +148,12 @@ export const clientEvents = {
     session: {
       type: "realtime",
       output_modalities: ["audio"],
-      instructions: settings.instructions.slice(0, 4000),
+      instructions: settings.instructions.slice(0, INSTRUCTIONS_MAX),
       audio: {
         input: {
           format: { type: "audio/pcm", rate: 24000 },
-          transcription: { model: "whisper-1" },
-          turn_detection: settings.serverVad ? { type: "server_vad" } : null,
+          ...(settings.transcribe === false ? {} : { transcription: { model: OPENAI_LISTENER } }),
+          turn_detection: turnDetection(settings),
         },
         output: {
           format: { type: "audio/pcm", rate: 24000 },
@@ -134,6 +172,7 @@ export const clientEvents = {
       ...base,
       session: {
         ...base.session,
+        instructions: settings.instructions.slice(0, GEMINI_INSTRUCTIONS_MAX),
         ...(settings.language ? { language: settings.language } : {}),
         ...(settings.vocabulary?.length ? { vocabulary: settings.vocabulary.slice(0, 100) } : {}),
         ...(settings.tools?.length ? { tools: settings.tools.slice(0, 64) } : {}),
@@ -141,16 +180,26 @@ export const clientEvents = {
     };
   },
   /** FRIDAY's answers to function calls, after its own tool gate and approvals. */
-  toolResponse: (responses: { id: string; name: string; response: Record<string, unknown> }[]) => ({
-    type: "tool.response",
-    responses,
-  }),
+  toolResponse: (responses: RealtimeToolAnswer[]) => ({ type: "tool.response", responses }),
   audio: (base64: string) => ({ type: "input_audio_buffer.append", audio: base64 }),
+  /** The microphone stream pauses: what was heard so far is settled now (Gemini; other engines hear the silence). */
+  pause: () => ({ type: "input_audio_buffer.pause" }),
+  /** A turn in words instead of sound: a line this PC's ear heard, or the test of the connection (Gemini). */
+  text: (text: string) => ({ type: "input_text", text }),
+  /** The same for the OpenAI style: the words are an item, and the answer is asked for. */
+  textItem: (text: string) => [
+    {
+      type: "conversation.item.create",
+      item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+    },
+    { type: "response.create" },
+  ],
   commit: () => ({ type: "input_audio_buffer.commit" }),
   respond: () => ({ type: "response.create" }),
   /** The owner spoke over the answer: stop it and cut the item at what was actually heard. */
   bargeIn: (session: RealtimeSession) => [
-    { type: "response.cancel" },
+    // An answer the server already finished has nothing to cancel (it would answer with an error).
+    ...(session.state === "listening" ? [] : [{ type: "response.cancel" }]),
     ...(session.itemId
       ? [
           {
@@ -163,6 +212,12 @@ export const clientEvents = {
       : []),
   ],
 };
+
+/** Errors that say a request came too late or had nothing to do; the session itself goes on. */
+const harmlessError = (detail: { message?: string; code?: string } | undefined): boolean =>
+  /cancel_not_active|already_has_active_response|commit_empty|item_truncate|no active response/i.test(
+    `${detail?.code ?? ""} ${detail?.message ?? ""}`,
+  );
 
 /** Apply one server event. Unknown events change nothing, so a newer server cannot break an older client. */
 export function applyServerEvent(
@@ -200,7 +255,8 @@ export function applyServerEvent(
     case "response.done":
       return { ...session, state: "listening" };
     case "error": {
-      const detail = event["error"] as { message?: string } | undefined;
+      const detail = event["error"] as { message?: string; code?: string } | undefined;
+      if (harmlessError(detail)) return session;
       return {
         ...session,
         state: "failed",

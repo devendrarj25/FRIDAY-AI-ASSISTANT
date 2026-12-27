@@ -78,7 +78,11 @@ function spellingsOf(pair) {
  */
 function proposeSpellings(rows, existingJson, options = {}) {
   const minCount = Number.isInteger(options.minCount) ? options.minCount : 3;
-  const sure = [...(existingJson.sureHindi || []), ...(existingJson.sureHindiAdded || [])];
+  const sure = [
+    ...(existingJson.sureHindi || []),
+    ...(existingJson.sureHindiAdded || []),
+    ...(existingJson.sureHindiMore || []),
+  ];
   const known = new Set();
   for (const group of [sure, existingJson.ambiguous || []]) {
     for (const pair of group) for (const s of spellingsOf(pair)) known.add(s);

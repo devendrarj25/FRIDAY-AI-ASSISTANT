@@ -62,6 +62,7 @@
     "voice:install": "node scripts/prefetch-models.cjs --voice",
     "voice:eval": "node scripts/voice-eval.cjs",
     "voice:bench": "node scripts/voice-bench.cjs",
+    "voice:loop": "node scripts/voice-loop-proof.cjs run",
     "voice:readiness": "node scripts/voice-readiness.cjs",
     "core:bench": "node scripts/core-bench.cjs",
     "setup:python:test": "python -m pip install -r kernel/requirements-dev.txt",

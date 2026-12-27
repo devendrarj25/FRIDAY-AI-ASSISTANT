@@ -286,7 +286,7 @@ describe("everyday work, in English, Hinglish and Hindi, with no model to be rea
 
   it("copies the file into the folder he names, and no file name to the clipboard", async () => {
     const got = await say("copy notes.txt to data folder");
-    expect(got.text).not.toMatch(/Started on the desktop/);
+    expect(got.text).not.toMatch(/Started on the desktop|Shuru kar diya/);
     expect(fs.readFileSync(file("data/notes.txt"), "utf8")).toBe(
       fs.readFileSync(file("notes.txt"), "utf8"),
     );
@@ -486,7 +486,13 @@ describe("Stop everything, and the next morning", () => {
       /^Stop everything is on/,
     );
     autonomy.resume();
-    await say("create a folder named after-resume");
+    // The main process trusts the stored state above a resume that is older than two seconds, and a busy PC writes late.
+    await vi.waitFor(() => {
+      const names = fs.readdirSync(workspace, { recursive: true }).map(String);
+      const stored = names.find((name) => /friday\.autonomy\.v1[^/\\]*\.json$/.test(name));
+      expect(fs.readFileSync(file(stored ?? "missing"), "utf8")).toMatch(/"halted":\s*false/);
+    }, WAIT);
+    expect((await say("create a folder named after-resume")).text).toMatch(/^Done: path/);
     expect(fs.existsSync(file("after-resume"))).toBe(true);
   }, 60_000);
 

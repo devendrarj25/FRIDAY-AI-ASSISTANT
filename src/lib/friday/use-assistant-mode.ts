@@ -1,10 +1,25 @@
 import { useRef, useSyncExternalStore } from "react";
-import { assistantMode, type AssistantModeState } from "./assistant-mode";
+import { ASSISTANT_AT_REST, assistantLive } from "./assistant-live";
+import type { AssistantModeState } from "./assistant-mode";
 
-const server: AssistantModeState = assistantMode.getSnapshot();
+const server: AssistantModeState = ASSISTANT_AT_REST;
 
 export function useAssistantMode(): AssistantModeState {
-  return useSyncExternalStore(assistantMode.subscribe, assistantMode.getSnapshot, () => server);
+  return useSyncExternalStore(assistantLive.subscribe, assistantLive.getSnapshot, () => server);
+}
+
+/**
+ * Why a Hear button would stay silent now, "" when it speaks. One line for every page, and Mute is named as Mute: the
+ * owner who is in Auto mode already must not be sent there.
+ */
+export function useHearBlocked(): string {
+  return useAssistantSlice((state) =>
+    state.mode !== "auto"
+      ? "Hearing a voice works in Auto mode only"
+      : state.muted
+        ? "Voice is muted. Unmute to hear a voice"
+        : "",
+  );
 }
 
 /** Same keys, and every value the same by Object.is. Nothing below the first level is looked at. */
@@ -38,8 +53,8 @@ export function useAssistantSlice<T>(
     return next;
   };
   return useSyncExternalStore(
-    assistantMode.subscribe,
-    () => read(assistantMode.getSnapshot()),
+    assistantLive.subscribe,
+    () => read(assistantLive.getSnapshot()),
     () => read(server),
   );
 }

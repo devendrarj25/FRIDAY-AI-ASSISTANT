@@ -225,7 +225,7 @@ class PipelineOrder(unittest.TestCase):
         # Heard text (its canonical code-mix form when the turn record has one) enters handleHeard, then the
         # shared brain, never a second one.
         self.assertIn("this.handleHeard(this.turnRecord.canonical || text, meta?.wake ?? null)", mode)
-        self.assertIn("brain.subscribe(() => this.speakNewReplies())", mode)
+        self.assertIn("brain.subscribeText(() => this.speakNewReplies())", mode)
         self.assertIn("brain.send(command, payload)", mode)
 
 
@@ -294,3 +294,35 @@ class InventedNoiseTests(unittest.TestCase):
         self.assertFalse(stt.is_foreign_script("open chrome"))
         self.assertFalse(stt.is_foreign_script("क्रोम खोलो"))
         self.assertFalse(stt.is_repetition_loop("one two three four"))
+
+
+def _talk(seconds: float, level: float, seed: int = 1):
+    """Speech-like sound: noise in syllables of a quarter of a second."""
+    import numpy as np
+
+    count = int(seconds * 16000)
+    beat = 0.55 + 0.45 * np.sin(np.arange(count) * 2 * np.pi / 4000)
+    return (np.random.RandomState(seed).normal(0, level, count) * beat).astype("float32")
+
+
+def test_the_television_before_and_after_his_sentence_is_cut_off():
+    import numpy as np
+
+    his = _talk(2.0, 0.08)
+    clip = np.concatenate([_talk(3.0, 0.012, 2), his, _talk(0.9, 0.012, 3)])
+    start, end = voice_runtime.near_voice(clip)
+    assert 2.5 * 16000 <= start <= 3.0 * 16000
+    assert 5.0 * 16000 <= end <= 5.5 * 16000
+    heard = voice_runtime.near_clip(clip, (start, end))
+    assert heard.size == end - start + 4800 and not heard[:4800].any()
+    assert voice_runtime.near_clip(clip, (0, end)).size == end  # his own beginning is left as it is
+
+
+def test_silence_a_soft_opening_and_one_steady_voice_are_never_cut():
+    import numpy as np
+
+    his, quiet = _talk(2.0, 0.08), np.zeros(32000, dtype="float32")
+    assert voice_runtime.near_voice(np.concatenate([quiet, his, quiet])) is None
+    assert voice_runtime.near_voice(np.concatenate([_talk(0.6, 0.012), his])) is None
+    assert voice_runtime.near_voice(_talk(4.0, 0.05)) is None
+    assert voice_runtime.near_voice(his[:8000]) is None

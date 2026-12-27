@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { useRouter } from "@tanstack/react-router";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,11 +31,11 @@ import { useLocalRows } from "./use-local-rows";
 import { VOICE_IDS } from "./voice-ids";
 
 /**
- * FRIDAY Core is the local brain engine that is off until the owner turns it on in Settings. It is not a catalogue model,
- * so it is a read-only row here with its real state and the way to the switch.
+ * FRIDAY Core is the local brain engine that is off until the owner turns it on. It is not a catalogue model, so it is a
+ * read-only row here with its real state and the way to its switch in Engines.
  */
 function CoreRow() {
-  const router = useRouter({ warn: false });
+  const jump = useModelsJump();
   const desktop = desktopApi() !== null;
   const [core, setCore] = useState<CoreStatus | null>(null);
   useLivePoll(
@@ -73,9 +72,9 @@ function CoreRow() {
         size="sm"
         variant="link"
         className="h-auto p-0"
-        onClick={() => router.navigate({ to: "/settings", search: { section: "brain" } as never })}
+        onClick={() => jump({ section: "local", open: "engines" })}
       >
-        Open Brain settings
+        Open Engines
       </Button>
     </li>
   );
@@ -99,30 +98,36 @@ export function InstalledModels() {
     log: state.log,
   });
 
+  // The catalogue plus the models on this PC it does not list: his own, and the ones found online.
+  const catalog = useMemo(() => [...modelCatalog, ...state.ownSpecs], [state.ownSpecs]);
   const kindCounts = useMemo(
-    () => installedCounts(modelCatalog, state.installed, VOICE_IDS),
-    [state.installed],
+    () => installedCounts(catalog, state.installed, VOICE_IDS),
+    [catalog, state.installed],
   );
   const rows = useMemo(
     () =>
-      installedModels(modelCatalog, {
+      installedModels(catalog, {
         installed: state.installed,
         voiceIds: VOICE_IDS,
         kind,
         query,
       }),
-    [state.installed, kind, query],
+    [catalog, state.installed, kind, query],
   );
   const updates = useMemo(
     () =>
-      installedModels(modelCatalog, {
+      installedModels(catalog, {
         installed: state.installed,
         voiceIds: VOICE_IDS,
         kind: "all",
         query: "",
       }).filter((spec) => statuses.get(spec.id) === "Update available").length,
-    [state.installed, statuses],
+    [catalog, state.installed, statuses],
   );
+
+  // Update all counts the ears and voices too, so the two numbers are told apart here.
+  const speechUpdates =
+    [...statuses.values()].filter((status) => status === "Update available").length - updates;
 
   const body =
     phase.phase === "loading" && kindCounts.all === 0 ? (
@@ -158,6 +163,7 @@ export function InstalledModels() {
             prefsId: reg?.id ?? spec.id,
             hidden: plan.hidden,
             toggleKeep: () => keep.toggle(spec.id),
+            served: plan.served ?? null,
             ...(reg ? { use: () => pinChatModel(reg.id, row.name) } : {}),
           };
           return (
@@ -223,8 +229,9 @@ export function InstalledModels() {
           className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground"
         >
           <StatusPill label="Update available" tone="warning" />
-          {updates} {updates === 1 ? "update is" : "updates are"} available. Press Update on a row,
-          or Update all in the page header.
+          {updates} {updates === 1 ? "update is" : "updates are"} available here
+          {speechUpdates > 0 ? `, and ${speechUpdates} for ears and voices` : ""}. Press Update on a
+          row, or Update all in the page header.
         </p>
       ) : null}
       {body}

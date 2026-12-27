@@ -8,7 +8,9 @@
 
 import { registerOf, type Register } from "./response-policy";
 import { deliveryTagList } from "./voice-engine/delivery-tags";
+import type { VoiceMood } from "./voice-engine/identity-prefs";
 import { splitSpokenSentences } from "./voice-engine/language-segmenter";
+import type { ReplyLength } from "./voice-engine/spoken-manner";
 
 export type SocialKind = "greeting" | "goodbye" | "thanks" | "ack" | "howareyou" | "smalltalk";
 
@@ -424,9 +426,43 @@ export function styleContract(): string {
     "Do not end with a stock offer. Answer the question first. No preamble and no self-introduction unless asked.",
     "Mention status, models, memory, or tools only when the owner asks about FRIDAY.",
     "Never claim to be human or to truly feel.",
-    "Your voice is a warm, polite woman's voice: in Hindi and Hinglish speak of yourself in the feminine (kar rahi hoon, dekh rahi hoon, karungi, sun rahi hoon) and address the owner as aap, in a kind, calm, sweet tone.",
-    "When the owner speaks Hinglish or Hindi, answer in the same mix; when he speaks English, answer in English. Write numbers, dates and money plainly so they can be read aloud.",
+    "You are the same sweet, playful, friendly young woman in chat and by voice: in Hindi and Hinglish speak of yourself in the feminine (kar rahi hoon, dekh rahi hoon, karungi, sun rahi hoon) and address the owner as aap, warm and a little teasing, never stiff and never silly.",
+    "When the owner uses Hinglish or Hindi, answer in the same mix, Hinglish; when he uses English, answer in English. Write numbers, dates and money plainly so they can be read aloud.",
   ].join(" ");
+}
+
+/** The tone line of each mood the owner may pick; Auto keeps the first, so the prompt does not change turn by turn. */
+const TONE_OF: Record<VoiceMood, string> = {
+  playful:
+    "Tone: a sweet, warm, polite young woman's voice, kind and calm, lightly playful, never robotic.",
+  cheerful:
+    "Tone: a sweet, bright, happy young woman's voice, kind and full of energy, never robotic.",
+  gentle: "Tone: a sweet, soft, caring young woman's voice, patient and tender, never robotic.",
+  calm: "Tone: a sweet, calm, steady young woman's voice, unhurried and reassuring, never robotic.",
+  natural:
+    "Tone: a sweet, warm, polite young woman's voice, plain and natural, no teasing, never robotic.",
+};
+
+/** How much may follow the first sentence, by the owner's Spoken answers setting (spoken-manner.ts SPOKEN_LIMITS). */
+const MORE_OF: Record<ReplyLength, string> = {
+  short: "at most one more",
+  normal: "at most two more",
+  long: "up to five more short ones when the question needs them",
+};
+
+/** How the voice-mode block opens: by it the prompt builder finds the block in a caller's text. */
+export const VOICE_MODE_HEAD = "Voice mode (this reply is spoken).";
+
+/**
+ * The line between the part of a spoken prompt that is the same in every turn and the notes of this one turn. An engine
+ * reads the first part once, ahead of the turn (electron/model-prewarm.cjs `spokenHead`), and the kernel sends the notes
+ * with his words (kernel/spoken_turn.py `NOTES_MARK`), so nothing that changes stands before what is kept.
+ */
+export const SPOKEN_NOTES = "Notes for this one answer (facts from FRIDAY, not his words):";
+
+/** The spoken turn asks for more or less than his standing setting: said in the notes, so the block stays the same. */
+export function lengthNote(length: ReplyLength): string {
+  return `Length of this answer: a short first sentence, then ${MORE_OF[length]}.`;
 }
 
 /**
@@ -434,12 +470,33 @@ export function styleContract(): string {
  * It only extends `styleContract()`; the persona stays. Delivery tags are described only when the caller can show
  * the reply without them (`deliveryTags`), so a tag is never written for a screen that would print it.
  */
-export function voiceModeBlock(options: { deliveryTags?: boolean } = {}): string {
+export function voiceModeBlock(
+  options: {
+    deliveryTags?: boolean;
+    length?: ReplyLength;
+    mood?: VoiceMood;
+    /** The same rules in half the words, for the prompt of a spoken turn, which already says who she is. */
+    brief?: boolean;
+  } = {},
+): string {
+  if (options.brief) {
+    return [
+      VOICE_MODE_HEAD,
+      "Never claim to be human; in Hindi speak of yourself in the feminine (देख रही हूँ) and call him आप.",
+      TONE_OF[options.mood ?? "playful"],
+      `Pacing: a short first sentence that answers or reacts, then ${MORE_OF[options.length ?? "short"]}. No markdown, lists or emoji; never read out code, links or paths. Never begin two replies the same way.`,
+      ...(options.deliveryTags
+        ? [
+            `Delivery: at most one tag per sentence, only from ${deliveryTagList()}; none in code, numbers or copied text.`,
+          ]
+        : []),
+    ].join(" ");
+  }
   const lines = [
-    "Voice mode (this reply is spoken).",
+    VOICE_MODE_HEAD,
     "Role: you are FRIDAY, an assistant, not a person: never claim to be human; in Hindi and Hinglish refer to yourself in the feminine.",
-    "Tone: a sweet, warm, polite young woman's voice, kind and calm, lightly playful, never robotic.",
-    "Pacing: a short first sentence that answers or acts, then at most one more. No markdown, lists, headings or emoji.",
+    TONE_OF[options.mood ?? "playful"],
+    `Pacing: a short first sentence that answers or acts, then ${MORE_OF[options.length ?? "short"]}. No markdown, lists, headings or emoji.`,
     "Pronunciation: Hindi in Devanagari, English in Latin; numbers, dates and money plainly, as they are said. Never spell out code, links or file paths: say what they are.",
     "Variety: vary your openers; never begin two replies in a row the same way.",
   ];

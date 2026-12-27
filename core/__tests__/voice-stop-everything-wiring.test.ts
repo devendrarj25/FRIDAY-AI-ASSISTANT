@@ -16,7 +16,10 @@ type Driver = {
   state: Record<string, unknown> & { mode: string; paused: boolean; muted: boolean };
   arbiter: SpeechArbiter;
   routeCommand: (command: string, confirm?: boolean) => void;
-  runLaneCommand: (hit: { command: string; args?: Record<string, string> }) => boolean;
+  runLaneCommand: (
+    hit: { command: string; args?: Record<string, string> },
+    heard?: string,
+  ) => boolean;
   playSpoken: (text: string, gen: number) => Promise<void>;
   cancelSpeech: () => void;
   stopRecognition: () => void;
@@ -77,10 +80,17 @@ describe("spoken stop everything", () => {
   });
 
   it("the command lane's stop-all throws it too", async () => {
-    expect(d.runLaneCommand({ command: "stop-all" })).toBe(true);
+    expect(d.runLaneCommand({ command: "stop-all" }, "stop everything")).toBe(true);
     await settle();
     expect(autonomy.getSnapshot().halted).toBe(true);
     expect(played.join(" ")).toMatch(/paused 3 background tasks/);
+  });
+
+  it("answers a Hinglish stop in Hinglish, with the same count", async () => {
+    expect(d.runLaneCommand({ command: "stop-all" }, "sab kuch band karo")).toBe(true);
+    await settle();
+    expect(autonomy.getSnapshot().halted).toBe(true);
+    expect(played.join(" ")).toMatch(/Sab rok diya: 3 background tasks pause/);
   });
 
   it("the command lane's plain stop only quietens her", async () => {

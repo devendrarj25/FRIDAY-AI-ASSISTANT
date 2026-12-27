@@ -143,6 +143,9 @@ contextBridge.exposeInMainWorld("friday", {
   listNeuralVoices: () => ipcRenderer.invoke("voice:neural-voices"),
   speakNeural: (payload) => ipcRenderer.invoke("voice:neural-speak", payload),
   speakNeuralPcm: (payload) => ipcRenderer.invoke("voice:neural-speak-pcm", payload),
+  // The same clause heard while it is made: frames come through onNeuralPcmFrame, the promise is the end of the stream.
+  speakNeuralStream: (payload) => ipcRenderer.invoke("voice:neural-speak-stream", payload),
+  onNeuralPcmFrame: on("voice:pcm-frame"),
   cancelNeuralPcm: (payload) => ipcRenderer.invoke("voice:neural-cancel-pcm", payload),
   echoShadow: (payload) => ipcRenderer.invoke("voice:echo-shadow", payload),
   restartTts: () => ipcRenderer.invoke("voice:restart-tts"),
@@ -158,7 +161,6 @@ contextBridge.exposeInMainWorld("friday", {
   openMicPrivacySettings: () => ipcRenderer.invoke("voice:open-mic-privacy"),
   duckAudio: (payload) => ipcRenderer.invoke("voice:duck", payload || {}),
   meetingStatus: () => ipcRenderer.invoke("voice:meeting"),
-  voiceprintStatus: () => ipcRenderer.invoke("voice:voiceprint-status"),
   clearVoiceprint: () => ipcRenderer.invoke("voice:voiceprint-clear"),
   voiceEnrollStatus: () => ipcRenderer.invoke("voice-enroll:status"),
   voiceEnrollSaveSample: (payload) => ipcRenderer.invoke("voice-enroll:save-sample", payload),
@@ -182,6 +184,24 @@ contextBridge.exposeInMainWorld("friday", {
   importVoiceModel: (payload) => ipcRenderer.invoke("voice:import", payload),
   removeVoiceModel: (filePath) => ipcRenderer.invoke("voice:remove", filePath),
   listVoiceModels: () => ipcRenderer.invoke("voice:list"),
+  // The owner's own voices for FRIDAY, made on this PC from a recording he gives.
+  ownVoiceList: () => ipcRenderer.invoke("voice:own-list"),
+  ownVoiceCheck: (payload) => ipcRenderer.invoke("voice:own-check", payload),
+  ownVoiceMake: (payload) => ipcRenderer.invoke("voice:own-make", payload),
+  ownVoiceRename: (payload) => ipcRenderer.invoke("voice:own-rename", payload),
+  ownVoiceRemove: (id) => ipcRenderer.invoke("voice:own-remove", id),
+  ownVoiceSample: (id) => ipcRenderer.invoke("voice:own-sample", id),
+  ownVoiceExport: (id) => ipcRenderer.invoke("voice:own-export", id),
+  // Make a voice from words (the optional voice designer kit).
+  voiceDesignerStatus: () => ipcRenderer.invoke("voice:designer-status"),
+  voiceDesignerDesign: (payload) => ipcRenderer.invoke("voice:designer-design", payload),
+  voiceDesignerCancel: () => ipcRenderer.invoke("voice:designer-cancel"),
+  voiceDesignerSave: (payload) => ipcRenderer.invoke("voice:designer-save", payload),
+  voiceDesignerDrop: () => ipcRenderer.invoke("voice:designer-drop"),
+  onVoiceDesigner: on("voice:designer-progress"),
+  // One whole turn (hearing, thinking, speaking) without a microphone, with its real times.
+  voiceTurnTest: (payload) => ipcRenderer.invoke("voice:turn-test", payload),
+  onVoiceTurnTest: on("voice:turn-test-stage"),
 
   // Durable JSON state per namespace (chat, brain, memory, models, tasks).
   // The identity is read synchronously at bridge creation so the renderer can
@@ -322,11 +342,15 @@ contextBridge.exposeInMainWorld("friday", {
   cancelVoiceRepair: () => ipcRenderer.invoke("voice:repair-cancel"),
   voiceBudget: () => ipcRenderer.invoke("voice:budget"),
   voiceModeStatus: () => ipcRenderer.invoke("voice:mode-status"),
+  ownEar: (name) => ipcRenderer.invoke("voice:own-ear", name || ""),
   restoreVoiceModel: (id) => ipcRenderer.invoke("voice:restore", String(id || "")),
   modelRouteMode: () => ipcRenderer.invoke("models:route-mode"),
   modelQualityTarget: () => ipcRenderer.invoke("models:quality-target"),
   modelRouteStrategy: () => ipcRenderer.invoke("models:route-strategy"),
   modelManualFallback: () => ipcRenderer.invoke("models:manual-fallback"),
+  modelVoiceRoute: () => ipcRenderer.invoke("models:voice-route"),
+  setModelVoiceRoute: (value) => ipcRenderer.invoke("models:set-voice-route", value || {}),
+  pcModelPlan: () => ipcRenderer.invoke("models:pc-plan"),
   modelSelection: () => ipcRenderer.invoke("models:selection"),
   modelAllowlist: () => ipcRenderer.invoke("models:allowlist"),
   modelBudget: () => ipcRenderer.invoke("models:budget"),
@@ -354,7 +378,9 @@ contextBridge.exposeInMainWorld("friday", {
   pullModel: (model, jobId) => ipcRenderer.invoke("models:pull", model, jobId || null),
   downloadModel: (payload) => ipcRenderer.invoke("models:download", payload || {}),
   pickModelFiles: (mode) => ipcRenderer.invoke("models:pick-files", mode || "file"),
+  inspectModelImport: (paths) => ipcRenderer.invoke("models:inspect-import", paths || []),
   importModel: (payload) => ipcRenderer.invoke("models:import", payload || {}),
+  removeModelImport: (payload) => ipcRenderer.invoke("models:remove-import", payload || {}),
   onModelImportProgress: on("models:import-progress"),
   // A dropped file's real path (the File object carries none inside the page).
   pathForFile: (file) => {
@@ -418,11 +444,17 @@ contextBridge.exposeInMainWorld("friday", {
     ipcRenderer.invoke("models:engine-start", id, selectedModel || null),
   stopModelEngine: (id) => ipcRenderer.invoke("models:engine-stop", id),
   localModelStatus: () => ipcRenderer.invoke("models:local-status"),
+  // Which runner serves each local model now, and "Try again" on one; never the key or the address of a server.
+  runnersState: () => ipcRenderer.invoke("runners:state"),
+  retryRunner: (tag) => ipcRenderer.invoke("runners:retry", { tag }),
+  chooseRunner: (tag, runner) => ipcRenderer.invoke("runners:choose", { tag, runner }),
+  onRunnersChanged: on("runners:changed"),
   // FRIDAY Core status (variant, installed, running, ready); never the key, port or endpoint.
   brainCoreStatus: () => ipcRenderer.invoke("brain:core-status"),
   llmEngineState: (payload) => ipcRenderer.invoke("llm-engine:state", payload),
   llmEngineBench: (payload) => ipcRenderer.invoke("llm-engine:bench", payload),
   generateImage: (payload) => ipcRenderer.invoke("image:generate", payload),
+  rerankTexts: (payload) => ipcRenderer.invoke("memory:rerank-texts", payload),
   comfyuiStatus: () => ipcRenderer.invoke("comfyui:status"),
   comfyuiRun: (workflow) => ipcRenderer.invoke("comfyui:run", workflow),
 
@@ -662,7 +694,10 @@ contextBridge.exposeInMainWorld("friday", {
 
   // Capability discovery — manifest-driven agents/skills/tools/modules/
   // plugins/workflows/models, shipped and user-installed.
-  listCapabilities: () => ipcRenderer.invoke("capabilities:list"),
+  // With `{ since }` the answer is "same" or the cards that changed; the full items come from capabilityDetail.
+  listCapabilities: (ask) => ipcRenderer.invoke("capabilities:list", ask),
+  capabilityDetail: (ids) =>
+    ipcRenderer.invoke("capabilities:detail", Array.isArray(ids) ? ids : []),
   setCapabilityEnabled: (id, enabled) =>
     ipcRenderer.invoke("capabilities:set-enabled", id, enabled),
   // Many switches in one write: [{ id, enabled, explicit? }] → { ok, applied, refused }.
@@ -1056,7 +1091,9 @@ contextBridge.exposeInMainWorld("friday", {
   onModelRegistryChanged: on("models:registry-changed"),
   onModelHealthChanged: on("models:health-changed"),
   onModelUsageChanged: on("models:usage-changed"),
+  onModelBudgetChanged: on("models:budget-changed"),
   onModelPolicy: on("models:policy"),
+  onModelVoiceRoute: on("models:voice-route"),
   onNetworkStatus: on("system:network"),
 
   // ---- 2D desktop companion (transparent overlay window) ----------------

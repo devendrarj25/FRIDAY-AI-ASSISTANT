@@ -205,7 +205,19 @@ async function cancelTerminalRuns(): Promise<number> {
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
 /** One short line that says what was really stopped, never more. */
-export function describeStop(summary: StopSummary): string {
+export function describeStop(summary: StopSummary, hinglish = false): string {
+  if (hinglish) {
+    const counts = [
+      summary.graphs ? `${plural(summary.graphs, "background task")} pause` : "",
+      summary.kernelTasks ? `${plural(summary.kernelTasks, "kernel task")} cancel` : "",
+      summary.terminalRuns ? `${plural(summary.terminalRuns, "terminal run")} band` : "",
+    ].filter(Boolean);
+    const quiet = summary.kernelSilent
+      ? " Kernel ne jawab nahi diya, uske kaam shayad abhi chal rahe hon."
+      : "";
+    if (counts.length) return `Sab rok diya: ${counts.join(", ")}.${quiet}`;
+    return quiet ? `Yahan rok diya.${quiet}` : "Sab rok diya. Aur kuch nahi chal raha tha.";
+  }
   const parts = [
     summary.graphs ? `paused ${plural(summary.graphs, "background task")}` : "",
     summary.kernelTasks ? `cancelled ${plural(summary.kernelTasks, "kernel task")}` : "",

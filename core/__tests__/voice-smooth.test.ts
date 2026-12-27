@@ -10,22 +10,17 @@ import {
   resetFrameClock,
   setFrameClockHidden,
 } from "../../src/lib/friday/frame-clock";
-import {
-  ageOf,
-  circuitReadoutLines,
-  liveGraphicKey,
-  voiceCueKey,
-} from "../../src/lib/friday/use-friday-live";
-import { largeReadoutLinesAt } from "../../src/lib/friday/chat-level";
+import { ageOf, liveGraphicKey, voiceCueKey } from "../../src/lib/friday/use-friday-live";
+import { hudLayout, hudPlanKey } from "../../src/lib/friday/hud-layout";
 import { gateSpeechKey, shouldPublishVad } from "../../src/lib/friday/voice-audio";
+import { formatVoiceRuntimeLine } from "../../src/lib/friday/voice-doctor";
 import {
-  formatVoiceRuntimeLine,
   noteDisplayFrame,
   noteVoiceFrame,
   resetVoiceRenderRate,
   voiceDisplayFps,
   voiceLongTasks,
-} from "../../src/lib/friday/voice-doctor";
+} from "../../src/lib/friday/voice-render-rate";
 import {
   cloudVoiceFor,
   NO_INDIAN_VOICE,
@@ -59,7 +54,9 @@ describe("spoken Hinglish", () => {
     expect(spoken).not.toMatch(/\bbaje\b/);
 
     const english = spokenClauses("Everything is ready");
-    expect(english).toEqual([{ text: "Everything is ready", lang: "en-IN" }]);
+    expect(english).toEqual([
+      { text: "Everything is ready", lang: "en-IN", shown: "Everything is ready" },
+    ]);
 
     const mixed = spokenClauses("नमस्ते सर. Your build finished successfully.");
     expect(mixed.map((part) => part.lang)).toEqual(["hi-IN", "en-IN"]);
@@ -73,7 +70,13 @@ describe("spoken Hinglish", () => {
     expect(mail[0]?.text).toContain("कल");
 
     const url = spokenClauses("Open https://example.com/a now");
-    expect(url).toEqual([{ text: "Open https://example.com/a now", lang: "en-IN" }]);
+    expect(url).toEqual([
+      {
+        text: "Open https://example.com/a now",
+        lang: "en-IN",
+        shown: "Open https://example.com/a now",
+      },
+    ]);
 
     const code = spokenClauses("`npm run build` chalao");
     expect(code[0]?.text).toContain("`npm run build`");
@@ -85,7 +88,7 @@ describe("spoken Hinglish", () => {
     expect(name[0]?.text).toContain("आएगा");
 
     const plain = spokenClauses("Send me the file");
-    expect(plain).toEqual([{ text: "Send me the file", lang: "en-IN" }]);
+    expect(plain).toEqual([{ text: "Send me the file", lang: "en-IN", shown: "Send me the file" }]);
   });
 });
 
@@ -260,20 +263,17 @@ describe("voice screen render budget", () => {
     expect(quiet).toBe(louder);
   });
 
-  it("keeps the readout line count when the stage height jitters by one pixel", () => {
-    const raw = (height: number) => largeReadoutLinesAt(height);
+  it("keeps the arrangement of the HUD when the stage height jitters by one pixel", () => {
     let boundary = 0;
-    for (let height = 300; height < 1400; height += 1) {
-      if (raw(height) !== raw(height + 1)) {
+    for (let height = 300; height < 1400 && !boundary; height += 1)
+      if (hudPlanKey(hudLayout(1642, height)) !== hudPlanKey(hudLayout(1642, height + 1)))
         boundary = height;
-        break;
-      }
-    }
     expect(boundary).toBeGreaterThan(0);
-    const before = raw(boundary);
-    expect(circuitReadoutLines(boundary + 1, true, before)).toBe(before);
-    expect(circuitReadoutLines(boundary + 80, true, before)).toBe(raw(boundary + 80));
-    expect(circuitReadoutLines(400, false, 1)).toBe(3);
+    const before = hudPlanKey(hudLayout(1642, boundary));
+    expect(hudPlanKey(hudLayout(1642, boundary + 1, 16, before))).toBe(before);
+    expect(hudPlanKey(hudLayout(1642, boundary + 80, 16, before))).toBe(
+      hudPlanKey(hudLayout(1642, boundary + 80)),
+    );
   });
 
   it("keeps the shell subscription off the voice screen", () => {
@@ -284,7 +284,7 @@ describe("voice screen render budget", () => {
     const hostFile = readFileSync("src/components/friday/CharacterLinkHost.tsx", "utf8");
     expect(hostFile.match(/useCharacterLink\(/g) ?? []).toHaveLength(1);
     expect(hostFile).toContain("useCharacterLink()");
-    const route = readFileSync("src/routes/index.tsx", "utf8");
+    const route = readFileSync("src/components/friday/MainWindow.tsx", "utf8");
     expect(route).toContain("useAssistantSlice");
     expect(route).not.toContain("useAssistantMode");
     const readiness = readFileSync("electron/readiness.cjs", "utf8");
@@ -379,9 +379,13 @@ describe("voice frame clock", () => {
   });
 
   it("does not remount the voice stage and does not render it on a timer", () => {
-    const auto = readFileSync("src/components/friday/AutoMode.tsx", "utf8");
-    expect(auto).toContain("<NeuralCircuit large");
-    expect(auto).not.toMatch(/<NeuralCircuit[^>]*key=/);
+    // One graphic for both modes, above the mode's own box and never keyed by it.
+    const mainWindow = readFileSync("src/components/friday/MainWindow.tsx", "utf8");
+    expect(mainWindow.match(/<NeuralCircuit\b/g)).toHaveLength(1);
+    expect(mainWindow).not.toMatch(/<NeuralCircuit[^>]*key=/);
+    expect(readFileSync("src/components/friday/AutoMode.tsx", "utf8")).not.toContain(
+      "<NeuralCircuit",
+    );
     const live = readFileSync("src/lib/friday/use-friday-live.ts", "utf8");
     expect(live).not.toContain("setInterval");
     expect(live).not.toContain("hearing “");

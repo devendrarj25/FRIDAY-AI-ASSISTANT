@@ -42,8 +42,8 @@ const local = (id: string, extra: Record<string, unknown> = {}) => ({
   },
 });
 
-const FREE = cloud("gemini", "gemini-2.5-flash");
-const FREE_OTHER = cloud("gemini", "gemini-2.5-pro");
+const FREE = cloud("gemini", "gemini-3.5-flash-lite");
+const FREE_OTHER = cloud("gemini", "gemini-3.8-flash");
 const PAID = cloud("groq", "openai/gpt-oss-20b");
 const LOCAL = local("ollama:llama3.2");
 const POOL = [LOCAL, FREE, PAID];
@@ -62,6 +62,7 @@ describe("provider handlers", () => {
       "jan",
       "koboldcpp",
       "transformers",
+      "onnx",
       "gpt4all",
       "mlx",
       "local",
@@ -76,12 +77,12 @@ describe("provider handlers", () => {
 
   it("parses official list payloads and builds a request without a key", () => {
     const gemini = handlers.getHandler("gemini");
-    expect(gemini.discoverModels({ data: [{ id: "models/gemini-2.5-flash" }] })).toEqual([
-      "gemini-2.5-flash",
+    expect(gemini.discoverModels({ data: [{ id: "models/gemini-3.5-flash-lite" }] })).toEqual([
+      "gemini-3.5-flash-lite",
     ]);
     expect(gemini.baseUrl()).toMatch(/^https:\/\//);
     const built = gemini.buildRequest({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       messages: [{ role: "user", content: "hi" }],
       apiKey: "sk-secretvalue12",
       key: "sk-secretvalue12",
@@ -114,7 +115,8 @@ describe("provider handlers", () => {
     for (const handler of handlers.listHandlers()) {
       // The generic OpenAI-compatible provider has no built-in address on purpose: the owner enters one,
       // and the endpoint check (https, or localhost) applies to what he enters.
-      if (handler.kind === "cloud" && handler.id === "openai-compatible") {
+      // Cloudflare's address holds the owner's account id, so it too is known only with his key.
+      if (handler.kind === "cloud" && ["openai-compatible", "cloudflare"].includes(handler.id)) {
         expect(handler.baseUrl()).toBe("");
       } else if (handler.kind === "cloud") expect(handler.baseUrl()).toMatch(/^https:\/\//);
       if (handler.kind === "local" && handler.id !== "mlx" && handler.id !== "local") {
@@ -318,6 +320,9 @@ describe("single funnel", () => {
       path.join(ROOT, "electron/protocol-openai-compatible.cjs"),
       // The learning loop's planted-canary probe talks to FRIDAY's own loopback llama-server (checked below), not a provider.
       path.join(ROOT, "electron/finetune.cjs"),
+      // FRIDAY's own servers on this PC: the test prompt and the prompt head of a local model, never an owner's turn.
+      path.join(ROOT, "electron/llama-service.cjs"),
+      path.join(ROOT, "electron/onnx-runner.cjs"),
     ]);
     const offenders: string[] = [];
     for (const file of [...walk(path.join(ROOT, "src")), ...walk(path.join(ROOT, "electron"))]) {
@@ -328,8 +333,10 @@ describe("single funnel", () => {
     }
     expect(offenders).toEqual([]);
     // the one exception only ever reaches the loopback engine: no other host is named next to the call
-    const loop = readFileSync(path.join(ROOT, "electron/finetune.cjs"), "utf8");
-    expect(loop).not.toMatch(/https?:\/\/(?!127\.0\.0\.1)[a-z0-9.-]+\.[a-z]{2,}/i);
+    for (const own of ["finetune.cjs", "llama-service.cjs", "onnx-runner.cjs"])
+      expect(readFileSync(path.join(ROOT, "electron", own), "utf8"), own).not.toMatch(
+        /https?:\/\/(?!127\.0\.0\.1)[a-z0-9.-]+\.[a-z]{2,}/i,
+      );
     const assistant = readFileSync(path.join(ROOT, "src/lib/friday/assistant-mode.ts"), "utf8");
     const chat = readFileSync(path.join(ROOT, "src/components/friday/ChatDock.tsx"), "utf8");
     const brain = readFileSync(path.join(ROOT, "src/lib/friday/brain-engine.ts"), "utf8");

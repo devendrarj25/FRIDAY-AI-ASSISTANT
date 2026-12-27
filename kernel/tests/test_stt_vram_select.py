@@ -36,13 +36,15 @@ def test_unknown_video_memory_keeps_the_old_answer():
 
 def test_a_small_card_sends_a_gpu_pc_to_the_cpu_table():
     assert stt.select_model(15.8, True, False, True, "small", 2.9) == "small"
-    assert stt.select_model(15.8, True, False, True, "small", 3.0) == "large-v3-turbo"
+    for card in (3.0, 4.0, 6.0, 8.0, 10.0, 10.9):  # the brain needs these
+        assert stt.select_model(15.8, True, False, True, "small", card) == "small", card
+    assert stt.select_model(15.8, True, False, True, "small", 11.0) == "large-v3-turbo"
 
 
 def test_int8_float16_covers_the_tight_band_of_each_size():
     assert stt.gpu_compute_type("large-v3-turbo", 3.0) == "int8_float16"
-    assert stt.gpu_compute_type("large-v3-turbo", 6.9) == "int8_float16"
-    assert stt.gpu_compute_type("large-v3-turbo", 7.0) == "float16"
+    assert stt.gpu_compute_type("large-v3-turbo", 24.0) == "int8_float16"
+    assert stt.gpu_compute_type("large-v3-turbo", 30.0) == "float16"
     assert stt.gpu_compute_type("small", 4.0) == "float16"
     assert stt.gpu_compute_type("small", 3.0) == "float16"
     assert stt.gpu_compute_type("small", 2.9) == "int8_float16"
@@ -52,9 +54,9 @@ def test_int8_float16_covers_the_tight_band_of_each_size():
     assert stt.gpu_compute_type("large-v3-turbo", 1.0) == "float16"
 
 
-def test_the_owner_pc_listens_with_turbo_on_the_gpu_at_int8_float16():
-    # 15.8 GB RAM, RTX 2060 with 6 GB in total: the chat models are not subtracted
-    assert stt.select_model(15.8, True, False, True, "small", 6.0) == "large-v3-turbo"
+def test_the_owner_pc_listens_on_the_processor_and_turbo_he_picks_himself_still_fits():
+    # 15.8 GB RAM, RTX 2060 with 6 GB in total: turbo, the brain and its image part would need about 6.8 GB
+    assert stt.select_model(15.8, True, False, True, "small", 6.0) == "small"
     assert stt.gpu_compute_type("large-v3-turbo", 6.0) == "int8_float16"
     assert stt.gpu_compute_type("small", 2.0) == "int8_float16"
 
@@ -64,7 +66,7 @@ def test_the_environment_figure_reaches_the_load_spec(monkeypatch):
     monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "4.5")
     spec = stt.model_load_kwargs("large-v3-turbo", "/models/turbo")
     assert (spec["device"], spec["compute_type"]) == ("cuda", "int8_float16")
-    monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "9")
+    monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "32")
     assert stt.model_load_kwargs("large-v3-turbo", "/models/turbo")["compute_type"] == "float16"
     monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "garbage")
     assert stt.vram_total_gb() is None
@@ -86,7 +88,9 @@ def test_the_auto_ear_reads_the_card_total_from_the_environment(monkeypatch):
     monkeypatch.delenv("FRIDAY_ON_BATTERY", raising=False)
     monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "2")
     assert stt.resolve_model_name("small") == "small"
-    monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "5")
+    monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "6")
+    assert stt.resolve_model_name("small") == "small"
+    monkeypatch.setenv("FRIDAY_STT_VRAM_LEFT_GB", "12")
     assert stt.resolve_model_name("small") == "large-v3-turbo"
 
 
@@ -134,7 +138,7 @@ def test_a_card_without_int8_float16_steps_to_float16_then_the_cpu():
 
 
 @pytest.mark.parametrize("ear", ["hinglish-ear-pro", "hinglish-ear-trelis", "hindi-vaani-ear"])
-def test_a_large_v3_class_ear_runs_at_int8_float16_until_7_gb_whatever_its_folder_is_called(ear, monkeypatch):
+def test_a_large_v3_class_ear_runs_at_int8_float16_until_30_gb_whatever_its_folder_is_called(ear, monkeypatch):
     # The owner PC (RTX 2060, 6 GB in total): Hinglish Pro, Trelis and Vaani are large-v3 size, but their names hold no
     # "large", so the old substring test gave them float16 next to the live ear and the chat model.
     monkeypatch.setattr(stt, "cuda_runtime_ready", lambda: True)
@@ -142,8 +146,8 @@ def test_a_large_v3_class_ear_runs_at_int8_float16_until_7_gb_whatever_its_folde
         (2.0, "int8_float16"),
         (3.0, "int8_float16"),
         (6.0, "int8_float16"),
-        (6.9, "int8_float16"),
-        (7.0, "float16"),
+        (24.0, "int8_float16"),
+        (30.0, "float16"),
     ]:
         monkeypatch.setattr(stt, "vram_total_gb", lambda vram=vram: vram)
         assert stt.model_load_kwargs(ear, f"C:\\FRIDAY\\models\\{ear}")["compute_type"] == compute

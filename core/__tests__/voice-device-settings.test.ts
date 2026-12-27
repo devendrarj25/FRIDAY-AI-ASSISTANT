@@ -441,9 +441,14 @@ describe("the screen: every row is wired to a real handler and a real state", ()
   const settings = voiceSettingsSource();
 
   it("Settings > Voice mounts the pickers and keeps the old controls' labels", () => {
-    // Settings shows each part in the tab of its job; the Auto window shows them all.
-    for (const part of ["mode", "ears", "voice", "devices"])
+    // Settings shows where speech runs and the devices; which model hears and which engine speaks stand in Models and
+    // on the Engines tab, once. The Auto window shows them all.
+    for (const part of ["mode", "devices"])
       expect(settings.split(`<VoiceAudioPickers part="${part}" />`), part).toHaveLength(2);
+    for (const part of ["ears", "voice"])
+      expect(settings, part).not.toContain(`<VoiceAudioPickers part="${part}" />`);
+    expect(settings).toContain("Change in Models");
+    expect(settings).toContain("<VoiceEnginesManual />");
     expect(read("src/components/friday/VoiceEnginePanel.tsx")).toContain("<VoiceAudioPickers />");
     for (const label of ["Microphone", "Speaker", "Speech model size", "Voice engine"]) {
       expect(pickers).toContain(`>${label}</span>`);

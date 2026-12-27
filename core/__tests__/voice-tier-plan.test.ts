@@ -86,8 +86,8 @@ const ROWS: Row[] = [
   { label: "CPU 16 GB (15.8 reported)", ram: 15.8, vram: 0, tier: "T16", ...T16 },
   { label: "CPU 24 GB", ram: 24, vram: 0, tier: "T16", ...T16 },
   { label: "CPU 32 GB", ram: 31.8, vram: 0, tier: "T32", ...T16 },
-  { label: "NVIDIA 6 GB, 16 GB RAM", ram: 15.8, vram: 6, tier: "G6", ...G6 },
-  { label: "NVIDIA 8 GB, 16 GB RAM", ram: 15.8, vram: 8, tier: "G6", ...G6 },
+  { label: "NVIDIA 6 GB, 16 GB RAM", ram: 15.8, vram: 6, tier: "T16", ...T16 },
+  { label: "NVIDIA 8 GB, 16 GB RAM", ram: 15.8, vram: 8, tier: "T16", ...T16 },
   { label: "NVIDIA 12 GB, 32 GB RAM", ram: 31.8, vram: 12, tier: "G6", ...G6 },
   { label: "NVIDIA 24 GB, 32 GB RAM", ram: 31.8, vram: 24, tier: "G6", ...G6 },
 ];
@@ -116,8 +116,9 @@ describe("the speech plan per language and tier", () => {
       ]);
       expect(plan.stt.streaming?.id ?? null).toBe(row.streaming);
       expect(plan.stt.languageAuto.id).toBe("script-ratio-lid");
-      // the voice chain: Supertonic 3 first, Windows SAPI last (Kokoro has no working runner); hindi-light-tts is the fast voice
+      // the voice chain: FRIDAY Voice Live first, Supertonic 3 takes over, Windows SAPI last (Kokoro has no working runner); hindi-light-tts is the fast voice
       expect(plan.tts.chain.map((link: { id: string }) => link.id)).toEqual([
+        "friday-live-voice",
         "supertonic-3",
         "windows-sapi",
       ]);
@@ -137,22 +138,22 @@ describe("the speech plan per language and tier", () => {
     });
   }
 
-  it("the Whisper size and the compute type follow the card total: int8_float16 from 3 GB, float16 from 7 GB", () => {
-    expect(planOf(15.8, 6).stt.english.best).toEqual({
+  it("the Whisper size and the compute type follow the card total: int8_float16 from 11 GB, float16 from 30 GB", () => {
+    expect(planOf(15.8, 12).stt.english.best).toEqual({
       id: "faster-whisper-large-v3-turbo",
       device: "cuda",
       compute: "int8_float16",
     });
-    expect(planOf(15.8, 8).stt.english.best.compute).toBe("float16");
-    // the heavy Hindi and Hinglish ears keep int8_float16 on a 6 GB card and go to float16 on a big one
-    const six = planOf(15.8, 6).stt;
+    expect(planOf(15.8, 32).stt.english.best.compute).toBe("float16");
+    // the heavy Hindi and Hinglish ears keep int8_float16 on a 12 GB card and go to float16 on a big one
+    const six = planOf(15.8, 12).stt;
     expect(six.hindi.best).toEqual({ id: "hindi-ear", device: "cpu", compute: "int8" });
     expect(six.romanHinglish.best).toEqual({
       id: "hinglish-ear-pro",
       device: "cuda",
       compute: "int8_float16",
     });
-    const big = planOf(31.8, 24).stt;
+    const big = planOf(31.8, 32).stt;
     expect(big.hindi.best).toEqual({ id: "hindi-ear", device: "cpu", compute: "int8" });
     expect(big.mixedHinglish.best.compute).toBe("float16");
   });
@@ -170,7 +171,7 @@ describe("the speech plan per language and tier", () => {
     expect(planOf(15).tier).toBe("T16");
     // the T8 best ear of Roman Hinglish is the fast one itself, so there is nothing to gate or fall back to
     expect(planOf(7.7).stt.romanHinglish.gate).toBeUndefined();
-    expect(planOf(7.7, 6).stt.romanHinglish.gate).toBeDefined();
+    expect(planOf(7.7, 12).stt.romanHinglish.gate).toBeDefined();
     for (const [ram, vram] of [
       [15.8, 0],
       [31.8, 0],
@@ -214,7 +215,7 @@ describe("the speech plan per language and tier", () => {
   it("the setup install list carries the tier's best ears that are pinned and fit the speech budget", () => {
     const t16 = weights.budgetForProbe(gpuProbe(15.8, 0)).optionalInstall;
     expect(t16).toEqual(expect.arrayContaining(["parakeet-ear", "hinglish-ear-pro"]));
-    const g6 = weights.budgetForProbe(gpuProbe(15.8, 6)).optionalInstall;
+    const g6 = weights.budgetForProbe(gpuProbe(15.8, 12)).optionalInstall;
     // The mixed-script Trelis cell stays plan data and is never fetched by setup: it installs with voice.hinglishEar.
     for (const plan of [t16, g6]) expect(plan).not.toContain("hinglish-ear-trelis");
     // G6: the live large-v3-turbo is the English final, so no CPU English ear is fetched beside it.
@@ -237,7 +238,7 @@ describe("the speech plan per language and tier", () => {
       expect(demand).toEqual(expect.arrayContaining(["inaya", "piper-hi-in"]));
       for (const item of budget.speechTier.onDemand) expect(item.reason).toBeTruthy();
     }
-    const g6 = planOf(15.8, 6).onDemand.map((d: { id: string }) => d.id);
+    const g6 = planOf(15.8, 12).onDemand.map((d: { id: string }) => d.id);
     expect(g6).toEqual(expect.arrayContaining(["indic-parler-tts", "indicf5"]));
   });
 });
@@ -296,7 +297,7 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     expect(lines).not.toMatch(/skipped|optional|offered|on demand/i);
     // The voice is said in plain words: which voice speaks, what takes over, and what in this PC set the tier. No tier code.
     expect(lines).toContain(
-      "speaking voice: supertonic-3 (FRIDAY Voice); windows-sapi (the Windows voice) takes over only if it cannot speak. This PC has 15 to 30 GB of memory, which sets the listening models, not the voice",
+      "speaking voice: friday-live-voice (FRIDAY Voice Live); supertonic-3 (FRIDAY Voice), then windows-sapi (the Windows voice) takes over only if it cannot speak. This PC has 15 to 30 GB of memory, which sets the listening models, not the voice",
     );
     expect(lines).not.toMatch(/speech tier|\bT16\b|\bG6\b/);
     const gone = result.decisions.filter((row: { id: string }) =>
@@ -353,9 +354,10 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     }
   });
 
-  it("a card that is not the NVIDIA 6 GB class says why, and a 6 GB NVIDIA card skips nothing", () => {
+  it("a card with no room for an ear beside the brain says why, and a 12 GB NVIDIA card skips nothing", () => {
     const amd = weights.budgetForProbe(gpuProbe(15.8, 8, "AMD Radeon RX 7600", false)).speechTier;
     expect(amd.tts.chain.map((link: { id: string }) => link.id)).toEqual([
+      "friday-live-voice",
       "supertonic-3",
       "windows-sapi",
     ]);
@@ -366,9 +368,9 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     const small = weights.budgetForProbe(gpuProbe(15.8, 4)).speechTier;
     expect(small.tier).toBe("T16");
     expect(small.skipped[0].reason).toMatch(
-      /NVIDIA card with 6 GB of video memory or more, this one has 4 GB/,
+      /NVIDIA card with 11 GB of video memory or more, this one has 4 GB/,
     );
-    expect(planOf(15.8, 6).skipped).toEqual([]);
+    expect(planOf(15.8, 12).skipped).toEqual([]);
   });
 
   it("the tier never reads free memory or the chat models", () => {
@@ -384,7 +386,11 @@ describe("the planned pins are the ones the voice chain names", () => {
   it("the voice chain names no Kokoro link on any RAM tier, while the pins stay in voice-pins for the Models page", () => {
     for (const ram of [8, 12, 15.8, 31.8]) {
       const chain = planOf(ram).tts.chain as { id: string; role: string }[];
-      expect(chain.map((link) => link.id)).toEqual(["supertonic-3", "windows-sapi"]);
+      expect(chain.map((link) => link.id)).toEqual([
+        "friday-live-voice",
+        "supertonic-3",
+        "windows-sapi",
+      ]);
       expect(chain.some((link) => link.role === "fallback")).toBe(false);
     }
     expect(pins.planPinFor("kokoro-82m-fp16")).toBeTruthy();

@@ -6,6 +6,7 @@
  * "Friday" as a day does not start a turn. No cloud call.
  */
 
+import { eotHoldFrames } from "./voice-engine/endpoint-calibration";
 import { isSelfEchoTranscript, matchWakeWord, normalizeTranscript } from "./wake-word";
 
 export type AddressMode = "name-only" | "conversation" | "meant-for-me";
@@ -23,10 +24,10 @@ export type AddressDecision = {
 };
 
 const DISMISS =
-  /^(?:rehne do|rehne do yaar|nothing|nothing else|never mind|nevermind|chhodo|chodo|chod do|cancel|bas|enough)$/i;
+  /^(?:rehne do|rehne do yaar|nothing|nothing else|never mind|nevermind|chhodo|chodo|chod do|cancel|bas|enough|रहने दो|कुछ नहीं|छोड़ो|छोड़ दो|बस)$/i;
 
 const OTHER_PERSON =
-  /^(?:hey |hi |ok |okay )?(?:alex|mom|dad|mummy|papa|bhai|didi|sir|maam|dude)\b|\b(tell|ask|bolo)\s+(him|her|them|usko|unko)\b/i;
+  /^(?:hey |hi |ok |okay )?(?:alex|mom|dad|mummy|papa|bhai|didi|sir|maam|dude)\b(?! (?:ko|ke|ki|ka|se)\b)|\b(tell|ask|bolo)\s+(him|her|them|usko|unko)\b/i;
 
 /** Speech about what somebody else said or did: a story, not a request. */
 const REPORTED =
@@ -38,11 +39,47 @@ const OWN_PLAN =
 
 /** A short answer or reaction that fits right after she spoke. */
 const REPLY_WORD =
-  /^(?:yes|yeah|yep|no|nope|ok(?:ay)?|sure|fine|right|exactly|correct|haan|han|ha|nahi|nahin|na|theek hai|thik hai|achha|accha|sahi|bilkul|zaroor|ji|ji haan|thanks|thank you|shukriya|dhanyavaad)\b/i;
+  /^(?:(?:yes|yeah|yep|no|nope|ok(?:ay)?|sure|fine|right|exactly|correct|haan|han|ha|nahi|nahin|na|theek hai|thik hai|achha|accha|sahi|bilkul|zaroor|ji|ji haan|thanks|thank you|shukriya|dhanyavaad)\b|(?:हाँ|हां|नहीं|नही|जी|ठीक है|अच्छा|सही|बिल्कुल|बिलकुल|ज़रूर|जरूर|ओके|थैंक्स|शुक्रिया|धन्यवाद)(?=$|[^\p{L}\p{M}]))/iu;
 
 /** A request said as an order at the start of the line: "make it shorter", "send it to Ravi". */
 const IMPERATIVE =
   /^(?:please\s+|ok(?:ay)?\s+|and\s+|now\s+|also\s+)*(?:make|give|tell|call|find|search|write|create|delete|remove|move|copy|add|change|turn|switch|increase|decrease|undo|redo|summari[sz]e|translate|explain|repeat|continue|go|do|try|use|save|print|share|email|text|message|read|show|play|pause|resume|mute|unmute|lock|close|open)\b/i;
+
+/** Between two words, in Roman and in Devanagari letters alike. */
+const FROM = "(?:^|[^\\p{L}\\p{M}])";
+const TO = "(?=$|[^\\p{L}\\p{M}])";
+
+/**
+ * A Hindi order ends in its verb, however long the line is: "kal subah saat baje ka alarm laga do", "मुझे शाम को दूध
+ * लाने की याद दिलाना". The ear writes Hindi in Devanagari, so both spellings stand here. Verbs that move people about a
+ * room ("aa jao", "baith jao", "khao") are no orders to her and are left out.
+ */
+const HINDI_ORDER = new RegExp(
+  `${FROM}(?:do|dena|dijiye|dijiyega|de do|karo|karna|kijiye|kar|batao|batana|bataiye|bata|sunao|sunana|dikhao|dikhana|` +
+    "lagao|lagana|chalao|chalana|kholo|kholna|bhejo|bhejna|likho|likhna|dhundo|dhoondo|dhoondho|dilao|dilana|dila|" +
+    "padho|samjhao|rakhna|roko|hatao|banao|banana|milao|" +
+    "दो|देना|दीजिए|दीजिये|दे|करो|करना|कीजिए|कर|बताओ|बताना|बताइए|बता|सुनाओ|सुनाना|दिखाओ|दिखाना|लगाओ|लगाना|चलाओ|चलाना|" +
+    "खोलो|खोलना|भेजो|भेजना|लिखो|लिखना|ढूंढो|ढूँढो|दिलाओ|दिलाना|दिला|पढ़ो|पढो|समझाओ|रखना|रोको|हटाओ|बनाओ|बनाना|मिलाओ)" +
+    "(?:[ ,]+(?:na|naa|please|plz|yaar|zara|jaldi|abhi|friday|ना|न|प्लीज|प्लीज़|यार|ज़रा|जरा|जल्दी|अभी|फ्राइडे))*[ .!?।]*$",
+  "iu",
+);
+
+/** A Hindi question word anywhere ("aaj chhutti hai kya", "कितना है"). English ones stand in `DIRECTED`. */
+const HINDI_QUESTION = new RegExp(
+  `${FROM}(?:kya|kaun|kaunsa|kaunsi|kab|kahan|kaha|kyon|kyun|kyu|kaise|kaisa|kaisi|kitna|kitne|kitni|kis|kiska|kiski|` +
+    `क्या|कौन|कौनसा|कौनसी|कब|कहाँ|कहां|क्यों|कैसे|कैसा|कैसी|कितना|कितने|कितनी|किस|किसका|किसकी)${TO}`,
+  "iu",
+);
+
+/** An English question that opens with its question word or verb ("where is the nearest pharmacy", "is it raining"). */
+const ENGLISH_QUESTION =
+  /^(?:(?:and|so|ok|okay|hey|please|then|but) )*(?:what|whats|who|whos|whose|which|where|wheres|when|why|how|hows|is|are|was|were|do|does|did|can|could|will|would|should|shall|may|has|have)\b/i;
+
+/** He speaks of himself right after she spoke ("I was thinking maybe …", "mera number hai …"): that is said to her. */
+const FIRST_PERSON = new RegExp(
+  `${FROM}(?:i|i'm|im|my|me|we|mujhe|mujhko|mera|meri|mere|humein|hame|humara|hamara|मुझे|मुझको|मेरा|मेरी|मेरे|हमें|हमारा|हमारी)${TO}`,
+  "iu",
+);
 
 const SECOND_PERSON =
   /(?:^|[^\p{L}\p{M}])(?:you|your|yours|tum|tumhe|tumhara|tumhari|tumse|tu|tujhe|tujhse|tera|teri|aap|aapko|aapka|aapki|aapse|friday|तुम|तुम्हें|तुम्हारा|तुम्हारी|तुमसे|आप|आपको|आपका|आपकी|आपसे|तू|तुझे|तेरा|तेरी)(?=$|[^\p{L}\p{M}])/iu;
@@ -83,6 +120,10 @@ function speaksToSomeoneElse(norm: string): boolean {
  */
 const THIRD_PERSON =
   /\b(?:he|she|they|him|them|his|their|uska|uski|uske|unka|unki|unke|usko|unko|unhe|wo|woh|vo|ye log|everybody|everyone|someone|somebody|was|were|yesterday|tha|thi)\b|(?:^|\s)(?:वो|वह|उसने|उसको|उन्होंने|था|थी)(?=$|\s)/i;
+
+/** Somebody else the line is about. A past tense alone ("I was thinking", "ek baat poochni thi") is his own story. */
+const SOMEBODY =
+  /\b(?:he|she|they|him|them|his|their|usne|uska|uski|uske|unka|unki|unke|unhone|usko|unko|unhe|wo|woh|vo|ye log|everybody|everyone|someone|somebody)\b|(?:^|\s)(?:वो|वह|उसने|उसको|उसका|उसकी|उसके|उन्होंने|उनका|उनकी|उनको)(?=$|\s)/i;
 
 const CORRECTION =
   /\b(?:no no|not that|wrong|actually|instead|i meant|i mean|galat|nahi nahi|maine kaha|mera matlab)\b/i;
@@ -185,7 +226,9 @@ export function followUpFits(input: { text: string; lastSpoken?: string; recentW
   // The same subject as the last thing she said or did: a word of five letters or more in common.
   const heard = [...contentWords(input.text)].filter((word) => word.length >= 5);
   const before = contentWords(`${input.recentWork || ""} ${input.lastSpoken || ""}`);
-  if (heard.some((word) => before.has(word))) return { fits: true, reason: "same-topic" };
+  // Talk that runs on is the room's, whatever word of it fell before, unless he speaks of himself or to her in it.
+  const his = words.length <= 24 || FIRST_PERSON.test(norm) || SECOND_PERSON.test(norm);
+  if (his && heard.some((word) => before.has(word))) return { fits: true, reason: "same-topic" };
   // Short owner speech inside the window is a reply to her unless it is plainly another conversation: a social line
   // ("i love you", "tum kaisi ho", "thank you so much"), a line said to "you", or any short line with no third person
   // and no story in it. Every refusal above (reported speech, own plan, another person by name) still wins, and a
@@ -195,8 +238,71 @@ export function followUpFits(input: { text: string; lastSpoken?: string; recentW
     return { fits: true, reason: "second-person" };
   if (words.length <= 6 && !THIRD_PERSON.test(norm))
     return { fits: true, reason: "short-in-window" };
+  // Longer lines count when their form says it: a Hindi order or question, or what he says of himself. A story about a
+  // third person stays the room's.
+  if (words.length <= 16 && !SOMEBODY.test(norm)) {
+    if (HINDI_ORDER.test(norm)) return { fits: true, reason: "order" };
+    if (HINDI_QUESTION.test(norm) || ENGLISH_QUESTION.test(norm))
+      return { fits: true, reason: "question" };
+    if (FIRST_PERSON.test(norm)) return { fits: true, reason: "about-himself" };
+  }
   // A long stretch of talk with no sign it is for her is somebody's conversation, not a request.
   return { fits: false, reason: words.length > 12 ? "long-ambient-talk" : "unrelated" };
+}
+
+/**
+ * Hands-free after the follow-up window closed: no name is needed, but nothing else says the line is for her, so it has
+ * to be a request by its own form: an order, a question or a greeting. Every refusal of the window runs first (a story,
+ * his own plan, another person spoken to). Half a sentence, a yes or a statement belongs to the room. Once somebody
+ * else is being talked to, a line with "you" in it is theirs, and in a room that talks on (`talk`) her name is needed.
+ */
+export function standsAsRequest(text: string, roomLines = 0, talk = 3): boolean {
+  const norm = normalizeTranscript(text);
+  const words = norm.split(" ").filter(Boolean);
+  if (words.length < 2 || words.length > 16 || roomLines >= talk) return false;
+  const { reason } = followUpFits({ text });
+  if (/^(?:empty|about-someone-else|own-plan|other-person)$/.test(reason)) return false;
+  if (roomLines > 0 && (SECOND_PERSON.test(norm) || SOCIAL.test(norm))) return false;
+  if (words.length <= 10 && SOCIAL.test(norm)) return true;
+  if (IMPERATIVE.test(norm)) return true;
+  if (SOMEBODY.test(norm) && !SECOND_PERSON.test(norm)) return false;
+  return HINDI_ORDER.test(norm) || HINDI_QUESTION.test(norm) || ENGLISH_QUESTION.test(norm);
+}
+
+/**
+ * The beginning of a thought, by its words: a few words that are no order, question, answer or greeting ("mujhe na",
+ * "I was thinking", "aur haan woh"). Asked only when he already speaks on while these words arrive: then the rest
+ * belongs to them. A full stop says nothing (the ear sets one after every clip); a question mark does.
+ */
+export function soundsUnfinished(text: string): boolean {
+  const norm = normalizeTranscript(text);
+  const words = norm.split(" ").filter(Boolean);
+  if (!words.length || words.length > 6 || /[?？]\s*$/.test(text)) return false;
+  const whole = [DISMISS, REPLY_WORD, SOCIAL, HINDI_ORDER, HINDI_QUESTION, IMPERATIVE, CORRECTION];
+  return !whole.some((form) => form.test(norm)) && directedScore(text) < 0.75;
+}
+
+/** The verb a Hindi question ends in, or the question word itself ("kaisa rahega", "chhutti hai kya"). */
+const HINDI_QUESTION_END = new RegExp(
+  `${FROM}(?:hai|hain|hoon|ho|tha|thi|the|hoga|hogi|rahega|rahegi|aayega|aayegi|jayega|sakta|sakti|sakte|chahiye|kya|` +
+    "है|हैं|हूँ|हूं|हो|था|थी|थे|होगा|होगी|रहेगा|रहेगी|आएगा|आएगी|जाएगा|सकता|सकती|सकते|चाहिए|क्या)[ .!?।]*$",
+  "iu",
+);
+
+/**
+ * A whole thing to say by its words: a Hindi order or question that has its verb, a short answer, a greeting, or an
+ * English order of at least four words. The end-of-turn model hears tunes and was made on other languages: a Hindi
+ * order ("volume thoda kam kar do") scores 0.02, and every one of them waited out the whole pause.
+ */
+export function soundsWhole(text: string): boolean {
+  const norm = normalizeTranscript(text);
+  const words = norm.split(" ").filter(Boolean);
+  if (!words.length || eotHoldFrames(text) > 0) return false;
+  if (DISMISS.test(norm)) return true;
+  if (words.length <= 3 && (REPLY_WORD.test(norm) || SOCIAL.test(norm))) return true;
+  if (words.length >= 2 && HINDI_ORDER.test(norm)) return true;
+  if (words.length >= 3 && HINDI_QUESTION.test(norm) && HINDI_QUESTION_END.test(norm)) return true;
+  return words.length >= 4 && IMPERATIVE.test(norm);
 }
 
 /**
@@ -208,6 +314,10 @@ export function decideAddressing(input: {
   mode?: AddressMode;
   wakeWord?: string;
   followUpOpen?: boolean;
+  /** Hands-free is on: a request needs no name, also after the window (see `standsAsRequest`). */
+  handsFree?: boolean;
+  /** Lines heard in the last minute that were for somebody else (a television, a call, a talk in the room). */
+  roomLines?: number;
   /**
    * The wake word was just heard by the live wake scorer (the name was said, even if the transcript lacks it). The
    * line then counts as addressed to her, whatever the address mode, unless it is her own echo or a dismissal.
@@ -365,6 +475,16 @@ export function decideAddressing(input: {
       reason: `follow-up window, not for her (${fit.reason})`,
       confidence: Math.max(0.55, 1 - directedScore(text)),
       tools: false,
+      closeFollowUp: false,
+    };
+  }
+  if (input.handsFree && mode !== "name-only" && standsAsRequest(text, input.roomLines ?? 0)) {
+    return {
+      tag: "addressed",
+      answer: true,
+      reason: "hands-free",
+      confidence: 0.74,
+      tools: true,
       closeFollowUp: false,
     };
   }

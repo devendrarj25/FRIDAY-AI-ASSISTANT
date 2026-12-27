@@ -19,9 +19,9 @@ const setup = readFileSync(path.join(root, "scripts/setup-python.cjs"), "utf8");
 const environment = readFileSync(path.join(root, "scripts/check-environment.cjs"), "utf8");
 
 const NOW = Date.parse("2026-12-06T10:00:00Z");
-const RTX_2060 = () => ({
-  vramGb: 6,
-  gpuName: "NVIDIA GeForce RTX 2060",
+const RTX_3060 = () => ({
+  vramGb: 12,
+  gpuName: "NVIDIA GeForce RTX 3060",
   cudaReady: true,
   totalRamGb: 16,
 });
@@ -211,7 +211,7 @@ describe("the record and when the proof runs again", () => {
 describe("the voice plan never promises GPU speech the proof could not run", () => {
   const plan = (deps: object) => {
     const probe = weights.probeHardware({
-      hardwareFacts: RTX_2060,
+      hardwareFacts: RTX_3060,
       cudaRuntimeReady: true,
       now: NOW,
       ...deps,
@@ -219,7 +219,7 @@ describe("the voice plan never promises GPU speech the proof could not run", () 
     return { probe, budget: weights.budgetForProbe(probe) };
   };
 
-  it("without a record the kernel's verdict plans large-v3-turbo int8_float16 on the GPU (RTX 2060, 6 GB)", () => {
+  it("without a record the kernel's verdict plans large-v3-turbo int8_float16 on the GPU (RTX 3060, 12 GB)", () => {
     const { budget } = plan({ gpuSmoke: null });
     expect(budget).toMatchObject({
       sttSize: "large-v3-turbo",
@@ -331,7 +331,7 @@ describe("a stand-in is never recorded as the planned size", () => {
       compute: "int8_float16",
     });
     const probe = weights.probeHardware({
-      hardwareFacts: RTX_2060,
+      hardwareFacts: RTX_3060,
       cudaRuntimeReady: true,
       gpuSmoke: rec,
       now: NOW,

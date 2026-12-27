@@ -54,13 +54,21 @@ export function inspectCrossModeSync(): CrossModeSync {
     });
   }
 
+  // Voice with a model choice of its own answers with another model on purpose: only one shared choice can drift.
+  let follows = true;
+  try {
+    follows = usageRegistry.getSnapshot().voiceRoute.follow;
+  } catch {
+    /* already named above */
+  }
+
   const chat = prepareTurn(PROBE, { mode: "manual" }).modelIds;
   const voice = prepareTurn(PROBE, { mode: "auto" }).modelIds;
   // Auto Mode deliberately answers with the single best model (spoken latency)
   // while manual chat may fan out — that is by design and NOT drift. What must
   // match is the model both surfaces pick first, and voice must never see a
   // model chat cannot: that would mean two different registries.
-  if ((chat[0] ?? "") !== (voice[0] ?? "")) {
+  if (follows && (chat[0] ?? "") !== (voice[0] ?? "")) {
     drifts.push({
       id: "model-selection",
       detail: `chat would answer with "${chat[0] ?? "none"}" but voice would answer with "${voice[0] ?? "none"}"`,
@@ -70,7 +78,7 @@ export function inspectCrossModeSync(): CrossModeSync {
     });
   }
   const unknown = voice.filter((id) => !chat.includes(id));
-  if (unknown.length) {
+  if (follows && unknown.length) {
     drifts.push({
       id: "model-visibility",
       detail: `voice can reach models chat cannot: ${unknown.join(", ")}`,
@@ -108,7 +116,9 @@ export function inspectCrossModeSync(): CrossModeSync {
     drifts,
     detail: drifts.length
       ? drifts.map((d) => d.detail).join("; ")
-      : `chat and voice both answer with ${chat[0] ?? "no model (none available)"} · route mode ${routeMode}`,
+      : !follows
+        ? `voice has its own model choice (${usageRegistry.choiceFor("voice").mode}); chat uses route mode ${routeMode}`
+        : `chat and voice both answer with ${chat[0] ?? "no model (none available)"} · route mode ${routeMode}`,
   };
 }
 

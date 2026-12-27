@@ -66,6 +66,9 @@ class EndpointConfig:
     incomplete_wait_ms: int | None = None  # wait after the model says "not finished"; None = the long pause
     eager_turn: bool = False  # ears.eagerTurn: send the speculative ``eager`` turn event at all
     eager_probability: float = 0.5  # the model score an eager turn event needs
+    # Extra quiet before a turn ends blind: no word has come out of the recogniser yet and no model scored the pause. A
+    # streaming ear writes a word about a second after it was said, so "Ho gaya!" and a breath would else be the turn.
+    wordless_extra_ms: int = 0
 
     def __post_init__(self) -> None:
         if self.hard_cap_ms <= 0 or self.eager_ms < 0 or self.confirmed_end_ms < 0:
@@ -192,7 +195,8 @@ class Endpointer:
         if silence >= cfg.hard_cap_ms:
             return self._finish(wait, "hard-cap")
         settled = obs.token_age_ms >= cfg.token_settle_ms
-        if silence >= wait and settled:
+        blind = obs.turn_probability is None and not obs.text.strip()
+        if silence >= wait + (cfg.wordless_extra_ms if blind else 0) and settled:
             return self._finish(wait, "silence-reached-wait")
         if not self._eager and settled and silence >= cfg.eager_ms and silence < wait and not self._holding(obs):
             self._eager = True

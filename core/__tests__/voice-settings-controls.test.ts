@@ -3,18 +3,17 @@
  * (the brain-for-voice mode, the Gemini voice, the Live conversation switch, the Hinglish script), and the strip names
  * the ear, offers Retry on GPU only while the card is blocked and says the hands-free switch's state.
  */
+import { styleContract } from "../../src/lib/friday/conversation-style";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  brainModeSummary,
-  GEMINI_VOICES,
-} from "../../src/components/friday/settings/VoiceModePicker";
+import { GEMINI_VOICES } from "../../src/components/friday/settings/VoiceModePicker";
 import {
   liveConversationRequest,
   LIVE_PERSONA,
 } from "../../src/lib/friday/voice-engine/live-conversation-glue";
 import { DEFAULT_PREFERENCES } from "../../src/lib/friday/preferences";
+import { applyVoiceSetup } from "../../src/lib/friday/voice-engine/voice-setup";
 import { voiceSettingsSource } from "./helpers/voice-settings-source";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -24,33 +23,34 @@ describe("voice settings controls are wired to real handlers", () => {
   const picker = read("src/components/friday/settings/VoiceModePicker.tsx");
   const settings = voiceSettingsSource();
 
-  it("the brain-for-voice mode is stored in voice.stageModes and says what it does", () => {
-    expect(picker).toMatch(
-      /label="Brain for voice mode"[\s\S]{0,200}onChange=\{\(next\) => pickBrain\(next\)\}/,
-    );
-    expect(picker).toMatch(
-      /preferences\.setVoice\(\{\s*stageModes: \{ \.\.\.sanitizeVoiceStageModes\(prefs\.voice\.stageModes\), brain: next \},\s*\}\);/,
-    );
-    expect(brainModeSummary("local")).toMatch(
-      /this PC's models only\. The privacy and billing firewalls still run first/,
-    );
-    expect(brainModeSummary("auto")).toMatch(/follow the chat route/);
+  it("the brain-for-voice mode is one of the three parts, written with the other two and explained for each choice", () => {
+    const row = read("src/components/friday/models/voice/StageModeControl.tsx");
+    expect(row).toContain("Brain for voice mode");
+    expect(row).toMatch(/choose\(\{ mode: "custom", parts: \{ \[stage\]: next \} \}/);
+    expect(row).toContain("Spoken turns are answered by this PC's models only.");
+    expect(row).toContain("Spoken turns follow your model choice.");
+    const made = applyVoiceSetup(DEFAULT_PREFERENCES.voice, {
+      mode: "custom",
+      parts: { brain: "cloud" },
+    });
+    expect(made).toMatchObject({ ok: true, patch: { stageModes: { brain: "cloud" } } });
   });
 
-  it("the Gemini cloud voice select stores voice.cloudVoiceByProvider and defaults to Kore", () => {
+  it("the Gemini cloud voice select stores voice.cloudVoiceByProvider and defaults to the voice nearest to FRIDAY's own", () => {
     expect(picker).toMatch(
       /aria-label="Cloud voice \(Gemini speech\)"[\s\S]{0,120}onChange=\{\(e\) => pickGeminiVoice\(e\.target\.value\)\}/,
     );
     expect(picker).toContain("preferences.setVoice({ cloudVoiceByProvider: by });");
-    expect(GEMINI_VOICES[0]).toBe("Kore");
+    expect(GEMINI_VOICES[0]).toBe("Laomedeia");
+    expect(GEMINI_VOICES).toContain("Kore"); // a voice picked before stays on the list
   });
 
   it("the Live conversation switch toggles voice.liveConversation and carries the consent line", () => {
     expect(picker).toMatch(
-      /label="Live conversation"[\s\S]{0,600}preferences\.setVoice\(\{ liveConversation: prefs\.voice\.liveConversation !== true \}\)/,
+      /label="Live conversation"[\s\S]{0,1200}applyVoiceSetup\(\s*prefs\.voice,\s*\{ live: prefs\.voice\.liveConversation !== true \},\s*\{ consent: true \},\s*\);\s*if \(setup\.ok\) preferences\.setVoice\(setup\.patch\)/,
     );
     expect(picker).toContain(
-      "Turning it on is your yes to sending microphone audio to Google for these sessions.",
+      "Turning it on is your yes to sending microphone audio to Google for these sessions; with a free key Google may use it to improve its products.",
     );
   });
 
@@ -123,8 +123,11 @@ describe("the Live conversation request", () => {
     });
     expect(on.facts.enabled && on.facts.sessionConsent && on.gate.sessionConsent).toBe(true);
     expect(on.gate.surface).toBe("auto");
-    expect(on.voice).toBe("Kore");
-    expect(on.persona).toBe(LIVE_PERSONA);
+    expect(on.voice).toBe("Laomedeia");
+    expect(on.language).toBe("hi-IN");
+    expect(on.persona.startsWith(LIVE_PERSONA)).toBe(true);
+    // One character for chat, the local voice and Live.
+    expect(on.persona).toContain(styleContract());
     expect(on.memoryDigest).toBe("likes tea");
     expect(on.tools).toBeUndefined();
   });
@@ -140,13 +143,30 @@ describe("the Live conversation request", () => {
     expect(LIVE_PERSONA).toMatch(/never claim to be human or to truly feel/);
   });
 
+  it("speaks Hinglish with an Indian accent unless he fixed English, in the mood and length he picked", () => {
+    const of = (patch: Record<string, unknown>) =>
+      liveConversationRequest({
+        voice: { ...voice, ...patch } as typeof voice,
+        paidAccess: false,
+        online: true,
+        digest: "",
+      });
+    expect(of({ recognitionLang: "hi-IN" }).language).toBe("hi-IN");
+    expect(of({ recognitionLang: "en-IN" }).language).toBe("en-IN");
+    expect(of({ voiceMood: "calm" }).persona).toMatch(/calm, steady/);
+    expect(of({}).persona).toMatch(/lightly playful/);
+    expect(of({ replyLength: "long" }).persona).not.toBe(of({}).persona);
+    expect(of({ cloudVoiceByProvider: { gemini: "Sulafat" } }).voice).toBe("Sulafat");
+    expect(LIVE_PERSONA).toMatch(/You never approve anything/);
+  });
+
   it("is attached by the shell's voice host only while the switch is on, and sends every tool call to main's gate", () => {
     const host = read("src/components/friday/TrayCommandHost.tsx");
     expect(host).toContain("if (!liveOn || !desktopApi()) return;");
     expect(host).toContain("detach = assistantMode.attachLiveConversation(source);");
     const glue = read("src/lib/friday/voice-engine/live-conversation-glue.ts");
     expect(glue).toContain("approve: (call) => liveToolVerdict(call),");
-    expect(glue).toContain("tools: await liveToolsNow(),");
+    expect(glue).toContain("tools: [...LIVE_OWN_TOOLS, ...(await liveToolsNow())],");
   });
 });
 

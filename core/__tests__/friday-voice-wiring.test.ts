@@ -58,6 +58,12 @@ describe("the stored local voice style", () => {
       "friday",
       "friday-bright",
       "friday-calm",
+      "sister-a",
+      "sister-c",
+      "sister-d",
+      "sister-e",
+      "sister-f",
+      "sister-g",
       "F1",
       "F2",
       "F3",
@@ -135,7 +141,8 @@ describe("the Electron style whitelist", () => {
     expect(neuralVoice.normaliseLocalStyle("Friday-Calm")).toBe("friday-calm");
     expect(neuralVoice.normaliseLocalStyle("f3")).toBe("F3");
     expect(neuralVoice.normaliseLocalStyle("m2")).toBe("M2");
-    expect(neuralVoice.LOCAL_STYLES).toHaveLength(10);
+    expect(neuralVoice.normaliseLocalStyle("Sister-G")).toBe("sister-g");
+    expect(neuralVoice.LOCAL_STYLES).toHaveLength(16);
   });
 
   it("drops injection-like, path-like and oversized input to the default", () => {
@@ -307,8 +314,10 @@ describe("the Doctor rows for FRIDAY Voice", () => {
     // The layer rows stay as they were: the FRIDAY Voice rows are their own, added next to them.
     expect(voiceLayerChecks({}).some((r) => r.id.startsWith("voice:friday-voice"))).toBe(false);
     const engine = read("src/lib/friday/doctor-engine.ts");
-    expect(engine.match(/\.\.\.fridayVoiceDoctorRows\(\)/g)).toHaveLength(2);
-    expect(engine).toContain("checks.push(...fridayVoiceDoctorRows());");
+    const rows = read("src/lib/friday/doctor-voice.ts");
+    expect(rows.match(/\.\.\.fridayVoiceDoctorRows\(\)/g)).toHaveLength(1);
+    // The scan and the panel's own rows each take that one list.
+    expect(engine.match(/\.voiceChecks\(\)/g)).toHaveLength(2);
     expect(readFridayVoiceStatus("nope")).toBeNull();
     expect(readFridayVoiceStatus({ engine: "evil", own: true, sampleRate: "x" })).toMatchObject({
       engine: "none",
@@ -320,19 +329,25 @@ describe("the Doctor rows for FRIDAY Voice", () => {
 
   it("the Doctor scan asks the worker for the status before it builds the rows", () => {
     const engine = read("src/lib/friday/doctor-engine.ts");
-    expect(engine).toContain("noteFridayVoiceStatus(");
-    expect(engine.indexOf("noteFridayVoiceStatus(")).toBeLessThan(
-      engine.indexOf("...voiceLayerChecks(voiceDoctorMarks(), earsDoctorInput()),"),
+    expect(engine).toContain("await voice?.askVoiceStatus()");
+    expect(engine.indexOf("askVoiceStatus()")).toBeLessThan(
+      engine.indexOf("...(voice?.voiceChecks() ?? [])"),
     );
   });
 });
 
 describe("the Settings voice picker", () => {
-  it("offers FRIDAY first, then bright and calm, then the presets", () => {
+  it("offers FRIDAY first, then bright and calm, then the other live voices, then the presets", () => {
     expect(LOCAL_VOICE_CHOICES.map((c) => c.id)).toEqual([
       "",
       "friday-bright",
       "friday-calm",
+      "sister-a",
+      "sister-c",
+      "sister-d",
+      "sister-e",
+      "sister-f",
+      "sister-g",
       "F1",
       "F2",
       "F3",
@@ -385,8 +400,10 @@ describe("the Settings voice picker", () => {
   it("is mounted in Settings, uses shared parts, previews through the sample path and has Retry", () => {
     const page = voiceSettingsSource();
     expect(page).toContain("<LocalVoicePicker />");
-    expect(page).toContain("previewStyle: style");
-    expect(page).toContain("speakSample(");
+    // Every Preview, Hear and Test button goes through the one function that plays the voice it stands beside.
+    expect(page).toContain("hearHerVoice(");
+    expect(page).not.toContain('speakSample("');
+    expect(read("src/lib/friday/her-voice.ts")).toContain("previewStyle: row.value");
     expect(page).toContain("onRetry={retry}");
     expect(page).toContain("SYNTHETIC_VOICE_NOTE");
     expect(page).not.toContain('<option value="F1">F1</option>');

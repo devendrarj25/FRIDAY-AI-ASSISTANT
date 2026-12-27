@@ -163,7 +163,7 @@ describe("runStartupFlow", () => {
     expect(report.blockers).toContain("kernel is not responding");
   });
 
-  it("with no services.json, starts only Ollama at boot and leaves the other engines to their first turn", async () => {
+  it("with no services.json, starts only the main runner at boot and leaves the other engines to their first turn", async () => {
     const started: string[] = [];
     const report = await startup.runStartupFlow({
       totalGb: 16,
@@ -183,10 +183,10 @@ describe("runStartupFlow", () => {
       kernelAlive: async () => true,
       routableModels: async () => 1,
     });
-    // Installed engines are never the same as running engines: llama.cpp and LM Studio start on the first turn that
-    // routes to them (models.cjs ensureEngine) and stop after their idle time; the report names them.
-    expect(started).toEqual(["ollama"]);
-    expect(report.lazyEngines).toEqual(["llamacpp", "lmstudio"]);
+    // Installed engines are never the same as running engines: llama.cpp starts as one server that holds no model, and
+    // Ollama and LM Studio start on the first turn that needs them; the report names them.
+    expect(started).toEqual(["llamacpp"]);
+    expect(report.lazyEngines).toEqual(["ollama", "lmstudio"]);
   });
 
   it("starts the engines the owner listed together, so a slow one does not hold the others", async () => {
@@ -225,7 +225,7 @@ describe("runStartupFlow", () => {
     expect(report.services.map((s: { id: string }) => s.id)).toEqual(["ollama", "llamacpp"]); // order kept
   });
 
-  it("leaves llama.cpp for the owner on a PC with under 8 GB of memory, and starts the rest", async () => {
+  it("never starts two servers by itself on a small PC: Ollama waits until llama.cpp cannot serve a model", async () => {
     const started: string[] = [];
     await startup.runStartupFlow({
       totalGb: 6,
@@ -243,7 +243,7 @@ describe("runStartupFlow", () => {
       kernelAlive: async () => true,
       routableModels: async () => 1,
     });
-    expect(started).toEqual(["ollama"]);
+    expect(started).toEqual(["llamacpp"]);
   });
 
   it("honours an explicit services.json list and does not start extra canStart engines", async () => {

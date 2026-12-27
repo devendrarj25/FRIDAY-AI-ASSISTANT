@@ -206,7 +206,12 @@ describe("cloud realtime connection (provider table, key stays in the main proce
     const body = main.slice(at, main.indexOf('ipcMain.handle("realtime:send"', at));
     expect(body).toContain("consent !== true");
     expect(body).toContain("voicePrivacyOn()");
-    expect(body).toContain("paidUnlocked");
+    // Paid access and the spending cap together: a live talk has no price per token, so a cap closes a paid one.
+    expect(body).toContain("paid: paidSpeechUnlocked()");
+    const gate = main.slice(main.indexOf("function paidSpeechUnlocked()"));
+    const unlocked = gate.slice(0, gate.indexOf("\n}\n"));
+    expect(unlocked).toContain("billingPolicy.paidUnlocked(billingState())");
+    expect(unlocked).toContain("billingFirewall.budgetBlock(modelBudget(), null)");
     expect(body).toContain("modelsApi.readKeys");
     const preload = readFileSync(
       path.resolve(import.meta.dirname, "../../electron/preload.cjs"),

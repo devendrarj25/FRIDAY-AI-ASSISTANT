@@ -42,8 +42,8 @@ const rows: TaskRow[] = [
     eligible: true,
   },
   {
-    id: "openai:gpt-4o",
-    modelName: "gpt-4o",
+    id: "openai:gpt-6.2-sol",
+    modelName: "gpt-6.2-sol",
     providerId: "openai",
     type: "cloud",
     access: "paid",
@@ -57,7 +57,7 @@ describe("catalog entries find their live router rows", () => {
     const fast = modelById.get("qwen2.5-1.5b")!;
     expect(registryRowMatches(fast, rows[0]!)).toBe(true);
     expect(registryRowMatches(fast, rows[1]!)).toBe(false);
-    const gpt = modelById.get("gpt-4o")!;
+    const gpt = modelById.get("gpt-6.2-sol")!;
     expect(registryRowMatches(gpt, rows[3]!)).toBe(true);
     expect(registryRowMatches(gpt, rows[2]!)).toBe(false);
     expect(registryRowMatches(fast, { id: "ollama:qwen2.5:7b", modelName: "qwen2.5:7b" })).toBe(
@@ -78,7 +78,7 @@ describe("Task routing says who reads each assignment", () => {
       fast: "turns",
       speech: "voice",
       voice: "voice",
-      image: "none",
+      image: "pictures",
       embedding: "memory",
       rerank: "memory",
     });
@@ -136,7 +136,7 @@ describe("task preference", () => {
 
   it("never offers a paid model, however it was assigned", () => {
     expect(
-      taskPreference({ prompt: "hello", surface: "chat", routing: { brain: "gpt-4o" }, rows }),
+      taskPreference({ prompt: "hello", surface: "chat", routing: { brain: "gpt-6.2-sol" }, rows }),
     ).toEqual([]);
   });
 

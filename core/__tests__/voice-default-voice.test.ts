@@ -90,10 +90,11 @@ describe("the default style of every local path", () => {
     const asked = source.match(/\bstyle: [^,\n]+,/g) ?? [];
     expect(asked.length).toBeGreaterThanOrEqual(2);
     expect(new Set(asked)).toEqual(
-      new Set(["style: styleFor(identity),", "style: styleFor(local),"]),
+      // `voice.style` is the library entry of a voice he made himself, not a request.
+      new Set(["style: styleFor(identity),", "style: styleFor(local),", "style: voice.style,"]),
     );
     expect(source).toMatch(
-      /const styleFor = \(identity: Identity\): string => previewStyle \|\| identity\.style;/,
+      /const styleFor = \(identity: Identity\): string =>\s*previewStyle \|\| activeOwnStyle\(\) \|\| identity\.style;/,
     );
     expect(source).toMatch(/identityFor\("supertonic", "en", identitySettingsNow\(\)\)\.style/);
     expect(source).not.toMatch(/style: "(?:F|M)\d"/);

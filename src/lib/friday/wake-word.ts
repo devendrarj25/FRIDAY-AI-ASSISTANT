@@ -41,6 +41,12 @@ const CARRIERS = new Set([
   "ae",
   "अरे",
   "हे",
+  // How the Hindi ear writes "hey" and a fast "suno".
+  "ही",
+  "ह",
+  "हैलो",
+  "हेलो",
+  "सनो",
   "ऐ",
   "सुनो",
   "ओए",
@@ -66,6 +72,24 @@ const TRANSLITERATIONS: Record<string, string[]> = {
     "frayday",
     "phriday",
   ],
+};
+
+/**
+ * The slips of the Hindi ear on the name, measured over seven voices ("फ्रादे", "फ्राडे", "फ्रिदय", "फ्रईद"): फ्र, any
+ * vowels, and the "day". No Hindi word is built so; "फ्राइड" (fried) and "फ्री" have no "day" and stay what they are.
+ */
+const HINDI_SLIPS: Record<string, RegExp> = {
+  friday: /^फ्र[ािीेैइईय]*(?:[डद](?:े|ै|ए|्?य|ये)|द)$/u,
+};
+
+/** The same slip as two words, heard from two of seven voices: the "day" became a word of its own. */
+const HINDI_SPLIT: Record<string, RegExp> = {
+  friday: /^फ्र(?:ा|ाय|ाई|ाइ)? (?:नहीं|नई|ने|डे|दे|दी)$/u,
+};
+
+/** Only its first half ("फ्रई अभी टाइम क्या …"). None of these is a word: "फ्राई" (fry) and "फ्री" (free) are left out. */
+const HINDI_STUB: Record<string, RegExp> = {
+  friday: /^फ्र(?:ा|ई|इ|ाइ|ाय|ाए)?$/u,
 };
 
 /** Strip punctuation but keep letters/digits in any script (Latin + Devanagari). */
@@ -106,6 +130,15 @@ export function isWakeToken(token: string, wakeWord: string): boolean {
   const gotKey = lexiconKey(got);
   if ((TRANSLITERATIONS[want] ?? []).some((t) => lexiconKey(normalizeTranscript(t)) === gotKey))
     return true;
+  if (
+    HINDI_SLIPS[want]?.test(
+      got
+        .normalize("NFD")
+        .replace(/\u093c/g, "")
+        .normalize("NFC"),
+    )
+  )
+    return true;
   // A five-letter-plus name tolerates exactly one slip ("fridey", "frday").
   if (want.length >= 5 && /^[\p{Script=Latin}]+$/u.test(got) && distance(got, want) <= 1)
     return true;
@@ -141,6 +174,20 @@ export function matchWakeWord(text: string, wakeWord = "friday"): WakeMatch {
   let index = tokens.findIndex((t) => isWakeToken(t, wakeWord));
   // The ear may split the name in two ("fry day", "फ्राई डे"): two neighbours that join into it are the name.
   let width = 1;
+  if (index < 0) {
+    // At the head of a line only: "फ्रा नहीं अभी टाइम …" is her name and not a word of Hindi.
+    const head = tokens.findIndex((t) => !CARRIERS.has(t));
+    const name = wakeWord.toLowerCase();
+    if (head >= 0 && HINDI_SPLIT[name]?.test(tokens.slice(head, head + 2).join(" "))) {
+      index = head;
+      width = 2;
+    } else if (
+      head >= 0 &&
+      tokens.length - head > 3 &&
+      HINDI_STUB[name]?.test((tokens[head] ?? "").normalize("NFC"))
+    )
+      index = head;
+  }
   if (index < 0) {
     const split = tokens.findIndex(
       (t, i) => i + 1 < tokens.length && isWakeToken(t + (tokens[i + 1] ?? ""), wakeWord),
@@ -259,8 +306,16 @@ export function isStopCommand(text: string): boolean {
   let to = tokens.length;
   while (from < to && STOP_FILLER.has(tokens[from] ?? "")) from += 1;
   while (to > from && STOP_FILLER.has(tokens[to - 1] ?? "")) to -= 1;
-  const core = tokens.slice(from, to).join(" ").normalize("NFC");
-  return core.length > 0 && (STOP.test(core) || STOP_PHRASES.has(core));
+  const isStop = (words: string[]) => {
+    const said = words.join(" ").normalize("NFC");
+    return said.length > 0 && (STOP.test(said) || STOP_PHRASES.has(said));
+  };
+  const core = tokens.slice(from, to);
+  // "Bas, chup ho jao", "stop, enough": two stops one after the other are one stop, not a request.
+  return (
+    isStop(core) ||
+    core.some((_, at) => at > 0 && isStop(core.slice(0, at)) && isStop(core.slice(at)))
+  );
 }
 
 /**
@@ -277,7 +332,60 @@ export function isSelfEchoTranscript(
   // letters: put both on the lexicon's script and key, then compare again.
   const h = scriptKeyed(heard);
   const s = scriptKeyed(spoken);
-  return h !== "" && s !== "" && echoOf(h, s, options);
+  if (h !== "" && s !== "" && echoOf(h, s, options)) return true;
+  return options.speaking === true && soundsLikePartOf(heard, spoken);
+}
+
+const OUTLINE: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ph|फ/g, "f"],
+  [/ch+|sh|[चछशषस]/g, "s"],
+  [/[bp]h?|[पबभ]/g, "p"],
+  [/[td]h?|[टठडढतथद]|ध/g, "t"],
+  [/[kgqcx]h?|[कखगघ]/g, "k"],
+  [/[jz]h?|[जझ]/g, "j"],
+  [/[wv]|व/g, "v"],
+  [/n|न|ण|ं|ँ/g, "n"],
+  [/म/g, "m"],
+  [/र/g, "r"],
+  [/ल/g, "l"],
+  [/ह/g, "h"],
+];
+
+/** The consonants of a line in both scripts alike, without the breaks between words ("Har raat woh" → "hrtvh"). */
+function outline(text: string): string {
+  let out = normalizeTranscript(text)
+    .normalize("NFD")
+    .replace(/\u093c/g, "");
+  for (const [from, to] of OUTLINE) out = out.replace(from, to);
+  return out.replace(/[^fsptkjvnmrlh]/g, "").replace(/(.)\1+/g, "$1");
+}
+
+/**
+ * Her own voice out of the loudspeaker is soft and dull, and the ear writes it down wrong: "हर रात वह छत पर जाती" came back
+ * as "Harat" and as "हा रात वह छत आरो जाती", and she stopped to answer it. The consonants survive. Asked only while she
+ * speaks, of three consonants or more; a short piece has to stand in her line exactly, a longer one nearly.
+ */
+function soundsLikePartOf(heard: string, spoken: string): boolean {
+  // "Stop" has the consonants of "chhat par": a stop is his, whatever she is saying.
+  if (isStopCommand(heard)) return false;
+  const h = outline(heard);
+  const s = outline(spoken);
+  if (h.length < 3 || s.length < h.length) return false;
+  if (s.includes(h)) return true;
+  if (h.length < 7) return false;
+  // The fewest slips with which the piece stands anywhere in her line.
+  let row = new Array<number>(s.length + 1).fill(0);
+  for (let i = 1; i <= h.length; i += 1) {
+    const next = [i];
+    for (let j = 1; j <= s.length; j += 1)
+      next[j] = Math.min(
+        (row[j] ?? 0) + 1,
+        (next[j - 1] ?? 0) + 1,
+        (row[j - 1] ?? 0) + (h[i - 1] === s[j - 1] ? 0 : 1),
+      );
+    row = next;
+  }
+  return Math.min(...row) <= Math.floor(h.length / 4);
 }
 
 /** Lower case words on the one script policy and the lexicon key, so the two scripts of a word compare equal. */

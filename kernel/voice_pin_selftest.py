@@ -10,6 +10,8 @@ silent fallback:
   A ``companion`` file (one the pinned repository does not hold, such as a tokenizer from another pin) that is absent is
   reported as ``blocked`` with its reason: the download is fine, so it is not a failure and no repair helps.
 
+* ``speaks``: FRIDAY Voice Live opens from ``folder`` and says one word that is at least ``minSeconds`` long.
+
 The expected signature is passed in (``--spec``, the JSON from ``electron/voice-pins.cjs`` ``SELF_TESTS``), so the
 pin file stays the one place that states it. No audio, no network, no download. A pass says the engine OPENS; it
 is not a quality claim, and it never makes an engine the default.
@@ -127,12 +129,35 @@ def selftest_ct2(folder: Path, spec: dict[str, Any], importer: Any = None) -> di
     return {"ok": True, "reason": "", "detail": "the folder is whole and ctranslate2 imports"}
 
 
+def selftest_speaks(folder: Path, spec: dict[str, Any], open_voice: Any = None) -> dict:
+    """The live voice opens and says one word. ``open_voice`` is injectable for a test."""
+    import tts_pocket
+
+    place = folder / str(spec.get("folder") or "")
+    missing = [name for name in tts_pocket.FILES if not (place / name).is_file()]
+    if missing:
+        return {"ok": False, "reason": "files-missing", "detail": f"{', '.join(missing)} not in the model folder"}
+    try:
+        engine = (open_voice or tts_pocket.Pocket)(place)
+        state = tts_pocket.voice_state(engine, tts_pocket.DEFAULT_VOICE)
+        samples = sum(len(frame.pcm) for frame in engine.speak(["जी।"], state, seed=1))
+    except Exception as exc:  # noqa: BLE001 - whatever stopped it is the answer
+        return {"ok": False, "reason": "cannot-speak", "detail": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    seconds = samples / tts_pocket.RATE
+    if seconds < float(spec.get("minSeconds") or 0.3):
+        return {"ok": False, "reason": "no-speech", "detail": f"one word gave {seconds:.2f} s of sound"}
+    times = "measured by the voice" if engine.word_times else "estimated"
+    return {"ok": True, "reason": "", "detail": f"said one word ({seconds:.2f} s); word times are {times}"}
+
+
 def run(folder: Path, spec: dict[str, Any]) -> dict:
     kind = str(spec.get("kind") or "")
     if kind == "onnx-signature":
         return selftest_onnx(folder, spec)
     if kind == "ct2-folder":
         return selftest_ct2(folder, spec)
+    if kind == "speaks":
+        return selftest_speaks(folder, spec)
     return {"ok": False, "reason": "no-self-test", "detail": f"unknown self-test kind {kind!r}"}
 
 

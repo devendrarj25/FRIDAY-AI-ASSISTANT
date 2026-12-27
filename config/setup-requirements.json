@@ -50,7 +50,7 @@
     },
     {
       "class": "later",
-      "match": "^(?:runtime:)?(?:ollama-update|ollama-answers|llamacpp-gpu|vulkan.*)$"
+      "match": "^(?:runtime:)?(?:ollama-update|ollama-answers|llama-answers|llamacpp-gpu|vulkan.*)$"
     },
     {
       "class": "required",

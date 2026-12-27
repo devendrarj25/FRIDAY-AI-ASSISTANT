@@ -73,7 +73,7 @@ describe("wake, barge-in, echo, and Auto Mode loop", () => {
     const audio = source("src/lib/friday/voice-audio.ts");
     const assistant = source("src/lib/friday/assistant-mode.ts");
     expect(audio).toContain("setSpeakingGuard");
-    expect(audio).toContain("input.speakingGuard ? 8 : 3");
+    expect(audio).toContain("input.speakingGuard ? 6 : 3");
     expect(audio).toContain("advanceVad");
     expect(assistant).toContain("voiceGate.setSpeakingGuard(true)");
     expect(assistant).toContain("voiceGate.setSpeakingGuard(false)");

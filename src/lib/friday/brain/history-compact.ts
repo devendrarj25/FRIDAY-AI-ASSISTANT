@@ -25,3 +25,16 @@ export function compactHistory(
     };
   });
 }
+
+/** A spoken turn carries at least this many questions and answers before it, and at most two more. */
+const SPOKEN_TALK = 3;
+
+/**
+ * The talk before a spoken turn: the last three to five questions with their answers. The first one kept moves on three
+ * at a time, not with every turn, so what an engine has read of the talk stays the beginning of the next prompt.
+ */
+export function spokenTalk(lines: readonly HistoryLine[]): HistoryLine[] {
+  const asked = lines.flatMap((line, index) => (line.role === "user" ? [index] : []));
+  const first = Math.max(0, Math.floor((asked.length - SPOKEN_TALK) / SPOKEN_TALK) * SPOKEN_TALK);
+  return lines.slice(first ? asked[first] : 0);
+}

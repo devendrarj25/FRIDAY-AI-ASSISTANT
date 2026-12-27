@@ -227,14 +227,14 @@ describe("recommendThreads", () => {
 
   it("8c16t uses physical cores, not logical", () => {
     const r = cpu.recommendThreads(topo(8, 16));
-    expect(r.generation).toBe(5);
-    expect(r.voice).toBe(2);
+    expect(r.generation).toBe(4);
+    expect(r.voice).toBe(3); // two for the live ear, one for the audio line or her voice
     expect(r.build).toBe(15);
   });
 
   it("hybrid 8P+4E generates on the 8 P cores and leaves the UI to an E core", () => {
     const r = cpu.recommendThreads(topo(12, 20, 8, 4), { role: "llm" });
-    expect(r).toMatchObject({ threads: 6, generation: 6, batch: 8, reservedForUi: 0 });
+    expect(r).toMatchObject({ threads: 5, generation: 5, batch: 8, reservedForUi: 0 });
     expect(r.basis).toContain("performance");
   });
 
@@ -256,7 +256,7 @@ describe("recommendThreads", () => {
     expect(cpu.recommendThreads(null).basis).toContain("assumed 4");
     const r = cpu.recommendThreads(topo(null, 8));
     expect(r.basis).toContain("physical count unknown");
-    expect(r.generation).toBe(5);
+    expect(r.generation).toBe(4);
   });
 
   it("build parallelism respects RAM when it is passed", () => {
@@ -265,7 +265,7 @@ describe("recommendThreads", () => {
   });
 
   it("role selects threads and unknown role means all", () => {
-    expect(cpu.recommendThreads(topo(8, 16), { role: "voice" }).threads).toBe(2);
+    expect(cpu.recommendThreads(topo(8, 16), { role: "voice" }).threads).toBe(3);
     expect(cpu.recommendThreads(topo(8, 16), { role: "nope" }).role).toBe("all");
   });
 });

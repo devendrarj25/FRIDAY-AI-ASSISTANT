@@ -4,19 +4,31 @@ import { CatalogFilters } from "./CatalogFilters";
 import { CatalogSearchActions } from "./CatalogSearchActions";
 import { CatalogTable } from "./CatalogTable";
 import { FoundOnline } from "./FoundOnline";
+import { EarList } from "../VoiceEars";
+import { VoiceList } from "../VoiceVoices";
+import { PcPlanCard } from "./PcPlanCard";
 import { RecommendedModels } from "./RecommendedModels";
 
 function CatalogPanelBody() {
-  const { scope, filtered, tooBig, poolSize, query } = useCatalogScope();
+  const { scope, filtered, tooBig, poolSize, query, kind } = useCatalogScope();
   const local = scope === "local";
   // Someone who searches wants the answer first; the suggestions come back when the box is empty.
   const searching = query.trim() !== "";
+  // The ears and voices FRIDAY can run are the voice registry's rows, the same ones the Voice tab picks from.
+  const speech =
+    kind === "ears"
+      ? { label: "Ears FRIDAY can run", list: <EarList show="get" /> }
+      : kind === "voices"
+        ? { label: "Voices FRIDAY can speak with", list: <VoiceList show="get" /> }
+        : null;
   return (
     <HudPanel
       title={local ? "Get models" : "Master catalog"}
-      hint={`${filtered.length} of ${poolSize}${
-        tooBig ? ` · ${tooBig} too big for this PC hidden` : ""
-      }`}
+      hint={
+        speech
+          ? "each one works with her voice"
+          : `${filtered.length} of ${poolSize}${tooBig ? ` · ${tooBig} too big for this PC hidden` : ""}`
+      }
     >
       <div className="@container space-y-5">
         <section aria-label="Find a model" className="space-y-2">
@@ -25,8 +37,18 @@ function CatalogPanelBody() {
           <CatalogFilters />
         </section>
         <FoundOnline />
-        {searching ? null : <RecommendedModels />}
-        <CatalogTable />
+        {speech ? (
+          <section aria-label={speech.label} className="space-y-2">
+            <p className="label-xs text-primary/80">{speech.label}</p>
+            {speech.list}
+          </section>
+        ) : (
+          <>
+            {searching || !local ? null : <PcPlanCard />}
+            {searching ? null : <RecommendedModels />}
+            <CatalogTable />
+          </>
+        )}
       </div>
     </HudPanel>
   );

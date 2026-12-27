@@ -676,6 +676,38 @@ describe("M7 and the url branch: an existing GGUF or file counts only at its new
     sources: [{ kind: "hf-gguf", repo: "o/r", match: ["q4_k_m"], label: "hf" }],
   });
 
+  it("the file is handed to the main runner under the tag it is known by, else under its id", async () => {
+    const root = tmp();
+    const models = path.join(root, "models");
+    const file = path.join(models, "t-gguf", "m-q4_k_m.gguf");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, BYTES);
+    const restore = stubListing(BYTES.length, sha(BYTES));
+    try {
+      const names: string[] = [];
+      for (const extra of [{ tag: "tiny:2b" }, {}]) {
+        const got = await download.downloadModel(
+          { ...job(models), ...extra },
+          () => {},
+          undefined,
+          {
+            resolver: resolver(sha(BYTES), BYTES.length),
+            pinRoot: root,
+            adopt: async (name: string, at: string) => {
+              expect(at).toBe(file);
+              names.push(name);
+              return { ok: true };
+            },
+          },
+        );
+        expect(got).toMatchObject({ ok: true, registered: true, path: file });
+      }
+      expect(names).toEqual(["tiny:2b", "t-gguf"]);
+    } finally {
+      restore();
+    }
+  });
+
   it("an existing file at the newest digest is reused and recorded; the record then skips the hash", async () => {
     const root = tmp();
     const models = path.join(root, "models");

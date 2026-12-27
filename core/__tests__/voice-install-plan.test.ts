@@ -84,6 +84,7 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
       "silero-vad",
       "smart-turn",
       "faster-whisper-small",
+      "friday-live-voice",
       "supertonic-3",
       "hindi-ear",
       "hindi-punct",
@@ -167,13 +168,16 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
     expect(blockedOf(unverified).find((row) => row.id === "medium")?.reason).toMatch(
       /CUDA 12 libraries .* not verified/,
     );
-    // verified, the same card listens with large-v3-turbo; large-v3 says it needs 8 GB of video memory
+    // verified, the same card stays the brain's and says so; large-v3 says it needs 8 GB of video memory
     const gpu = weights.voiceInstallPlan(
       temp(),
       pc(15.8, 5, { ...card, cudaRuntimeReady: true }),
       plenty,
     );
-    expect(gpu.budget).toMatchObject({ sttSize: "large-v3-turbo", sttDevice: "cuda" });
+    expect(gpu.budget).toMatchObject({ sttSize: "small", sttDevice: "cpu" });
+    expect(blockedOf(gpu).find((row) => row.id === "large-v3-turbo")?.reason).toMatch(
+      /the brain needs the 6 GB of this card \(from 11 GB both fit\)/,
+    );
     expect(blockedOf(gpu).find((row) => row.id === "large-v3")?.reason).toMatch(
       /large-v3 needs 8 GB of video memory, this GPU has 6 GB/,
     );

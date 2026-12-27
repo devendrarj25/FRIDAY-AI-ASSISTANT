@@ -68,6 +68,19 @@ function chain(files: Map<string, string | null>, target: string): string {
 /** Loaded on first use, never with the home route. */
 const ON_DEMAND = [
   "components/friday/AutoMode.tsx",
+  // The voice session, the ear, the microphone and the voices start right after the first frame (assistant-live.ts); what
+  // Doctor says about them comes with its first scan (doctor-voice.ts).
+  "lib/friday/assistant-mode.ts",
+  "lib/friday/voice-stt.ts",
+  "lib/friday/voice-audio.ts",
+  "lib/friday/voice-library.ts",
+  "lib/friday/voice-doctor.ts",
+  "lib/friday/doctor-voice.ts",
+  "lib/friday/speech-core.ts",
+  "lib/friday/voice-engine/stream-session.ts",
+  "lib/friday/voice-engine/live-conversation.ts",
+  // What the menus of the chat toolbar show: the first menu that opens, or the first idle moment, loads it.
+  "components/friday/ChatMenus.tsx",
   "components/friday/ImportBar.tsx",
   // The one manager of tools, skills, plugins, agents, workflows and modules, what it needs, and the marketplace behind
   // it: only a line that names one of them needs it.
@@ -158,8 +171,12 @@ const ON_DEMAND = [
  * collections, rules): they had brought 7749 KB in front of the first screen, and the modules pinned above moved behind
  * import() instead of a higher number. Measured 7503 after the review of those sections: what follows a talk ("usko band
  * karo", "the second one") reads every line and came in, the first-run permissions and the steps of a turn moved out.
+ *
+ * Lowered to 5950 KB (measured 5863; it had grown to 7799) on 2026-12-26: the start-up task named above is done. The
+ * voice session registers itself with a small stand-in the screen reads (assistant-live.ts), Doctor's voice rows and
+ * the speech self-test load with the first scan, and the remembered speech status no longer brings the recogniser.
  */
-const HOME_SOURCE_BUDGET_KB = 7510;
+const HOME_SOURCE_BUDGET_KB = 5950;
 
 describe("the home route's static imports", () => {
   const files = homeGraph();
@@ -179,7 +196,9 @@ describe("the home route's static imports", () => {
 
   it("load Auto mode, the import strip and the starter kit through import()", () => {
     const read = (rel: string) => readFileSync(path.join(SRC, rel), "utf8");
-    expect(read("routes/index.tsx")).toContain('import("@/components/friday/AutoMode")');
+    expect(read("components/friday/MainWindow.tsx")).toContain(
+      'import("@/components/friday/AutoMode")',
+    );
     expect(read("components/friday/AppShell.tsx")).toContain(
       'import("@/components/friday/ImportBar")',
     );

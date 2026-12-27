@@ -11,13 +11,11 @@ import {
   allowSummary,
   buildProviderCard,
   connectFormFor,
-  connectedCards,
   freeBoard,
   freeTestRefusal,
   freeTestTargets,
   isOwnerDeclared,
   keyStatusWords,
-  moreProvidersLine,
   pricingAgeLine,
   refreshCatalogue,
   rowUsable,
@@ -102,17 +100,11 @@ describe("key cards", () => {
     expect(card.line).toContain("paid access");
   });
 
-  it("says checking while a probe runs and has no card for a provider without a key", () => {
+  it("says checking while a probe runs, and not connected for a provider without a key", () => {
     expect(buildProviderCard(provider("gemini"), ps({ checking: true }), []).state).toBe(
       "checking",
     );
-    const cloud = providers.filter((p) => p.kind === "cloud");
-    const cards = connectedCards(cloud, { gemini: ps() } as never, MODELS);
-    expect(cards.map((c) => c.id)).toEqual(["gemini"]);
-    expect(moreProvidersLine(cloud.length, cards.length)).toBe(
-      `+ ${cloud.length - 1} more providers`,
-    );
-    expect(moreProvidersLine(2, 2)).toBe("");
+    expect(buildProviderCard(provider("groq"), undefined, MODELS).state).toBe("not-connected");
   });
 
   it("describes the key without ever showing it", () => {

@@ -196,12 +196,12 @@ def test_a_declared_english_turn_is_locked_from_the_first_turn_with_no_prompt(mo
     assert "initial_prompt" not in model.calls[0]  # no Hinglish prompt on an English-locked read
 
 
-def test_a_declared_english_lock_that_reads_poorly_is_heard_again_open(monkeypatch):
+def test_a_declared_english_lock_that_reads_poorly_is_heard_again_as_hindi(monkeypatch):
     model = _Whisper(by_language={"en": [_seg("a day ago", lp=-1.4)]}, default=[_seg("कल का मौसम", lp=-0.2)])
     _wire(monkeypatch, model)
     _no_ear(monkeypatch)
     result = _final(pref="en-US")
-    assert [call["language"] for call in model.calls][:2] == ["en", None]  # Hindi said while English was chosen
+    assert [call["language"] for call in model.calls][:2] == ["en", "hi"]  # Hindi said while English was chosen
     assert result["text"] == "कल का मौसम"
 
 
@@ -221,7 +221,7 @@ def test_a_declared_hindi_turn_is_locked_to_hindi_when_the_ear_is_absent(monkeyp
     assert [call["language"] for call in model.calls] == ["hi"]
     model.calls.clear()
     _final(pref="hi-en")
-    assert [call["language"] for call in model.calls] == [None]  # Hinglish stays one open reading
+    assert [call["language"] for call in model.calls] == ["hi"]  # Hinglish is one reading, never with the language open
 
 
 def _ear(monkeypatch, text, confidence):
@@ -255,14 +255,14 @@ def test_a_hindi_turn_after_an_english_one_is_read_by_the_ear_and_never_locked_t
     assert heard == ["ear"] and model.calls == [] and result["engine"] == "hindi-ear"
 
 
-def test_without_the_ear_installed_an_open_turn_after_english_still_guesses(monkeypatch):
+def test_without_the_ear_installed_an_open_turn_after_english_is_not_taken_for_english(monkeypatch):
     model = _Whisper()
     _wire(monkeypatch, model)
     stt.note_turn_language("what time is it", "en", 0.97)
     monkeypatch.setattr(stt.hindi_ear, "transcribe", lambda samples: None)
     monkeypatch.setattr(stt.hindi_ear, "ready", lambda: False)
     _final(pref="auto")
-    assert [call["language"] for call in model.calls] == [None]
+    assert [call["language"] for call in model.calls] == ["hi"]
 
 
 def test_with_no_prior_the_ear_listens_first_and_is_the_only_decode_when_it_is_sure(monkeypatch):
@@ -285,16 +285,16 @@ def test_an_unsure_ear_hands_over_once_and_whisper_decodes_one_time(monkeypatch)
     assert len(model.calls) == 1  # one decode: no second look at a turn the ear already judged
 
 
-def test_a_poor_locked_read_is_heard_again_open_so_a_misjudged_turn_is_not_lost(monkeypatch):
-    # The ear was unsure and the prior locked English, but the locked read scores badly: the turn is read again open.
+def test_a_poor_locked_read_is_heard_again_as_hindi_so_a_misjudged_turn_is_not_lost(monkeypatch):
+    # The ear was unsure and the prior locked English, but the locked read scores badly: it is read again as Hindi.
     garbled = [_seg("a day ago", lp=-1.1)]
     model = _Whisper(by_language={"en": garbled}, default=[_seg("kal ka mausam", lp=-0.3)])
     _wire(monkeypatch, model)
     stt.note_turn_language("what time is it", "en", 0.97)
     heard = _ear(monkeypatch, "कल का मौसम", -0.9)
     result = _final(pref="auto")
-    assert [call["language"] for call in model.calls] == ["en", None]
-    assert heard == ["ear", "ear"]  # the open route listens with the ear again, then guesses
+    assert [call["language"] for call in model.calls] == ["en", "hi"]
+    assert heard == ["ear", "ear"]  # the open route listens with the ear again, then whisper reads Hindi
     assert result["text"] == "kal ka mausam"
     assert stt.turn_prior() == ""  # the prior that misled is gone
 
@@ -305,7 +305,7 @@ def test_a_poor_locked_english_read_is_heard_again_without_the_lock(monkeypatch)
     _no_ear(monkeypatch)
     stt.note_turn_language("what time is it", "en", 0.97)
     result = _final(pref="en-US")
-    assert [call["language"] for call in model.calls] == ["en", None]
+    assert [call["language"] for call in model.calls] == ["en", "hi"]
     assert result["text"] == "kal mausam"
 
 
@@ -326,13 +326,13 @@ def _file_turn(monkeypatch, model, provisional=False, pref="en-US"):
 
 def test_a_finished_turn_sets_the_prior_and_the_next_turn_uses_it(monkeypatch):
     # (A mixed English-first tag: a declared English is locked from the first turn and needs no prior.)
-    model = _Whisper()
-    _wire(monkeypatch, model)
+    model = _Cue({"en": 0.97, "hi": 0.01})
+    _resident(monkeypatch, model)
     _no_ear(monkeypatch)
     _file_turn(monkeypatch, model, pref="en-hi")
     assert stt.turn_prior() == "en"
     _file_turn(monkeypatch, model, pref="en-hi")
-    assert [call["language"] for call in model.calls] == [None, "en"]  # the first guessed, the second knew
+    assert [call["language"] for call in model.calls] == ["en", "en"]  # the first asked the clip, the second knew
     model.calls.clear()
     stt.reset_turn_prior()
     _file_turn(monkeypatch, model)
@@ -347,7 +347,7 @@ def test_a_preview_neither_sets_nor_uses_the_prior(monkeypatch):
     assert stt.turn_prior() == ""
     stt.note_turn_language("what time is it", "en", 0.97)
     _file_turn(monkeypatch, model, provisional=True, pref="en-hi")
-    assert model.calls[-1]["language"] is None  # a partial reading stays open
+    assert model.calls[-1]["language"] == "hi"  # a partial reading does not lean on the turn before it
 
 
 def test_a_direct_decode_never_reads_the_workers_prior(monkeypatch):
@@ -356,7 +356,7 @@ def test_a_direct_decode_never_reads_the_workers_prior(monkeypatch):
     _no_ear(monkeypatch)
     stt.note_turn_language("what time is it", "en", 0.97)
     stt._transcribe_prepared("x.wav", [0.01] * 32000, "small", "", "", None, "en-hi", "", "", {}, None, None)
-    assert model.calls[0]["language"] is None
+    assert model.calls[0]["language"] == "hi"
 
 
 # ---- the owner's words ---------------------------------------------------------------------------------------------
@@ -398,13 +398,19 @@ def test_a_short_english_final_after_english_uses_the_base_model_when_it_is_sure
     assert result["text"] == "open the calendar" and result["model"] == "base"
 
 
-def test_an_english_first_final_with_no_lock_needs_a_confident_english_guess_from_the_base_model(monkeypatch):
-    main, fast = _Whisper(), _Whisper(default=[_seg("open the calendar", lp=-0.15)])
+def test_an_english_first_final_with_no_lock_needs_a_clear_english_guess_from_the_base_model(monkeypatch):
+    main, fast = _Whisper(), _Cue({"en": 0.97, "hi": 0.01}, default=[_seg("open the calendar", lp=-0.15)])
     _wire(monkeypatch, main, fast=fast)
+    monkeypatch.setitem(stt._fast, "model", fast)
     _no_ear(monkeypatch)
     result = _final(pref="en-hi")
-    assert main.calls == [] and [c["language"] for c in fast.calls] == [None]  # (the fake guesses en at 0.97)
+    assert main.calls == [] and [c["language"] for c in fast.calls] == ["en"]
     assert result["model"] == "base"
+    fast.calls.clear()
+    fast.probs = {"en": 0.5, "hi": 0.4}  # not clear: the owner's model reads it as Hindi
+    _final(pref="en-hi")
+    assert fast.calls == [] and [c["language"] for c in main.calls] == ["hi"]
+    main.calls.clear()
     fast.calls.clear()
     result = _final(pref="en-US")  # English chosen: the base model reads it locked to English
     assert main.calls == [] and [c["language"] for c in fast.calls] == ["en"] and result["model"] == "base"
@@ -677,14 +683,31 @@ def _turn(monkeypatch, *, ear, fast_read=None, own_by=None, probs=None, prior=""
 
 def test_an_unsure_ear_in_auto_sends_a_short_clip_to_the_base_model_not_the_owners(monkeypatch):
     tape, result, own, fast = _turn(monkeypatch, ear=("सेंदर रपोर्ट रााहो", -0.45))
-    assert tape == ["ear", "fast"]  # was ["ear", "own"]: the owner's model decoded every such clip
+    assert tape == ["ear", "cue", "fast"] and fast.calls[0]["language"] == "en"
     assert result["model"] == "base" and result["text"] == "call mom" and own.calls == []
 
 
-def test_an_unsure_ear_whose_base_read_is_not_sure_english_falls_to_the_owners_open_read(monkeypatch):
+def test_an_unsure_ear_whose_base_read_is_not_sure_falls_to_the_owners_model_locked_to_english(monkeypatch):
     tape, result, own, _ = _turn(monkeypatch, ear=("सेंदर रपोर्ट", -0.45), fast_read=[_seg("sendar", lp=-1.4)])
-    assert tape == ["ear", "fast", "own"] and [c["language"] for c in own.calls] == [None]
+    assert tape == ["ear", "cue", "fast", "own"] and [c["language"] for c in own.calls] == ["en"]
     assert result["model"] != "base"
+
+
+@pytest.mark.parametrize("probs", [{"en": 0.05, "hi": 0.9}, {"en": 0.5, "hi": 0.4}, {"en": 0.1, "hi": 0.1}])
+def test_a_hindi_or_unclear_turn_the_ear_left_is_read_locked_to_hindi_never_open(monkeypatch, probs):
+    tape, _, own, fast = _turn(monkeypatch, ear=("सेंदर रपोर्ट रााहो", -0.45), probs=probs)
+    assert tape == ["ear", "cue", "own"] and fast.calls == []
+    assert [c["language"] for c in own.calls] == ["hi"]
+
+
+def test_only_a_spoken_turn_closes_the_language(monkeypatch):
+    short, long = [0.0] * 16000, [0.0] * (16000 * 40)
+    auto = stt.route_turn("", "auto")
+    assert stt.wants_closed_language(auto, "", "auto", "devanagari", short)
+    assert not stt.wants_closed_language(auto, "", "auto", "devanagari", long)  # a recording may be in any language
+    assert not stt.wants_closed_language(auto, "", "auto", "roman", short)
+    assert not stt.wants_closed_language(stt.route_turn("ta", "ta-IN"), "ta", "ta-IN", "devanagari", short)
+    assert not stt.wants_closed_language(stt.route_turn("", "en-US"), "", "en-US", "devanagari", short)
 
 
 def test_an_unsure_ear_on_a_hindi_chosen_turn_never_goes_through_the_english_lane(monkeypatch):
@@ -697,7 +720,7 @@ def test_an_unsure_ear_with_no_ear_installed_keeps_the_owners_model_alone(monkey
     monkeypatch.setattr(stt.hindi_ear, "ready", lambda: False)
     tape.clear()
     _final(pref="auto")
-    assert tape == ["own"]
+    assert tape == ["cue", "own"]
 
 
 def test_an_english_gate_by_words_is_ear_then_one_locked_base_read(monkeypatch):
@@ -745,10 +768,11 @@ def test_the_open_reread_after_a_poor_gate_english_read_reuses_the_ears_line_and
         monkeypatch,
         ear=("खाओ माम", -0.23),
         fast_read=[_seg("call mom", lp=-1.2)],
-        own_by={"en": [_seg("goal mom", lp=-1.1)], None: [_seg("Call mom.", lp=-0.5)]},
+        own_by={"en": [_seg("Call mom.", lp=-1.1)]},
     )
     assert tape == ["ear", "cue", "fast", "own", "own"]  # was ["ear", "cue", "fast", "own", "ear", "cue", "own"]
-    assert [c["language"] for c in own.calls] == ["en", None] and result["text"] == "Call mom."
+    # the ear's own line said English twice over: the last read keeps that lock instead of guessing
+    assert [c["language"] for c in own.calls] == ["en", "en"] and result["text"] == "Call mom."
 
 
 def test_the_lock_floors_are_one_named_table():
@@ -778,9 +802,10 @@ def _card_turn(monkeypatch, *, probs, ear, own_by=None, seconds=2.5):
     return tape, result, own, fast
 
 
-def test_on_the_card_clear_english_skips_the_hindi_ear_and_is_read_once_locked_to_english(monkeypatch):
+def test_on_the_card_clear_english_that_the_hindi_ear_does_not_deny_is_read_once_locked_to_english(monkeypatch):
     tape, result, own, fast = _card_turn(monkeypatch, probs={"en": 0.9, "hi": 0.02}, ear=("ओपन द कैलेंडर", -0.9))
-    assert tape == ["cue", "own"]  # was ["ear", "own"] plus a language pass inside the open decode
+    # The ear could make no Hindi of it: no guess is asked, and the owner's model reads once with no language pass.
+    assert tape == ["ear", "own"]
     assert [c["language"] for c in own.calls] == ["en"] and fast.calls == []
     assert "initial_prompt" not in own.calls[0]  # a locked English read carries no Hinglish prompt
     assert result["engine"] == "faster-whisper" and result["text"] == "open the calendar"
@@ -790,13 +815,13 @@ def test_on_the_card_clear_english_skips_the_hindi_ear_and_is_read_once_locked_t
 
 def test_on_the_card_clear_hindi_is_read_by_the_ear_and_the_cue_is_never_asked_twice(monkeypatch):
     tape, result, own, _ = _card_turn(monkeypatch, probs={"en": 0.02, "hi": 0.9}, ear=("खाओ माम", -0.23))
-    assert tape == ["cue", "ear"] and own.calls == []
+    assert tape == ["ear", "cue"] and own.calls == []  # one decode of the ear, one guess
     assert result["engine"] == "hindi-ear" and stt._skips == {}
 
 
 def test_on_the_card_an_unclear_cue_keeps_the_ear_first(monkeypatch):
     tape, result, _, _ = _card_turn(monkeypatch, probs={"en": 0.4, "hi": 0.3}, ear=("मौसम कैसा है", -0.05))
-    assert tape == ["cue", "ear"] and result["engine"] == "hindi-ear"
+    assert tape == ["ear"] and result["engine"] == "hindi-ear"  # sure Hindi: no guess is asked
 
 
 def test_on_the_card_no_cue_keeps_the_ear_first(monkeypatch):
@@ -805,16 +830,29 @@ def test_on_the_card_no_cue_keeps_the_ear_first(monkeypatch):
     assert tape == ["ear"] and result["engine"] == "hindi-ear"
 
 
-def test_on_the_card_a_poor_cue_locked_read_is_heard_again_with_the_ear_first(monkeypatch):
-    # Hindi safety: an English-sounding opening on a Hindi turn reads poorly locked to English and goes to the open
-    # route, where the Hindi ear listens first again.
+def test_on_the_card_an_english_opening_on_a_hindi_turn_is_outvoted_by_the_ear(monkeypatch):
+    # "Friday, abhi time kya hua hai" opens with two English words: the guess says English, the ear is sure of Hindi,
+    # and the line is never read locked to English (it came out as an English sentence nobody said).
     tape, result, own, _ = _card_turn(
         monkeypatch,
         probs={"en": 0.9, "hi": 0.02},
-        ear=("कल का मौसम", -0.05),
+        ear=("फ्राइडे अभी टाइम क्या हुआ है", -0.1),
+        own_by={"en": [_seg("what is the time of friday", lp=-0.4)]},
+    )
+    assert tape == ["ear"] and result["engine"] == "hindi-ear" and own.calls == []
+    assert result["text"].startswith("फ्राइडे अभी टाइम क्या हुआ है")
+
+
+def test_on_the_card_a_poor_cue_locked_read_is_heard_again_with_the_ear_first(monkeypatch):
+    # Hindi safety: an English-sounding opening on a turn the ear cannot vouch for reads poorly locked to English and
+    # goes to the open route, where the Hindi ear listens first again.
+    tape, result, own, _ = _card_turn(
+        monkeypatch,
+        probs={"en": 0.9, "hi": 0.02},
+        ear=("कल का मौसम", -0.5),
         own_by={"en": [_seg("a day ago", lp=-1.4)]},
     )
-    assert tape == ["cue", "own", "ear"] and result["engine"] == "hindi-ear"
+    assert tape == ["ear", "cue", "own", "ear"] and result["engine"] == "hindi-ear"
     assert [c["language"] for c in own.calls] == ["en"]
 
 
@@ -990,15 +1028,14 @@ def test_warm_ears_opens_the_cpu_cue_model_only_for_auto(monkeypatch):
     assert stt.warm_ears({"speech_pref": "auto"})["cueModel"] == "base" and opened == [1]  # resident: not again
 
 
-def test_a_clear_english_cue_skips_the_hindi_ear_on_the_cpu_and_is_never_rechecked_to_hindi(monkeypatch):
+def test_a_clear_english_cue_on_the_cpu_is_never_rechecked_to_hindi(monkeypatch):
     model = _Whisper(default=[_seg("open the calendar", lp=-0.3)])
     _wire(monkeypatch, model)
     monkeypatch.setitem(stt._fast, "model", _CueModel(0.93, 0.02))
     monkeypatch.setattr(stt, "fast_english_model", lambda: None)
-    monkeypatch.setattr(stt.hindi_ear, "ready", lambda: True)
-    _no_ear(monkeypatch)
+    heard = _ear(monkeypatch, "ओपन द कैलेंडर", -0.4)
     result = _final(pref="auto")
-    assert result["text"] == "open the calendar"
+    assert result["text"] == "open the calendar" and heard == ["ear"]
     assert [call["language"] for call in model.calls] == ["en"]  # locked once, no Hindi recheck
     assert "initial_prompt" not in model.calls[0]
 
@@ -1059,6 +1096,16 @@ def test_a_live_partial_follows_the_same_cue_as_its_final(monkeypatch):
     assert model.calls[0]["language"] == "en" and "initial_prompt" not in model.calls[0]
 
 
+def test_a_live_partial_of_unclear_speech_is_read_as_hindi_never_open(monkeypatch):
+    for cue in (_CueModel(0.4, 0.45), _CueModel(0.02, 0.95), None):
+        model = _LiveWhisper()
+        _live_wire(monkeypatch, model, cue)
+        monkeypatch.setattr(stt.hindi_ear, "ready", lambda: False)  # no Hindi ear on this PC: whisper must read it
+        assert stt.transcribe_live("x.wav", "", "auto", {})["ok"]
+        assert model.calls[0]["language"] == "hi"
+        assert model.calls[0]["initial_prompt"] == stt.DEFAULT_HINT  # the app names of an open turn stay
+
+
 def test_a_live_partial_honours_a_hard_lock_and_the_declared_english(monkeypatch):
     model = _LiveWhisper()
     _live_wire(monkeypatch, model, None)
@@ -1112,3 +1159,66 @@ def test_a_short_live_head_is_guessed_each_time_it_grows(monkeypatch):
     stt.transcribe_live("x.wav", "", "auto", {})
     stt.transcribe_live("x.wav", "", "auto", {})
     assert cue.calls == 2  # under cueSeconds the head is not final: never cached
+
+
+def test_a_clip_of_one_word_is_the_ears_and_never_reaches_the_language_guess(monkeypatch):
+    # "Stop!" came back as nothing after 15 seconds of second passes, and "haan" as "how".
+    model = _Whisper()
+    _wire(monkeypatch, model)
+    monkeypatch.setattr(stt, "ear_language_cue", lambda samples: pytest.fail("no guess on one word"))
+    heard = _ear(monkeypatch, "स्टा", -0.6)
+    result = _final(pref="auto")
+    assert (result["text"], result["language"], result["engine"]) == ("Stop", "en", "hindi-ear")
+    assert heard == ["ear"] and model.calls == []
+
+
+def test_a_long_clip_an_english_choice_and_the_roman_script_do_not_ask_the_ear_for_one_word(monkeypatch):
+    heard = _ear(monkeypatch, "स्टा", -0.6)
+    short, long = [0.0] * 16000, [0.0] * int(16000 * 2.5)
+    assert stt.short_final(short, "", "auto", {})[0] == ("Stop", "en")
+    assert stt.short_final(long, "", "auto", {}) == (None, None)
+    assert stt.short_final(short, "", "en-IN", {}) == (None, None)
+    assert stt.short_final(short, "", "auto", {"script": "roman"}) == (None, None)
+    assert heard == ["ear"]
+
+
+def test_an_english_read_of_a_line_with_hindi_words_has_to_be_a_good_one(monkeypatch):
+    # "we sit down and hum log sevaiyan khate hain" locked to English was "Visitor end, we eat it in the same way".
+    line = "बश डाउन एंड हम लोग सेवईयाँ खाते हैं"
+    probs = {"en": 0.9, "hi": 0.02}
+    poor = {"en": [_seg("we eat it in the same way", lp=-0.65)]}
+    tape, result, _, _ = _card_turn(monkeypatch, probs=probs, ear=(line, -0.32), own_by=poor)
+    assert tape[:3] == ["ear", "cue", "own"] and result["engine"] == "hindi-ear"
+    good = {"en": [_seg("we eat it in the same way", lp=-0.4)]}
+    _, result, _, _ = _card_turn(monkeypatch, probs=probs, ear=(line, -0.32), own_by=good)
+    assert result["engine"] == "faster-whisper"
+
+
+def test_an_unsure_english_guess_on_an_order_in_hindi_words_does_not_lock_english(monkeypatch):
+    # "Notepad khol do" locked to English was "Not a bad cold though."
+    # The order at its end settles it before the guess is asked, and a sure guess cannot overrule it either.
+    tape, result, own, _ = _card_turn(monkeypatch, probs={"en": 0.93, "hi": 0.02}, ear=("नाटपत खोल दो", -0.3))
+    assert tape == ["ear"] and own.calls == [] and result["engine"] == "hindi-ear"
+    # Hindi words without an order still ask it, and outvote only one that is not sure.
+    line = ("नाटपत कब है क्या", -0.3)
+    tape, result, own, _ = _card_turn(monkeypatch, probs={"en": 0.64, "hi": 0.2}, ear=line)
+    assert tape == ["ear", "cue"] and own.calls == [] and result["engine"] == "hindi-ear"
+
+
+def test_an_english_line_of_the_streaming_ear_stands_unless_the_hindi_ear_is_sure(monkeypatch):
+    # "Notepad khol do" streamed as "Not a bad cold though": the ear reads Hindi words in the same audio.
+    heard = _ear(monkeypatch, "नोटपैड खोल दो", -0.2)
+    monkeypatch.setattr(stt, "ear_language_cue", lambda samples: {"en": 0.6, "hi": 0.2})
+    clip = [0.0] * int(16000 * 2.5)
+    line = {"stream_text": "Not a bad cold though"}
+    result = stt._transcribe_prepared("x.wav", clip, "base", "", "", None, "auto", extras=line)
+    assert result["text"].startswith("नोटपैड खोल दो") and result["engine"] == "hindi-ear" and heard == ["ear"]
+    _ear(monkeypatch, "ओपन ट्रॉम प्लीज", -0.24)
+    line = {"stream_text": "Open Chrome, please"}
+    result = stt._transcribe_prepared("x.wav", clip, "base", "", "", None, "auto", extras=line)
+    assert (result["text"], result["engine"]) == ("Open Chrome, please", "stream-ear")
+
+
+def test_a_line_the_hindi_ear_cannot_place_asks_the_language_guess(monkeypatch):
+    tape, _, own, _ = _card_turn(monkeypatch, probs={"en": 0.9, "hi": 0.02}, ear=("ओपन ट्रॉम प्लीज", -0.24))
+    assert tape == ["ear", "cue", "own"] and [c["language"] for c in own.calls] == ["en"]

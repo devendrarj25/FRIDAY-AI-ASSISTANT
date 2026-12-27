@@ -81,6 +81,13 @@ function getSecret(root, id) {
   return secretBox.readEntries(file).values[id] || "";
 }
 
+/** `getSecret` for many ids in one go: the store is read once, and only this reader answers from it. */
+function secretReader(root) {
+  const file = secretsFile(root);
+  const { values } = file ? secretBox.readEntries(file) : { values: {} };
+  return (id) => values[id] || "";
+}
+
 const hasSecret = (root, id) => Boolean(getSecret(root, id));
 
 function listSecretIds(root) {
@@ -133,6 +140,7 @@ module.exports = {
   credentialsDir,
   secretsFile,
   getSecret,
+  secretReader,
   hasSecret,
   listSecretIds,
   setSecret,

@@ -100,7 +100,10 @@ def test_a_spoken_turn_carries_a_shortlist_of_tools_that_matches_the_question():
     msgs = [{"role": "system", "content": "You are FRIDAY."}, {"role": "user", "content": "weather in Jaipur now"}]
     _out, tools, _info = router.fit_messages(msgs, TOOLS, 32768, spoken=True)
     names = [t["function"]["name"] for t in tools]
-    assert len(names) == router.FIT_TOOL_SHORTLIST and "weather_now" in names
+    # At most four, and only ones that match: a small model reads every definition before its first word.
+    assert 0 < len(names) <= router.FIT_TOOL_SHORTLIST and "weather_now" in names
+    joke = [{"role": "system", "content": "You are FRIDAY."}, {"role": "user", "content": "ek joke sunao"}]
+    assert router.fit_messages(joke, TOOLS, 32768, spoken=True)[1] == []
 
 
 def test_compact_is_half_the_window_no_tools_and_only_the_last_turn():

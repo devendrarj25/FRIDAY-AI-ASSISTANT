@@ -405,13 +405,14 @@ describe("wiring of the played text (source-pinned; the live path cannot run her
     );
     expect(hold.indexOf("this.heldPlayed = this.heardOfReply()")).toBeGreaterThan(-1);
     expect(hold.indexOf("this.heldPlayed = this.heardOfReply()")).toBeLessThan(
-      hold.indexOf("this.dropPlayback()"),
+      hold.indexOf('this.dropPlayback(true, "hold")'),
     );
     const confirm = mode.slice(
       mode.indexOf("private confirmInterruption()"),
       mode.indexOf("private heardOfReply()"),
     );
-    expect(confirm.indexOf("brain.stop()")).toBeLessThan(
+    expect(confirm).toContain('brain.stop("foreground")');
+    expect(confirm.indexOf('brain.stop("foreground")')).toBeLessThan(
       confirm.indexOf("this.trimReplyToHeard(this.heldPlayed)"),
     );
     const resume = mode.slice(
@@ -426,7 +427,10 @@ describe("wiring of the played text (source-pinned; the live path cannot run her
     );
     expect(gate).toContain("voice.trimHistoryToPlayed === false");
     expect(gate).toContain("heard.runId !== runId");
-    expect(mode).toContain("brain.truncateAssistantReply(heard.runId, heard.text, playedMs)");
+    // The words the caption stopped at win over the estimate, so the screen and the memory end at the same one.
+    expect(mode).toMatch(
+      /const words = this\.speechRows\.heardOf\(heard\.runId\);\s*const text = words \?\? heard\.text;\s*if \(brain\.truncateAssistantReply\(heard\.runId, text, playedMs\)\)/,
+    );
     // The sample player's clock cuts at a clause boundary; the element path falls back to counted words.
     expect(gate).toContain("playedReplyCut()");
     expect(gate).toContain("playedReplySnapshot()");
@@ -435,7 +439,7 @@ describe("wiring of the played text (source-pinned; the live path cannot run her
   it("a reply starts its own record and a rewrite starts it again", () => {
     expect(mode).toMatch(/this\.voicedRunId = runId;[\s\S]{0,200}beginPlayedReply\(runId\);/);
     expect(mode).toMatch(
-      /this\.dropPlayback\(false\);[\s\S]{0,120}beginPlayedReply\(runId, true\);/,
+      /this\.dropPlayback\(false, "hold"\);\s*this\.speechRows\.restart\(this\.speechRows\.forRun\(runId\)\);\s*this\.speechRows\.cut\(\);[\s\S]{0,120}beginPlayedReply\(runId, true\);/,
     );
   });
 

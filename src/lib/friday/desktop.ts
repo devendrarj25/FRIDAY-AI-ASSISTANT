@@ -12,6 +12,8 @@ import {
   type BootGate,
   type BootPlan,
 } from "./boot-progress";
+import type { VoiceRoute } from "./model-registry";
+import type { PcModelPlan } from "./model-routing-contract";
 import type { SystemPressure } from "./system-pressure";
 import type { ModuleDataChange, ModuleReportAnswer } from "./module-views";
 import type { SttProgressPayload } from "./voice-download";
@@ -60,6 +62,7 @@ export type VoiceEnrollCounts = {
 
 export type VoiceProfileSummary = {
   built: boolean;
+  version?: number;
   engine: string;
   evidence: string;
   /** How the owner usually sounds in their recordings; seeds the tone reading. */
@@ -78,6 +81,19 @@ export type VoiceProfileSummary = {
     looMax?: number;
     looMedian?: number;
     shortClipP90?: number;
+    /** Which check the profile holds: the speaker model, or the weaker one that needs no download. */
+    check?: "neural" | "basic";
+    model?: string;
+    /** The cosine his own voice must reach, calibrated from his recordings. */
+    ownAt?: number;
+    /** How alike his own recordings are (the 5th percentile and the middle, each held out in turn). */
+    heldOutLow?: number;
+    heldOutMedian?: number;
+    quality?: "strong" | "good" | "weak";
+    /** Turns that were added since (Learn my voice from our talks). */
+    learned?: number;
+    /** The voices FRIDAY speaks with that the profile knows as hers. */
+    knowsHerself?: string[];
   };
   wake?: {
     ready: boolean;
@@ -105,7 +121,18 @@ export type VoiceEnrollStatus = {
     durationMs: number;
     createdAt: number;
   }[];
-  profile: { built: boolean; builtAt: number; stale: boolean; summary: VoiceProfileSummary | null };
+  profile: {
+    built: boolean;
+    builtAt: number;
+    stale: boolean;
+    summary: VoiceProfileSummary | null;
+    /** Which check answers now ("" without a profile). */
+    check?: "neural" | "basic" | "";
+    /** What an older or weaker profile needs; "building" while FRIDAY builds it again by herself. */
+    upgrade?: "" | "ready" | "building" | "record-again" | "model-missing";
+  };
+  /** The speaker model of the neural check is on this PC. */
+  speakerModel?: boolean;
 };
 
 export type VoicePrivacyStatus = {
@@ -123,7 +150,14 @@ export type VoicePrivacyDeleteResult = {
   ok: boolean;
   reason?: string;
   detail?: string;
-  removed?: { samples: number; profile: boolean; wavs: number; consent: boolean };
+  removed?: {
+    samples: number;
+    profile: boolean;
+    wavs: number;
+    consent: boolean;
+    /** Library voices made from his own voice. */
+    ownVoices?: number;
+  };
   left: string[];
   status?: VoicePrivacyStatus;
 };
@@ -141,6 +175,15 @@ export type VoiceMatchResult = {
     edge?: number;
     match: boolean;
     reason: string;
+    engine?: "neural" | "basic";
+    /** Whose voice, at the normal bar. "unsure" is never the owner. */
+    verdict?: "owner" | "other" | "herself" | "unsure";
+    ownAt?: number;
+    otherBelow?: number;
+    /** Milliseconds of speech in the clip: a short one is hard to judge. */
+    voicedMs?: number;
+    /** This turn was added to the profile, which now holds this many. */
+    learned?: number;
   } | null;
   wake?: {
     ready: boolean;
@@ -965,7 +1008,10 @@ type DesktopApi = {
   realtimeClose?: (id: string) => Promise<{ ok: boolean }>;
   onRealtimeOpened?: (cb: (payload: { id: string }) => void) => () => void;
   onRealtimeEvent?: (cb: (payload: { id: string; event: { type: string } }) => void) => () => void;
-  onRealtimeClosed?: (cb: (payload: { id: string; reason: string }) => void) => () => void;
+  /** `code` and `detail`: the provider's own close code and words (the key is never in them). */
+  onRealtimeClosed?: (
+    cb: (payload: { id: string; reason: string; code?: number; detail?: string }) => void,
+  ) => () => void;
   getWorkspaceRoot?: () => Promise<string | null>;
   setWorkspaceRoot?: (path: string) => Promise<string>;
   repairWorkspace?: (path?: string) => Promise<WorkspaceScanResult>;
@@ -1068,8 +1114,10 @@ type DesktopApi = {
   governorRelieve?: (options?: { gpuOnly?: boolean }) => Promise<GovernorRelieveResult>;
   /** Warm (load) a local model ahead of use, through the governor's prewarm (electron/main.cjs models:prewarm). */
   prewarmModel?: (payload: {
-    trigger?: "chat-focus" | "model-switch";
+    trigger?: "chat-focus" | "model-switch" | "voice-mode";
     ids?: string[];
+    /** With "voice-mode": what every spoken prompt begins with, for the loaded voice brain to read ahead. */
+    head?: string;
   }) => Promise<{ status: string; reason?: string }>;
   /** Owner-pinned local models ("keep loaded") and the release-after-idle minutes (electron/main.cjs). */
   keepLoadedModels?: () => Promise<{ ids: string[] }>;
@@ -1157,7 +1205,7 @@ type DesktopApi = {
   modelsInventory?: () => Promise<ModelInventory>;
   searchModels?: (
     query: string,
-    options?: { sort?: "downloads" | "latest"; limit?: number } | null,
+    options?: { sort?: "downloads" | "latest"; limit?: number; kind?: string } | null,
   ) => Promise<DiscoveryResult>;
   /** AI-assisted catalogue refresh, verified against the real repos. */
   aiSuggestModels?: (payload?: {
@@ -1248,12 +1296,29 @@ type DesktopApi = {
     cancelled?: boolean;
     paths: string[];
   }>;
+  /** What the picked files are and which program runs them. Nothing is copied. */
+  inspectModelImport?: (paths: string[]) => Promise<ModelImportInspection>;
   /** Check, store and register a model the owner already has; ready only after a test answer. */
   importModel?: (payload: {
     id: string;
     path: string;
     name?: string;
+    /** The file of a folder with several GGUF models. */
+    choice?: string;
+    /** The vision part (mmproj) picked together with the model. */
+    projector?: string;
+    /** A runner of config/model-runners.json; the table's own choice when it is left out. */
+    runner?: string;
+    /** The owner's yes to weights that can run code when they are opened (PyTorch). */
+    acceptCode?: boolean;
   }) => Promise<ModelImportResult>;
+  /** Take an imported model off its engine; `deleteCopy` also deletes the copy under models/imported. */
+  removeModelImport?: (payload: {
+    registeredAs?: string;
+    engine?: string;
+    path?: string;
+    deleteCopy?: boolean;
+  }) => Promise<{ ok: boolean; removed: string[]; error?: string }>;
   onModelImportProgress?: (cb: (event: ModelImportProgress) => void) => () => void;
   /** The real disk path of a dropped File. */
   pathForFile?: (file: File) => string;
@@ -1262,6 +1327,8 @@ type DesktopApi = {
     modelId: string;
     sources: ModelDownloadSource[];
     jobId?: string;
+    /** The tag the model goes by here: a GGUF file is kept and served under it, whichever source delivered it. */
+    tag?: string;
   }) => Promise<{
     jobId?: string;
     ok: boolean;
@@ -1419,6 +1486,8 @@ type DesktopApi = {
     initialPrompt?: string;
     hotwords?: string;
     multilingual?: boolean;
+    /** The streaming ear's English final: the Hindi ear looks at the same audio before it stands. */
+    streamText?: string;
     /** The opt-in large Hinglish ear; nothing is sent when it is off. */
     hinglishEar?: "trelis";
     /** The owner's Hinglish script (Settings, Voice): "roman" keeps a mixed turn off the Devanagari Hindi ear. */
@@ -1562,13 +1631,14 @@ type DesktopApi = {
     reason?: string;
   }>;
   openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
-  voiceprintStatus?: () => Promise<{ ok?: boolean; enrolled?: boolean; reason?: string }>;
   clearVoiceprint?: () => Promise<{
     ok?: boolean;
     enrolled?: boolean;
     removed?: number;
     bytes?: number;
     failed?: number;
+    /** What stayed on the disk, in plain words. */
+    left?: string[];
   }>;
   voiceEnrollStatus?: () => Promise<VoiceEnrollStatus>;
   voiceEnrollSaveSample?: (payload: {
@@ -1590,6 +1660,8 @@ type DesktopApi = {
   voiceEnrollScore?: (payload: {
     audioBytes: Uint8Array;
     mime?: string;
+    /** The owner allowed FRIDAY to keep learning his voice: a clearly-his turn is added to the profile (numbers only). */
+    learn?: boolean;
   }) => Promise<VoiceMatchResult>;
   voiceEnrollClearRecordings?: () => Promise<{ ok: boolean; counts?: VoiceEnrollCounts }>;
   voiceEnrollForget?: () => Promise<VoiceEnrollStatus>;
@@ -1717,6 +1789,13 @@ type DesktopApi = {
   voiceBudget?: () => Promise<VoiceBudget>;
   /** Settings > Voice: the engine mode as the main process reads it, the cloud lanes that are visible and usable, and the local ears and voices. */
   voiceModeStatus?: () => Promise<VoiceModeStatus>;
+  /** The own Whisper folder that is the ear: its state without a name, a real hearing test with one. */
+  ownEar?: (
+    name?: string,
+  ) => Promise<
+    | ({ ok: true; text?: string; ms?: number } & Partial<OwnEarStatus>)
+    | { ok: false; error: string }
+  >;
   /**
    * The tray menu's requests for the voice session (Mute, Stop speaking, Open voice settings). The renderer does them and
    * reports the resulting state through `reportVoiceState`. Returns the unsubscribe.
@@ -1741,6 +1820,11 @@ type DesktopApi = {
   setModelRouteStrategy?: (value: string) => Promise<{ strategy: string }>;
   modelManualFallback?: () => Promise<{ manualFallback: string }>;
   setModelManualFallback?: (value: string) => Promise<{ manualFallback: string }>;
+  /** The owner's own model choice for spoken turns; `follow: true` (the default) uses the choice of chat. */
+  modelVoiceRoute?: () => Promise<VoiceRoute>;
+  setModelVoiceRoute?: (value: VoiceRoute) => Promise<VoiceRoute>;
+  /** Who speaks and who writes on this PC, and a better voice brain this install could still fetch. */
+  pcModelPlan?: () => Promise<PcModelPlan>;
   modelSelection?: () => Promise<{ ids: string[] }>;
   setModelSelection?: (ids: string[]) => Promise<{ ids: string[] }>;
   modelAllowlist?: () => Promise<{ saved: boolean; ids: string[]; paidEnabled: boolean } | null>;
@@ -1748,14 +1832,17 @@ type DesktopApi = {
     ids?: string[];
     paidEnabled?: boolean;
   }) => Promise<{ ids: string[]; paidEnabled: boolean; cleared?: boolean }>;
-  modelBudget?: () => Promise<{ allows: boolean; reason: string; configured: boolean }>;
+  /** The owner's spending cap: what was counted so far, and whether a paid call may still go out. */
+  modelBudget?: () => Promise<ModelBudget>;
   setModelBudget?: (value: {
     perRequestUsd?: number | null;
     perDayUsd?: number | null;
     perMonthUsd?: number | null;
-  }) => Promise<{ allows: boolean; reason: string; configured: boolean }>;
+  }) => Promise<ModelBudget>;
+  onModelBudgetChanged?: (cb: (budget: ModelBudget) => void) => () => void;
+  /** `usd: null` is a paid call without a known price. */
   recordSpend?: (event: {
-    usd: number;
+    usd: number | null;
     at: string;
     modelId: string;
   }) => Promise<{ ok: boolean; allows?: boolean; reason?: string }>;
@@ -1780,6 +1867,7 @@ type DesktopApi = {
     cb: (p: { modelId: string; status: string; cooldownUntil: number }) => void,
   ) => () => void;
   onModelPolicy?: (cb: (p: { policy: string }) => void) => () => void;
+  onModelVoiceRoute?: (cb: (route: VoiceRoute) => void) => () => void;
   /** FRIDAY's own installed skills — listed and run straight from the brain. */
   listSkills?: () => Promise<{ skills?: unknown[] } | unknown[]>;
   invokeSkill?: (
@@ -1916,6 +2004,13 @@ type DesktopApi = {
   startModelEngine?: (id: string, selectedModel?: string) => Promise<EngineResult>;
   stopModelEngine?: (id: string) => Promise<EngineResult>;
   localModelStatus?: () => Promise<LocalModelStatus>;
+  /** Which runner serves each model on this PC, llama.cpp first (`runners:state`), and the same after every change. */
+  runnersState?: () => Promise<RunnersState>;
+  onRunnersChanged?: (cb: (state: RunnersState) => void) => () => void;
+  /** Forget that the main runner could not run a model, and test it again. */
+  retryRunner?: (tag: string) => Promise<RunnerActionResult>;
+  /** The owner's runner for one model; "" goes back to FRIDAY's own order. */
+  chooseRunner?: (tag: string, runner: string) => Promise<RunnerActionResult>;
   /** FRIDAY Core status for the Brain settings. It never carries the launch key, the port or the endpoint. */
   brainCoreStatus?: () => Promise<CoreStatus>;
   /** Draw a picture with a connected cloud provider (privacy and billing gates apply). */
@@ -1927,12 +2022,21 @@ type DesktopApi = {
     | { ok: true; file: string; dataUrl: string; model: string; access?: string }
     | { ok: false; error: string }
   >;
+  /** Scores of the reranking model on this PC for a memory search; `ok: false` leaves the order as it is. */
+  rerankTexts?: (payload: {
+    model: string;
+    query: string;
+    texts: string[];
+  }) => Promise<{ ok: boolean; scores?: number[]; reason?: string }>;
   comfyuiStatus?: () => Promise<{
     online: boolean;
     endpoint: string;
     version?: string;
     device?: string;
     reason: string;
+    /** The checkpoints ComfyUI lists, and the lines that point it at FRIDAY's image models. */
+    checkpoints?: string[];
+    folderConfig?: string;
   }>;
   comfyuiRun?: (
     workflow: unknown,
@@ -2004,9 +2108,14 @@ export type EngineStatus = {
   id: string;
   name: string;
   running: boolean;
+  /** Is the program on this PC? Null when the desktop has no way to see it. */
+  installed?: boolean | null;
   canStart: boolean;
   canStop: boolean;
   hint: string | null;
+  /** The models it can be started with, and whether one has to be named first. */
+  startModels?: { path: string; name: string }[];
+  needsModel?: boolean;
 };
 
 export type KnowledgeStatusRow = {
@@ -2031,6 +2140,49 @@ export type CoreStatus = {
   ready: boolean;
 };
 
+/** One model as the runner that serves it reports it. The name (`tag`) stays the same whichever runner that is. */
+export type RunnerModel = {
+  tag: string;
+  /** The name the runner itself knows it by. */
+  name?: string;
+  /** "loaded", "loading", "failed", or "ready" (on this PC, not in memory). */
+  state: string;
+  /** "llamacpp", "ollama", "onnx" or "transformers". */
+  runner: string;
+  /** Where the weights sit while it is loaded: "gpu", "cpu", "hybrid" (split between the two). */
+  placement?: string | null;
+  sizeGb?: number | null;
+  /** Why it does not run on the main runner, when it does not. */
+  reason?: string | null;
+  /** Every runner that can take this file, and the one the owner chose himself. */
+  choices?: string[];
+  pick?: string | null;
+  /** Whose folder holds the file: FRIDAY's own, or Ollama's store. */
+  source?: "friday" | "ollama" | string | null;
+};
+
+/** `runners:state`: the main runner, the chain behind it, and the last time another runner had to step in. */
+export type RunnersState = {
+  main: string;
+  enabled: boolean;
+  llamacpp: {
+    installed: boolean;
+    tag?: string | null;
+    backend?: string | null;
+    running: boolean;
+    starting?: boolean;
+    /** The installed build is too old to serve several models. */
+    needsUpdate?: boolean;
+    /** Why it does not run, when it should. */
+    reason?: string | null;
+    models: RunnerModel[];
+  };
+  chain: Array<{ id: string; installed: boolean; running: boolean }>;
+  last?: { tag: string; from: string; to: string; reason: string; at: number } | null;
+};
+
+export type RunnerActionResult = { ok: boolean; error?: string; reason?: string };
+
 export type LocalModelStatus = {
   at: number;
   runners: Array<{
@@ -2042,6 +2194,8 @@ export type LocalModelStatus = {
     models: number;
     state: LocalRunnerState;
     line: string;
+    startModels?: { path: string; name: string }[];
+    needsModel?: boolean;
   }>;
   models: Array<{ id: string; runner: string; state: LocalRunnerState; line: string }>;
 };
@@ -2124,6 +2278,8 @@ export type OnlineModel = {
   /** Real download routes resolved by the desktop discovery layer. */
   sources?: ModelDownloadSource[];
   note?: string;
+  /** Why it has no Install: nothing on this PC runs this kind from the public index. */
+  noRunner?: string;
 };
 
 export type DiscoveryResult = {
@@ -2159,6 +2315,27 @@ export type ModelLiveRow = {
   nextStep: string;
   latencyMs: number | null;
   lastOkAt: number;
+};
+
+/** What became of the picked own ear at its last read (electron/stt.cjs ownEarStatus). */
+export type OwnEarStatus = {
+  name: string;
+  state: "none" | "ready" | "waiting" | "missing" | "failed";
+  note: string;
+};
+
+/** The owner's spending cap and what was counted against it (electron/model-router.cjs budgetDecision). */
+export type ModelBudget = {
+  allows: boolean;
+  reason: string;
+  configured: boolean;
+  /** The caps in dollars; null is none. */
+  perDayUsd?: number | null;
+  perMonthUsd?: number | null;
+  /** What was counted, and the paid calls whose price nobody publishes (never counted as 0 dollars). */
+  spentDayUsd?: number;
+  spentMonthUsd?: number;
+  unpricedMonth?: number;
 };
 
 export type ModelLiveStatus = {
@@ -2216,7 +2393,7 @@ export type ModelProbeRun = {
   response?: string;
 };
 
-export type ModelImportState = "ready" | "stored" | "not-responding" | "failed";
+export type ModelImportState = "ready" | "stored" | "not-responding" | "failed" | "cancelled";
 
 export type ModelImportResult = {
   id?: string;
@@ -2235,7 +2412,45 @@ export type ModelImportResult = {
   engine?: string;
   /** A runner FRIDAY must install before this model can answer. */
   needsRunner?: string;
+  /** What kind of model it is (config/model-runners.json `kinds`). */
+  kind?: string;
+  /** Where the owner took it from; `path` is FRIDAY's own copy. */
+  sourcePath?: string;
+  runner?: string;
+  /** "code": the weights can run code when opened, so the owner has to say yes first. */
+  needsYes?: string;
 };
+
+/** One model found in what the owner picked, before anything is copied. */
+export type ModelImportItem = {
+  ok: boolean;
+  path: string;
+  error?: string;
+  /** A picked audio clip: it belongs to Settings, Voice. */
+  sound?: boolean;
+  name?: string;
+  container?: "file" | "folder";
+  format?: string;
+  kind?: string;
+  kindLabel?: string;
+  arch?: string;
+  bytes?: number;
+  quant?: string;
+  projector?: string | null;
+  parts?: number;
+  choices?: { path: string; bytes: number; quant: string }[];
+  choice?: string;
+  runners?: { id: string; name: string; installed: boolean; package: string | null }[];
+  /** False: it cannot run here and FRIDAY does not take it. */
+  stores?: boolean;
+  reason?: string;
+  runsCode?: boolean;
+  skipped?: string[];
+  /** The model folder this lone weight file lies in. */
+  useFolder?: string;
+};
+
+export type ModelImportInspection = { ok: boolean; items: ModelImportItem[]; error?: string };
 
 export type ModelImportProgress = {
   id: string;

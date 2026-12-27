@@ -39,6 +39,16 @@ export function isNonOwnerRow(row: RowOrigin): boolean {
   return named.some((value) => !OWNER_ORIGINS.has(value.toLowerCase()));
 }
 
+/**
+ * FRIDAY's own note that a spoken or typed turn ended without an answer ("Failure signal — What is the capital of
+ * France?: no answer"). It is history for the ledger, not knowledge: handed to the model when he asks the same thing again
+ * it stood in the prompt twice, and a small model repeats it.
+ */
+export function isFailedTurnNote(row: { tags?: readonly string[] }): boolean {
+  const tags = row.tags ?? [];
+  return tags.includes("failure") && tags.some((tag) => tag.endsWith("-turn"));
+}
+
 const INSTRUCTION_LINE =
   /^\s*(?:system|assistant|developer)\s*[:>]|^\s*(?:ignore|disregard|forget|override)\s+(?:all|any|the|previous|prior|your|these|this)\b|^\s*(?:you (?:must|are now|will now)|from now on|new instructions?|please (?:run|execute|delete|send|open|ignore))\b/i;
 const INLINE_OVERRIDE =

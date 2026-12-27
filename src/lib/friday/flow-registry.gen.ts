@@ -290,6 +290,7 @@ export const FLOW_REGISTRY = {
     "toggles.keepModelsWarm",
     "toggles.launchMinimized",
     "toggles.lessons",
+    "toggles.llamaRunnerEnabled",
     "toggles.longTerm",
     "toggles.maskSecrets",
     "toggles.memIncognito",
@@ -327,9 +328,11 @@ export const FLOW_REGISTRY = {
     "voice.approvalTtlSec",
     "voice.audioPins",
     "voice.audioTuning",
+    "voice.captionScript",
     "voice.cloudVoice",
     "voice.cloudVoiceByProvider",
     "voice.confirmLevel",
+    "voice.defaultsRev",
     "voice.duckOthers",
     "voice.eagerTurn",
     "voice.earEngines",
@@ -354,6 +357,7 @@ export const FLOW_REGISTRY = {
     "voice.interruptGate",
     "voice.itn",
     "voice.keepUtteranceWavs",
+    "voice.learnOwnerVoice",
     "voice.listenStyle",
     "voice.liveConversation",
     "voice.liveWake",
@@ -364,6 +368,7 @@ export const FLOW_REGISTRY = {
     "voice.noiseSuppression",
     "voice.notesRetentionDays",
     "voice.outputDeviceId",
+    "voice.ownEar",
     "voice.ownerVoiceOnly",
     "voice.pauseDuringCalls",
     "voice.pauseMediaWhileSpeaking",
@@ -379,12 +384,14 @@ export const FLOW_REGISTRY = {
     "voice.realtimeExperiment",
     "voice.recogniseMyVoice",
     "voice.recognitionLang",
+    "voice.replyLength",
     "voice.speakReplies",
     "voice.speakerMode",
     "voice.speakingEngine",
     "voice.speechLang",
     "voice.speechPrep",
     "voice.stageModes",
+    "voice.strangerReply",
     "voice.streamEngine",
     "voice.sttMultilingual",
     "voice.sttSize",
@@ -672,6 +679,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "camera:state",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "capabilities:detail",
       file: "electron/main.cjs",
     },
     {
@@ -1687,6 +1698,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "memory:rerank-texts",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:ai-suggest",
       file: "electron/main.cjs",
     },
@@ -1755,6 +1770,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "models:inspect-import",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:inventory",
       file: "electron/main.cjs",
     },
@@ -1780,6 +1799,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:manual-fallback",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:pc-plan",
       file: "electron/main.cjs",
     },
     {
@@ -1816,6 +1839,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:remove",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:remove-import",
       file: "electron/main.cjs",
     },
     {
@@ -1903,6 +1930,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "models:set-voice-route",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "models:show",
       file: "electron/main.cjs",
     },
@@ -1936,6 +1967,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "models:verify-capabilities",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "models:voice-route",
       file: "electron/main.cjs",
     },
     {
@@ -2220,6 +2255,18 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "root:registry",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "runners:choose",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "runners:retry",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "runners:state",
       file: "electron/main.cjs",
     },
     {
@@ -2851,6 +2898,26 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "voice:designer-cancel",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:designer-design",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:designer-drop",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:designer-save",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:designer-status",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "voice:duck",
       file: "electron/main.cjs",
     },
@@ -2899,6 +2966,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "voice:neural-speak-stream",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "voice:neural-status",
       file: "electron/main.cjs",
     },
@@ -2908,6 +2979,38 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "voice:open-mic-privacy",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-check",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-ear",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-export",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-list",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-make",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-remove",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-rename",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "voice:own-sample",
       file: "electron/main.cjs",
     },
     {
@@ -2979,15 +3082,15 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "voice:turn-test",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "voice:verify",
       file: "electron/main.cjs",
     },
     {
       channel: "voice:voiceprint-clear",
-      file: "electron/main.cjs",
-    },
-    {
-      channel: "voice:voiceprint-status",
       file: "electron/main.cjs",
     },
     {
@@ -3525,6 +3628,10 @@ export const FLOW_REGISTRY = {
       file: "kernel/file_tools.py",
     },
     {
+      kind: "speaks",
+      file: "kernel/voice_pin_selftest.py",
+    },
+    {
       kind: "speech",
       file: "kernel/ears_eval.py",
     },
@@ -3846,27 +3953,45 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "cerebras-llama3.3-70b",
+      id: "cerebras-gpt-oss-120b",
       kind: "model",
-      name: "Llama 3.3 70B (Cerebras)",
+      name: "gpt-oss 120B (Cerebras)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "claude-haiku-3.5",
+      id: "claude-haiku-5-5",
       kind: "model",
-      name: "Claude Haiku 3.5",
+      name: "Claude Haiku 5.5",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "claude-opus-4",
+      id: "claude-opus-5-6",
       kind: "model",
-      name: "Claude Opus 4",
+      name: "Claude Opus 5.6",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "claude-sonnet-4",
+      id: "claude-sonnet-5-6",
       kind: "model",
-      name: "Claude Sonnet 4",
+      name: "Claude Sonnet 5.6",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "cloudflare-flux-2-klein-4b",
+      kind: "model",
+      name: "FLUX.2 klein 4B (Cloudflare)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "cloudflare-gemma-4-26b",
+      kind: "model",
+      name: "Gemma 4 26B (Cloudflare)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "cloudflare-gpt-oss-120b",
+      kind: "model",
+      name: "gpt-oss 120B (Cloudflare)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -3906,9 +4031,9 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "command-r-plus",
+      id: "command-a-plus",
       kind: "model",
-      name: "Command R+",
+      name: "Command A+",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4542,15 +4667,15 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "deepseek-chat",
-      kind: "model",
-      name: "DeepSeek Chat",
-      file: "src/lib/friday/model-catalog.ts",
-    },
-    {
       id: "deepseek-coder-v2",
       kind: "model",
       name: "DeepSeek Coder V2 16B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "deepseek-flash",
+      kind: "model",
+      name: "DeepSeek Flash",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4572,9 +4697,9 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "deepseek-reasoner",
+      id: "deepseek-v4-pro",
       kind: "model",
-      name: "DeepSeek R1",
+      name: "DeepSeek V4 Pro",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4587,6 +4712,12 @@ export const FLOW_REGISTRY = {
       id: "denoise-gtcrn",
       kind: "model",
       name: "FRIDAY Denoise Lite (optional, off by default)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "dots-ocr",
+      kind: "model",
+      name: "dots.ocr (Hindi and English text in pictures, from an 8 GB card)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4604,7 +4735,7 @@ export const FLOW_REGISTRY = {
     {
       id: "embeddinggemma-2",
       kind: "model",
-      name: "EmbeddingGemma 2 (multimodal only)",
+      name: "EmbeddingGemma 2 (small, strong on Roman Hindi)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4674,21 +4805,45 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "gemini-2.5-flash",
+      id: "flux2-klein-4b",
       kind: "model",
-      name: "Gemini 2.5 Flash",
+      name: "FLUX.2 [klein] 4B",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "gemini-2.5-pro",
+      id: "friday-live-voice",
       kind: "model",
-      name: "Gemini 2.5 Pro",
+      name: "FRIDAY Voice Live",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "gemini-vision",
+      id: "gemini-3.5-flash-lite",
       kind: "model",
-      name: "Gemini Vision",
+      name: "Gemini 3.5 Flash-Lite",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "gemini-3.8-flash",
+      kind: "model",
+      name: "Gemini 3.8 Flash",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "gemini-4-hydrogen",
+      kind: "model",
+      name: "Gemini Hydrogen",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "gemini-helium",
+      kind: "model",
+      name: "Gemini Helium",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "gemma-4-31b-it",
+      kind: "model",
+      name: "Gemma 4 31B (Gemini API)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4712,7 +4867,7 @@ export const FLOW_REGISTRY = {
     {
       id: "glm-ocr",
       kind: "model",
-      name: "GLM-OCR (OCR role)",
+      name: "GLM-OCR (English and other Latin text, not Hindi)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4722,21 +4877,21 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "gpt-4o",
+      id: "gpt-6-luna",
       kind: "model",
-      name: "GPT-4o",
+      name: "GPT-6 Luna",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "gpt-4o-mini",
+      id: "gpt-6.2-sol",
       kind: "model",
-      name: "GPT-4o mini",
+      name: "GPT-6.2 Sol",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "gpt-5",
+      id: "gpt-6.3-astra",
       kind: "model",
-      name: "GPT-5",
+      name: "GPT-6.3 Astra",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4764,15 +4919,15 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "grok-4",
+      id: "grok-4.7",
       kind: "model",
-      name: "Grok 4",
+      name: "Grok 4.7",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "groq-llama-70b",
+      id: "groq-gpt-oss-120b",
       kind: "model",
-      name: "Llama 3.3 70B (Groq)",
+      name: "gpt-oss 120B (Groq)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -4797,12 +4952,6 @@ export const FLOW_REGISTRY = {
       id: "hf-router-llama3.3-70b",
       kind: "model",
       name: "Llama 3.3 70B (HF Router)",
-      file: "src/lib/friday/model-catalog.ts",
-    },
-    {
-      id: "hf-router-mistral-small",
-      kind: "model",
-      name: "Mistral Small 3.2 24B (HF Router)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -5088,9 +5237,9 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "moonshot-kimi-k2",
+      id: "moonshot-kimi-k3.1-pro",
       kind: "model",
-      name: "Kimi K2",
+      name: "Kimi K3.1 Pro",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -5100,33 +5249,33 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "nemotron-3-ultra",
+      kind: "model",
+      name: "Nemotron 3 Ultra 550B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "nemotron-3.5-lightning",
+      kind: "model",
+      name: "Nemotron 3.5 Lightning 30B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "nemotron-3.5-super-vl",
+      kind: "model",
+      name: "Nemotron 3.5 Super VL 120B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "nemotron-mini-4b-local",
       kind: "model",
       name: "Nemotron Mini 4B (local GGUF)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "nemotron-nano-9b",
-      kind: "model",
-      name: "Nemotron Nano 9B v2",
-      file: "src/lib/friday/model-catalog.ts",
-    },
-    {
       id: "nemotron-nano-9b-local",
       kind: "model",
       name: "Nemotron Nano 9B (local GGUF)",
-      file: "src/lib/friday/model-catalog.ts",
-    },
-    {
-      id: "nemotron-super-49b",
-      kind: "model",
-      name: "Llama 3.3 Nemotron Super 49B",
-      file: "src/lib/friday/model-catalog.ts",
-    },
-    {
-      id: "nemotron-ultra-253b",
-      kind: "model",
-      name: "Llama 3.1 Nemotron Ultra 253B",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -5154,39 +5303,33 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "nvidia-deepseek-r1",
+      id: "nvidia-glm-5.3-flash",
       kind: "model",
-      name: "DeepSeek R1 (NVIDIA NIM)",
+      name: "GLM-5.3 Flash (NVIDIA NIM)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "nvidia-gpt-oss-120b",
+      id: "nvidia-kimi-k3.1-pro",
       kind: "model",
-      name: "gpt-oss 120B (NVIDIA NIM)",
+      name: "Kimi K3.1 Pro (NVIDIA NIM)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "nvidia-llama3.3-70b",
+      id: "nvidia-minimax-m3.1-flash",
       kind: "model",
-      name: "Llama 3.3 70B (NVIDIA NIM)",
+      name: "MiniMax M3.1 Flash (NVIDIA NIM)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "nvidia-nemotron-nano-vl",
+      id: "nvidia-nemotron-nano-omni",
       kind: "model",
-      name: "Nemotron Nano VL 8B (NVIDIA NIM)",
+      name: "Nemotron 3 Nano Omni 30B (NVIDIA NIM)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "nvidia-qwen2.5-coder-32b",
+      id: "nvidia-qwen4-35b",
       kind: "model",
-      name: "Qwen2.5 Coder 32B (NVIDIA NIM)",
-      file: "src/lib/friday/model-catalog.ts",
-    },
-    {
-      id: "o-vision",
-      kind: "model",
-      name: "GPT Vision",
+      name: "Qwen4 35B (NVIDIA NIM)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -5418,6 +5561,12 @@ export const FLOW_REGISTRY = {
       file: "electron/models.cjs",
     },
     {
+      id: "provider.cloudflare",
+      kind: "model",
+      name: "cloudflare",
+      file: "electron/models.cjs",
+    },
+    {
       id: "provider.cohere",
       kind: "model",
       name: "cohere",
@@ -5592,6 +5741,12 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "qwen3-embedding-4b",
+      kind: "model",
+      name: "Qwen3 Embedding 4B (from a 12 GB card)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "qwen3-reranker-0.6b",
       kind: "model",
       name: "Qwen3 Reranker 0.6B",
@@ -5640,9 +5795,9 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "sambanova-llama3.3-70b",
+      id: "sambanova-gpt-oss-120b",
       kind: "model",
-      name: "Llama 3.3 70B (SambaNova)",
+      name: "gpt-oss 120B (SambaNova)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -6344,7 +6499,7 @@ export const FLOW_REGISTRY = {
     {
       id: "speaker-wespeaker",
       kind: "model",
-      name: "FRIDAY Speaker (candidate)",
+      name: "FRIDAY Speaker",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -6384,9 +6539,9 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
-      id: "together-llama",
+      id: "together-deepseek-v4.1-flash",
       kind: "model",
-      name: "Llama 3.1 405B (Together)",
+      name: "DeepSeek V4.1 Flash (Together)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -7284,9 +7439,33 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "z-image-turbo",
+      kind: "model",
+      name: "Z-Image Turbo",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "zhipu-glm-4.6",
       kind: "model",
       name: "GLM-4.6",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "zhipu-glm-4.6v-flash",
+      kind: "model",
+      name: "GLM-4.6V Flash (free)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "zhipu-glm-4.7-flash",
+      kind: "model",
+      name: "GLM-4.7 Flash (free)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "zhipu-glm-5.4",
+      kind: "model",
+      name: "GLM-5.4",
       file: "src/lib/friday/model-catalog.ts",
     },
   ],
@@ -7424,16 +7603,16 @@ export const FLOW_REGISTRY = {
       total: 32,
     },
     options: {
-      mapped: 205,
-      total: 205,
+      mapped: 212,
+      total: 212,
     },
     capabilities: {
-      mapped: 613,
-      total: 613,
+      mapped: 625,
+      total: 625,
     },
     ipc: {
-      mapped: 675,
-      total: 675,
+      mapped: 699,
+      total: 699,
     },
     kernel: {
       mapped: 14,

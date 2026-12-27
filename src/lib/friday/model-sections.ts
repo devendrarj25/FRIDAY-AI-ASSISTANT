@@ -41,25 +41,23 @@ export const MODEL_VIEWS: Readonly<
   chat: [
     { key: "now", label: "Answering now" },
     { key: "usable", label: "Models you can use" },
-    { key: "jobs", label: "Jobs & modes" },
+    { key: "jobs", label: "Jobs" },
     { key: "multi", label: "Several at once" },
     { key: "health", label: "Test & health" },
   ],
   voice: [
     { key: "pipeline", label: "Pipeline" },
-    { key: "packs", label: "Language packs" },
     { key: "ears", label: "Ears" },
     { key: "voices", label: "Voices" },
-    { key: "cloud", label: "Jobs & cloud voices" },
-    { key: "wake", label: "Wake word & helpers" },
+    { key: "packs", label: "Language packs" },
+    { key: "cloud", label: "Cloud & helpers" },
   ],
   local: [
     { key: "installed", label: "Installed" },
     { key: "get", label: "Get models" },
-    { key: "fit", label: "Runs on this PC" },
     { key: "engines", label: "Engines" },
-    { key: "servers", label: "Servers & ComfyUI" },
     { key: "import", label: "Add your own" },
+    { key: "images", label: "Images" },
     { key: "pc", label: "This PC & speed" },
   ],
   cloud: [
@@ -67,7 +65,6 @@ export const MODEL_VIEWS: Readonly<
     { key: "free", label: "Free now" },
     { key: "allowed", label: "Allowed models" },
     { key: "browse", label: "Catalogue" },
-    { key: "providers", label: "All providers" },
   ],
   limits: [
     { key: "privacy", label: "Privacy" },
@@ -77,8 +74,39 @@ export const MODEL_VIEWS: Readonly<
   ],
 };
 
+/** Sub-tabs that were merged into another one: an old link opens the place that took them over. */
+export const VIEW_ALIAS: Readonly<Partial<Record<ModelSection, Readonly<Record<string, string>>>>> =
+  {
+    voice: { wake: "cloud" },
+    local: { fit: "pc", servers: "engines" },
+    cloud: { providers: "keys" },
+  };
+
+/** The sub-tab a key names, old keys included, or undefined. */
+export function modelViewKey(section: ModelSection, value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const key = VIEW_ALIAS[section]?.[value] ?? value;
+  return MODEL_VIEWS[section].some((view) => view.key === key) ? key : undefined;
+}
+
 export const isModelView = (section: ModelSection, value: unknown): value is string =>
-  MODEL_VIEWS[section].some((view) => view.key === value);
+  modelViewKey(section, value) !== undefined;
+
+/** What a model is for, in the owner's words: the filter of Get models, and what a link can ask it to show. */
+export const MODEL_KINDS = [
+  { key: "chat", label: "Chat" },
+  { key: "coding", label: "Coding & reasoning" },
+  { key: "vision", label: "Vision" },
+  { key: "ears", label: "Ears" },
+  { key: "voices", label: "Voices" },
+  { key: "memory", label: "Embedding" },
+  { key: "images", label: "Image" },
+] as const;
+
+export type ModelKind = (typeof MODEL_KINDS)[number]["key"];
+
+export const isModelKind = (value: unknown): value is ModelKind =>
+  MODEL_KINDS.some((kind) => kind.key === value);
 
 export const DEFAULT_MODEL_SECTION: ModelSection = "chat";
 
@@ -104,7 +132,7 @@ type RunnerRelease = {
   sha256?: string | null;
 } | null;
 
-/** Days since the pin date in config/local-runners.json. The file is not rewritten. */
+/** Days since the launcher list in config/local-runners.json was last read against the official pages. */
 export function pinAgeDays(checked: string, now = Date.now()): number | null {
   const start = Date.parse(`${String(checked || "").slice(0, 10)}T00:00:00Z`);
   if (!Number.isFinite(start)) return null;
@@ -113,7 +141,8 @@ export function pinAgeDays(checked: string, now = Date.now()): number | null {
 
 export function pinAgeLabel(checked: string, now = Date.now()): string {
   const days = pinAgeDays(checked, now);
-  return days == null ? "Pin age: unknown" : `Pin age: ${days} days`;
+  if (days == null) return "Not checked yet";
+  return days === 0 ? "Checked today" : `Checked ${days} ${days === 1 ? "day" : "days"} ago`;
 }
 
 export function launcherLines(
@@ -125,7 +154,7 @@ export function launcherLines(
     return {
       source: runner.officialPage || "",
       size: "",
-      check: "no pinned installer; open the official page",
+      check: "FRIDAY has no installer for it; get it from its official page",
       canRun: false,
     };
   }
@@ -136,7 +165,7 @@ export function launcherLines(
     return {
       source,
       size: size ? String(size) : "",
-      check: "the vendor did not publish a sha256 for this asset",
+      check: "The maker publishes no checksum (sha256) for this file",
       canRun: false,
     };
   }
@@ -144,14 +173,14 @@ export function launcherLines(
     return {
       source,
       size: String(size || ""),
-      check: "waiting for an owner click",
+      check: "You will be asked first",
       canRun: false,
     };
   }
   return {
     source,
     size: String(size || ""),
-    check: "Windows signature has not been checked",
+    check: "Its Windows signature is checked before it runs",
     canRun: false,
   };
 }
@@ -273,6 +302,7 @@ const RUNNER_PACKAGE: Record<string, string> = {
   llamacpp: "llama.cpp",
   jan: "Jan",
   koboldcpp: "KoboldCpp",
+  onnx: "ONNX runner",
   transformers: "Hugging Face runner",
   localai: "LocalAI",
   vllm: "vLLM",
@@ -563,7 +593,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "modes",
     section: "chat",
-    view: "jobs",
+    view: "multi",
     title: "Routing & Modes",
     summary: (i) => `${i.routeModeLabel} - ${i.qualityLabel} quality - ${i.strategyLabel}`,
   },
@@ -598,11 +628,18 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     summary: () => "Ear, brain and voice",
   },
   {
-    id: "packs",
+    id: "stack",
     section: "voice",
-    view: "packs",
-    title: "Voice language packs",
-    summary: () => "English, Hindi and Hinglish",
+    view: "pipeline",
+    title: "Voice stack (live)",
+    summary: () => "What the voice session is doing now",
+  },
+  {
+    id: "voice-jobs-ears",
+    section: "voice",
+    view: "ears",
+    title: "Speech to text",
+    summary: () => "How large the ear is that voice mode loads",
   },
   {
     id: "ears",
@@ -612,6 +649,13 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     summary: () => "Speech to text engines",
   },
   {
+    id: "voice-jobs-voices",
+    section: "voice",
+    view: "voices",
+    title: "Text to speech",
+    summary: () => "Which voice speaks",
+  },
+  {
     id: "voices",
     section: "voice",
     view: "voices",
@@ -619,11 +663,11 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     summary: () => "Text to speech engines",
   },
   {
-    id: "voice-jobs",
+    id: "packs",
     section: "voice",
-    view: "cloud",
-    title: "Voice jobs",
-    summary: () => "Speech to text and text to speech",
+    view: "packs",
+    title: "Voice language packs",
+    summary: () => "English, Hindi and Hinglish",
   },
   {
     id: "lanes",
@@ -635,7 +679,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "wake",
     section: "voice",
-    view: "wake",
+    view: "cloud",
     title: "Wake word and speaker",
     summary: () => "Wake word and speaker match",
   },
@@ -645,13 +689,6 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     view: "wake",
     title: "Helper engines",
     summary: () => "VAD, turn end, denoise, punctuation, language ID",
-  },
-  {
-    id: "stack",
-    section: "voice",
-    view: "pipeline",
-    title: "Voice stack (live)",
-    summary: () => "What the voice session is doing now",
   },
   // ---- Local
   {
@@ -682,20 +719,6 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     replaces: ["catalog"],
   },
   {
-    id: "fit",
-    section: "local",
-    view: "fit",
-    title: "Models this PC can run",
-    summary: () => "Chat models, ears, voices and engines by what this PC can run",
-  },
-  {
-    id: "system",
-    section: "local",
-    view: "pc",
-    title: "System support",
-    summary: (i) => (i.probed && i.systemLine ? i.systemLine : "This PC has not been checked yet"),
-  },
-  {
     id: "engines",
     section: "local",
     view: "engines",
@@ -705,7 +728,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "servers",
     section: "local",
-    view: "servers",
+    view: "engines",
     title: "Local providers",
     summary: (i) => `${plural(i.localProviders, "local server")} FRIDAY can talk to`,
   },
@@ -719,9 +742,23 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "comfy",
     section: "local",
-    view: "servers",
+    view: "images",
     title: "ComfyUI",
     summary: () => "Image workflows on this PC",
+  },
+  {
+    id: "system",
+    section: "local",
+    view: "pc",
+    title: "System support",
+    summary: (i) => (i.probed && i.systemLine ? i.systemLine : "This PC has not been checked yet"),
+  },
+  {
+    id: "fit",
+    section: "local",
+    view: "pc",
+    title: "Engines this PC can run",
+    summary: () => "Engines and tools, by what this PC can run",
   },
   {
     id: "bench",
@@ -733,25 +770,11 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   },
   // ---- Cloud
   {
-    id: "keys",
-    section: "cloud",
-    view: "keys",
-    title: "Cloud keys",
-    summary: (i) => `${i.cloudConnected} connected`,
-  },
-  {
     id: "free",
     section: "cloud",
     view: "free",
     title: "Free models now",
     summary: () => "Proven by an official page",
-  },
-  {
-    id: "allowed",
-    section: "cloud",
-    view: "allowed",
-    title: "Cloud models you allow",
-    summary: (i) => `${i.cloudUsable} of ${i.cloudModels} usable now`,
   },
   {
     id: "connect",
@@ -765,8 +788,8 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
     id: "allowlist",
     section: "cloud",
     view: "allowed",
-    title: "Cloud models allowlist",
-    summary: (i) => plural(i.cloudModels, "cloud model"),
+    title: "Cloud models you allow",
+    summary: (i) => `${i.cloudUsable} of ${plural(i.cloudModels, "cloud model")} usable now`,
   },
   {
     id: "browse",
@@ -778,7 +801,7 @@ export const MODEL_BLOCKS: readonly ModelBlock[] = [
   {
     id: "providers",
     section: "cloud",
-    view: "providers",
+    view: "keys",
     title: "All cloud providers",
     summary: (i) => `${i.cloudProviders} - ${i.cloudConnected} connected`,
     replaces: ["providers"],
@@ -839,8 +862,16 @@ export function blocksFor(section: ModelSection, view: string): ModelBlock[] {
   return MODEL_BLOCKS.filter((block) => block.section === section && block.view === view);
 }
 
+/** Blocks that became part of another one, by the id an old link names. */
+export const BLOCK_ALIAS: Readonly<Record<string, string>> = {
+  keys: "providers",
+  allowed: "allowlist",
+  "voice-jobs": "voice-jobs-ears",
+};
+
 export function blockById(id: string): ModelBlock | undefined {
-  return MODEL_BLOCKS.find((block) => block.id === id);
+  const key = BLOCK_ALIAS[id] ?? id;
+  return MODEL_BLOCKS.find((block) => block.id === key);
 }
 
 /** Where a block id lives: its tab, or "page" for the strip, attention row and activity log. */
@@ -871,6 +902,8 @@ export type ModelsLink = {
   view?: string | undefined;
   /** A block: its tab and sub-tab open and it is brought into view. */
   open?: string | undefined;
+  /** What Get models shows first (`open=get`). */
+  kind?: ModelKind | undefined;
 };
 
 /**
@@ -930,7 +963,7 @@ export function legacyModelsLink(section?: string, tab?: string): ModelsLink {
 }
 
 /**
- * The route's validateSearch: /models?section=chat|voice|local|cloud|limits&view=<sub-tab>&open=<block-id>.
+ * The route's validateSearch: /models?section=chat|voice|local|cloud|limits&view=<sub-tab>&open=<block-id>&kind=<model kind>.
  * It also accepts the old section and tab keys. Anything unknown is dropped, so a bad link
  * never breaks the page, and /models with no search stays valid.
  */
@@ -948,13 +981,14 @@ export function parseModelsSearch(raw: Record<string, unknown>): ModelsLink {
   const tabKey = mapped.section ?? (home && home !== "page" ? home : undefined);
   if (tabKey && isModelSection(tabKey)) link.section = tabKey;
   if (home && wanted) {
-    link.open = wanted;
+    link.open = blockById(wanted)?.id ?? wanted;
     // A block name wins over a section that does not hold it.
     if (home !== "page" && link.section !== home) link.section = home;
   }
   // A block already says which sub-tab it is in.
-  if (link.section && !blockById(link.open ?? "") && isModelView(link.section, raw["view"]))
-    link.view = raw["view"];
+  const view = link.section ? modelViewKey(link.section, raw["view"]) : undefined;
+  if (view && !blockById(link.open ?? "")) link.view = view;
+  if (isModelKind(raw["kind"]) && link.section === "local") link.kind = raw["kind"];
   return link;
 }
 
@@ -962,7 +996,8 @@ export function parseModelsSearch(raw: Record<string, unknown>): ModelsLink {
 export function viewOfLink(section: ModelSection, link: ModelsLink | undefined): string {
   const block = blockById(link?.open ?? "");
   if (block?.section === section) return block.view;
-  if (link?.section === section && isModelView(section, link.view)) return link.view;
+  const view = link?.section === section ? modelViewKey(section, link.view) : undefined;
+  if (view) return view;
   return MODEL_VIEWS[section][0]!.key;
 }
 

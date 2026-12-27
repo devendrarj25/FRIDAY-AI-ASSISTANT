@@ -52,8 +52,11 @@ Read and edit the one that owns the subject. The complete list, generated: [READ
 
 | Signal | Owner area |
 | --- | --- |
-| model, routing, fallback, cost, latency | `electron/model-router.cjs` (chooses), `electron/model-access.cjs` (free or paid), `kernel/router.py` (runs and checks again) |
+| model, routing, fallback, cost, latency | `electron/model-router.cjs` (chooses), `electron/model-access.cjs` (free or paid; reads the price pages through `electron/pricing-pages.cjs`), `kernel/router.py` (runs and checks again); shut-down cloud ids and the free order: `config/cloud-models.json`, `electron/cloud-models.cjs` |
 | new cloud provider | `electron/models.cjs` `CLOUD`, `electron/handlers/`, `kernel/router.py`; all places in [FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md) section 2 |
+| llama.cpp as the main runner, which program runs a model | `electron/llama-service.cjs` (server, loads, swaps), `electron/main-runner.cjs` (joins it to the app), `electron/chat-files.cjs` (which file a tag is), `kernel/local_runner.py` (the turn); `config/model-runners.json`; page `src/lib/friday/runners-view.ts` |
+| own model: add, check, run | `electron/model-import.cjs`, `electron/onnx-runner.cjs`, `kernel/onnx_server.py`, `kernel/own_whisper.py` (own ear), `src/components/friday/models/ImportPanel.tsx` |
+| spending cap | `electron/billing-firewall.cjs`, `electron/model-usage.cjs`, `kernel/billing.py`, `src/components/friday/models/limits/SpendingCap.tsx` |
 | local engine, local model, download, Ollama | `kernel/local_engines.json`, `electron/models.cjs`, `electron/model-download.cjs`; where the models lie: `electron/tool-places.cjs` |
 | GPU, CUDA, torch, graphics driver | `electron/cuda-tags.cjs`, `config/gpu-driver-floors.json`, `electron/gpu-driver.cjs`; callers `electron/toolchain.cjs`, `scripts/setup-training.cjs`, `electron/hf-runner.cjs` |
 | which model stays loaded, runner, memory pressure | `electron/resource-governor.cjs`, `electron/model-residency.cjs`, `electron/runner-manager.cjs`, `config/capability-ttl.json` |
@@ -79,10 +82,11 @@ Read and edit the one that owns the subject. The complete list, generated: [READ
 | workflow of the owner, automation, reminder | `src/lib/friday/brain/workflow-engine.ts`, `electron/workflows.cjs`, `src/lib/friday/automations-host.ts`, `src/lib/friday/personal-desk.ts` |
 | Flow Studio, diagram | `src/components/friday/FlowStudio.tsx`, `src/lib/friday/flow-graph.ts` |
 | chat | `src/lib/friday/chat-turn.ts`, `src/components/friday/ChatDock.tsx`, `src/lib/friday/chat-history.ts` |
-| voice, Auto mode, microphone, realtime | `src/lib/friday/assistant-mode.ts` (the one session), `src/lib/friday/voice-engine/`, `electron/stt.cjs`, `kernel/stt.py`; speaking: `electron/neural-voice.cjs`, `kernel/tts_chain.py`; doc [FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md) |
+| voice, Auto mode, microphone, realtime | `src/lib/friday/assistant-mode.ts` (the one session), `src/lib/friday/voice-engine/`, `electron/stt.cjs`, `kernel/stt.py`; speaking: `electron/neural-voice.cjs`, `kernel/tts_chain.py`, `kernel/tts_pocket.py`; the prompt of a spoken turn: `kernel/spoken_turn.py`; own and new voices: `electron/own-voices.cjs`, `electron/voice-designer.cjs`; Sunao: `src/lib/friday/read-aloud.ts`; doc [FRIDAY_VOICE_ENGINE.md](docs/FRIDAY_VOICE_ENGINE.md) |
 | wake word, hands-free | `src/lib/friday/wake-word.ts` (the name in the transcript), `src/lib/friday/wake-guard.ts`, `src/lib/friday/addressing.ts`; a trained model: `electron/wake-engine.cjs`, `kernel/wake_word.py` |
 | a page, its layout, text, colour (locked look) | `src/routes/`, `src/components/friday/`, `src/components/friday/ui.tsx`, `src/styles.css` |
 | search box, filter, list toolbar, card of a list page (locked look) | `src/components/friday/capability/`: `CapabilityPage.tsx` serves six pages at once, `CapabilityToolbar.tsx` with the search box many more (`git grep -l CapabilityToolbar`) |
+| main window, HUD graphic, tiles (locked look) | `src/components/friday/MainWindow.tsx`, `src/components/friday/main-frame.tsx`, `src/components/friday/NeuralCircuit.tsx`, `src/lib/friday/chat-level.ts` (`mainLayout`), `src/lib/friday/hud-layout.ts`, `src/lib/friday/hud-motion.ts`; what a tile says: `src/lib/friday/use-friday-live.ts`, `src/lib/friday/hud-facts.ts` |
 | smoothness, frames, animation | `src/lib/friday/perf-governor.ts`, `src/lib/friday/frame-budget.ts`, `electron/perf-profile.cjs`; test `animation-guardrails` |
 | IPC channel | `electron/preload.cjs`, `electron/main.cjs`, `electron/ipc-budget-table.cjs` |
 | navigation, menu, tray, notification | `src/lib/friday/navigation.ts`, `electron/tray.cjs`, `src/lib/friday/notifications.ts` |
@@ -210,12 +214,12 @@ The contract tests that always run in `npm test`: `core/__tests__/project-indepe
 | `electron/` | the Windows program: windows, files, updates, keys | `character/`, `collections-guide/`, `handlers/`, `module-kit/` |
 | `installer/` | sources of Setup | `build/` |
 | `installer/build/` | Setup itself and its helpers |  |
-| `kernel/` | the service in Python: tools, memory, database, voice | `tests/` |
+| `kernel/` | the service in Python: tools, memory, database, voice | `tests/`, `voices/` |
 | `public/` | static files of the window | `character/` |
 | `releases/notes/` | published release notes |  |
 | `scripts/` | setup, build, update, Doctor and documents | `git-hooks/` |
 | `src/` | the window: pages, components and the part of the brain in it | `assets/`, `components/`, `components/friday/`, `components/friday/agents/`, `components/friday/automations/`, `components/friday/brain/`, `components/friday/browser/`, `components/friday/capability/`, `components/friday/character/`, `components/friday/connectors/`, `components/friday/devices/`, `components/friday/doctor/`, `components/friday/files/`, `components/friday/folders/`, `components/friday/hardware/`, `components/friday/hub/`, `components/friday/icons/`, `components/friday/imports/`, `components/friday/install/`, `components/friday/library/`, `components/friday/log-view/`, `components/friday/memory/`, `components/friday/models/`, `components/friday/modules/`, `components/friday/n8n/`, `components/friday/plugins/`, `components/friday/projects/`, `components/friday/sandbox/`, `components/friday/self/`, `components/friday/settings/`, `components/friday/skills/`, `components/friday/status/`, `components/friday/tasks/`, `components/friday/terminal/`, `components/friday/tools/`, `components/friday/workflows/`, `components/ui/`, `lib/`, `lib/friday/`, `lib/friday/__tests__/`, `lib/friday/brain/`, `lib/friday/character/`, `lib/friday/data/`, `lib/friday/fonts/`, `lib/friday/self/`, `lib/friday/voice-engine/`, `renderer/`, `routes/` |
-| `testing/` | material the tests and measurements read | `evals/`, `memory-bench/`, `replay/`, `voice-hardware/`, `wake-fixture/` |
+| `testing/` | material the tests and measurements read | `evals/`, `memory-bench/`, `replay/`, `voice-hardware/`, `voice-loop/`, `wake-fixture/` |
 | `updater/` | update commands |  |
 
 <!-- docs-engine: end generated source map -->
@@ -252,6 +256,9 @@ Besides the table in [section 3](#3-which-file-owns-what-work), each of these is
 | Hinglish, English and Devanagari words | `src/lib/friday/brain/lexicon.ts` |
 | Hardware profile, settings cache, slicing | `electron/perf-profile.cjs`, `electron/settings-cache.cjs`, `electron/slice.cjs` |
 | Tiers, cost classes and holds of the start | `electron/startup-scheduler.cjs`; the tier before any probe: `tierFromFacts` in `electron/pre-ready.cjs` |
+| The capability list the window holds | `electron/capability-feed.cjs`, `src/lib/friday/capability-feed.ts` |
+| Disk work in a worker, one job at a time | `electron/disk-worker.cjs` with `electron/scan-worker.cjs` |
+| Is a voice turn open now (work without hurry waits) | `electron/voice-turn.cjs` |
 | Index of FRIDAY's own source | `electron/architecture-index.cjs`, `electron/scan-worker.cjs`, `requestIndex` in `electron/self-maintenance.cjs` |
 | Boot window and its plan | `electron/early-splash.cjs`, `electron/splash-assets.cjs`, `electron/boot-plan.cjs`, `src/lib/friday/boot-progress.ts` |
 | Window visibility, minimum size, zoom and key helpers | `electron/app-visibility.cjs` |
@@ -277,13 +284,17 @@ The renderer never runs a shell. Every call is `ipcRenderer.invoke` or `send` on
 - **This PC.** `system:software`, `system:apps` and `system:peripherals` (bridge `pcSoftware`, `pcApps`, `pcPeripherals`) are read-only and cached in `electron/pc-inventory.cjs`; `hardware:facts` owns CPU, GPU, RAM and Windows facts. `gpu:status` and the `system:pressure` push carry the hardware profile as `profile`, sent again only when it changed.
 - **Resources.** `governor:evict` (`quick`) unloads one model and is refused for a model that a live or paused turn holds. `governor:relieve` (`long-job`) frees memory or only the graphics card and is refused while Stop everything is on. `models:set-idle-policy` forwards the owner's idle switches.
 - **Root index.** `inventory:read` (bridge `inventoryRead`) returns `<root>/inventory.json` from `electron/install-inventory.cjs`: root-relative or scrubbed paths only, a 30 s memo, and a forced read rebuilds from the disk. `installer:catalog-changed` also carries the reason `environment` (a changed Windows environment); one app-wide listener in `src/lib/friday/installer-awareness.ts` forces one index read, and the Install Manager and Models stores hold one more each while their view is open.
+- **Capability list.** `capabilities:list` takes `{ since }` and answers "same" or only the cards that changed; the full items come from `capabilities:detail` by id, in short answers. The 1.7 MB list never crosses in one piece on this road.
+- **Runners.** `runners:state`, `runners:retry` and `runners:choose`, with the push `runners:changed`; never the key or the address of a server. The kernel's side (`runner.sync`, `runner.ask`, `runner.decide`, `billing.uses`) is the main process's own and is not on the list a page may call (`electron/kernel-methods.cjs`).
+- **Speech.** `voice:neural-speak-stream` sends her voice while it is made, its frames on `voice:pcm-frame`. `voice:own-*` are the owner's own voices, `voice:own-ear` his own Whisper folder, `voice:designer-*` the voice designer, `voice:turn-test` the test of one whole turn.
+- **Spend.** `models:budget-changed` carries the cap and what was spent.
 - **MCP desk.** `mcp:desk` serves the desk of `electron/mcp-server.cjs` (`registry-search` among its actions); `enable` opens the loopback listener that `disable`, `panic` and quit close. Resources, scopes and pairing: [docs/FRIDAY_MCP.md](docs/FRIDAY_MCP.md).
 
 ## 10. Kernel surface
 
 `kernel/main.py` mounts `GET /health`, `GET /version`, and `WebSocket /bridge`. Companion HTTP routes come from `kernel/companion.py`. `/health` and `/version` are the reads without a token, on loopback only. The bridge checks the token of this launch; companion routes that change state check the phone switch and the pair token. FastAPI's error envelope is `{ "detail": "..." }`.
 
-`kernel/router.py` is the **model** router, not FastAPI routes: it executes the ids that `electron/model-router.cjs` already chose. Before a local Ollama generation for a typed turn or background work it takes a slot of the desktop's resource governor (`take_generation_lease`, hook `ask_desktop_lease` in `kernel/main.py`, answered by `electron/main.cjs`: lane `chat` for a typed turn, `background` for the rest). Only an explicit `halted` refuses a typed turn, and a spoken turn never asks ([docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md)).
+`kernel/router.py` is the **model** router, not FastAPI routes: it executes the ids that `electron/model-router.cjs` already chose. Before a local generation for a typed turn or background work it takes a slot of the desktop's resource governor (`take_generation_lease`, hook `ask_desktop_lease` in `kernel/main.py`, answered by `electron/main.cjs`: lane `chat` for a typed turn, `background` for the rest). Only an explicit `halted` refuses a typed turn, and a spoken turn never asks ([docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md)).
 
 Tools: `kernel/tools.py` (80 entries in the `RISK` table; exec-tier tools wait for desktop approval).
 
@@ -345,7 +356,7 @@ A request passes from the owner through entry, brain, permission and execution t
 
 Chat, voice and Auto go through `src/lib/friday/brain-engine.ts` to `src/lib/friday/brain/core-brain.ts`; retrieval is `brain/retrieval.ts`, orchestration `brain/orchestrator.ts`. What FRIDAY can answer from her own state is answered before any model.
 
-**Local brain.** FRIDAY Core is the local model described by `config/friday-core.json` and read by `electron/friday-core.cjs`. FRIDAY Runtime LLM (`electron/llama-runtime.cjs`) serves it on a free loopback port; `electron/models.cjs` is its one lifecycle owner. `escalate()` in `kernel/router.py` keeps a turn on Core or sends it to a heavier local model or the cloud after both firewalls. SENSITIVE and private-mode work never reaches the cloud, and a model of unknown cost is never taken by itself.
+**Local brain.** The chat models of this PC run on llama.cpp first ([docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md), The main runner). FRIDAY Core is a model apart, described by `config/friday-core.json` and read by `electron/friday-core.cjs`. FRIDAY Runtime LLM (`electron/llama-runtime.cjs`) serves it on a free loopback port; `electron/models.cjs` is its one lifecycle owner. `escalate()` in `kernel/router.py` keeps a turn on Core or sends it to a heavier local model or the cloud after both firewalls. SENSITIVE and private-mode work never reaches the cloud, and a model of unknown cost is never taken by itself.
 
 - FRIDAY makes, hosts and releases no weights. Core, voice and recall models are fetched on demand from their own upstream (Hugging Face, then ModelScope and hf-mirror; Ollama for pulled models) and checked against the recorded size and SHA-256.
 - The one locality rule, its four implementations and the guard that keeps the page from changing the Core row are in [docs/FRIDAY_PROVIDERS_AND_SECRETS.md](docs/FRIDAY_PROVIDERS_AND_SECRETS.md) (Escalation).
@@ -356,8 +367,8 @@ Chat, voice and Auto go through `src/lib/friday/brain-engine.ts` to `src/lib/fri
 ### Turn contract
 
 - `chat.stream` carries `maxTokens`, `ownerText` and `routingSurface`; `chat.cancel` stops a stream in the kernel (`kernel/tests/test_chat_stream_cancel.py`). `task.run`, `task.resume` and `task.approve` return `{done, state, pendingApproval}`, so a task that waits for approval is not reported as done (`kernel/tests/test_task_run_state.py`).
-- **A spoken turn is lean:** effort low, 180 reply tokens (`VOICE_MAX_TOKENS` in `brain/cognitive-route.ts`), kernel recall within 0.4 s (`RECALL_TIMEOUT_VOICE` in `kernel/memory.py`), vector recall raced against 250 ms, the six capability routers and the live web search together under one 1.5 s deadline (`core-brain.ts`), and no kernel persona in front.
-- The Ollama window (`num_ctx`) comes from `config/chat-tiers.json`, clamped by this PC's RAM; `FRIDAY_OLLAMA_NUM_CTX` overrides it.
+- **A spoken turn is lean:** effort low, 180 reply tokens (`VOICE_MAX_TOKENS` in `brain/cognitive-route.ts`), kernel recall within 0.4 s (`RECALL_TIMEOUT_VOICE` in `kernel/memory.py`), vector recall raced against 250 ms, the six capability routers and the live web search together under one 1.5 s deadline (`core-brain.ts`), and no kernel persona in front. `kernel/spoken_turn.py` lays the prompt out so that a local engine reads little anew: a fixed head, the talk so far, then one last message with the notes of this answer and his words. The head is read ahead when Auto starts (`chat.prime`). Measured on 2026-12-27 with `qwen3.5:0.8b` on four processor cores: 57 to 160 of about 1,800 tokens per turn, also after a turn with tools or a typed chat; the first turn with tools reads everything once. Unmeasured on the owner's PC.
+- The window of a local model (`num_ctx`) comes from `config/chat-tiers.json`, clamped by this PC's RAM; `FRIDAY_OLLAMA_NUM_CTX` overrides it.
 - **The gate** (`electron/tool-gate.cjs`): the Full dial lets write and exec calls run without a prompt, except the app's own shutdown and restart, a tool the owner set to ask, and the kernel's own refusals. Stop everything refuses write and exec whatever the dial says, also when an Allow arrives after it. A `terminal:exec` FRIDAY chose herself (origin `agent`) goes through the same gate.
 - Tests: `chat-stream-owner-text`, `chat-stream-voice-deadline`, `tool-gate-autonomy-dial`, `ipc-budget-long-jobs` in `core/__tests__/`. UNVERIFIED on a live model: the deadlines (first words on voice 15 s cloud, 20 s local warm, 60 s cold; watchdog 30 s and 75 s) and Stop on a stalled Ollama.
 
@@ -451,7 +462,7 @@ The main thread of Electron is the thread that pumps the windows. Windows calls 
 ### The two loading windows
 
 - **The splash** (`electron/early-splash.cjs`) is one page of a fixed 480x380: the big FRIDAY mark in the centre, the word, one status line, a live bar with the weighted progress, the step note and the seconds. The owner asked for this look on 2026-12-16; it stays. Its one inline script is allowed by its SHA-256 in the page's CSP. It keeps its own clock, and the creeping bar is a compositor animation, so it stays alive while the main process is busy. It is shown on `ready-to-show`, after 250 ms once the page has loaded, or after 1.2 s at the latest, so no empty frame appears. After 4 s without a report it says "Still working, one moment"; it turns red only for "Verifying kernel", "FRIDAY ready" and "Background start-up", and clears when that step passes.
-- **The boot screen** (`BootScreen` in the main window) lists every stage of `electron/boot-plan.cjs`: 18 stages, 8 essential with a total weight of 17, 10 background, each with state, label, detail and seconds. `DEFAULT_BOOT_PLAN` in `src/lib/friday/boot-progress.ts` must equal it (`boot-experience.test.ts`). Background stages are not part of the bar. Every stage ends done, warn, missing or skipped with its reason; nothing is "done" before the work it names has answered. The buttons (Retry, Open logs, Continue anyway) stand before the list, so they stay reachable. The static first page (`src/renderer/index.html`) has the same measures and draws nothing that moves, because it has no script to know the PC.
+- **The boot screen** (`BootScreen` in the main window) lists every stage of `electron/boot-plan.cjs`: 19 stages, 8 essential with a total weight of 17, 11 background, each with state, label, detail and seconds. `DEFAULT_BOOT_PLAN` in `src/lib/friday/boot-progress.ts` must equal it (`boot-experience.test.ts`). Background stages are not part of the bar. Every stage ends done, warn, missing or skipped with its reason; nothing is "done" before the work it names has answered. The buttons (Retry, Open logs, Continue anyway) stand before the list, so they stay reachable. The static first page (`src/renderer/index.html`) has the same measures and draws nothing that moves, because it has no script to know the PC.
 - While it shows, the loops of the page behind it stand still (`html.friday-booting`); a T0 PC and reduced motion get no decorative motion.
 - **The hand-over.** `reveal()` shows the main window on `ready-to-show` or `ui:first-frame`; the splash leaves only when the window is on screen and the first frame was reported. After 20 s (`REVEAL_FAILSAFE_MS`) without either, the splash stays with a note.
 - Events come from one tracker (`createTracker`); `boot:snapshot` gives plan, steps and start time in one call. The page orders by `seq` and never moves the bar back.
@@ -480,15 +491,16 @@ The screen never gives up before the follower (`BOOT_LIMITS_BY_TIER`). A kernel 
 
 - T0 is under 12 GB of memory, or under 16 GB without a card; T2 begins at 16 GB with 8 GB of video memory, T3 at 32 GB with 12 GB; the rest is T1. Before any probe, 4 or fewer logical processors also count as T0. An unknown fact never demotes and more memory never makes a PC slower. A tier changes delays, limits, holds and whether a local engine starts by itself, never the list of tasks.
 - A hold ends by itself after 90 s (ready) or 20 s (kernel). A PC with 4 or fewer cores runs one CPU task at a time; a hard disk runs disk and spawn tasks one at a time and holds them for ready.
-- Warm-ups (`electron/boot-warm.cjs`) load the speech ear and the fast chat model. Loading is not listening: no microphone, no audio. They are skipped in Cloud voice mode, without a speech model, after Stop everything, and for an owner who never used a chat model. They never hold the boot screen: what is not loaded in its time carries on behind it. A speech warm-up answers `loading` after 20 s, and the page asks on for 300 s at most and ends with the real cause.
-- In the page the engines (voice, brain, doctor, installer, models, flow chart) load through `import()` after the first paint. `core/__tests__/renderer-eager-boundary.test.ts` and `home-route-graph.test.ts` fail when one is imported statically again, and hold the size of the first screen. Shell services start from an idle slot, `AfterBoot` mounts its children 200 ms apart, and the shared poller staggers first runs. The brain's first idle pass comes after the boot screen plus 8 s.
+- Warm-ups (`electron/boot-warm.cjs`) load the speech ear, FRIDAY's own voice (the stage "Preparing FRIDAY Voice") and the fast chat model, in this order; T0 and T1 load them one after the other. Loading is not listening: no microphone, no audio. A first start without a stored mode counts as Auto. They are skipped in Cloud voice mode, without a speech model, after Stop everything, and for an owner who never used a chat model. They never hold the boot screen: what is not loaded in its time carries on behind it. A speech warm-up answers `loading` after 20 s, and the page asks on for 300 s at most and ends with the real cause.
+- In the page the engines (voice, brain, doctor, installer, models, flow chart) load through `import()` after the first paint. The voice session starts right after the first frame through `src/lib/friday/assistant-live.ts`; first-screen code reads that and never imports `assistant-mode.ts`. `core/__tests__/renderer-eager-boundary.test.ts` and `home-route-graph.test.ts` fail when one is imported statically again, and hold the size of the first screen. Shell services start from an idle slot, `AfterBoot` mounts its children 200 ms apart, and the shared poller staggers first runs. The brain's first idle pass comes after the boot screen plus 8 s.
 
 ### Nothing heavy on the main thread
 
 - **Slices** (`electron/slice.cjs`): long work is written as a generator that runs in place (`drain`) or in slices of 8 ms with a turn of the event loop between them (`runSliced`). The capability listing, the registry rebuild, the integrity hashes and the built-in sync have such async twins.
 - **Settings.** `electron/settings-cache.cjs` keeps a parsed file by path, modified time and size, at most 64: every answer is a copy, a missing or broken file is never cached, and every save drops the entry, so a stored setting is honoured. `electron/settings-store.cjs` is the one owner of settings saves: one queue, asynchronous writes, a read answers what is still being written, and an epoch counter keeps an older save from landing over a newer one.
 - **The index of her own source** (`electron/architecture-index.cjs`, schema 5) is a low-priority task after ready, built in `electron/scan-worker.cjs`. The walk is bounded (60,000 files, 4,000 folders, 20 s; `truncated` names the limit it met), skips build output, data folders and dot-folders but `.github`, and hashes a file again only when its size or time changed. A tree past a limit is indexed partly, so the impact engine sees only what was walked.
-- **Off the message loop:** process tables, Authenticode checks, PDF text and OCR, the connectivity graph, registry and `nvidia-smi` reads, feed stores. Importing and the Library read PDFs, archives and office files of 512 KB or more in a worker (`needsWorker`). `core/__tests__/runtime-guards.test.ts` holds the short list of synchronous child processes and channels.
+- **Off the message loop:** the root index, Ollama's store and the list of local model files (`electron/disk-worker.cjs`), process tables, Authenticode checks, PDF text and OCR, the connectivity graph, registry and `nvidia-smi` reads, feed stores. Importing and the Library read PDFs, archives and office files of 512 KB or more in a worker (`needsWorker`). `core/__tests__/runtime-guards.test.ts` holds the short list of synchronous child processes and channels.
+- **A voice turn first.** Rescans, index rebuilds, price and catalogue refreshes, the learning tick and idle tasks wait while he speaks or she answers (`electron/voice-turn.cjs`); each wait has an end. Start-up checks start one program per turn of the loop.
 - **The stall journal** (`electron/stall-journal.cjs`; off with `FRIDAY_STALL_JOURNAL=0`) writes every stall of 150 ms or more to `<root>\logs\main-stalls.jsonl` with its first frame inside `electron/`, without arguments or paths of his. Doctor's row "Main-thread stalls" reads it.
 - **Start-up evidence.** `electron/startup-trace.cjs` writes the newest 10 starts to `<root>\logs\boot-timeline.json` (names and durations only); Doctor's row "Start-up" reads it. The first start after an update is not marked in it.
 - **Failures while starting.** Before the first frame nothing is reloaded (`electron/interface-recovery.cjs`). Between it and ready at most one reload. The toast for an expired IPC budget is quiet while the boot screen is up.
@@ -524,9 +536,11 @@ Tests: `app-lifecycle`, `app-lifecycle-pid`, `lifecycle-contracts`, `login-item`
 
 ### Window and pages
 
+- **One main window for both modes** (`src/components/friday/MainWindow.tsx`): one live graphic, one status row, and under it the chat (Manual) or the captions (Auto). It is never built again by a mode or size change. `mainLayout` in `src/lib/friday/chat-level.ts` places graphic and box by one rule; `hudLayout` picks the arrangement of the cards by space alone, so none overlaps. The box has three sizes; the third covers the graphic, which then stands still. A size change glides with transforms only.
+- The voice bar and the chat header stay one row: the bar decides itself when its labels go (`data-icons`), and a label that asks or warns stays visible at every width.
 - The saved landing page is opened once per session, after the saved preferences have arrived (`src/lib/friday/landing-once.ts`), and only while the owner is still on the home page. "Show on main screen" goes to the home page, where the Stage is.
 - Every way to close (the title strip's X, Alt+F4, a failure page's Close) goes through the one close handler of `electron/main.cjs`. While the boot screen or the root error page covers the strip, an invisible drag band and two hit areas (`WindowHitAreas.tsx`) keep moving, Minimize and Close working. The Restart and Shutdown question (`use-life-dialog.ts`) opens one dialog for a click and says why when it fails.
-- The mode switch takes one click at a time and shows the saved side while the voice engine loads. Chat and Manual never open the microphone or speak; leaving Auto closes the ear and stops the voice.
+- The mode switch takes one click at a time and shows the saved side while the voice engine loads. Chat and Manual never open the microphone, and speak only when the owner presses Sunao on an answer (`src/lib/friday/read-aloud.ts`); leaving Auto closes the ear and stops the voice.
 - The Stage is a dialog: focus moves in, Escape closes it, focus returns. So does the notification list.
 - The window's minimum is 1080x680, on a small display down to 960x600 (`minimumSizeFor`); it is set again when the display changes, and `fitBoundsToWorkArea` fits the saved bounds.
 - **Not built, because it would change the locked look:** Maximize and Pin buttons on the strip, and the strip above the boot screen. **Not wired:** the zoom ladder (0.8 to 1.5) and the list of keys to swallow in `electron/app-visibility.cjs`; removing the application menu would take Ctrl+R and Ctrl+Shift+I away, which is his choice.
@@ -539,6 +553,7 @@ Tests: `app-lifecycle`, `app-lifecycle-pid`, `lifecycle-contracts`, `login-item`
 - A failed turn is one plain sentence with a next step (`plainFailure` in `brain/failure-text.ts`); the raw error stays in the brain's log. Streamed words reach the screen at most every 40 ms, and every other change at once.
 - A file still being read holds Send; files past eight are named in a notice. A picture is read by the local diagram reader only: its pixels reach no model, and its label says so. While the kernel is down the dock says so and keeps the draft.
 - A reply to a line typed in Chat is never read aloud by Auto mode (`reply-surface.ts`).
+- A line sent while she is busy waits and goes out after the turn; after Stop or a failure it returns to the box. The draft and its files survive a mode change, the draft also a restart (never one that holds a password or a key). Long chats show the newest 120 rows first.
 - Tests: `chat-history`, `chat-text-helpers`, `chat-turn-replay`, `chat-delta-merge`, `chat-surface-wiring`.
 
 ### Is the window on screen
@@ -572,6 +587,8 @@ An installed model is not a loaded model. Nothing is loaded because it is there;
 | --- | --- |
 | Loads, evictions, leases, idle release, pressure | `electron/resource-governor.cjs` with `electron/load-lease.cjs` |
 | The static plan (pure) | `electron/model-load-manager.cjs` |
+| The main runner, llama.cpp | `electron/llama-service.cjs`, `electron/main-runner.cjs`; the files: `electron/chat-files.cjs` |
+| The small servers of memory models and own ONNX folders | `electron/llama-side-server.cjs` with `electron/embed-server.cjs`, `electron/rerank-server.cjs`, `electron/onnx-runner.cjs` |
 | How long a model stays, what pins it, the classes (pure) | `electron/model-residency.cjs` |
 | Loading the one model he is about to need | `electron/model-prewarm.cjs` |
 | Every local runner | `electron/runner-manager.cjs`, `electron/runner-adapters.cjs`, `config/runner-matrix.json` |
@@ -590,7 +607,7 @@ An installed model is not a loaded model. Nothing is loaded because it is there;
 
 ### One slot, leases and limits
 
-- One model loads at a time. Core's start and the Ollama server's start take that slot too (`setLoadLane`; chat priority, 120 s wait, and a wait that ends never blocks the start). Only the pinned speech size keeps the voice-first wait; another size queues for 30 s.
+- One model loads at a time. Core's start and the starts of llama.cpp and Ollama take that slot too (`setLoadLane`; chat priority, 120 s wait, and a wait that ends never blocks the start). Only the pinned speech size keeps the voice-first wait; another size queues for 30 s.
 - A lease carries its spec: chat `specForChat`, speech `specForSpeech`, pinned while a voice session is live. Every lease that is not cancelled or expired counts as in use, so a paused turn keeps its model. Load and Unload on the Models page go the same way.
 - The speech lease is taken before the worker starts and books the ear's video memory (`speechVramGb` in `config/chat-tiers.json`): it waits at most 2.5 s for an eviction on the card, 400 ms on the CPU. The worker starts with `FRIDAY_GOVERNED=1`, and its own eviction is then only the last guard at the critical line.
 - The kernel asks too: before `/api/embed` the embedder asks for a background slot (`governor.lease.ask`, answered by `governor.lease.decide`), waits at most 5 s, and goes on in its old order on a refusal, no answer or no desktop.
@@ -601,15 +618,15 @@ An installed model is not a loaded model. Nothing is loaded because it is there;
 ### Residency
 
 - Idle times by class, multiplied by tier (T0 half, T3 double) and halved on battery, stand in `config/capability-ttl.json`: fast and chat 10 min, embedder 2 min, vision 3 min; 0 under high or critical memory pressure.
-- `keepAliveByClass` in `config/chat-tiers.json` is only the ceiling Ollama gets; FRIDAY's own sweep is sooner. Pinned are the fast model and the speech worker during a live voice session, and what the owner chose under Keep loaded; never anything by default. The model of the chat on screen does not go idle but is not pinned, so voice or pressure can still take its place.
+- `keepAliveByClass` in `config/chat-tiers.json` is only the ceiling Ollama gets, set anew with each turn and released at quit; FRIDAY's own sweep is sooner. Pinned are the one model that speaks, the ear and the voice during a live voice session, and what the owner chose under Keep loaded; never anything by default. The model of the chat on screen does not go idle but is not pinned, so voice or pressure can still take its place.
 - `maxChatModels` (1, 2, 2, 3 by tier) and `marginGb` are soft: they evict more idle models and never refuse one that fits. `OLLAMA_MAX_LOADED_MODELS` is that number plus one for the embedder; a card of 8 GB or less keeps 1.
-- At the start only Ollama starts, on T1 and above; other engines start with the first turn that needs them (`ensureEngine`) and stop after their idle time. A managed engine is stopped only when FRIDAY started it. Never Ollama's own server and never his.
-- Prewarm by tier: none on T0; `voice-mode` on T1; plus `chat-focus` and `model-switch` on T2; plus `workflow-due` on T3. Stop everything and a real turn cancel it; a trigger that rarely hits turns itself off.
-- `chooseProgressive` lets a loaded model answer a quick or spoken turn while a cold one loads. A model picked by hand is never replaced, and a hard task keeps its model.
+- At the start only the main runner starts, on T1 and above: llama.cpp, or Ollama where llama.cpp cannot; other engines start with the first turn that needs them (`ensureEngine`) and stop after their idle time. A managed engine is stopped only when FRIDAY started it. Never Ollama's own server and never his.
+- Prewarm by tier: `voice-mode` on T0; plus `chat-focus` and `after-swap` on T1; plus `model-switch` on T2; plus `workflow-due` on T3. Stop everything and a real turn cancel it; a trigger that rarely hits turns itself off.
+- `chooseProgressive` lets a loaded model answer a quick or spoken turn while a cold one loads, twice in a row at most; `after-swap` loads the right one behind the answer. While a talk holds the memory (no card, a card of up to 8 GB, or a split best model) the chat box never pushes the voice brain out. A model picked by hand is never replaced, and a hard task keeps its model.
 
 ### Runners
 
-- `runner-manager.cjs` is the one registry and lifecycle of Ollama, LM Studio, llama.cpp, FRIDAY Core, vLLM, the Hugging Face runner, KoboldCpp, LocalAI, Jan, GPT4All, MLX-LM, whisper.cpp, ONNX Runtime and CTranslate2. A runner is an `engine` of the capability host; one the owner already started is used and never stopped.
+- `runner-manager.cjs` is the one registry and lifecycle of Ollama, LM Studio, llama.cpp, FRIDAY Core, vLLM, the Hugging Face runner, KoboldCpp, LocalAI, Jan, GPT4All, the ONNX runner, MLX-LM, whisper.cpp, ONNX Runtime and CTranslate2. A runner is an `engine` of the capability host; one the owner already started is used and never stopped.
 - The matrix (format x task x class of PC) gives an ordered list with reasons. `chooseRunner` leaves out what is not installed, does not fit, is paid (until paid access is on) or is paused by its breaker (three failures in a row, then 15 s, 60 s, 5 min). It never names a cloud model, so SENSITIVE text cannot leave the PC through it.
 - A cold runner that takes longer than 4 s stands behind a loaded one that can serve the same request. One load or unload at a time per card, or per RAM on a PC without one.
 - `placementOf` reads `gpu`, `cpu` or `hybrid` from what the runner reports (Ollama `/api/ps`; Core's own "offloaded N/M layers" line, `watchOffload`). Values a runner does not report are null. The services of the Install Manager (`electron/tool-services.cjs`) are swept on the governor's tick too.
@@ -619,6 +636,7 @@ An installed model is not a loaded model. Nothing is loaded because it is there;
 
 - An Ollama FRIDAY starts gets `OLLAMA_NUM_PARALLEL=1` and `OLLAMA_GPU_OVERHEAD` from the plan's margin; the owner's own value wins. `OLLAMA_SCHED_SPREAD` is never set. An Ollama that already runs is never restarted (`planEnvApplied: false`).
 - `launchTuning` decides batch sizes, batch threads, `--numa distribute` (more than one socket), `--device`, at least 3 GiB of margin on graphics that share system memory, and half the threads on battery (`FRIDAY_FULL_POWER=1` lifts it). `--mlock` and `--no-mmap` are never used, so that the desktop and games keep their memory. `--sleep-idle-seconds` is passed only when the build lists it.
+- What the main runner's server is told of each model is written as presets (`presetValues`): the same launch settings, in `<root>\runtime\llama\presets.ini`, read again without a restart. Its prompt cache in memory is 256 MB to 2 GB by the RAM of the PC.
 - One adapter rule, `selectComputeGpu`: the discrete card, integrated graphics only when alone; of two cards the most video memory, then the newest architecture. `electron/llama-devices.cjs` asks the binary once with `--list-devices`, only with two or more GPUs; an unsure match sets no flag. `HIP_VISIBLE_DEVICES` is not set, because it renumbers the ids `--device` names.
 - The margin on the card (`--fit-target`, `OLLAMA_GPU_OVERHEAD`) covers the display reserve plus the ear when the voice plan puts the ear on the card, so that chat and speech fit together. The ear never makes the chat model smaller.
 - One placement rule per start: expert layers (`--cpu-moe`, `--n-cpu-moe`) or `--fit-target`, never both, because `--fit` changes only arguments that are not set.
@@ -626,7 +644,7 @@ An installed model is not a loaded model. Nothing is loaded because it is there;
 
 ### One thread rule
 
-`recommendThreads` splits the physical cores: one for the interface (none on a hybrid chip, which has efficiency cores for it), a third of the free ones for speech (1 to 4), the rest up to 16 for the language model. The sum never passes the physical cores from three cores up; a property test covers 2 to 64 cores. The kernel gets `FRIDAY_VOICE_CORES` and `FRIDAY_VOICE_BURST_CORES` (the final reader runs alone before the model starts, `kernel/voice_budget.py`). The engines FRIDAY starts run below normal priority. Background inference uses efficiency cores or a quarter of the free ones and drops lower under pressure or dropped frames. Not driven by this rule: Ollama's own thread count.
+`recommendThreads` splits the physical cores: one for the interface (none on a hybrid chip, which has efficiency cores for it), a third of the free ones for speech (1 to 4, at least 3 from seven free cores up), the rest up to 16 for the language model. When the language model computes on the card, speech gets up to 6 and the model keeps one. The sum never passes the physical cores from three cores up; a property test covers 2 to 64 cores. The kernel gets `FRIDAY_VOICE_CORES` and `FRIDAY_VOICE_BURST_CORES` (the final reader runs alone before the model starts, `kernel/voice_budget.py`). The engines FRIDAY starts run below normal priority; the ear is normal while Auto listens, and her voice always. Background inference uses efficiency cores or a quarter of the free ones and drops lower under pressure or dropped frames. Not driven by this rule: Ollama's own thread count.
 
 ### Network, graphics and pressure
 
@@ -639,7 +657,7 @@ An installed model is not a loaded model. Nothing is loaded because it is there;
 
 **Research.** llama.cpp server README (read 2026-12-07): hybrid placement through `-ngl`, `--fit`, `--fit-target`, `--n-cpu-moe`: ADOPT; that `--fit` stands down on tensor overrides is read from its source, unverified on a real build. [ONNX Runtime DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html): `device_id` follows `IDXGIFactory::EnumAdapters`, 0 is the default: ADOPT. [Ollama FAQ](https://docs.ollama.com/faq): the server variables above: ADOPT. The Windows commit limit bounds the total that can be resident.
 
-**Open.** The embedder has a row (`specForEmbed`) but no caller books it. The `chat-focus` and `workflow-due` prewarm triggers have no caller. `startStandby` in `llama-runtime.cjs` has no caller. The hand-over of a hard task from the loaded model to the loading one, and an OS low-memory signal, are not built. UNVERIFIED on Windows: load times, video memory, hybrid laptops, and every number here (starting values).
+**Open.** The embedder has a row (`specForEmbed`) but no caller books it. The `workflow-due` prewarm trigger has no caller. `startStandby` in `llama-runtime.cjs` has no caller. The hand-over of a hard task from the loaded model to the loading one, and an OS low-memory signal, are not built. UNVERIFIED on Windows: load times, video memory, hybrid laptops, and every number here (starting values).
 
 Tests: `model-load-manager`, `resource-governor`, `model-residency`, `runner-manager`, `setup-plan-platform`, `perf-live-cadence`, `perf-live-wiring` in `core/__tests__/`; `kernel/tests/test_voice_budget.py`, `test_win_background.py`, `test_embedder.py`.
 
@@ -741,13 +759,15 @@ The full look is the owner's Glass theme and never changes by itself. Only a PC 
 | Tier | What changes |
 | --- | --- |
 | `full` | Nothing: the whole look |
-| `balanced` | Ambient light, orb halo, sweep, flicker and flow edges are held (`animation-play-state: paused`, never `none`, so they resume from the same frame); glass blur 8 px. The breathing mark, the turning rings, both currents and an active card's glow keep moving (his request of 2026-12-20) |
-| `lean` | No loops except those that carry status (a spinner, the live current of a running wire, an active card's glow, the status dots), no glass blur, solid fills. The profile's frame cap marks the page with `data-friday-frame-cap`, and the ambient drift then moves in steps |
+| `balanced` | The ambient light and flow edges are held (`animation-play-state: paused`, never `none`, so they resume from the same frame); glass blur 8 px |
+| `lean` | No ambient drift, no glass blur, solid fills; the HUD is drawn 30 times a second. The profile's frame cap marks the page with `data-friday-frame-cap`, and the ambient drift then moves in steps |
 
 - **The start.** `profileFor` in `electron/perf-profile.cjs` is one pure answer from the saved hardware plan until a probe replaces it: `tier`, `floor` (the best tier the page may climb back to; software drawing never leaves lean), `frameCapHz`, `blur`, `dprCap`, `character`, `displayHz` and a `reason`. An unknown fact never demotes, more cores or memory never lands lower, and on battery the look stays while the frame cap and the character run lighter. `FRIDAY_PERF_PROFILE=full|balanced|lean` is for support only. Voice, agents and the kernel never read it.
 - **The measuring.** `src/lib/friday/perf-governor.ts` is the one frame sampler, with the arithmetic in `frame-budget.ts`: 2 s windows, every 12 s in the first minute, then every 10 s, only while the window is visible and focused. A window is bad when more than 12 percent of its frames are late, when the p95 is, when it had fewer than 30 frames, when it is far below the panel's own rate, or when the main thread was blocked. Two bad windows step down, eight good ones step up.
+- **The HUD never stops for a tier** (the owner's order, 2026-12-26): its loops are transform and opacity layers the compositor draws without the page. It stands still only while the window is hidden, minimised or locked, behind the boot screen, under the third size of the main window, with motion switched off, or when the service is really down. `hudRate` in `frame-budget.ts` steps it, by `html[data-hud-rate]`: every frame of the panel, 30 a second when another window is in use, on battery or on `lean`, 15 where the processor draws the window.
+- Slow frames that a long task of the page explains, and any window measured during a run, change no tier.
 - **A freeze** (one task of 250 ms, a stall of 500 ms) steps down at once, at most every 5 s and never below lean, and returns after three good windows. Not during the start, a page change, a model load or a run.
-- The panel's rate is read from Electron once per profile push, so a window moved to another panel keeps the old one until the next push. The FPS chip shows the reading and `Visual effects: tier (reason)`.
+- The panel's rate is read again when the window comes to rest on another panel (`createPanelWatch`). The FPS chip shows the reading and `Visual effects: tier (reason)`.
 - The page sends its frames with the 5 s heartbeat (`droppedPct|tier|atMs`); the governor holds heavy GPU work by it ([section 16](#16-models-and-this-pc)). A report older than 30 s counts as no drops.
 
 ### What follows the PC and the window
@@ -756,8 +776,8 @@ The full look is the owner's Glass theme and never changes by itself. Only a PC 
 | --- | --- |
 | The page's tier | The pause after a shared poll (`POLL_SCALE`: 1, 1.5, 2; never the first run, a Refresh or `kernel.status`) and the network counter (4, 6, 10 s) |
 | Window off screen | `system-monitor.cjs` stops sampling and takes one reading on return; frame clock and page animations stop; without an Auto session the page may be throttled (`electron/background-throttle.cjs`; it stays awake until the page reports its voice state) |
-| Window visible, not focused | Decorative loops stop, the character draws at most 20 frames a second |
-| Priority | The kernel and engines below normal, the window above normal while in use (`electron/process-priority.cjs`). `electron/qos.cjs` takes the window, GPU, kernel, audio and foreground inference processes out of EcoQoS (Windows 11; `FRIDAY_QOS=0` off); wake, embedding and training keep the system's choice |
+| Window visible, not focused | Decorative loops stop, the HUD is drawn 30 times a second, the character at most 20 |
+| Priority | The kernel and engines below normal, the window above normal while in use (`electron/process-priority.cjs`). `electron/qos.cjs` takes the window, GPU, kernel, audio and foreground inference processes out of EcoQoS (Windows 11; `FRIDAY_QOS=0` off); wake, embedding and training keep the system's choice. The ear moves to normal while Auto listens |
 | Kernel scans | The folder scan, re-index reads and the watch run in Windows background mode (`kernel/win_background.py`; `FRIDAY_BACKGROUND_IO=0` off), never the request path or voice |
 | `app.getAppMetrics()` | One cache (`appMetricsCached`), because every call resets the average for all other readers |
 | Microphone analyser | One reading at most every 12 ms, on the frame's own time |
@@ -772,7 +792,7 @@ The full look is the owner's Glass theme and never changes by itself. Only a PC 
 1. Animate `transform` and `opacity` only (scale, translate, rotate). Never animate width, height, top, left, right, bottom, margin, padding, `box-shadow`, `filter` or the radius of `backdrop-filter`: they cost layout or paint every frame. A progress bar is a full-width element scaled with `scaleX` from `origin-left`.
 2. `will-change` only on an element that is animating right now, never on a static one, at most 12 rules in the stylesheet, and `will-change: auto` in the tiers that stop the animation. Each one holds a layer in graphics memory.
 3. `backdrop-filter` only on a few large, static surfaces (sidebar, title strip, menus, dialogs, the chat panel), never on many small or scrolling items; the lean tier and the `no-gpu` class remove it (`frame-budget.test.ts` checks that every blur surface has a lean rule).
-4. Every endless (`infinite`) animation must be paused when the window is not in use: add its class to the `html.friday-unfocused` block in `src/styles.css`.
+4. Every endless (`infinite`) animation must be paused when the window is not in use: add its class to the `html.friday-unfocused` block in `src/styles.css`. A loop of the HUD is stepped instead: add it to the `html[data-hud-rate]` blocks.
 5. Prefer a CSS animation over a JavaScript loop. A JavaScript loop uses the shared frame clock (`onVisibleFrame`; `decorative` or `maxHz` for a ceiling), never its own `requestAnimationFrame`; one-shot focus or measure calls are fine and are in the list.
 6. A canvas draws at device-appropriate resolution (the CSS size times a capped device pixel ratio, at most 2) and stops when hidden.
 7. Add `contain: layout style` to an animated widget so its animation cannot invalidate the rest of the page.
@@ -780,7 +800,7 @@ The full look is the owner's Glass theme and never changes by itself. Only a PC 
 **An exception** is recorded by adding the key the failing test prints to `ALLOW` (CSS) or `ALLOW_TSX` (components) in that test, with a one-line reason, in the same change as the effect. A stale entry fails too, so the list only shrinks.
 
 - The circuit current is HTML pieces moved with `transform` (keyframe `friday-current`), never `stroke-dashoffset`. The active card's glow breathes on `.node-glow::after`. The bubble's hover halo is a `::after` that only fades.
-- Only his wheel, touch and scroll keys hold the loops (`src/lib/friday/interaction-pause.ts`); a scroll made by code does not.
+- Only his wheel, touch and scroll keys hold the ambient light (`src/lib/friday/interaction-pause.ts`); a scroll made by code does not.
 - Rows above the newest twelve of a long chat use `content-visibility: auto` with an overflow margin, so that the halo stays whole. A typed filter uses `useDeferredValue`.
 - The colour and shadow transitions of buttons, links and fields stay as they are: an input cannot carry a pseudo-element.
 
@@ -800,11 +820,11 @@ The full look is the owner's Glass theme and never changes by itself. Only a PC 
 ### Open
 
 - **For the owner:** whether the glass blur should stay on battery. `friday-lite` still drops it, while the profile says the look stays.
-- After a Windows measurement only: raising the speech and wake workers to normal priority while Auto mode listens; one long-lived PowerShell for the counters; removing the static `disable-renderer-backgrounding` switches; a GPU-slow verdict from `getAppMetrics`.
-- Not built: lists drawn only as far as they are seen (beyond `content-visibility`), the vector index and the speech glue in a web worker, `NeuralCircuit` and `BootScreen` on the decorative ceiling. The memory store's embedding shares its threads with requests, so it is not put into background mode.
+- After a Windows measurement only: one long-lived PowerShell for the counters; removing the static `disable-renderer-backgrounding` switches; a GPU-slow verdict from `getAppMetrics`.
+- Not built: lists drawn only as far as they are seen (beyond `content-visibility`), the vector index and the speech glue in a web worker. The memory store's embedding shares its threads with requests, so it is not put into background mode.
 - UNVERIFIED on Windows: every effect above on a real GPU, the 240 Hz panel, a hybrid laptop and a small PC.
 
-Tests in `core/__tests__/`: `perf-profile`, `perf-governor`, `frame-budget`, `perf-live-cadence`, `perf-live-wiring`, `hud-live-current`, `interaction-pause`, `runtime-guards`, `animation-guardrails`.
+Tests in `core/__tests__/`: `perf-profile`, `perf-governor`, `frame-budget`, `perf-live-cadence`, `perf-live-wiring`, `hud-live-current`, `hud-layout`, `hud-motion`, `interaction-pause`, `runtime-guards`, `animation-guardrails`.
 
 ## 20. Program, data and build output
 
@@ -837,9 +857,11 @@ These are imported both ways without a warning, because every static importer li
 | The first turn of its kind | `src/lib/friday/brain/agent-router.ts`, `src/lib/friday/brain/module-router.ts`, `src/lib/friday/brain/skill-router.ts`, `src/lib/friday/brain/workflow-router.ts`, `src/lib/friday/brain/collection-evidence.ts`, `src/lib/friday/brain/cognitive-baseline.ts` |
 | Something ran, was proposed or is late | `src/lib/friday/brain/capability-results.ts`, `src/lib/friday/brain/tool-turn.ts`, `src/lib/friday/brain/tool-proposals.ts`, `src/lib/friday/brain/tool-forge.ts` |
 | Something is managed or written | `src/lib/friday/brain/tool-manager.ts`, `src/lib/friday/brain/tool-forge-engine.ts`, `src/lib/friday/brain/workflow-tools.ts` |
+| The HUD's facts, once the start is over | `src/lib/friday/personal-desk.ts`, `src/lib/friday/self/agent-run-store.ts` |
+| Auto warms the first spoken turn | `src/lib/friday/brain/core-brain.ts` |
 | A rule is applied or learned for good | `src/lib/friday/brain/rule-match.ts`, `src/lib/friday/brain/rule-book.ts` |
 | A workflow runs, is scheduled or is drawn | `src/lib/friday/brain/workflow-engine.ts`, `src/lib/friday/self/workflow-schedule.ts`, `src/lib/friday/flow-workflow.ts`, `src/lib/friday/flow-diagram.ts` |
-| After the first paint, or a press | `src/components/friday/PermissionsPanel.tsx`, `src/lib/friday/ask.ts`, `src/lib/friday/self/bank-history.ts`, `src/lib/friday/github-updates.ts`, `src/lib/friday/hub-engine.ts`, `src/lib/friday/learn-from-me.ts` |
+| After the first paint, or a press | `src/components/friday/PermissionsPanel.tsx`, `src/components/friday/settings/VoiceAudioPickers.tsx`, `src/components/friday/settings/VoiceModePicker.tsx`, `src/components/friday/settings/voice/TurnTestCard.tsx`, `src/lib/friday/ask.ts`, `src/lib/friday/self/bank-history.ts`, `src/lib/friday/github-updates.ts`, `src/lib/friday/hub-engine.ts`, `src/lib/friday/learn-from-me.ts` |
 | To keep the installer engine out of a cycle | `src/lib/friday/installer-awareness.ts` |
 | The first spoken alert, the voice mode | `src/lib/friday/voice-library.ts`, `src/lib/friday/voice-tone.ts` |
 
@@ -881,6 +903,7 @@ Made from `PATHS` in `electron/friday-contract.cjs`. A name ending with `*` stan
 | `config/brain-wiring-ledger.json` | parts of the brain that nothing uses yet | Comes with FRIDAY |  |  |
 | `config/capability-ttl.json` | how long an idle item keeps running | Comes with FRIDAY |  |  |
 | `config/chat-tiers.json` | which model answers which question | Comes with FRIDAY |  |  |
+| `config/cloud-models.json` | what follows a cloud model a vendor shut down, and the order of the free cloud models | Comes with FRIDAY |  |  |
 | `config/cmd-chain-lock.json` | lock of setup, Doctor and build | Comes with FRIDAY |  |  |
 | `config/cognitive-baseline.json` | expected results of the brain test | Comes with FRIDAY |  |  |
 | `config/download-hosts.json` | hosts FRIDAY may download from | Comes with FRIDAY |  |  |
@@ -897,6 +920,7 @@ Made from `PATHS` in `electron/friday-contract.cjs`. A name ending with `*` stan
 | `config/mcp-surface.json` | tools other programs may ask FRIDAY for | Comes with FRIDAY |  |  |
 | `config/memory-consolidation.json` | when memory is tidied | Comes with FRIDAY |  |  |
 | `config/memory-cues.json` | words that point to a memory | Comes with FRIDAY |  |  |
+| `config/model-runners.json` | which program runs an added or downloaded model | Comes with FRIDAY |  |  |
 | `config/models.yaml` | defaults of the model choice | Comes with FRIDAY |  |  |
 | `config/net-line-tiers.json` | how fast a line is | Comes with FRIDAY |  |  |
 | `config/production-capability-map.json` | what the installed app must be able to do | Comes with FRIDAY |  |  |
@@ -1117,19 +1141,23 @@ Made from `PATHS` in `electron/friday-contract.cjs`. A name ending with `*` stan
 | `installer/manifests/` | which build is the newest | Installed on this PC | made | `scripts/place-build.cjs` |
 | `installer/packs/` | weights packed for another PC | Installed on this PC | made | `scripts/place-build.cjs` |
 | `models/` | models: language, speech, hearing, wake word | Downloaded | made | `electron/friday-paths.cjs` |
+| `models/chat/` | chat models for llama.cpp, the main runner | Downloaded |  | `electron/chat-files.cjs` |
 | `models/friday-core/` | FRIDAY's own language model | Downloaded |  | `electron/friday-core.cjs` |
 | `models/huggingface/` | models from Hugging Face | Downloaded |  | `electron/hf-runner.cjs` |
 | `models/local/` | models you imported | Downloaded | made | `electron/import-classify.cjs` |
 | `models/manifests/` | facts of the models you imported | Downloaded | made | `electron/import-classify.cjs` |
 | `models/ollama/` | models of Ollama that FRIDAY downloads | Downloaded |  | `electron/tool-places.cjs` |
+| `models/voice-designer/` | the model that makes new voices | Downloaded |  | `electron/voice-designer.cjs` |
 | `runtime/` | Python, engines and tools of FRIDAY | Installed on this PC | made | `electron/friday-paths.cjs` |
 | `runtime/.venv.*` | an environment while it is changed for a new one | Installed on this PC |  |  |
 | `runtime/.venv/` | the Python environment of the service | Installed on this PC |  | `scripts/setup-python.cjs` |
 | `runtime/browsers/` | the browser for web tasks | Installed on this PC |  |  |
 | `runtime/engines/` | engines: llama.cpp, pictures, FFmpeg | Installed on this PC | made | `electron/engine-install.cjs` |
 | `runtime/FRIDAY_Python/` | the Python all environments are built on | Installed on this PC |  | `electron/toolchain.cjs` |
+| `runtime/FRIDAY_Voice_Designer/` | the kit that makes new voices | Installed on this PC |  | `electron/voice-designer.cjs` |
 | `runtime/Hugging_Face_runner/` | runner for models of Hugging Face | Installed on this PC |  | `electron/hf-runner.cjs` |
 | `runtime/installers/` | installers and packages that were fetched | Installed on this PC |  | `electron/engine-install.cjs` |
+| `runtime/llama/` | what llama.cpp is told and what it could run | Installed on this PC |  | `electron/llama-service.cjs` |
 | `runtime/logs/` | logs of setup | Installed on this PC |  | `scripts/friday-root.cjs` |
 | `runtime/node/` | the Node.js packed into the EXE | Installed on this PC |  | `electron/runtime-layout.cjs` |
 | `runtime/python-uv/` | a Python uv fetched | Installed on this PC |  | `scripts/python-runtime.cjs` |

@@ -124,8 +124,8 @@ describe("parseStreamAuto", () => {
 
 describe("the stream ear hint", () => {
   it("says what Auto does and shows the speed-check line for each verdict", () => {
-    expect(STREAM_AUTO_EXPLAINER).toMatch(/12 GB/);
-    expect(STREAM_AUTO_EXPLAINER).toMatch(/4 cores/);
+    expect(STREAM_AUTO_EXPLAINER).not.toMatch(/GB/); // memory is not a gate of this rule
+    expect(STREAM_AUTO_EXPLAINER).toMatch(/4 processor cores/);
     expect(STREAM_AUTO_EXPLAINER).toMatch(/speed check/);
     const on = parseStreamAuto(
       view("on", "ok", {

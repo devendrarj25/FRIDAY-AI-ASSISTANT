@@ -63,8 +63,8 @@ describe("speech worker GPU environment follows the last budget", () => {
 
   it.each([
     ["a CPU-only PC", 16, 0, 0, "cpu", undefined],
-    ["a 6 GB card whose chat models take 4 GB still has 6 GB in total", 16, 6, 4, "cuda", "6"],
-    ["a 6 GB card whose chat models take 5 GB still has 6 GB in total", 16, 6, 5, "cuda", "6"],
+    ["a 12 GB card whose chat models take 4 GB still has 12 GB in total", 16, 12, 4, "cuda", "12"],
+    ["a 12 GB card whose chat models take 9 GB still has 12 GB in total", 16, 12, 9, "cuda", "12"],
     [
       "a 1 GB card is below the 1.2 GB line and keeps speech on the CPU",
       16,
@@ -73,8 +73,8 @@ describe("speech worker GPU environment follows the last budget", () => {
       "cpu",
       undefined,
     ],
-    ["a 6 GB card without chat models (int8_float16 range)", 16, 6, 0, "cuda", "6"],
-    ["a 24 GB card (float16 range)", 32, 24, 0, "cuda", "24"],
+    ["a 12 GB card without chat models (int8_float16 range)", 16, 12, 0, "cuda", "12"],
+    ["a 32 GB card (float16 range)", 32, 32, 0, "cuda", "32"],
     ["a 24 GB card with 8 GB of chat still has 24 GB in total", 32, 24, 8, "cuda", "24"],
   ] as const)("%s", async (_name, ram, card, chat, device, left) => {
     const plan = budget(ram, card, chat);
@@ -94,24 +94,37 @@ describe("speech worker GPU environment follows the last budget", () => {
     }
   });
 
+  it("a card that belongs to the brain opens only a large size the owner picked himself", async () => {
+    const plan = budget(16, 6, 4);
+    expect(plan).toMatchObject({ sttDevice: "cpu", sttSize: "small", ownPickOnCard: true });
+    const env = await startedEnv(plan, { cardVramGb: 6, computeCap: 7.5 });
+    expect(env["FRIDAY_STT_CUDA"]).toBe("own");
+    expect(env["FRIDAY_GPU"]).toBeUndefined();
+    expect(env["FRIDAY_STT_VRAM_GB"]).toBe("6");
+    expect(env["CUDA_DEVICE_ORDER"]).toBe("PCI_BUS_ID");
+    // without verified libraries, without a card and on a card that carries the ear there is no such note
+    expect(budget(16, 12, 0)).not.toHaveProperty("ownPickOnCard");
+    expect(budget(16, 0, 0)).not.toHaveProperty("ownPickOnCard");
+  });
+
   it("hands the worker the card's compute capability (FRIDAY_STT_GPU_CC) only when speech runs on CUDA", async () => {
-    const env = await startedEnv(budget(16, 6, 0), { cardVramGb: 6, computeCap: 6.1 });
+    const env = await startedEnv(budget(16, 12, 0), { cardVramGb: 12, computeCap: 6.1 });
     expect(env["FRIDAY_STT_GPU_CC"]).toBe("6.1");
-    const unknown = await startedEnv(budget(16, 6, 0), { cardVramGb: 6 });
+    const unknown = await startedEnv(budget(16, 12, 0), { cardVramGb: 12 });
     expect(unknown["FRIDAY_STT_GPU_CC"]).toBeUndefined();
     const cpu = await startedEnv(budget(16, 0, 0), { cardVramGb: 0, computeCap: 8.6 });
     expect(cpu["FRIDAY_STT_GPU_CC"]).toBeUndefined();
   });
 
   it("takes the card total from the probe: the budget carries no video figure of its own", async () => {
-    const plan = budget(16, 6, 4);
+    const plan = budget(16, 12, 4);
     expect(plan.vramLeftGb).toBeUndefined();
-    const env = await startedEnv(plan, { cardVramGb: 6 });
-    expect(env["FRIDAY_STT_VRAM_GB"]).toBe("6");
+    const env = await startedEnv(plan, { cardVramGb: 12 });
+    expect(env["FRIDAY_STT_VRAM_GB"]).toBe("12");
   });
 
   it("leaves the card total unset when neither the budget nor the probe knows it", async () => {
-    const env = await startedEnv(budget(16, 6, 0), {});
+    const env = await startedEnv(budget(16, 12, 0), {});
     expect(env["FRIDAY_GPU"]).toBe("1");
     expect(env["FRIDAY_STT_VRAM_GB"]).toBeUndefined();
   });

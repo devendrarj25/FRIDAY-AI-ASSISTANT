@@ -191,8 +191,7 @@ afterEach(() => {
 
 describe("the setting is off: nothing changes", () => {
   it("arms no timer, plays nothing, spends no narrator line and stamps no acknowledgement", async () => {
-    preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice } });
-    expect(DEFAULT_PREFERENCES.voice.instantAck).toBe(false);
+    preferences.update({ voice: { ...DEFAULT_PREFERENCES.voice, instantAck: false } });
     turn();
     expect(armed()).toBe(false);
     await vi.advanceTimersByTimeAsync(5000);
@@ -469,6 +468,8 @@ describe("D: a late transcript of the acknowledgement's own words is dropped on 
     await vi.advanceTimersByTimeAsync(3000);
     d.lastFinalText = "";
     d.acceptFinalUtterance({ text: line, source: "local" });
+    // Words that sound like a beginning wait half a second for their rest.
+    await vi.advanceTimersByTimeAsync(600);
     expect(heard).toHaveBeenCalledTimes(1);
   });
 

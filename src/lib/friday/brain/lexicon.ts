@@ -361,6 +361,34 @@ function regexFor(group: LexGroupId, scripts: readonly LexScript[]): RegExp {
   return rx;
 }
 
+const letters = new Map<string, string[][]>();
+
+/** The words of each term of a group, as they must stand in the text (`termSource` without its word rule). */
+function lettersOf(group: LexGroupId, scripts: readonly LexScript[]): string[][] {
+  const key = `${group}:${scripts.join(",")}`;
+  let terms = letters.get(key);
+  if (!terms) {
+    const entry: LexEntry = LEXICON[group];
+    terms = scripts
+      .flatMap((script) => entry[script])
+      .map((term) => lexNormalize(term.replace(/\*$/, "")).trim().split(/\s+/));
+    letters.set(key, terms);
+  }
+  return terms;
+}
+
+/**
+ * Whether a group names a word of `value` (normalised). The pattern of a group is large and the browser builds it on
+ * its first use, again for Hindi letters and again after a quiet while; most groups are not in a line at all, and their
+ * letters say so at once.
+ */
+function holds(group: LexGroupId, scripts: readonly LexScript[], value: string): boolean {
+  return (
+    lettersOf(group, scripts).some((term) => term.every((word) => value.includes(word))) &&
+    regexFor(group, scripts).test(value)
+  );
+}
+
 const ALL: readonly LexScript[] = ["en", "hinglish", "hi"];
 const ROMAN_HI: readonly LexScript[] = ["hinglish", "hi"];
 
@@ -370,7 +398,7 @@ export function lexHas(
   text: string,
   scripts: readonly LexScript[] = ALL,
 ): boolean {
-  return regexFor(group, scripts).test(lexNormalize(text));
+  return holds(group, scripts, lexNormalize(text));
 }
 
 /** The whole word a group matched: a stem is extended through the letters and marks that follow it. */
@@ -380,7 +408,7 @@ export function lexFindWord(
   scripts: readonly LexScript[] = ALL,
 ): string | null {
   const value = lexNormalize(text);
-  const hit = value.match(regexFor(group, scripts));
+  const hit = holds(group, scripts, value) ? value.match(regexFor(group, scripts)) : null;
   if (!hit || hit.index === undefined) return null;
   const tail = value.slice(hit.index + hit[0].length).match(/^[\p{L}\p{M}\p{N}]*/u)?.[0] ?? "";
   return hit[0] + tail;
@@ -389,7 +417,7 @@ export function lexFindWord(
 /** Every verb group the text names. */
 export function verbGroupsIn(text: string, scripts: readonly LexScript[] = ALL): LexGroupId[] {
   const value = lexNormalize(text);
-  return VERB_GROUPS.filter((group) => regexFor(group, scripts).test(value));
+  return VERB_GROUPS.filter((group) => holds(group, scripts, value));
 }
 
 /** The first consequential group the text names (delete, install, run, shutdown, send, pay), or null. */
@@ -399,7 +427,7 @@ export function consequentialGroup(
   groups: readonly LexGroupId[] = CONSEQUENTIAL_GROUPS,
 ): LexGroupId | null {
   const value = lexNormalize(text);
-  return groups.find((group) => regexFor(group, scripts).test(value)) ?? null;
+  return groups.find((group) => holds(group, scripts, value)) ?? null;
 }
 
 /** The consequential groups a Roman Hindi line can name without a second signal ("chalao" also means "play"). */
@@ -411,7 +439,7 @@ export const ROMAN_HI_SCRIPTS = ROMAN_HI;
 /** The text opens with a question word (kya, कैसे, why): the owner asks about the thing and does not order it. */
 export function opensWithQuestion(text: string, scripts: readonly LexScript[] = ALL): boolean {
   const value = lexNormalize(text).replace(/^[\s"'(]+/, "");
-  const hit = value.match(regexFor("question", scripts));
+  const hit = holds("question", scripts, value) ? value.match(regexFor("question", scripts)) : null;
   return Boolean(hit && hit.index === 0);
 }
 
@@ -490,10 +518,11 @@ export function routable(text: string): string {
   const folded = foldScript(original);
   const present = new Set(folded.split(/[^a-z0-9]+/));
   const extra: string[] = [];
+  const normal = lexNormalize(original);
   for (const group of Object.keys(CONCEPT_WORD) as LexGroupId[]) {
     const word = CONCEPT_WORD[group];
     if (!word || present.has(word)) continue;
-    if (regexFor(group, ROMAN_HI).test(lexNormalize(original))) extra.push(word);
+    if (holds(group, ROMAN_HI, normal)) extra.push(word);
   }
   return extra.length ? `${folded} ${extra.join(" ")}` : folded;
 }
@@ -501,7 +530,7 @@ export function routable(text: string): string {
 function hasRomanHindi(text: string): boolean {
   const value = lexNormalize(text);
   return (
-    VERB_GROUPS.some((group) => regexFor(group, ["hinglish"]).test(value)) ||
+    VERB_GROUPS.some((group) => holds(group, ["hinglish"], value)) ||
     lexHas("then", value, ["hinglish"])
   );
 }

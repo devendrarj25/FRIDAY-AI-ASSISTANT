@@ -185,6 +185,10 @@ describe("stream fallback: refusals and throws answer null", () => {
     expect(sttSource).toMatch(
       /const adopted = provisional && !cloudHears \? await provisional\.take\(\) : null;/,
     );
-    expect(sttSource).toMatch(/const result = \(adopted \?\?\s*\(await api\.transcribe\(\{/);
+    expect(sttSource).toMatch(/let result = adopted;[\s\S]*?result \?\?= await read\(\);/);
+    // The one line of the stream that is read again: English that nobody chose.
+    expect(sttSource).toMatch(
+      /streamHeardEnglish\(adopted\.text \?\? "", this\.lang\(\)\)\s*\) \{\s*const checked = await read\(\{ streamText:/,
+    );
   });
 });

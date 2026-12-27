@@ -742,7 +742,7 @@ describe("capture rings stay bounded", () => {
     const source = readFileSync("src/lib/friday/voice-audio.ts", "utf8");
     expect(source).toContain("readonly wake = new WakeGuard()");
     expect(source).toMatch(
-      /this\.wake\.observe\(\{\s*nowMs: performance\.now\(\),\s*level,\s*speech,\s*speaking: this\.speakingGuard,/,
+      /this\.wake\.observe\(\{\s*nowMs: heardAt,\s*level,\s*speech,\s*speaking: this\.speakingGuard,/,
     );
     expect(source).toContain("this.wake.resetAudio()");
   });

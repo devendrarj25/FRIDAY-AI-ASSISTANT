@@ -52,6 +52,7 @@ import ear_pick  # noqa: E402
 import glossary_learn  # noqa: E402
 import gpu_budget  # noqa: E402
 import hindi_ear  # noqa: E402
+import own_whisper  # noqa: E402
 import paths  # noqa: E402
 import shruti_files  # noqa: E402
 import speech_segments  # noqa: E402
@@ -201,8 +202,8 @@ LOCK_FLOORS: dict[str, float] = {
     "cue-en": SHORT_FINAL_POLICY["en"]["min_logprob"],
 }
 # The lane of an auto turn the Hindi ear listened to and could not read (English or mixed speech as Devanagari
-# garbage): the base model reads it first with the language open, the owner's model only when that read is not sure
-# English. None sends it straight to the owner's model, as before.
+# garbage): when the clip's own guess says English the base model reads it first, the owner's model only when that read
+# is not sure; otherwise the owner's model reads it as Hindi. None sends it straight to the owner's model.
 EAR_UNSURE_LANE: str | None = "en"
 
 
@@ -379,9 +380,9 @@ def lock_after_ear(route: Route, prior: str, mode: str) -> Route:
 
 
 def lane_after_ear(route: Route, mode: str, unsure: bool) -> Route:
-    """The route of an auto turn the Hindi ear read but was not sure of, with no language to lock: the language stays
-    open and the short English lane (the base model) reads it first (``EAR_UNSURE_LANE``). A turn the ear gave no line
-    for at all keeps the owner's model."""
+    """The route of an auto turn the Hindi ear read but was not sure of, with no language to lock: the clip's own guess
+    closes the language, and English goes to the short lane (the base model) first (``EAR_UNSURE_LANE``). A turn the
+    ear gave no line for at all keeps the owner's model."""
     if unsure and EAR_UNSURE_LANE and mode == "auto" and route.why == "ear-first" and route.lock is None:
         return Route(False, None, "ear-unsure", None, EAR_UNSURE_LANE)
     return route
@@ -394,6 +395,25 @@ def route_after_english_gate(route: Route, why: str = "") -> Route:
     if route.why == "open":
         return Route(False, route.lock, "open", None, "")
     return Route(False, "en", "ear-gate-en", LOCK_FLOORS.get(why, LOCK_MIN_LOGPROB), "en")
+
+
+def wants_closed_language(route: Route, language: str, speech_pref: str, script: str, samples) -> bool:
+    """True for a spoken turn whose language nobody named and no lock settled. Whisper left to guess read Hindi and
+    Hinglish with 45.4 errors in a hundred words against 27.6 locked to Hindi (45 clips, FRIDAY's own run), so such a
+    turn is never read with the language open (``closed_language``). Left as they were: a long recording (it may be in
+    any language), a named third language, and the Roman script (a lock would write Devanagari)."""
+    return (
+        route.lock is None
+        and samples is not None
+        and not is_longform(len(samples) / RATE)
+        and script != "roman"
+        and hindi_ear.listen_mode(language, speech_pref) in {"auto", "hi", "en"}
+    )
+
+
+def closed_language(cue: dict | None, english: bool = False) -> str:
+    """The lock of such a turn: English when its words or the clip's own guess clearly say so, else Hindi."""
+    return "en" if english or hindi_ear.cue_verdict(cue) == "en" else "hi"
 
 
 def ear_language_cue(samples) -> dict | None:
@@ -459,6 +479,32 @@ def early_cue_wanted(route: Route, language: str, speech_pref: str, extras: dict
         and hindi_ear.ready()
         and cue_model_resident()
     )
+
+
+def short_final(
+    samples, language: str, speech_pref: str, extras: dict | None
+) -> tuple[tuple[str, str] | None, tuple[str | None, float | None] | None]:
+    """A clip of about one word ("haan", "ruko", "stop", "okay"): the Hindi ear's sure short words (``hindi_ear.
+    short_word``) before any language guess, as (text, language). None when the clip is longer, the owner's language is
+    English or another one, the ear is not here, or it read anything else: the usual order hears the clip then. The
+    second value is what the ear read, with its score, so the usual order does not decode the clip again."""
+    if (
+        len(samples) > SHORT_CLIP_SAMPLES
+        or hindi_ear.listen_mode(language, speech_pref) not in {"hi", "auto"}
+        or script_pref(extras) == "roman"  # (the ear writes Devanagari only: it never reads for that script)
+        or (extras or {}).get("ear_heard")
+        or not hindi_ear.ready()
+    ):
+        return None, None
+    with hindi_ear.with_hotwords(hotword_list((extras or {}).get("hotwords"))):
+        read = hindi_ear.transcribe(samples)
+    if hindi_ear.last_skip():
+        return None, None  # it could not open: the usual order asks and says why
+    score = hindi_ear.last_confidence()
+    return hindi_ear.short_word(read, score), (read, score)
+
+
+SHORT_CLIP_SAMPLES = int(RATE * hindi_ear.SHORT_CLIP_SECONDS)
 
 
 def note_skip(kind: str) -> None:
@@ -614,10 +660,14 @@ SIXTEEN_GB_TIER = 15
 
 
 # The card's TOTAL video memory decides (never a free reading, never what the chat models hold); the same numbers as
-# electron/voice-weights.cjs budgetFor: small on the GPU from 1.2 GB, large-v3-turbo from 3 GB, float16 from 7 GB.
+# electron/voice-weights.cjs budgetFor. A card from 3.5 GB carries the brain, and up to 11 GB the brain and the window
+# fill it: the ear runs on the processor there (the small one sits on a card too small for a brain). From 11 GB
+# large-v3-turbo runs beside the brain at int8_float16, from 30 GB at float16.
 GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2
-GPU_SPEECH_MIN_VRAM_GB = 3.0
-GPU_TURBO_FP16_MIN_VRAM_GB = 7.0
+GPU_BRAIN_MIN_VRAM_GB = 3.5
+GPU_SMALL_FP16_MIN_VRAM_GB = 3.0
+GPU_SPEECH_MIN_VRAM_GB = 11.0
+GPU_TURBO_FP16_MIN_VRAM_GB = 30.0
 # Total RAM a GPU PC needs for the turbo ear on the card (the weights sit in video memory; the load needs a little RAM).
 GPU_TURBO_MIN_RAM_GB = 8.0
 # Windows reports a little under the nominal memory (an 8 GB PC about 7.7 GB): the same slack as
@@ -680,7 +730,7 @@ def vram_total_gb() -> float | None:
 
 
 # The ears of the large-v3 size class whose folder name holds no "large": Hinglish Pro (Apex, large-v3 size), the
-# Trelis mixed-script ear and the Vaani Hindi ear. They share the 7 GB float16 ceiling of large-v3-turbo.
+# Trelis mixed-script ear and the Vaani Hindi ear. They share the float16 line of large-v3-turbo.
 LARGE_EAR_NAMES = frozenset({"hinglish-ear-pro", "hinglish-ear-trelis", "hindi-vaani-ear"})
 
 
@@ -695,7 +745,7 @@ def gpu_compute_type(
     model_name: str, vram_gb: float | None, size_class: str | None = None, cc: float | None = None
 ) -> str:
     """float16 on the GPU, except when the card's total video memory is tight: from 1.2 GB up to 3 GB any model, and a
-    large model (large-v3-turbo, large-v3, Hinglish Pro, Trelis, Vaani) up to 7 GB, run at int8_float16 (CTranslate2
+    large model (large-v3-turbo, large-v3, Hinglish Pro, Trelis, Vaani) up to 30 GB, run at int8_float16 (CTranslate2
     quantises the weights and keeps float16 maths) so they fit. `size_class` (``large`` or ``small``) is the caller's
     explicit answer; without it the model's own name decides. A load that still fails retries on the CPU
     (`open_whisper`). A card below compute capability 7.0 (`cc`) runs int8_float32 (CTranslate2 converts float16
@@ -705,7 +755,7 @@ def gpu_compute_type(
     if vram_gb is None or vram_gb < GPU_SPEECH_SMALL_MIN_VRAM_GB:
         return "float16"
     large = (size_class or ear_size_class(model_name)) == "large"
-    ceiling = GPU_TURBO_FP16_MIN_VRAM_GB if large else GPU_SPEECH_MIN_VRAM_GB
+    ceiling = GPU_TURBO_FP16_MIN_VRAM_GB if large else GPU_SMALL_FP16_MIN_VRAM_GB
     return "int8_float16" if vram_gb < ceiling else "float16"
 
 
@@ -878,8 +928,9 @@ def select_model(
     PC listens with small from 8 GB up: medium and large-v3-turbo are never
     auto-loaded on the CPU (turbo only after a measured bench, see below). A
     verified GPU on a 16 GB PC (15 GB reported or more) listens with
-    large-v3-turbo when its TOTAL video memory is at least 3 GB (`vram_gb`; None
-    means the caller did not say); with less it listens with small on the CPU.
+    large-v3-turbo when its TOTAL video memory is at least 11 GB (`vram_gb`; None
+    means the caller did not say); with less it listens with small on the CPU,
+    because the brain needs the card.
     large-v3 is only the owner's own pick.
 
     A GPU PC with a known card (`vram_gb`) needs 8 GB of RAM for turbo on the card (`GPU_TURBO_MIN_RAM_GB`); with the
@@ -1026,7 +1077,15 @@ def cudnn_parts_missing(folder: Path, windows: bool) -> list[str]:
     return missing
 
 
-def cuda_runtime_ready() -> bool:
+def cuda_for_own_pick(size: str, auto: bool) -> bool:
+    """True when the desktop gave the card to the brain (``FRIDAY_STT_CUDA=own``) and the owner himself picked a size
+    only a card runs well: it opens there when there is room (``cuda_load_plan``), else on the processor."""
+    own = os.environ.get("FRIDAY_STT_CUDA", "").strip().lower() == "own"
+    leaf = re.split(r"[\\/]", (size or "").strip().lower())[-1]
+    return own and not auto and leaf in GPU_ONLY_SIZES
+
+
+def cuda_runtime_ready(own_pick: bool = False) -> bool:
     """CUDA only when the GPU flag is set (the app sets it on a usable NVIDIA card) and both CUDA 12
     libraries are visible.
 
@@ -1035,7 +1094,7 @@ def cuda_runtime_ready() -> bool:
     """
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     asked = os.environ.get("FRIDAY_STT_CUDA", "").strip().lower() in {"1", "true", "yes", "on"}
-    if not gpu and not asked:
+    if not gpu and not asked and not own_pick:
         return False
     # The owner chose CPU compute, or the desktop holds models off the card (no memory, no discrete card).
     if not gpu_budget.gpu_allowed():
@@ -1157,11 +1216,12 @@ def cpu_threads() -> int:
     return voice_budget.steady("asr_final")
 
 
-def model_load_kwargs(name: str, model_path: str | None = None) -> dict:
+def model_load_kwargs(name: str, model_path: str | None = None, own_pick: bool = False) -> dict:
     """The worker opens a local folder. It does not download weights."""
     target = (model_path or "").strip() or (name or DEFAULT_MODEL)
     device = choose_stt_device(
-        cuda_runtime_ready(), gpu_compute_type(name or target, vram_total_gb(), None, gpu_compute_capability())
+        cuda_runtime_ready(own_pick) if own_pick else cuda_runtime_ready(),
+        gpu_compute_type(name or target, vram_total_gb(), None, gpu_compute_capability()),
     )
     return {
         "target": target,
@@ -1349,7 +1409,7 @@ def resolve_model_name(requested: str) -> str:
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     battery = os.environ.get("FRIDAY_ON_BATTERY", "").strip().lower() in {"1", "true", "yes", "on"}
     planned = os.environ.get("FRIDAY_STT_PLAN_SIZE", "").strip().lower()
-    cuda_off = os.environ.get("FRIDAY_STT_CUDA", "").strip().lower() in {"0", "false", "no", "off"}
+    cuda_off = os.environ.get("FRIDAY_STT_CUDA", "").strip().lower() in {"0", "false", "no", "off", "own"}
     if auto and planned in OWNER_SIZES and not (cuda_off and planned in GPU_ONLY_SIZES):
         return "small" if battery and planned in GPU_ONLY_SIZES else planned
     if auto and cuda_off and planned in GPU_ONLY_SIZES:
@@ -1809,8 +1869,9 @@ _last_admit: dict | None = None
 
 
 def load_estimate_mb(name: str | None) -> float:
-    """The rough resident size of a whisper model by its size word (unknown names read as small)."""
-    return _WHISPER_LOAD_MB.get(model_rank(name) or 0, 700.0)
+    """The rough resident size of a whisper model by its size word; an own folder by its file, any other as small."""
+    known = _WHISPER_LOAD_MB.get(model_rank(name) or 0)
+    return known or own_whisper.size_mb(name or "") * 1.2 or 700.0
 
 
 def _resident_mb(kind: str) -> float:
@@ -1945,7 +2006,9 @@ def get_model(name: str, model_path: str | None = None, auto: bool = False, comp
     cls = _import_whisper()
     if cls is None:
         raise RuntimeError(_whisper_error or "faster-whisper is not installed.")
-    spec = model_load_kwargs(name, model_path or os.environ.get("FRIDAY_STT_MODEL_PATH"))
+    folder = model_path or os.environ.get("FRIDAY_STT_MODEL_PATH")
+    own_pick = cuda_for_own_pick(name, auto)
+    spec = model_load_kwargs(name, folder, own_pick) if own_pick else model_load_kwargs(name, folder)
     if compute_type and spec["device"] == "cuda":
         spec["compute_type"] = compute_type
     wanted = spec["target"]
@@ -2454,6 +2517,10 @@ def prepare_audio(
         import numpy as np  # type: ignore
 
         raw = np.asarray(samples, dtype=np.float32).reshape(-1)
+        near = None if no_gain or is_longform(raw.size / PROBE_RATE) else voice_runtime.near_voice(raw, PROBE_RATE)
+        if near:
+            raw = voice_runtime.near_clip(raw, near)
+            hearing["nearSamples"] = list(near)
         before = voice_runtime.pcm_levels(raw, PROBE_RATE)
         # Quiet microphones: lift speech to a normal level before denoise and VAD.
         original, gain_db = (raw, 0.0) if no_gain else voice_runtime.normalize_gain(raw)
@@ -3182,12 +3249,25 @@ def _transcribe_file(
         prepared, samples, cleanup, hearing = prepare_audio(audio, asked)
     else:
         prepared, samples, cleanup, hearing = prepare_audio(audio)
+    # His own Whisper folder is opened before the turn is read: when it cannot be, the ears of the plan read this turn.
+    own_dir, own_why = own_whisper.folder_of(extras), ""
+    if own_dir:
+        _, own_why = own_whisper.opened(
+            own_dir,
+            lambda folder: get_model(Path(folder).name, folder),
+            again=(extras or {}).get("own_ear_test") is True,
+        )
+        if own_why:
+            note_fallback("own-ear-to-plan")
+            extras = {**(extras or {}), "own_ear": ""}
     original = None
     try:
         import numpy as np  # type: ignore
 
         loaded = load_audio_array(audio)
         original = np.asarray(loaded, dtype=np.float32).reshape(-1)
+        if hearing.get("nearSamples"):  # every later pass reads the same stretch
+            original = voice_runtime.near_clip(original, tuple(hearing["nearSamples"]))
     except Exception:
         original = samples
     try:
@@ -3211,7 +3291,10 @@ def _transcribe_file(
                 result.get("text") or "", result.get("language") or "", result.get("languageProbability")
             )
         # The owner's manual ear: said in the reply whether it heard this turn, and why not when it did not.
-        ear_pick.attach(result, (extras or {}).get("ear_pick"), hindi_ear.listen_mode(language, speech_pref))
+        if own_dir:
+            own_whisper.attach(result, own_dir, own_why)
+        else:
+            ear_pick.attach(result, (extras or {}).get("ear_pick"), hindi_ear.listen_mode(language, speech_pref))
         return result
     finally:
         if cleanup and os.path.exists(cleanup):
@@ -3342,6 +3425,8 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
         lang = decision.lock
     elif mode in {"en", "hi"}:
         lang = mode  # (a mixed tag such as en-hi or hi-en: a partial stays in its first language, as before)
+    elif mode == "auto" and script != "roman":  # never open, as in the final reading (``wants_closed_language``)
+        lang = closed_language(cue if cue is not None else live_language_cue(clip))
     else:
         lang = None
     kwargs: dict = {
@@ -3354,7 +3439,7 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
         **decode_options({**(extras or {}), "word_timestamps": True}, lang is not None),
     }
     # Vocabulary only, never an instruction, and nothing on an English-locked read (``prompt_for``).
-    hint = prompt_for(decision, "", lang)
+    hint = prompt_for(decision, "", None if mode == "auto" and lang == "hi" else lang)
     if hint:
         kwargs["initial_prompt"] = hint[:800]
     check_cancel()
@@ -3379,7 +3464,7 @@ def transcribe_live(audio: str, language: str, speech_pref: str, extras: dict | 
             words = _shifted(hindi_ear.group_words(None, None, max(0.0, end - begin), text), begin)
         rows.append({"start": begin, "end": end, "text": text, "words": words})
     routed = False
-    if mode == "auto" and alt is None and decision.rescore_roman and lang is None and hindi_ear.ready():
+    if mode == "auto" and alt is None and decision.rescore_roman and decision.lock is None and hindi_ear.ready():
         for row in rows:
             if not whisper_ears.roman_hindi_segment(row["text"]):
                 continue
@@ -3922,6 +4007,10 @@ def _transcribe_prepared(
         route = Route(False, hard_lock, f"lock-{hard_lock}", None, "")
     # The owner's manual ear for this language (Settings, Voice, Engines (manual)); Auto sends none and nothing changes.
     pick = ear_pick.plan((extras or {}).get("ear_pick"), hindi_ear.listen_mode(language, speech_pref))
+    own_whisper_dir = own_whisper.folder_of(extras)  # his own Whisper folder reads the whole turn, in any language
+    if own_whisper_dir:
+        pick = ear_pick.Plan(own_whisper.PICK, ear_pick.GENERIC, "", "")
+        trelis, trelis_skipped = None, ""
     own_ears_off = pick.action in {ear_pick.GENERIC, ear_pick.WHISPER_EAR}  # a faster-whisper pick: no own ear first
 
     def retry(options: dict | None = None) -> dict:
@@ -3948,7 +4037,7 @@ def _transcribe_prepared(
     hindi_text = None
     ear_note = ""
     ear_heard: dict | None = None  # the ear's line and cue behind an English gate, handed to the open re-read
-    gate_why, ear_unsure = "", False
+    gate_why, ear_unsure, gate_english = "", False, False
     skip_note = ""  # the Hindi ear could not open for this turn: said in the reply, never a silent English decode
     pre_cue: dict | None = None  # the clip's language guess asked before the ear (``early_cue_wanted``)
     pre_cue_known = False
@@ -3979,6 +4068,56 @@ def _transcribe_prepared(
         else:
             route = Route(False, None, "hinglish-lane", None, "")
         check_cancel()
+    ear_read: tuple[str | None, float | None] | None = None  # what the Hindi ear read of this clip already
+    if trelis is None and not own_ears_off and not moon_text and samples is not None and not hard_lock:
+        short, ear_read = short_final(samples, language, speech_pref, extras)
+        if short:
+            return _heard(
+                {
+                    "ok": True,
+                    "text": short[0],
+                    "language": short[1],
+                    "durationMs": 0,
+                    "model": "indicconformer-hi-int8",
+                    "noSpeechProb": 0.0,
+                    "loadCount": _load_count,
+                    "engine": "hindi-ear",
+                    "turnProbability": None,
+                },
+                hearing,
+                {"text": short[0], "vadMs": None, "noSpeechProb": 0.0, "language": short[1], "noSpeechNote": ""},
+                "",
+                ["hindi-ear"],
+            )
+        check_cancel()
+    stream_text = str((extras or {}).get("stream_text") or "")
+    if stream_text:
+        # The streaming ear heard English. It guesses the language on the first sound and then stays with it: "Bharat
+        # ki rajdhani kya hai" came out as "What is the king of Bharat?", "Notepad khol do" as "Not a bad cold though".
+        # When the Hindi ear is sure of Hindi words the clip is read the usual way; else the streaming line stands.
+        words = hotword_list((extras or {}).get("hotwords"))
+        if ear_read is None and samples is not None and script != "roman" and hindi_ear.ready():
+            with hindi_ear.with_hotwords(words):
+                ear_read = hindi_ear.transcribe(samples), hindi_ear.last_confidence()
+        if ear_read is None or not hindi_ear.outvotes_cue(*ear_read, words, {"en": 0.5}):
+            return _heard(
+                {
+                    "ok": True,
+                    "text": stream_text,
+                    "language": "en",
+                    "durationMs": 0,
+                    "model": "stream-ear-nemotron",
+                    "noSpeechProb": 0.0,
+                    "loadCount": _load_count,
+                    "engine": "stream-ear",
+                    "turnProbability": None,
+                },
+                hearing,
+                {"text": stream_text, "vadMs": None, "noSpeechProb": 0.0, "language": "en", "noSpeechNote": ""},
+                "",
+                ["stream-ear"],
+            )
+        check_cancel()
     if (
         trelis is None
         and not own_ears_off
@@ -3987,15 +4126,32 @@ def _transcribe_prepared(
         and not pre_cue_known
         and early_cue_wanted(route, language, speech_pref, extras, samples)
     ):
-        # Ask the clip first, then send it to the right ear: clear English skips the Hindi ear (its decode, its gate and
-        # the whisper read after it) and is read by the owner's model locked to English (no language pass, no Hinglish
-        # prompt); clear Hindi and an unclear clip keep the ear first, with this guess handed to its English gate. A
-        # locked read under the cue floor still goes to the open route, which puts the ear first again.
-        pre_cue, pre_cue_known = ear_language_cue(samples), True
-        if hindi_ear.cue_verdict(pre_cue) == "en":
+        # The ear reads first: a line it is sure is Hindi or Hinglish needs no language guess at all (without a card the
+        # guess costs three times the reading, and "Friday, abhi time kya hua hai" was guessed to be English). Any other
+        # line asks the clip: clear English is read by the owner's model locked to English (no language pass, no
+        # Hinglish prompt); clear Hindi and an unclear clip keep the ear's line, with this guess handed to its English
+        # gate. A locked read under the cue floor still goes to the open route, which puts the ear first again.
+        words = hotword_list((extras or {}).get("hotwords"))
+        if ear_read is None:
+            with hindi_ear.with_hotwords(words):
+                line = hindi_ear.transcribe(samples)
+            if not hindi_ear.last_skip():  # (an ear that could not open is asked again below, which says why)
+                ear_read = line, hindi_ear.last_confidence()
+        if ear_read is not None and hindi_ear.surely_english(*ear_read, words):
             route = Route(False, "en", "cue-en", LOCK_FLOORS["cue-en"], "")
             note_skip("hindi-ear-cue-en")
-            ear_note = "the clip's own language guess said English: faster-whisper heard it locked to English"
+            ear_note = "the Hindi ear could make no Hindi of it: faster-whisper heard it locked to English"
+        elif ear_read is None or not hindi_ear.outvotes_cue(*ear_read, words):
+            check_cancel()
+            pre_cue, pre_cue_known = ear_language_cue(samples), True
+            if hindi_ear.cue_verdict(pre_cue) == "en" and not (
+                ear_read is not None and hindi_ear.outvotes_cue(*ear_read, words, pre_cue)
+            ):
+                doubted = ear_read is not None and hindi_ear.doubts_english(*ear_read, words)
+                floor = hindi_ear.DOUBTED_ENGLISH_LOGPROB if doubted else LOCK_FLOORS["cue-en"]
+                route = Route(False, "en", "cue-en", floor, "")
+                note_skip("hindi-ear-cue-en")
+                ear_note = "the clip's own language guess said English: faster-whisper heard it locked to English"
         check_cancel()
     if trelis is None and pick.action == ear_pick.SWIFT_FIRST and not moon_text and samples is not None:
         # The owner picked FRIDAY Ear Swift for Hindi: it reads before the Hindi ear. When it cannot (not installed,
@@ -4012,6 +4168,8 @@ def _transcribe_prepared(
         held = (extras or {}).get("ear_heard")
         if held:
             hindi_text, ear_conf = held["text"], held["confidence"]
+        elif ear_read is not None:
+            hindi_text, ear_conf = ear_read
         else:
             ear_was_open, ear_started = _ear_loaded(), _now()
             with hindi_ear.with_hotwords(hotword_list((extras or {}).get("hotwords"))):
@@ -4028,11 +4186,18 @@ def _transcribe_prepared(
                 touch()
             check_cancel()
         mode = hindi_ear.listen_mode(language, speech_pref)
-        if hindi_text and not hindi_ear.confident(mode, ear_conf):
+        if (
+            hindi_text
+            and not hindi_ear.confident(mode, ear_conf)
+            and not (
+                not is_heavy_model(model_name or _model_name)
+                and hindi_ear.cue_verdict(pre_cue) != "en"
+                and hindi_ear.stands_on_its_words(hindi_text, ear_conf, hotword_list((extras or {}).get("hotwords")))
+            )
+        ):
             hindi_text, ear_unsure = None, True
             note_fallback("hindi-ear-to-whisper")
             ear_note = "the Hindi ear was unsure (English or mixed speech): faster-whisper heard it"
-        gate_english = False
         if hindi_text and mode == "auto":
             # A sure-sounding line can still be English spelled in Devanagari: its own words judge it, and only a
             # line they cannot tell costs a language guess on its first seconds (from a model already resident).
@@ -4196,12 +4361,29 @@ def _transcribe_prepared(
                 return retry()  # the Hinglish and Hindi ears and the generic model answer, as without the option
             alt = None
     requested_model = owner_model(owner_size, model_name)
+    if own_whisper_dir:
+        requested_model = Path(own_whisper_dir).name
+        model = get_model(requested_model, own_whisper_dir)
 
     def open_owner_model():
         return get_model(requested_model, model_path or None, **auto_flag(owner_size))
 
+    # (``multilingual``, off by default, is the owner's own wish for a guess on every segment.)
+    by_segment = (extras or {}).get("multilingual") is True
+    open_turn = closing = (
+        alt is None and not by_segment and wants_closed_language(route, language, speech_pref, script, samples)
+    )
+    said = ear_heard or (extras or {}).get("ear_heard") or {}
+    clip_cue: dict | None = pre_cue if pre_cue_known else said.get("cue")
+    if closing:
+        if clip_cue is None and not gate_english:
+            clip_cue = ear_language_cue(samples)
+        if gate_english or clip_cue is not None:
+            lock = closed_language(clip_cue, gate_english)
+            route = route._replace(lock=lock, lane=route.lane if lock == "en" else "")
+            closing = False
     fast = None  # the base model of a short English final: the owner's model is opened only if it is not sure
-    if model is None and alt is None and short_final_lane(route, samples, owner_size, requested_model):
+    if model is None and alt is None and not closing and short_final_lane(route, samples, owner_size, requested_model):
         fast = fast_english_model()
         model = fast
     try:
@@ -4230,6 +4412,9 @@ def _transcribe_prepared(
             "",
             ["windows-speech"],
         )
+    if closing and alt is None:
+        # No model was resident to ask: the one just opened guesses first (not a large one on the processor).
+        route = route._replace(lock=closed_language(ear_language_cue(samples)), lane="")
     lang = alt["decode"] if alt is not None else route.lock
     if alt is not None:
         engine = alt["engine"]
@@ -4242,7 +4427,8 @@ def _transcribe_prepared(
             return retry()
     # Vocabulary only, never an instruction; nothing on an English-locked read (the owner's words go as hotwords).
     english_locked = alt is None and lang == "en"
-    hint = "" if trelis else prompt_for(decision, initial_prompt, lang, english_locked)  # (Trelis: no text part)
+    # (Trelis takes no text part; a turn closed to Hindi here keeps the app names of an open one: Hinglish says them.)
+    hint = "" if trelis else prompt_for(decision, initial_prompt, None if open_turn else lang, english_locked)
     if not trelis and not english_locked:
         hint = with_glossary_hint(hint, extras)
     if samples is not None:  # a clip under 600 ms is decoded without a prompt (it would be repeated back)
@@ -5260,6 +5446,15 @@ def _handle_op(req: dict) -> dict:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "reason": "model-load-failed", "error": str(exc)[-600:], "loadCount": _load_count}
     if op == "warm-ears":
+        own_dir = own_whisper.folder_of(req)
+        if own_dir:  # his own Whisper folder hears every turn, so it is the one opened ahead of the first
+            before = _load_count
+            model, why = own_whisper.opened(own_dir, lambda folder: get_model(Path(folder).name, folder))
+            if model is not None:
+                if _load_count != before:
+                    warm_model(model)
+                return {"ok": True, "warmed": [Path(own_dir).name]}
+            return {**warm_ears(req), "ownEar": {"heard": False, "note": why}}
         return warm_ears(req)
     if op == "cancel":
         return request_cancel(str(req.get("utteranceId") or ""))
@@ -5310,7 +5505,9 @@ def _handle_op(req: dict) -> dict:
                     "ear_pick": ear_pick.clean(req.get("ear_pick") or req.get("earPick")),
                     "no_online_speech": (req.get("no_online_speech") or req.get("noOnlineSpeech")) is True,
                     "denoise": req.get("denoise"),
+                    "stream_text": str(req.get("stream_text") or "").strip(),
                     **whisper_ears.request_options(req),
+                    **own_whisper.request_options(req),
                 },
                 **pass_kwargs,
             )

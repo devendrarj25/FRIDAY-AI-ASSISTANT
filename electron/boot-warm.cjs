@@ -1,7 +1,9 @@
 /**
- * The two warm-ups that start beside the kernel instead of after FRIDAY is ready (and the one adopt of what setup
+ * The three warm-ups that start beside the kernel instead of after FRIDAY is ready (and the one adopt of what setup
  * installed, `adoptInventory`, below): loading the speech ear on this PC
- * (the stage "Preparing speech recognition") and loading the fast chat model (the stage "Warming the chat model").
+ * (the stage "Preparing speech recognition"), loading FRIDAY's own voice (the stage "Preparing FRIDAY Voice") and loading
+ * the fast chat model (the stage "Warming the chat model"). The order is the order of a turn: she hears, then the voice
+ * loads on the processor while the brain loads on the card; a small PC loads the three one after the other.
  *
  * The kernel needs seconds to import and answer, and the main process waits for it anyway. Used to be that the ear and
  * the chat model were only touched after the boot screen had left, so the first spoken turn met a cold worker ("getting
@@ -24,6 +26,7 @@
 
 const VOICE_LABEL = "Preparing speech recognition";
 const MODEL_LABEL = "Warming the chat model";
+const SPEAKER_LABEL = "Preparing FRIDAY Voice";
 /** How often a still-loading ear is asked how far it is (a light status: no probe process, nothing queued behind the load). */
 const POLL_MS = 2000;
 
@@ -55,6 +58,7 @@ const MODEL_SKIP_TEXT = {
  *     afterEarWarm?: (fn: () => unknown) => Promise<unknown>,
  *     earFirst?: () => boolean,
  *   },
+ *   speaker?: { wanted: () => boolean, installed: () => boolean, warm: () => Promise<{ ok?: boolean, reason?: string }> },
  *   model: { hasIntent: () => boolean, warm: () => Promise<{ status: string, reason?: string }> },
  *   inventory?: {
  *     read: () => { scannedAt?: string | null } | null,
@@ -80,6 +84,7 @@ function createBootWarm(deps) {
     milestone = () => undefined,
     whenReady = Promise.resolve(),
     speech,
+    speaker = null,
     model,
     inventory = null,
     halted = () => false,
@@ -189,6 +194,28 @@ function createBootWarm(deps) {
     });
   }
 
+  /** Her own voice, loaded after the ear, so the first answer is not the one that waits for it. Nothing is spoken. */
+  let speakerRun = null;
+  function warmSpeaker() {
+    speakerRun = warmSpeakerRun();
+    return speakerRun;
+  }
+
+  async function warmSpeakerRun() {
+    if (!speaker) return undefined;
+    await gate(90_000);
+    return stage(SPEAKER_LABEL, "speaker-warm-start", "speaker-warm-done", async () => {
+      if (halted()) return ["skipped", "Stop everything is on"];
+      if (!speaker.wanted()) return ["skipped", "Auto mode is off: her voice loads when it starts"];
+      if (!speaker.installed()) return ["skipped", "no local voice is installed yet"];
+      if (earRun) await earRun.catch(() => undefined);
+      if (halted()) return ["skipped", "Stop everything is on"];
+      const answer = await speaker.warm();
+      if (answer?.ok === true) return ["ok", "her voice is loaded on this PC"];
+      return ["warn", String(answer?.reason || "the voice engine did not load").slice(0, 120)];
+    });
+  }
+
   /** The fast chat model: loaded ahead of the first turn, for an owner who has used one. */
   async function warmModel() {
     await gate(90_000);
@@ -205,6 +232,8 @@ function createBootWarm(deps) {
         if (typeof speech.afterEarWarm === "function") {
           await Promise.resolve(speech.afterEarWarm(() => undefined)).catch(() => undefined);
         }
+        // A small PC reads one model at a time from its disk.
+        if (speakerRun && policy().warmAt === "ready") await speakerRun.catch(() => undefined);
         if (halted()) return ["skipped", "Stop everything is on"];
       }
       let timer = null;
@@ -266,7 +295,7 @@ function createBootWarm(deps) {
     }
   }
 
-  return { warmSpeech, warmModel, adoptInventory };
+  return { warmSpeech, warmSpeaker, warmModel, adoptInventory };
 }
 
-module.exports = { createBootWarm, VOICE_LABEL, MODEL_LABEL, POLL_MS };
+module.exports = { createBootWarm, VOICE_LABEL, MODEL_LABEL, SPEAKER_LABEL, POLL_MS };

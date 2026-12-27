@@ -114,7 +114,7 @@ describe("the Hinglish lexicon data", () => {
     const json = JSON.parse(
       readFileSync(resolve(__dirname, "../../config/hinglish-lexicon.json"), "utf8"),
     ) as { version: string; sureHindiAdded: Array<[string, string]> };
-    expect(json.version).toBe("hinglish-lex-3");
+    expect(json.version).toBe("hinglish-lex-4");
     const lines = lexiconDataLines();
     expect(lines).toEqual([...lines].sort());
     const hash = createHash("sha256").update(lines.join("\n"), "utf8").digest("hex");
@@ -124,9 +124,10 @@ describe("the Hinglish lexicon data", () => {
     const added = json.sureHindiAdded.flatMap(([v]) => v.split("|"));
     const scored = new Set(lexiconLines().map((l) => l.split("|")[1]));
     for (const w of added) expect(scored.has(w), w).toBe(true);
-    for (const w of ["ruko", "rukiye", "dekh", "ji"]) expect(scored.has(w), w).toBe(true);
+    for (const w of ["ruko", "rukiye", "dekh", "ji", "badhao", "chalao"])
+      expect(scored.has(w), w).toBe(true);
   });
 });
 
-const PINNED_LINES = 479;
-const PINNED_HASH = "02390b36497a5641a7830bf683b3ea3056e55083a6749644dcbc2c596764e77d";
+const PINNED_LINES = 1400;
+const PINNED_HASH = "febc59b364a13cce7e1fb13b95230eaf836a304ae9fb0c5ba65f56e29e7105c3";

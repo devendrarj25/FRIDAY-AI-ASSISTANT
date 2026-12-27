@@ -207,6 +207,17 @@ describe("finding a setting", () => {
     expect(SETTINGS_INDEX).toHaveLength(SETTINGS_SECTIONS.length);
   });
 
+  it("a setting inside a closed group is shown, not only marked", async () => {
+    const view = await open({ section: "voice", tab: "engines" });
+    const row = () => settingRow(view.body(), "realtime-voice-experimental")!;
+    expect(row().closest("details")!.open).toBe(false);
+    await view.go({ section: "voice", tab: "engines", find: "realtime-voice-experimental" });
+    await settle(6);
+    for (let box = row().closest("details"); box; box = box.parentElement!.closest("details"))
+      expect(box.open).toBe(true);
+    await view.unmount();
+  });
+
   it("Enter opens the best answer, marks its row and puts the focus on the control", async () => {
     const view = await open();
     const box = named(view.container, "Find a setting") as HTMLInputElement;

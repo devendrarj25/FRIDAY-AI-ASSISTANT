@@ -1295,6 +1295,12 @@
       "verdict": "ON-DEMAND"
     },
     {
+      "id": "FRIDAY Voice Designer",
+      "reason": "makes a new voice from a description; it brings PyTorch and a 5 GB model and is installed from Make a voice",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
+    },
+    {
       "id": "PyTorch (CUDA)",
       "reason": "only a model needs it; the Hugging Face runner installs its own",
       "category": "Big IDE",

@@ -10,7 +10,9 @@ import {
   DEFAULT_IDENTITY_SETTINGS,
   identityFor,
   identityVersionOf,
+  cleanMood,
   MOODS,
+  moodOf,
   paceFor,
   pitchWithExpression,
   prepareTextForEngine,
@@ -170,13 +172,27 @@ describe("identityFor", () => {
       // Every engine speaks at the same words per second for one setting (the mood's target).
       for (const pace of efforts) expect(pace).toBeCloseTo(MOODS[mood].pace, 2);
     }
-    expect(identityFor("supertonic", "en", settings({ voiceMood: "bright" })).style).toBe(
+    expect(identityFor("supertonic", "en", settings({ voiceMood: "cheerful" })).style).toBe(
       "friday-bright",
     );
     expect(identityFor("supertonic", "en", settings({ voiceMood: "calm" })).style).toBe(
       "friday-calm",
     );
     expect(identityFor("supertonic", "en", settings()).style).toBe("friday");
+  });
+
+  it("a mood saved under its former name keeps its sound, and Auto takes the mood of the turn", () => {
+    expect(cleanMood("warm")).toBe("gentle");
+    expect(cleanMood("bright")).toBe("cheerful");
+    expect(cleanMood("angry")).toBe("");
+    const auto = settings({ autoMood: "cheerful" });
+    expect(identityFor("supertonic", "en", auto).mood).toBe("cheerful");
+    // his own pick wins over the turn, and a bundled voice he chose is not re-coloured by it
+    expect(moodOf({ ...auto, voiceMood: "calm" })).toBe("calm");
+    expect(moodOf({ ...auto, localVoiceStyle: "F3" })).toBe("natural");
+    // the moods that only change the words leave the voice untouched: no stretch and no pitch step
+    for (const mood of ["playful", "natural"] as const)
+      expect(MOODS[mood]).toMatchObject({ pace: 1, pitchSt: 0 });
   });
 
   it("the owner's pace scales every engine the same way", () => {
@@ -199,8 +215,8 @@ describe("identityFor", () => {
     for (const [name, scale] of Object.entries(RECIPE_SPEED_SCALE)) {
       expect(file.recipes[name]?.speed_scale).toBe(scale);
     }
-    // The moods that use a recipe ask for that recipe's own pace, so FRIDAY Voice is sent the owner's pace unchanged.
-    for (const mood of ["warm", "bright", "calm"] as const) {
+    // The two moods with a recipe of their own ask for that recipe's own pace, so FRIDAY Voice is sent the owner's pace unchanged.
+    for (const mood of ["cheerful", "calm"] as const) {
       expect(MOODS[mood].pace).toBe(RECIPE_SPEED_SCALE[MOODS[mood].recipe]);
     }
   });

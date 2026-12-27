@@ -29,6 +29,9 @@ const enroll = require("../../electron/voice-enroll.cjs") as {
   forget: () => Promise<{ ok: boolean; profile: { built: boolean } }>;
   clearRecordings: () => { ok: boolean };
   samplesDir: () => string;
+  statusFresh: () => Promise<{ profile: Record<string, unknown>; speakerModel: boolean }>;
+  upgradeProfile: () => Promise<{ ok: boolean }> | null;
+  noteOwnVoice: (clip: Record<string, unknown>) => Promise<boolean> | null;
   useForTests: (deps: Record<string, unknown>) => void;
 };
 
@@ -61,6 +64,15 @@ let root = "";
 const calls: Record<string, unknown>[] = [];
 let generation = 1;
 let held: unknown = null;
+/** What the fake worker says it built: the neural check, as with the speaker model on the PC. */
+let summary: Record<string, unknown> = {};
+const NEURAL = {
+  built: true,
+  version: 2,
+  speaker: { ready: true, check: "neural", knowsHerself: [] },
+};
+/** What the next score adds to its answer (a turn that taught the profile). */
+let grown: Record<string, unknown> = {};
 
 const fakeWake = {
   async workerCall(payload: Record<string, unknown>) {
@@ -82,7 +94,7 @@ const fakeWake = {
         result: {
           ok: true,
           profile: held,
-          summary: { built: true, speaker: { ready: true } },
+          summary,
           skipped: [],
         },
         generation,
@@ -101,6 +113,20 @@ const fakeWake = {
             reason: "speaker-match",
           },
           wake: { ready: true, matched: false, reason: "personal-wake-no-match" },
+          ...grown,
+        },
+        generation,
+      };
+    }
+    if (op === "enroll_self") {
+      held = { ...(held as object), self: payload["voice"] };
+      const files = payload["audio"] as string[];
+      calls[calls.length - 1] = { ...payload, sizes: files.map((f) => fs.statSync(f).size) };
+      return {
+        result: {
+          ok: true,
+          profile: held,
+          summary: { ...NEURAL, speaker: { ...NEURAL.speaker, knowsHerself: [payload["voice"]] } },
         },
         generation,
       };
@@ -125,6 +151,8 @@ beforeEach(() => {
   calls.length = 0;
   generation = 1;
   held = null;
+  summary = NEURAL;
+  grown = {};
   enroll.useForTests({ wake: fakeWake, safeStorage: fakeSafe });
   // Storing a voice sample needs the owner's agreement (see voice-privacy.test.ts for the refusal).
   privacy.grantConsent();
@@ -283,5 +311,134 @@ describe("the profile", () => {
     expect(gone.profile.built).toBe(false);
     expect(fs.existsSync(path.join(root, "preferences", "voice-enrollment"))).toBe(false);
     expect(calls.some((c) => c["op"] === "enroll_clear")).toBe(true);
+  });
+
+  const modelFile = () => {
+    const file = path.join(root, "models", "speaker-wespeaker", "voxceleb_ECAPA512_LM.onnx");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "onnx");
+  };
+  const settled = async () => {
+    for (let i = 0; i < 40; i += 1) await new Promise((r) => setTimeout(r, 2));
+  };
+
+  it("a profile of an older FRIDAY is built again by itself, once, when its recordings and the model are there", async () => {
+    record();
+    summary = { built: true, speaker: { ready: true } }; // the shape before the neural check
+    await enroll.build();
+    calls.length = 0;
+    expect((await enroll.statusFresh()).profile).toMatchObject({
+      check: "basic",
+      upgrade: "model-missing",
+    });
+    await settled();
+    expect(calls.some((c) => c["op"] === "enroll_build")).toBe(false);
+    modelFile();
+    summary = NEURAL;
+    expect((await enroll.statusFresh()).profile["upgrade"]).toBe("building");
+    await enroll.upgradeProfile();
+    await settled();
+    expect((await enroll.statusFresh()).profile).toMatchObject({ check: "neural", upgrade: "" });
+    expect(calls.filter((c) => c["op"] === "enroll_build")).toHaveLength(1);
+  });
+
+  it("does not try the same profile again and again when the better check cannot be built", async () => {
+    record();
+    summary = { built: true, version: 2, speaker: { ready: true, check: "basic" } };
+    await enroll.build();
+    modelFile();
+    calls.length = 0;
+    await enroll.upgradeProfile();
+    await enroll.upgradeProfile();
+    await enroll.upgradeProfile();
+    expect(calls.filter((c) => c["op"] === "enroll_build")).toHaveLength(1);
+  });
+
+  it("asks him to record again when the recordings of an old profile are gone", async () => {
+    record();
+    summary = { built: true, speaker: { ready: true } };
+    await enroll.build();
+    enroll.clearRecordings();
+    modelFile();
+    expect((await enroll.statusFresh()).profile["upgrade"]).toBe("record-again");
+    expect(enroll.upgradeProfile()).toBeNull();
+  });
+
+  it("saves what a turn taught the profile, encrypted, and hands none of it to the page", async () => {
+    record();
+    await enroll.build();
+    const file = path.join(root, "preferences", "voice-enrollment", "profile.enc");
+    const before = JSON.parse(fs.readFileSync(file, "utf8"));
+    grown = { profile: { secretTemplate: [9, 9] }, summary: NEURAL };
+    const answer = await enroll.score({ audioBytes: good(), mime: "audio/wav", learn: true });
+    expect(calls.at(-1)).toMatchObject({ op: "enroll_score", learn: true });
+    expect(JSON.stringify(answer)).not.toContain("secretTemplate");
+    const after = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(after.enc).not.toBe(before.enc);
+    // it is the same recordings, so the page does not ask him to build again
+    expect(after.builtAt).toBe(before.builtAt);
+    grown = {};
+    await enroll.score({ audioBytes: good(), mime: "audio/wav" });
+    expect(calls.at(-1)).not.toHaveProperty("learn");
+  });
+
+  it("learns how FRIDAY sounds from three of her own lines, then asks no more", async () => {
+    const line = { pcm: Buffer.alloc(24_000 * 2 * 2, 1), sampleRate: 24_000, voice: "friday" };
+    expect(enroll.noteOwnVoice(line)).toBeNull(); // no saved voice: nothing to teach
+    record();
+    await enroll.build();
+    calls.length = 0;
+    expect(enroll.noteOwnVoice({ ...line, pcm: Buffer.alloc(8000) })).toBeNull(); // too short to tell
+    expect(enroll.noteOwnVoice(line)).toBeNull();
+    expect(enroll.noteOwnVoice(line)).toBeNull();
+    expect(await enroll.noteOwnVoice(line)).toBe(true);
+    const taught = calls.find((c) => c["op"] === "enroll_self")!;
+    expect(taught).toMatchObject({ voice: "friday" });
+    expect(taught["sizes"]).toEqual([96_044, 96_044, 96_044]);
+    // the clips were only a hand-over: none stays on the disk
+    for (const file of taught["audio"] as string[]) expect(fs.existsSync(file)).toBe(false);
+    expect(enroll.noteOwnVoice(line)).toBeNull();
+    expect(calls.filter((c) => c["op"] === "enroll_self")).toHaveLength(1);
+  });
+
+  it("a build that ends after he deleted his voice brings nothing back", async () => {
+    record();
+    const file = path.join(root, "preferences", "voice-enrollment", "profile.enc");
+    let finish = () => undefined as void;
+    const slow = {
+      workerCall: async (payload: Record<string, unknown>) => {
+        const answer = await fakeWake.workerCall(payload);
+        if (payload["op"] === "enroll_build")
+          await new Promise<void>((resolve) => (finish = resolve as () => void));
+        return answer;
+      },
+    };
+    enroll.useForTests({ wake: slow, safeStorage: fakeSafe });
+    const building = enroll.build();
+    while (!calls.some((c) => c["op"] === "enroll_build")) await new Promise((r) => setTimeout(r));
+    await new Promise((r) => setTimeout(r));
+    expect((await enroll.forget()).ok).toBe(true);
+    calls.length = 0;
+    finish();
+    expect(await building).toMatchObject({ ok: false, reason: "forgotten" });
+    expect(fs.existsSync(file)).toBe(false);
+    expect(enroll.status().profile.built).toBe(false);
+    // the worker made it, so the worker is told to let it go too
+    expect(calls.map((c) => c["op"])).toEqual(["enroll_clear"]);
+  });
+
+  it("forget says when something stayed", async () => {
+    record();
+    await enroll.build();
+    const rm = fs.rmSync;
+    fs.rmSync = (() => {
+      throw new Error("in use");
+    }) as never;
+    try {
+      expect((await enroll.forget()).ok).toBe(false);
+    } finally {
+      fs.rmSync = rm;
+    }
+    expect((await enroll.forget()).ok).toBe(true);
   });
 });

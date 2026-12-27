@@ -20,7 +20,10 @@ import {
   type CatalogPlanInput,
   type InstalledPlanInput,
 } from "@/lib/friday/models-local";
-import { isJobActive } from "@/lib/friday/models-engine";
+import { runnerFor } from "@/lib/friday/model-runners";
+import { isJobActive, ownDeleteReason } from "@/lib/friday/models-engine";
+import { modelStateOf, runnerName, runnerRowOf, runsOnLine } from "@/lib/friday/runners-view";
+import { useRunners } from "@/lib/friday/use-runners";
 import { useModelLive } from "@/lib/friday/model-live";
 import { useModelsPrefs } from "@/lib/friday/use-models-prefs";
 import { useChatSelection } from "../chat/use-chat-selection";
@@ -53,6 +56,7 @@ export function useLocalRows(): LocalRows {
   const prefs = useModelsPrefs();
   const keep = useKeepLoaded();
   const live = useModelLive();
+  const runners = useRunners().state;
   const inUse = useMemo(() => inUseIds(selection.resolution), [selection.resolution]);
   const chatList = useMemo(
     () => buildChatList(registry.models, { showAll: true, privateTarget: selection.privateTarget }),
@@ -83,7 +87,11 @@ export function useLocalRows(): LocalRows {
       const reg = registryFor(spec);
       const entry = reg ? entryById.get(reg.id) : undefined;
       const runtime = state.runtimes[spec.id];
-      const loaded = runtime?.state === "Running" || reg?.resident === true;
+      const served = runnerRowOf(runners, registryTag(spec) ?? spec.engineTag);
+      const loaded =
+        runtime?.state === "Running" ||
+        reg?.resident === true ||
+        (served !== null && modelStateOf(served) === "loaded");
       const provider = state.providerState[spec.provider];
       return {
         spec,
@@ -93,7 +101,7 @@ export function useLocalRows(): LocalRows {
         keptLoaded: keep.ids.includes(spec.id),
         keepSupported: keep.supported,
         bridge,
-        hasTag: registryTag(spec) !== null,
+        hasTag: registryTag(spec) !== null || served !== null,
         canProbe,
         chat: reg
           ? {
@@ -108,9 +116,17 @@ export function useLocalRows(): LocalRows {
           Boolean(provider) &&
           provider!.checkedAt !== null &&
           !provider!.online &&
-          !loaded,
+          !loaded &&
+          // The main runner is started by FRIDAY when a turn needs it, so its models never wait for a Start.
+          !(served?.runner === "llamacpp"),
         hidden: prefs.hidden.includes(reg?.id ?? spec.id),
         voiceStack: VOICE_IDS.has(spec.id),
+        served,
+        ...(spec.origin && !registryTag(spec) && !served
+          ? {
+              deleteReason: `Another program serves it: ${ownDeleteReason(spec)}.`,
+            }
+          : {}),
       };
     },
     [
@@ -126,6 +142,7 @@ export function useLocalRows(): LocalRows {
       canProbe,
       inUse,
       prefs.hidden,
+      runners,
     ],
   );
 
@@ -158,17 +175,40 @@ export function useLocalRows(): LocalRows {
       const chips = installedStateChips(base.chips, {
         loaded: plan.loaded,
         runnerStopped: plan.runnerStopped,
-        engine: providerById.get(spec.provider)?.name ?? "",
+        engine: plan.served
+          ? runnerName(plan.served.runner)
+          : (providerById.get(spec.provider)?.name ?? ""),
       });
+      const runsOn = plan.served ? runsOnLine(plan.served, runners?.main) : "";
+      const facts = plan.served
+        ? [
+            ...base.detail.facts.filter((fact) => fact.label !== "Runs in"),
+            { label: "Runs on", value: runsOn.replace(/^Runs on /, "") },
+            ...(plan.served.source
+              ? [
+                  {
+                    label: "File",
+                    value: plan.served.source === "ollama" ? "Ollama's folder" : "FRIDAY folder",
+                  },
+                ]
+              : []),
+          ]
+        : base.detail.facts;
       const job = jobWordFor(installedKindOf(spec.category), effects);
-      const hint = [spec.params, providerById.get(spec.provider)?.name].filter(Boolean).join(" · ");
+      const hint = [
+        spec.origin ? spec.source : "",
+        spec.params,
+        runsOn || providerById.get(spec.provider)?.name,
+      ]
+        .filter(Boolean)
+        .join(" · ");
       return {
         ...base,
         id: reg?.id ?? spec.id,
         chips,
         hint,
         words: job ? [...base.words, job] : base.words,
-        detail: { ...base.detail, chips, id: reg?.id ?? spec.id },
+        detail: { ...base.detail, chips, facts, id: reg?.id ?? spec.id },
       };
     },
     [
@@ -181,6 +221,7 @@ export function useLocalRows(): LocalRows {
       selection.privateTarget,
       live.byId,
       effects,
+      runners?.main,
     ],
   );
 
@@ -196,12 +237,14 @@ export function useLocalRows(): LocalRows {
               ? "wont-fit"
               : null;
       const provider = state.providerState[spec.provider];
+      const runs = spec.kind === "local" ? runnerFor(spec) : null;
       return {
         spec,
         status: statuses.get(spec.id) ?? "Not installed",
         downloading: state.jobs.some((job) => job.modelId === spec.id && isJobActive(job.phase)),
         providerConnected: Boolean(provider?.apiKey) && provider?.online === true,
         fit,
+        ...(runs && !runs.runner ? { noRunner: runs.reason } : {}),
       };
     },
     [state.system, state.providerState, state.jobs, statuses],
@@ -218,11 +261,26 @@ export function useLocalRows(): LocalRows {
         killSwitch: selection.killSwitch,
         privateTarget: selection.privateTarget,
       });
+      if (plan.noRunner && plan.status !== "Installed") {
+        const state3 = {
+          kind: "state" as const,
+          label: "Not wired yet",
+          detail: "",
+          text: "Not wired yet",
+          tone: "muted" as const,
+          icon: "archive" as const,
+          reason: plan.noRunner,
+        };
+        const chips = { ...base.chips, state: state3, reasonLine: plan.noRunner, usable: false };
+        return { ...base, chips, detail: { ...base.detail, chips } };
+      }
       if (spec.kind === "local" && base.chips.state.label === "Not installed") {
         // A model to get: what matters under the row is whether this PC can run it, not "not installed".
         const detail = base.detail.fit;
         const reasonLine =
-          detail && (detail.kind === "slow" || detail.kind === "wont-fit") ? detail.reason : "";
+          detail && (detail.kind === "slow" || detail.kind === "wont-fit")
+            ? detail.reason
+            : runnerFor(spec).reason;
         const chips = { ...base.chips, reasonLine };
         return { ...base, chips, detail: { ...base.detail, chips } };
       }

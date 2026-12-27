@@ -13,7 +13,7 @@ export function useModelsJump() {
   return useCallback(
     (target: StripTarget) => {
       if (target === "activity") activityPopover.set(true);
-      else if (target.open) openBlock(target.open);
+      else if (target.open) openBlock(target.open, target.kind);
       else if (target.section) setSection(target.section);
     },
     [setSection, openBlock],

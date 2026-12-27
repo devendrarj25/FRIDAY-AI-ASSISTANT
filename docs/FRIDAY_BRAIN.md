@@ -6,7 +6,7 @@ This document answers: what the Brain is made of, which file owns each part, wha
 
 - The path of a request through the whole app: [ARCHITECTURE.md](../ARCHITECTURE.md). Every feature with its file and test: [FRIDAY_FEATURES.md](FRIDAY_FEATURES.md). Counts and the live list of gaps: [FRIDAY_STATE.md](../FRIDAY_STATE.md).
 - Model choice, hardware tiers and firewalls: [FRIDAY_PROVIDERS_AND_SECRETS.md](FRIDAY_PROVIDERS_AND_SECRETS.md). The target for models, pictures, sound and video: [FRIDAY_MASTER_ROADMAP.md](FRIDAY_MASTER_ROADMAP.md).
-- **Everything here ran on Linux only, with stand-ins for the models. Nothing in it is verified on Windows, on a real model, on a graphics card or against a live provider, and no benchmark score of a real model exists.** So no document may claim that FRIDAY is smarter than a model.
+- **Everything here ran on Linux only, with stand-ins for the models except where a line names a real one. Nothing in it is verified on Windows, on a graphics card or against a live provider, and no benchmark score of a real model exists.** So no document may claim that FRIDAY is smarter than a model.
 
 A path without a folder is in `src/lib/friday/brain/`; `self/` is `src/lib/friday/self/`. Tests are in `core/__tests__/` unless they start with `kernel/tests/`.
 
@@ -51,6 +51,7 @@ owner / voice / chat / schedule / event
   self/learning-engine.ts, skill-loop.ts, finetune.ts
   self/autonomous-core.ts               the one idle timer, with agent-scheduler
 electron/model-router.cjs               which model may answer; route-executor.cjs runs the plan
+electron/main-runner.cjs                which program serves a model of this PC, llama.cpp first; kernel/local_runner.py
 kernel/router.py, planner.py, authority.py, tools.py, memory.py, privacy.py   the work itself, under tokens
 ```
 
@@ -68,10 +69,10 @@ Modules that look alike and are not:
 
 | Stage | Owner | Still to improve |
 | --- | --- | --- |
-| Input and context | `src/lib/friday/brain-engine.ts`, `context-engine.ts`, `history-compact.ts` | |
+| Input and context | `src/lib/friday/brain-engine.ts`, `context-engine.ts`, `history-compact.ts`; a spoken turn is laid out by `kernel/spoken_turn.py` ([voice document](FRIDAY_VOICE_ENGINE.md#the-prompt-of-a-spoken-turn)) | |
 | Understanding | `intent-engine.ts`, `slot-understanding.ts`, `reference-resolver.ts`, `settings-intents.ts` | Measured on written examples, not on the owner's own requests |
 | How hard is it | `cognitive-route.ts` (simple, normal, complex, high-stakes, unknown, repeated), `task-routing.ts` | Fit per model |
-| Memory and knowledge | `memory-recall.ts`, `retrieval.ts`, `self/memory-engine.ts`, `vector-index.ts`, `kernel/memory.py`, `kernel/memory_store.py` | A real cross-encoder reranker |
+| Memory and knowledge | `memory-recall.ts`, `retrieval.ts`, `self/memory-engine.ts`, `vector-index.ts`, `kernel/memory.py`, `kernel/memory_store.py` | A measure on the owner's own notes |
 | Which model | `orchestrator.ts`, `model-registry.ts`, `model-profile.ts`, `electron/model-router.cjs` | Roles by measured strength |
 | Plan | `self/task-graph.ts`, `kernel/planner.py` | Plans are chains with parallel groups, not free graphs |
 | Who does it | `capability-choice.ts`, the routers, `self/agent-task.ts` | |
@@ -83,6 +84,10 @@ Modules that look alike and are not:
 | Trace | `decision-trace.ts`, `turn-trace.ts`, `run-trace.ts`, `self/run-receipt.ts` | |
 
 **The check and repair loop.** `verified-run.ts` asks the cheapest rung, holds the answer to every requirement that can be checked without a model ("at most 50 words", "as JSON with keys a and b", "what is 17 * 23"), asks the same model once more with exactly what failed, and then goes to the next rung. A model's own opinion of its answer is never used. The streaming chat and Auto mode repair through `planRepair` in `src/lib/friday/brain-engine.ts`; the Hub, the notification centre and the Error clinic use `askVerified` in `src/lib/friday/ask.ts`. A passed check means "the rules were kept", never "the answer is true". Tests: `verified-run.test.ts`, `verify-repair.test.ts`, `chat-tool-checks.test.ts`.
+
+**A promise without a call.** Small models say "done" instead of calling the tool (seen with Gemma 4 E4B, own test 2026-12-26). When a model of this PC had tools, called none, and its short answer says that an action is done or coming (`promises_action` in `kernel/router.py`), it gets one hidden round that asks for the call. Only the call counts; nothing more is said or shown. A turn without tools is told that it has none.
+
+**Answers of her own.** Lines she writes without a model (the time, a tool's result, a refused step, why no model answered) leave the Brain in his language: `own-hinglish.ts` turns them into Roman Hinglish for a turn he asked in Hindi or Hinglish. Test: `own-hinglish.test.ts`.
 
 **Thinking control.** Each model takes its own setting: `reasoningControl` in `electron/model-capabilities.cjs` says which (an effort level, a token budget, `enable_thinking`, `think`, always on, none) and where that claim comes from; `kernel/reasoning_control.py` writes the field. A control that the record does not name is never sent. Reasoning text stays in the turn: it is never put in memory or a log. Tests: `model-reasoning.test.ts`, `kernel/tests/test_reasoning_control.py`. The Ollama, vLLM and OpenAI fields and the Claude round trip were not tried against a live server.
 
@@ -174,7 +179,7 @@ Modules that look alike and are not:
 | Projects | PARTIAL | `project-identity.ts`, `project-manager.ts`, `project-workspace-observe.ts` | |
 | Skills she learned | DONE | `self/skill-loop.ts`, `self/skill-keep.ts` | |
 | Links between facts | PARTIAL | `knowledge-graph.ts`, read by the turn and the fabric | Small |
-| Finding by words, meaning and time | PARTIAL | `memory-recall.ts`: words, BM25, FTS5 when the SQLite store is on, vectors, entities and time, fused by reciprocal rank; Roman and Devanagari spellings; `kernel/embedder.py` re-orders with the embedding model or a small judge model | No cross-encoder (`setReranker` in `retrieval.ts` is only a hook) |
+| Finding by words, meaning and time | PARTIAL | `memory-recall.ts`: words, BM25, FTS5 when the SQLite store is on, vectors, entities and time, fused by reciprocal rank; Roman and Devanagari spellings; `kernel/embedder.py` re-orders with the embedding model or a small judge model; a reranking model assigned to the Rerank job (BGE Reranker, or an own GGUF) does it on the processor (`electron/rerank-server.cjs`), never in a spoken turn | Whether it helps on his notes is not measured |
 | Tidying | DONE | `self/memory-consolidator.ts` once a day in idle time, with a plan first and History for what moves | |
 | Contradiction, freshness, validity | DONE | A replaced fact stays for a question about the past (`memory-asof.ts`) and out of a current answer | |
 | Privacy and source of each row | DONE | `self/memory-vault.ts` (sealed text of sensitive rows), `self/memory-controls.ts` (pause, off the record, forget, reset) | |
@@ -272,6 +277,7 @@ The rules are in [AGENTS.md](../AGENTS.md), Safety invariants. For the Brain the
 - Authority comes from the kernel (`kernel/authority.py`) for one task, action, argument, target, risk and time. A child never gets more than its parent.
 - A new capability starts in quarantine and is routed to only after it passed held-out cases.
 - Reasoning that is kept across tool calls lives in the turn only.
+- Words of somebody else at the microphone never enter the Brain ([voice document](FRIDAY_VOICE_ENGINE.md#16-voice-privacy-and-the-owners-own-voice)).
 - More model calls cost time and money: a second call happens only when a check failed or the gap rule fired.
 
 ## 9. How the Brain is measured
@@ -318,7 +324,7 @@ A gate must be exactly zero failures and is never averaged into a score. `releas
 | Two versions | Every task of the bank in two Git refs, outside the repository | `node scripts/brain-ab.cjs <refA> <refB>` |
 | Two model settings | Speed and correctness on a local server, in English, Hindi and Hinglish | `npm run core:bench` |
 | An adapter or a model | The capability record that the adapter gate reads | `node scripts/brain-selftest.cjs` |
-| Ways to find a memory | Each way on the same questions from his own notes (`self/retrieval-ab.ts`) | Brain check panel |
+| Ways to find a memory | Each way, and each installed embedding model, on the same questions from his own notes (`self/retrieval-ab.ts`) | Brain check panel |
 
 ### Finding a memory in his mix of languages
 
@@ -375,7 +381,8 @@ Read 2026-10-30 unless a row gives another date. "Search only" means that a sear
 | --- | --- | --- |
 | [Mem0](https://github.com/mem0ai/mem0) | Meaning, words and entities together, ranked with time. Its own scores are a vendor's claim | ADAPT the pattern; numbers not used |
 | [Letta](https://github.com/letta-ai/letta) | Memory paged in and out of the context | ADAPT the idea; the six tiers stay |
-| [Sentence-Transformers](https://github.com/UKPLab/sentence-transformers) | A small cross-encoder reads question and text together | ADAPT as an optional second stage; not installed |
+| [Sentence-Transformers](https://github.com/UKPLab/sentence-transformers); [bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3) on llama.cpp (2026-12-27) | A small cross-encoder reads question and text together. In a trial it put the two right notes first for a Hinglish question, 0.85 s warm | ADOPT as an optional second stage; REJECT the package |
+| [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2), [Qwen3-Embedding 4B](https://huggingface.co/Qwen/Qwen3-Embedding-4B) (2026-12-26) | Ahead of bge-m3 on Roman Hindi in public results; each needs its own words before a question and a text | ADAPT: offered with those prefixes (`kernel/embedder.py`); bge-m3 stays the default until his own notes say otherwise |
 | [LongMemEval](https://arxiv.org/abs/2410.10813) (2026-12-13, abstract only) | Five abilities: extraction, several sessions, time, changed knowledge, no answer | ADAPT as the list of kinds |
 | Cormack, Clarke and Buettcher, reciprocal rank fusion, SIGIR 2009 (2026-12-13) | Joining ranked lists | ADOPT; it is the fusion in `retrieval.ts` |
 | A model as judge of recall (2026-12-13) | Not repeatable | REJECT; ids and text decide |
@@ -407,7 +414,7 @@ Every step extends the owner of section 4, reads the web again first, changes it
 | 1 | The owner's own 20 to 30 requests in My tasks, then Compare on his models: the first real figures | His requests and models |
 | 2 | Tell the router that a picture or a tool is needed (`turnNeeds`) | Nothing |
 | 3 | A new blind batch of errors, then rules for the ten misses of h6 | Nothing |
-| 4 | A cross-encoder (`bge-reranker-v2-m3` or `Qwen3-Reranker-0.6B`) or a better embedding model, measured on his notes with `self/retrieval-ab.ts` | A runner for such models and his notes |
+| 4 | The reranker and the newer embedding models measured on his notes with `self/retrieval-ab.ts`, then one default | His notes |
 | 5 | A test that `electron/model-capabilities.cjs` and `model-registry.ts` agree; structured output as a stated ability | Nothing |
 | 6 | Live check of every thinking field and of the realtime session | His keys, a running local server |
 | 7 | Roles by measured strength (one researches, one verifies) | Step 1 |

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ComponentType } from "react";
-import { mount, type Mounted } from "./helpers/dom-mount";
+import { mount, mountInRouter, type Mounted } from "./helpers/dom-mount";
 
 /*
  * The Auto Mode screen draws a lot of voice state. A caption, an interim line or a pipeline row must re-render
@@ -10,6 +10,7 @@ import { mount, type Mounted } from "./helpers/dom-mount";
  * how often that part drew.
  */
 const counts = vi.hoisted(() => ({ Target: 0, Ear: 0, Eraser: 0 }));
+// The window's room is not measured in jsdom; the voice screen is loaded before the window asks for it.
 vi.mock("lucide-react", async (importOriginal) => {
   const real = await importOriginal<typeof import("lucide-react")>();
   const react = await import("react");
@@ -23,7 +24,8 @@ vi.mock("lucide-react", async (importOriginal) => {
   return { ...real, Target: counted("Target"), Ear: counted("Ear"), Eraser: counted("Eraser") };
 });
 
-import { AutoMode } from "../../src/components/friday/AutoMode";
+import "../../src/components/friday/AutoMode";
+import { MainWindow } from "../../src/components/friday/MainWindow";
 import { assistantMode } from "../../src/lib/friday/assistant-mode";
 import { brain } from "../../src/lib/friday/brain-engine";
 import { voiceLevel } from "../../src/lib/friday/chat-level";
@@ -118,7 +120,11 @@ const change = async (store: Store, patch: Record<string, unknown>) => {
 describe("a voice event re-renders only the part that shows it", () => {
   let mounted: Mounted;
   beforeEach(async () => {
-    mounted = await mount(createElement(AutoMode));
+    voice.state["mode"] = "auto";
+    mounted = await mountInRouter(createElement(MainWindow));
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 50));
+    });
   });
   afterEach(async () => {
     await mounted.unmount();
@@ -234,7 +240,9 @@ describe("the HUD summary is the full live graphic's own answer", () => {
       const active = brainStore.state["runs"] as { stages: { state: string; label: string }[] }[];
       const stage = active[0]?.stages.find((s) => s.state === "running");
       const expected = active.length ? (stage?.label ?? "Open file") : null;
-      expect(hud.runLabel).toBe(expected);
+      // A run that waits for his yes says the same on the row as under the mark.
+      expect(hud.runLabel).toBe(brainStore.state["approval"] ? live.action : expected);
+      if (brainStore.state["approval"]) expect(hud.runLabel).toBe("Waiting for your approval");
     });
   }
 

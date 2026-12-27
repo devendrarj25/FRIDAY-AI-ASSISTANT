@@ -5,7 +5,7 @@
  * present, and the "No models detected yet" line unchanged. The menu primitives render inline here so the content
  * is in the DOM without a pointer; the registry is the real store with its refresh spied.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createElement, type ReactNode } from "react";
@@ -30,12 +30,14 @@ import { ChatDock } from "../../src/components/friday/ChatDock";
 import { modelRegistry, type RegistryModel } from "../../src/lib/friday/model-registry";
 import { click, mount, settle, type Mounted } from "./helpers/dom-mount";
 
-const EMPTY_TEXT = "No models detected yet — install Ollama or add an API key.";
+const EMPTY_TEXT = "No models detected yet — get one in Models or add an API key.";
 type Emitter = { emit(patch: Record<string, unknown>): void };
 const patch = (p: Record<string, unknown>) => (modelRegistry as unknown as Emitter).emit(p);
 
 let mounted: Mounted | null = null;
 let refresh: ReturnType<typeof vi.spyOn>;
+// The menus are a chunk of their own: read once, so no case waits for the disk.
+beforeAll(async () => void (await import("../../src/components/friday/ChatMenus")));
 beforeEach(() => {
   refresh = vi.spyOn(modelRegistry, "refresh").mockResolvedValue(undefined);
   patch({ loading: false, error: null, models: [], selected: [], hint: "" });
@@ -70,7 +72,9 @@ describe("chat model menu states", () => {
     const root = await open();
     expect(root.textContent).toContain("model discovery failed");
     const retry = retryButtons(root);
-    expect(retry).toHaveLength(1);
+    // One in each place the menu opens from (the model chip and the toolbar), both drawn open here.
+    expect(root.querySelectorAll("[data-model-chip]")).toHaveLength(1);
+    expect(retry).toHaveLength(2);
     await click(retry[0]);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(refresh).toHaveBeenCalledWith(true);
@@ -103,10 +107,10 @@ describe("chat model menu states", () => {
 
   it("source: the hunk uses the shared loading state and Button and keeps the old text", () => {
     const src = readFileSync(
-      path.resolve(import.meta.dirname, "../../src/components/friday/ChatDock.tsx"),
+      path.resolve(import.meta.dirname, "../../src/components/friday/ChatMenus.tsx"),
       "utf8",
     ).replace(/\r\n/g, "\n");
-    expect(src).toContain("No models detected yet — install Ollama or add an API key.");
+    expect(src).toContain("No models detected yet — get one in Models or add an API key.");
     expect(src).toContain("modelRegistry.refresh(true)");
     expect(src).toContain("<LoadingState");
   });

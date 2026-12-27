@@ -11,7 +11,8 @@
  *
  * ModelSpec: { role, id, weightBytes, kvFixedBytes, kvBytesPerToken, ctx,
  *              placement: { kind: "gpu" | "cpu" | "hybrid", gpuLayers?, totalLayers? },
- *              pinned: false, priority, lastUsed?, activeWeightBytes?, companionOf? }
+ *              pinned: false, priority, lastUsed?, activeWeightBytes?, ramBytes?, companionOf? }
+ * `ramBytes`: the part of `weightBytes` that sits in RAM wherever the model runs (the per-layer table of Gemma 4 E2B, E4B).
  * A spec with `companionOf: <id>` (the vision projector of a model) is already counted in its companion's
  * `weightBytes`: with its companion in the same list it is resident or queued with it and costs nothing more.
  * Capacity:  { ramTotalBytes, vramTotalBytes, gpuBandwidthGBs|null, ramBandwidthGBs|null, commitLimitBytes|null,
@@ -120,7 +121,7 @@ function touch(specs, id, at) {
 function footprintOf(spec) {
   const total = totalBytesOf(spec);
   const share = gpuShareOf(spec);
-  const gpu = Math.round(total * share);
+  const gpu = Math.round((total - Math.min(total, finite(spec.ramBytes))) * share);
   return { gpu, cpu: total - gpu };
 }
 

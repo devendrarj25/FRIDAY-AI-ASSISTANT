@@ -261,6 +261,8 @@ const SHIPPED_CONFIG = {
   "brain-wiring-ledger.json": "parts of the brain that nothing uses yet",
   "capability-ttl.json": "how long an idle item keeps running",
   "chat-tiers.json": "which model answers which question",
+  "cloud-models.json":
+    "what follows a cloud model a vendor shut down, and the order of the free cloud models",
   "cmd-chain-lock.json": "lock of setup, Doctor and build",
   "cognitive-baseline.json": "expected results of the brain test",
   "download-hosts.json": "hosts FRIDAY may download from",
@@ -277,6 +279,7 @@ const SHIPPED_CONFIG = {
   "mcp-surface.json": "tools other programs may ask FRIDAY for",
   "memory-consolidation.json": "when memory is tidied",
   "memory-cues.json": "words that point to a memory",
+  "model-runners.json": "which program runs an added or downloaded model",
   "models.yaml": "defaults of the model choice",
   "net-line-tiers.json": "how fast a line is",
   "production-capability-map.json": "what the installed app must be able to do",
@@ -646,8 +649,14 @@ function buildPaths() {
       "facts of the models you imported",
       made("electron/import-classify.cjs"),
     ),
+    row("models/chat/", "download", "chat models for llama.cpp, the main runner", {
+      by: "electron/chat-files.cjs",
+    }),
     row("models/friday-core/", "download", "FRIDAY's own language model", {
       by: "electron/friday-core.cjs",
+    }),
+    row("models/voice-designer/", "download", "the model that makes new voices", {
+      by: "electron/voice-designer.cjs",
     }),
     row("models/huggingface/", "download", "models from Hugging Face", {
       by: "electron/hf-runner.cjs",
@@ -701,6 +710,9 @@ function buildPaths() {
       "engines: llama.cpp, pictures, FFmpeg",
       made("electron/engine-install.cjs"),
     ),
+    row("runtime/llama/", "install", "what llama.cpp is told and what it could run", {
+      by: "electron/llama-service.cjs",
+    }),
     row("runtime/browsers/", "install", "the browser for web tasks", {
       env: "PLAYWRIGHT_BROWSERS_PATH",
     }),
@@ -709,6 +721,9 @@ function buildPaths() {
     }),
     row("runtime/Hugging_Face_runner/", "install", "runner for models of Hugging Face", {
       by: "electron/hf-runner.cjs",
+    }),
+    row("runtime/FRIDAY_Voice_Designer/", "install", "the kit that makes new voices", {
+      by: "electron/voice-designer.cjs",
     }),
     row("runtime/logs/", "install", "logs of setup", { by: "scripts/friday-root.cjs" }),
     row("training/", "install", "training kits", {
@@ -1274,6 +1289,7 @@ const RUNTIMES = Object.freeze([
   { id: "models", name: "FRIDAY's own models", place: "models/" },
   { id: "speech-models", name: "Models that hear", place: "cache/stt/" },
   { id: "hf-runner", name: "Hugging Face runner", place: "runtime/Hugging_Face_runner/" },
+  { id: "voice-designer", name: "Voice designer", place: "runtime/FRIDAY_Voice_Designer/" },
   { id: "training", name: "Training kits", place: "training/" },
   { id: "wheels", name: "Python packages, kept", place: "cache/wheels/" },
   // Programs of the PC: installed for all programs, so FRIDAY only finds them.

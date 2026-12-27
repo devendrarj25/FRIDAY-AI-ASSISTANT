@@ -9,7 +9,7 @@ import { VoiceStackLive } from "./VoiceStackLive";
 import { VoiceVoices } from "./VoiceVoices";
 import { WakeWordSpeaker } from "./WakeWordSpeaker";
 
-/** Voice: the ear, brain and voice pipeline, language packs, ears, voices, voice jobs and the wake word. */
+/** Voice: what hears, thinks and speaks, then the ears, the voices, the language packs, and the cloud lanes and helpers. */
 export function VoiceSection() {
   return (
     <SectionBody
@@ -19,7 +19,8 @@ export function VoiceSection() {
         packs: <VoicePacksCard />,
         ears: <VoiceEars />,
         voices: <VoiceVoices />,
-        "voice-jobs": <VoiceJobs />,
+        "voice-jobs-ears": <VoiceJobs section="ears" />,
+        "voice-jobs-voices": <VoiceJobs section="voices" />,
         lanes: <CloudVoiceLanes />,
         wake: <WakeWordSpeaker />,
         helpers: <HelperEngines />,

@@ -124,6 +124,7 @@ describe("the plan the screen starts with", () => {
       "engines",
       "models",
       "voice",
+      "speaker",
       "warm-model",
     ]);
     expect(essential.length + background.length).toBe(DEFAULT_BOOT_PLAN.stages.length);
@@ -392,7 +393,7 @@ describe("the boot screen window", () => {
     // The group headings carry how many of their stages have ended.
     expect(html).toContain("Essential");
     expect(html).toContain("Background");
-    expect(html).toMatch(/data-testid="boot-background"[^>]*>0 of 10</);
+    expect(html).toMatch(/data-testid="boot-background"[^>]*>0 of 11</);
     // Everything is waiting except the first stage, which is the one working.
     expect(html.match(/data-state="waiting"/g)).toHaveLength(DEFAULT_BOOT_PLAN.stages.length - 1);
     expect(html.match(/data-state="active"/g)).toHaveLength(1);

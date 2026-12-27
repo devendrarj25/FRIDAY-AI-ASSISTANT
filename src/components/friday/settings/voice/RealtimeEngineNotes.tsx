@@ -65,9 +65,7 @@ export function RealtimeEngineNotes() {
           className="py-2"
         />
       ) : null}
-      <p>
-        This PC, overlapping listen, think and speak: available (Realtime voice, in Turn taking).
-      </p>
+      <p>This PC, overlapping listen, think and speak: available (Realtime voice, above).</p>
       {status.unavailable.map((row) => (
         <p key={row.engine}>
           {row.engine === "local-speech-to-speech" ? "Local speech-to-speech" : "Cloud realtime"}:

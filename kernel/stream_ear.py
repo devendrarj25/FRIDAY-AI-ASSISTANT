@@ -29,15 +29,19 @@ Interface contract
 * The room seam (``ear_scene``): with ``ears.scene == "score"`` every 1.5 s of audio is read for speech, music, tv or
   noise and the turn notes carry ``env {kind, score}``; while music or a tv holds (hysteresis) the voice gate start
   is raised to 0.6 and a final of fewer than 2 words is dropped (``scene-needs-words``). With ``ears.otherVoice``
-  ``score`` or ``hold`` each window of speech is scored against ``ears.ownerEmbedding`` (the WeSpeaker int8 file) and
+  ``score`` or ``hold`` each window of speech is scored against ``ears.ownerEmbedding`` (the WeSpeaker file) and
   the notes carry ``speaker {tag, score}`` (owner, other, unknown); ``hold`` adds ``needsWake`` (an other voice, or
   a tv) and the renderer decides. These are tags and stricter gates only: a speaker tag is never read by an approval
   and never lowers a threshold. Absent ``scene`` and ``otherVoice`` nothing of this runs.
+* An empty locale is ``auto``: the ear reads the language of the turn itself. It never becomes English. An engine whose
+  automatic slot hears Hindi and English mixed (``EngineSpec.mixed_auto``) also takes a Hinglish locale, in that slot
+  (``engine_locale``). The final reading carries ``lang`` and ``langConf`` when the ear read the language itself.
 * Under ``auto`` the chooser also gates on speed: ``hardware_tier`` names the PC (``small-cpu``, ``mid``, ``gpu``),
   ``RtfLedger`` keeps the real-time factor each engine measured on this PC per tier (``<models>/stream-ear-rtf.json``,
   written after every stream of a second or more), and an engine measured slower than ``RTF_LIMIT`` is skipped for
-  the next one. An engine not measured yet is tried; an engine asked for by name is not gated. Electron gates "auto"
-  before this (12 GB, 4 cores and a ``self_bench`` p95 of 160 ms per 320 ms chunk, asked as ``stream-warm`` with
+  the next one for ``RTF_SLOW_TTL_S`` (a reading taken under load is not a fact about the PC). An engine not measured
+  yet is tried; an engine asked for by name is not gated. Electron gates "auto"
+  before this (4 cores and a ``self_bench`` p95 of 160 ms per 320 ms chunk, asked as ``stream-warm`` with
   ``bench``). With no providers asked, ``choose_providers`` puts DirectML (Windows, optional runtime) or a verified
   CUDA first and the CPU last; with no GPU the session is the CPU one, exactly as before.
 * ``La2Engine`` is the same protocol over ``la2_partials.La2Partials`` for ears that re-decode a rolling window
@@ -107,7 +111,7 @@ def admit_all(_kind: str, _mb: float) -> bool:
 
 admit_hook: Callable[[str, float], bool] = admit_all
 NEMOTRON_LOAD_MB = 900.0
-SPEAKER_LOAD_MB = 60.0
+SPEAKER_LOAD_MB = 80.0
 SLICE_MS = 20
 MAX_FEED_BYTES = 1_048_576
 MAX_ID_CHARS = 64
@@ -156,6 +160,7 @@ class EngineSpec:
     priority: int = 100  # lower runs first under "auto"
     locate: Callable[[], Path | None] | None = None  # an ear with its own pin check (its folder, or None)
     load_mb: float = 0.0  # weights the engine opens itself (0: it reads models the worker already admits)
+    mixed_auto: bool = False  # its automatic language slot hears Hindi and English mixed (Hinglish)
 
 
 # ---- registry and tier choice -------------------------------------------------------------------------------------
@@ -218,6 +223,7 @@ TIERS = ("small-cpu", "mid", "gpu")
 RTF_LIMIT = 0.6  # an engine measured slower than this on this tier is skipped under "auto" (it could not keep up)
 RTF_MIN_AUDIO_MS = 1000  # a shorter stream says little about speed and is not recorded
 RTF_FILE = "stream-ear-rtf.json"
+RTF_SLOW_TTL_S = 24 * 3600.0  # a slow reading is measured again after a day; a good one is kept
 
 
 def hardware_tier(ram_gb: float, cores: int, gpu: bool) -> str:
@@ -233,8 +239,9 @@ def hardware_tier(ram_gb: float, cores: int, gpu: bool) -> str:
 class RtfLedger:
     """Real-time factor per engine and tier, measured on this PC (moving average), kept in ``<models>/{RTF_FILE}``."""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, clock: Callable[[], float] = time.time) -> None:
         self.path = path
+        self._clock = clock
         self._rows: dict[str, dict[str, float]] = {}
         self._loaded = False
 
@@ -251,19 +258,30 @@ class RtfLedger:
         if isinstance(data, dict):
             for key, row in data.items():
                 if isinstance(row, dict) and all(isinstance(v, (int, float)) for v in row.values()):
-                    self._rows[str(key)[:120]] = {str(t)[:16]: float(v) for t, v in row.items() if t in TIERS}
+                    self._rows[str(key)[:120]] = {
+                        str(t)[:16]: float(v) for t, v in row.items() if t.removesuffix("At") in TIERS
+                    }
 
     def get(self, engine: str, tier: str) -> float | None:
+        """The kept figure, or None when there is none. A slow figure older than ``RTF_SLOW_TTL_S`` (or with no date) is
+        no figure: the engine is tried, and measured, again."""
         self._load()
-        return self._rows.get(engine, {}).get(tier)
+        row = self._rows.get(engine, {})
+        value = row.get(tier)
+        if value is not None and value > RTF_LIMIT:
+            age = self._clock() - row.get(f"{tier}At", 0.0)
+            if not 0 <= age < RTF_SLOW_TTL_S:
+                return None
+        return value
 
     def record(self, engine: str, tier: str, rtf: float, *, weight: float = 0.3) -> float | None:
         if tier not in TIERS or not math.isfinite(rtf) or rtf < 0:
             return None
         self._load()
         row = self._rows.setdefault(engine, {})
-        old = row.get(tier)
+        old = self.get(engine, tier)  # an expired slow figure does not weigh on the new one
         row[tier] = round(rtf if old is None else old + (rtf - old) * weight, 4)
+        row[f"{tier}At"] = float(math.floor(self._clock()))
         if self.path is not None:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -413,7 +431,7 @@ def choose_tier(
         if folder is None:
             reasons.append("pin-missing")
             continue
-        if locale and spec.languages is not None and not _locale_ok(spec.languages(folder), locale):
+        if spec.languages is not None and not _locale_ok(spec.languages(folder), locale, spec.mixed_auto):
             reasons.append("locale-unsupported")
             continue
         rtf = ledger.get(spec.name, tier) if gated and ledger is not None and tier is not None else None
@@ -424,13 +442,24 @@ def choose_tier(
     return TierChoice(None, reasons[0] if reasons else "pin-missing", None, tier if gated else None)
 
 
-def _locale_ok(known: set[str], locale: str) -> bool:
+def _locale_ok(known: set[str], locale: str, mixed_auto: bool = False) -> bool:
     raw = locale.strip().replace("_", "-").lower()
     if not raw or raw == "auto":
         return "auto" in known
-    if raw in HINGLISH_LOCALES:
-        return bool(known & HINGLISH_LOCALES)  # Hinglish needs an ear that hears both, not a Hindi-only one
+    if raw in HINGLISH_LOCALES:  # Hinglish needs an ear that hears both, not a Hindi-only one
+        return bool(known & HINGLISH_LOCALES) or (mixed_auto and {"auto", "hi", "en"} <= known)
     return raw in known or raw.split("-")[0] in known
+
+
+def engine_locale(spec: EngineSpec, folder: Path, locale: str) -> str:
+    """The locale an engine is opened with. Nothing chosen is ``auto`` (never a fixed English); Hinglish is ``auto`` for
+    an engine that hears the mix only in its automatic slot; everything else stays as asked."""
+    raw = locale.strip()
+    if not raw:
+        return "auto"
+    if raw.replace("_", "-").lower() in HINGLISH_LOCALES and spec.mixed_auto and spec.languages is not None:
+        return raw if spec.languages(folder) & HINGLISH_LOCALES else "auto"
+    return raw
 
 
 # ---- voice activity (energy), for the endpointer ------------------------------------------------------------------
@@ -469,6 +498,7 @@ class EnergyVad:
 
 # ---- the engine ---------------------------------------------------------------------------------------------------
 
+WORDLESS_EXTRA_MS = 480  # a pause is not the end of a turn whose words this ear has not written yet
 TURN_WINDOW_S = 8  # Smart Turn reads the last 8 s of 16 kHz audio
 
 
@@ -767,7 +797,7 @@ class TransducerEngine:
     def open(self, model_dir: str | Path, **options: Any) -> dict[str, Any]:
         """Load (or reuse) the model and start a fresh utterance. Options: providers, locale, hotwords, endpoint."""
         providers = options.get("providers")
-        locale = str(options.get("locale") or "en-US")
+        locale = str(options.get("locale") or "auto")
         hotwords = [str(w)[:MAX_HOTWORD_CHARS] for w in (options.get("hotwords") or []) if str(w).strip()][
             :MAX_HOTWORDS
         ]
@@ -803,7 +833,8 @@ class TransducerEngine:
         if preset is not None or isinstance(overrides, Mapping):
             allowed = EndpointConfig.__dataclass_fields__
             picked = {k: v for k, v in overrides.items() if k in allowed} if isinstance(overrides, Mapping) else {}
-            self._endpoint_config = EndpointConfig(**{**(preset or {}), **picked})
+            base = {"wordless_extra_ms": WORDLESS_EXTRA_MS, **(preset or {})}
+            self._endpoint_config = EndpointConfig(**{**base, **picked})
         else:
             self._endpoint_config = self._ctor_config
         self._endpointer = Endpointer(self._endpoint_config)
@@ -1137,6 +1168,7 @@ class TransducerEngine:
             "rtf": round(result.compute_ms / audio_ms, 3),
             "engine": self.name,
             "locale": stream.locale,
+            **self._lang_notes(),
             "providers": list(stream.active_providers),
             "denoise": self._lane.status(),
         }
@@ -1311,6 +1343,7 @@ register_engine(
         languages=_nemotron_languages,
         priority=10,
         load_mb=NEMOTRON_LOAD_MB,
+        mixed_auto=True,
     )
 )
 
@@ -1390,15 +1423,28 @@ class StreamHost:
             return reply
         ask = wanted if isinstance(wanted, Mapping) else {}
         try:
-            result = self_bench(
-                self._engine,
-                chunks=int(ask.get("chunks") or BENCH_CHUNKS),
-                chunk_ms=int(ask.get("chunkMs") or BENCH_CHUNK_MS),
-                clock=self._clock,
-            )
+            # The best of up to ``runs`` checks: another program's burst is not this PC's speed. A pass needs no more.
+            limit = float(ask.get("limitMs") or 0)
+            result: dict[str, Any] = {}
+            for _ in range(max(1, min(3, int(ask.get("runs") or 1)))):
+                measured = self_bench(
+                    self._engine,
+                    chunks=int(ask.get("chunks") or BENCH_CHUNKS),
+                    chunk_ms=int(ask.get("chunkMs") or BENCH_CHUNK_MS),
+                    clock=self._clock,
+                )
+                if not result or measured["p95Ms"] < result["p95Ms"]:
+                    result = measured
+                if limit <= 0 or result["p95Ms"] <= limit:
+                    break
             stream = getattr(self._engine, "_stream", None)
             result["providers"] = [str(p) for p in (getattr(stream, "active_providers", None) or [CPU_PROVIDER])]
             reply["bench"] = result
+            auto = str(req.get("streamEngine") or req.get("engine") or "").strip().lower() == "auto"
+            if auto and limit > 0 and result["p95Ms"] > limit:
+                # Auto does not use an ear this slow: its gigabyte goes back at once, while Auto mode holds the rest.
+                self._engine.close()
+                self._engine, self._spec = None, None
         except Exception as exc:  # noqa: BLE001 - a failed bench is no verdict, never a failed warm
             reply["bench"] = {"error": _error_text(exc)}
         return reply
@@ -1489,7 +1535,8 @@ class StreamHost:
         if self._engine is not None:
             self._engine.close()
         self._engine, self._spec = spec.factory(), spec
-        self._engine.open(choice.model_dir, locale=locale or "en-US", providers=self.providers_for(req))
+        opened = engine_locale(spec, choice.model_dir, locale)
+        self._engine.open(choice.model_dir, locale=opened, providers=self.providers_for(req))
         self._engine.reset()
         loaded_ms = int((self._clock() - started) * 1000)
         loaded = {"ok": True, "op": WARM_OP, "engine": spec.name, "loadedMs": loaded_ms, "already": False}
@@ -1513,7 +1560,8 @@ class StreamHost:
     def handle(self, req: dict[str, Any]) -> dict[str, Any]:
         """Ops. Every reply is ``{"ok": bool, "op": ..., "streamId": ...}``; a refusal is ``ok: false`` with a reason.
 
-        ``stream-open``  {streamEngine|engine, locale, hotwords?, providers?, endpoint?, ears?, streamId?}
+        ``stream-open``  {streamEngine|engine, locale, hotwords?, providers?, endpoint?, ears?, streamId?, loadedOnly?}
+                         (``loadedOnly``: refuse with ``cold`` instead of loading weights)
                          -> {engine, locale, providers, chunkMs, loadMs, hotwords, vad, replaced?}
                          (``ears`` holds ``vad`` auto|silero|energy, ``vadStart``, ``vadEnd``, ``minSpeechMs``,
                          ``preRollMs``; clamped in ``vad_onnx.clamp_config``)
@@ -1554,6 +1602,10 @@ class StreamHost:
         spec = engine_spec(choice.engine)
         if spec is None:
             return {"ok": False, "op": "stream-open", "streamId": sid, "reason": "unknown-engine", "fallback": True}
+        resident = self._engine is not None and self._spec is spec and bool(self.loaded_name())
+        if req.get("loadedOnly") is True and spec.load_mb > 0 and not resident:
+            # The caller holds a turn: it never waits for a load. It warms the model beside the turn instead.
+            return {"ok": False, "op": "stream-open", "streamId": sid, "reason": "cold", "fallback": True}
         if not self._admitted(spec):
             return {"ok": False, "op": "stream-open", "streamId": sid, "reason": "low-memory", "fallback": True}
         if self._engine is None or self._spec is not spec:
@@ -1562,7 +1614,7 @@ class StreamHost:
             self._engine, self._spec = spec.factory(), spec
         replaced = self.active
         options: dict[str, Any] = {
-            "locale": locale or "en-US",
+            "locale": engine_locale(spec, choice.model_dir, locale),
             "providers": self.providers_for(req),
             "hotwords": req.get("hotwords"),
             "endpoint": req.get("endpoint"),
@@ -1632,6 +1684,11 @@ class StreamHost:
         return reply
 
     def _close(self, req: dict[str, Any]) -> dict[str, Any]:
+        if req.get("unload") is True:  # the ear turned out too slow in use: no more turns for it, and its memory back
+            if self._engine is not None:
+                self._engine.close()
+            self._engine, self._spec, self.active = None, None, None
+            return {"ok": True, "op": "stream-close", "final": False, "unloaded": True}
         engine, sid, refusal = self._live(req, "stream-close")
         if engine is None:
             return refusal or {}

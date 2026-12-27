@@ -10,8 +10,8 @@
  * can never spend money.
  */
 import {
-  modelById,
   registryRowMatches,
+  specById,
   type RegistryRowRef,
   type RoutingTask,
 } from "../model-catalog";
@@ -119,7 +119,7 @@ export function taskPreference(input: {
   const out: string[] = [];
   for (const key of order) {
     const assigned = input.routing[key];
-    const spec = assigned ? modelById.get(assigned) : undefined;
+    const spec = assigned ? specById(assigned) : undefined;
     if (!spec) continue;
     const row = usable.find((candidate) => registryRowMatches(spec, candidate));
     if (row && !out.includes(row.id)) out.push(row.id);

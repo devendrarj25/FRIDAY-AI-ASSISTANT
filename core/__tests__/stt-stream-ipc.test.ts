@@ -16,7 +16,13 @@ type Payload = { op?: string; streamId?: string; locale?: string; [key: string]:
 
 function rig(
   replies: Record<string, (payload: Payload) => unknown> = {},
-  options: { alive?: boolean; guard?: (run: () => Promise<unknown>) => Promise<unknown> } = {},
+  options: {
+    alive?: boolean;
+    warmFirst?: boolean;
+    now?: () => number;
+    guard?: (run: () => Promise<unknown>) => Promise<unknown>;
+    settle?: () => Promise<void>;
+  } = {},
 ) {
   const gate = stt.createTurnGate();
   const calls: { payload: Payload; timeoutMs: number }[] = [];
@@ -33,6 +39,9 @@ function rig(
     getWorker: () => (session.alive ? session : null),
     request,
     ...(options.guard ? { guard: options.guard } : {}),
+    ...(options.warmFirst ? { warmFirst: true } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.settle ? { settle: options.settle } : {}),
     idleMs: 15_000,
     setTimer: (fn: () => void, ms: number) => {
       const entry = { fn, ms, cleared: false };
@@ -188,6 +197,120 @@ describe("stream-open", () => {
     );
     await r.ear.open(OPEN);
     expect(order).toEqual(["guard-in", "request", "guard-out"]);
+  });
+
+  it("an open on a cold ear answers warming at once, holds no turn gate and loads beside the turn", async () => {
+    let loaded: (v: unknown) => void = () => undefined;
+    const r = rig(
+      { "stream-open": openOk, "stream-warm": () => new Promise((done) => (loaded = done)) },
+      { warmFirst: true },
+    );
+    expect(await r.ear.open(OPEN)).toEqual({ ok: false, fallback: true, reason: "warming" });
+    expect(r.gate.busy()).toBe(false);
+    expect(await r.ear.open(OPEN)).toMatchObject({ reason: "warming" }); // the next utterance does not wait either
+    await vi.waitFor(() => expect(r.calls).toHaveLength(1)); // one load for both
+    loaded({ ok: true, op: "stream-warm" });
+    await vi.waitFor(async () => expect((await r.ear.open(OPEN)).ok).toBe(true));
+    expect(r.calls.at(-1)?.payload).toMatchObject({ op: "stream-open", loadedOnly: true });
+  });
+
+  it("the load waits for the sentence in hand: nothing is loaded beside the reading of it", async () => {
+    let calm: () => void = () => undefined;
+    const r = rig(
+      { "stream-open": openOk, "stream-warm": () => ({ ok: true, op: "stream-warm" }) },
+      { warmFirst: true, settle: () => new Promise<void>((done) => (calm = done)) },
+    );
+    for (let turn = 0; turn < 2; turn += 1)
+      expect(await r.ear.open(OPEN)).toMatchObject({ reason: "warming" });
+    expect(r.calls).toHaveLength(0);
+    calm();
+    await vi.waitFor(async () => expect((await r.ear.open(OPEN)).ok).toBe(true));
+    expect(r.calls.filter((c) => c.payload.op === "stream-warm")).toHaveLength(1);
+  });
+
+  it("calm is when the reader has been free for a moment, and a talk that never pauses is not waited out", async () => {
+    vi.useFakeTimers();
+    try {
+      let busy = true;
+      const done: string[] = [];
+      void stt.readerCalm({ busy: () => busy }).then(() => done.push("first"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(done).toEqual([]);
+      busy = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(done).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(done).toEqual(["first"]);
+      void stt.readerCalm({ busy: () => true }).then(() => done.push("second"));
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(done).toEqual(["first", "second"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a busy load slot never delays the open of a loaded ear: only the load itself is guarded", async () => {
+    let slotFree = true;
+    const r = rig(
+      { "stream-open": openOk, "stream-warm": () => ({ ok: true, op: "stream-warm" }) },
+      {
+        warmFirst: true,
+        guard: (run) => (slotFree ? run() : new Promise(() => undefined)),
+      },
+    );
+    await r.ear.warm(OPEN);
+    slotFree = false; // a chat model loads for minutes
+    expect((await r.ear.open(OPEN)).ok).toBe(true);
+  });
+
+  it("a model the worker dropped while idle is loaded again beside the turn, never inside it", async () => {
+    let resident = true;
+    const r = rig(
+      {
+        "stream-open": (p) => (resident ? openOk(p) : { ok: false, reason: "cold" }),
+        "stream-warm": () => {
+          resident = true;
+          return { ok: true, op: "stream-warm" };
+        },
+      },
+      { warmFirst: true },
+    );
+    await r.ear.warm(OPEN);
+    resident = false;
+    expect(await r.ear.open(OPEN)).toMatchObject({ ok: false, reason: "warming" });
+    expect(r.gate.busy()).toBe(false);
+    await vi.waitFor(async () => expect((await r.ear.open(OPEN)).ok).toBe(true));
+  });
+
+  it("a new worker is a cold one, and a load that failed says why and is not tried for every utterance", async () => {
+    let clock = 0;
+    const r = rig(
+      { "stream-open": openOk, "stream-warm": () => ({ ok: false, reason: "pin-missing" }) },
+      { warmFirst: true, now: () => clock },
+    );
+    expect(await r.ear.open(OPEN)).toMatchObject({ reason: "warming" });
+    await vi.waitFor(async () =>
+      expect(await r.ear.open(OPEN)).toMatchObject({ reason: "pin-missing" }),
+    );
+    expect(r.calls).toHaveLength(1);
+    clock += 31_000;
+    await r.ear.open(OPEN);
+    await vi.waitFor(() => expect(r.calls).toHaveLength(2));
+
+    const back = rig(
+      { "stream-open": openOk, "stream-warm": () => ({ ok: true }) },
+      { warmFirst: true },
+    );
+    await back.ear.warm(OPEN);
+    back.ear.drop(back.session); // the worker process is gone
+    expect(await back.ear.open(OPEN)).toMatchObject({ reason: "warming" });
+  });
+
+  it("closing without a final frees the turn gate at once, even when the worker never answers", async () => {
+    const r = rig({ "stream-open": openOk, "stream-close": () => new Promise(() => undefined) });
+    await r.ear.open(OPEN);
+    void r.ear.close({ finalize: false });
+    expect(r.gate.busy()).toBe(false);
   });
 
   it("a retried open with the same id is never closed by the first open's late reply", async () => {

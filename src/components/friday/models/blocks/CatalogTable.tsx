@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/friday/ui";
 import { CATALOG_PAGE, useCatalogScope } from "../catalog-scope";
@@ -15,7 +16,9 @@ export function CatalogTable() {
     setCatalogStamp,
     setCatalogPages,
     poolSize,
+    unwired,
   } = useCatalogScope();
+  const [showUnwired, setShowUnwired] = useState(false);
   const title =
     scope === "local"
       ? `Master catalog (${poolSize} known models)`
@@ -47,7 +50,20 @@ export function CatalogTable() {
         <span role="status" className="text-meta text-muted-foreground">
           Showing {catalogWindow.rows.length} of {filtered.length}
         </span>
+        {unwired.length ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={showUnwired}
+            onClick={() => setShowUnwired((on) => !on)}
+          >
+            {showUnwired ? "Hide" : "Show"} not wired yet ({unwired.length})
+          </Button>
+        ) : null}
       </div>
+      {showUnwired && unwired.length ? (
+        <CatalogRowList label="Not wired yet" specs={unwired} header={false} />
+      ) : null}
     </section>
   );
 }

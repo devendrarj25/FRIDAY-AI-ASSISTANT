@@ -259,8 +259,8 @@ async function runStartupFlow(ctx) {
     log(`startup: engine status failed — ${error?.message || error}`);
   }
   const config = readServiceConfig(workspaceRoot);
-  // With no explicit owner config only Ollama starts at boot (one cheap server that holds nothing until a model is
-  // asked for); every other engine (LM Studio, llama.cpp, LocalAI, ...) starts on the first turn that routes to it and
+  // With no explicit owner config only the main runner starts at boot (llama.cpp: one cheap server that holds nothing until
+  // a model is asked for; Ollama where llama.cpp cannot); every other engine (LM Studio, LocalAI, ...) starts on the first turn that routes to it and
   // stops again after its idle time (electron/model-residency.cjs bootEngines, electron/models.cjs ensureEngine). A
   // small PC (8 GB or CPU only) starts no engine by itself: the first chat starts the one it needs, so the window,
   // the kernel and the owner's first clicks keep the memory and the disk (electron/startup-scheduler.cjs).

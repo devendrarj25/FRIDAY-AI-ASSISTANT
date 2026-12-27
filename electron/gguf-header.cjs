@@ -13,7 +13,8 @@
  *
  * Layers that hold no key-value cache (a recurrent or linear-attention layer: a key-value head count of 0, or the
  * layers between `full_attention_interval` steps) cost nothing per token. A sliding-window layer costs its window once
- * (fixed), a full-attention layer costs per token. A model whose pattern the header does not state is counted as
+ * (fixed), a full-attention layer costs per token. Layers that share the cache of an earlier layer
+ * (`attention.shared_kv_layers`) cost nothing. A model whose pattern the header does not state is counted as
  * all full attention (the larger, safe figure).
  */
 
@@ -214,6 +215,8 @@ function deriveKv(kv) {
   const interval = posInt(g("full_attention_interval"));
   const lora = posInt(g("attention.kv_lora_rank"));
   const rope = posInt(g("rope.dimension_count")) ?? 0;
+  // The last layers of some models (Gemma 4 E2B, E4B) read the cache of earlier ones and hold none of their own.
+  const cachedLayers = Math.max(1, layers - (posInt(g("attention.shared_kv_layers")) ?? 0));
   const recurrentKeys = Object.keys(kv).some((k) => k.startsWith(`${arch}.ssm.`));
 
   let attentionLayers = 0;
@@ -222,7 +225,7 @@ function deriveKv(kv) {
   let perToken = 0;
   let fixed = 0;
   let zeroKv = false;
-  for (let i = 0; i < layers; i += 1) {
+  for (let i = 0; i < cachedLayers; i += 1) {
     const h = posInt(atLayer(heads, i)) ?? 0;
     const hk = Number(atLayer(headsKv, i)) >= 0 ? Number(atLayer(headsKv, i)) : 0;
     let hasCache = hk > 0 && h > 0;
@@ -232,16 +235,19 @@ function deriveKv(kv) {
       continue;
     }
     attentionLayers += 1;
-    const keyLen = posInt(g("attention.key_length")) ?? (embedding ? Math.floor(embedding / h) : 0);
-    const valLen = posInt(g("attention.value_length")) ?? keyLen;
-    const bytes = lora ? (lora + rope) * 2 : (keyLen + valLen) * hk * 2;
-    if (!bytes) return null;
     // A sliding layer: the pattern names it (a number N: every Nth layer is global; a list: true is sliding).
     let sliding = false;
     if (window) {
       if (Array.isArray(pattern)) sliding = Boolean(pattern[i]);
       else if (posInt(pattern)) sliding = (i + 1) % posInt(pattern) !== 0;
     }
+    // Sliding layers may have heads of their own size (Gemma 4: 256 against 512).
+    const lengthOf = (name) =>
+      (sliding ? posInt(g(`attention.${name}_swa`)) : null) ?? posInt(g(`attention.${name}`));
+    const keyLen = lengthOf("key_length") ?? (embedding ? Math.floor(embedding / h) : 0);
+    const valLen = lengthOf("value_length") ?? keyLen;
+    const bytes = lora ? (lora + rope) * 2 : (keyLen + valLen) * hk * 2;
+    if (!bytes) return null;
     if (sliding) {
       slidingLayers += 1;
       fixed += bytes * Math.min(window, ctxLen ?? window);
