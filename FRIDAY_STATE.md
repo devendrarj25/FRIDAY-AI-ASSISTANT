@@ -36,7 +36,7 @@ FRIDAY is a private, local-first Windows desktop assistant: Electron and React i
 | npm encoding | `1.3.5` (`package.json`), never compared as an update identity |
 | Epoch | 2 / `friday-2` |
 | Next public revision | `1.3.5.8`, not bumped until the owner asks |
-| Work in hand | Branch `upgrade/live-voice-models-and-hud`: her own live voice with captions in step, one graphic and one window for Chat and Voice, llama.cpp as the main runner, one model plan for every PC, one Models section. No hosted run has seen it yet |
+| Work in hand | Branch `upgrade/live-voice-models-and-hud`: her own live voice with captions in step, one graphic and one window for Chat and Voice, llama.cpp as the main runner, one model plan for every PC, one Models section. Hosted: PR Validation run 687 green in every job but one Windows test shard ([AUDIT.md](AUDIT.md) section 4) |
 | Supported PC | Windows 11 (build 22000, every edition), 8 GB of RAM, no graphics card needed. Planning counts at most 64 GB |
 | The owner's PC | Windows 11, i7-10870H, RTX 2060 6 GB, 15.8 GB of RAM, a 240 Hz panel. Chat tier `gpu-6`: `gemma4:e4b-it-qat` speaks and writes on the card, `qwen3.5:9b` does the hard work split over card and RAM, the ears and her voice run on the processor |
 

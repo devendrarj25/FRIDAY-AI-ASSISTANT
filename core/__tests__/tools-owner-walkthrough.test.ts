@@ -486,7 +486,13 @@ describe("Stop everything, and the next morning", () => {
       /^Stop everything is on/,
     );
     autonomy.resume();
-    await say("create a folder named after-resume");
+    // The main process trusts the stored state above a resume that is older than two seconds, and a busy PC writes late.
+    await vi.waitFor(() => {
+      const names = fs.readdirSync(workspace, { recursive: true }).map(String);
+      const stored = names.find((name) => /friday\.autonomy\.v1[^/\\]*\.json$/.test(name));
+      expect(fs.readFileSync(file(stored ?? "missing"), "utf8")).toMatch(/"halted":\s*false/);
+    }, WAIT);
+    expect((await say("create a folder named after-resume")).text).toMatch(/^Done: path/);
     expect(fs.existsSync(file("after-resume"))).toBe(true);
   }, 60_000);
 
